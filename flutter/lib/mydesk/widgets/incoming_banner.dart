@@ -271,7 +271,7 @@ class _IncomingBannerState extends State<IncomingBanner> {
                   boxShadow: _hover
                       ? [
                           BoxShadow(
-                            color: MdColors.accent.withValues(alpha: 0.28),
+                            color: MdColors.accent.mdAlpha(0.28),
                             blurRadius: 10,
                             offset: const Offset(0, 3),
                           )
@@ -286,7 +286,7 @@ class _IncomingBannerState extends State<IncomingBanner> {
                       child: Icon(
                         Icons.cast_connected_rounded,
                         size: 62,
-                        color: Colors.white.withValues(alpha: 0.13),
+                        color: Colors.white.mdAlpha(0.13),
                       ),
                     ),
                     Padding(
@@ -306,7 +306,7 @@ class _IncomingBannerState extends State<IncomingBanner> {
                           Text(
                             '当前有 ${incoming.count} 台设备正在控制此电脑',
                             style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.92),
+                              color: Colors.white.mdAlpha(0.92),
                               fontSize: 11.5,
                             ),
                           ),
@@ -324,7 +324,7 @@ class _IncomingBannerState extends State<IncomingBanner> {
                           height: 24,
                           decoration: BoxDecoration(
                             color: _hover
-                                ? Colors.white.withValues(alpha: 0.18)
+                                ? Colors.white.mdAlpha(0.18)
                                 : Colors.transparent,
                             borderRadius: BorderRadius.circular(6),
                           ),
@@ -401,7 +401,7 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                     child: Icon(
                       Icons.cast_connected_rounded,
                       size: 128,
-                      color: Colors.white.withValues(alpha: 0.12),
+                      color: Colors.white.mdAlpha(0.12),
                     ),
                   ),
                   Padding(
@@ -441,7 +441,7 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                         Text(
                           '当前有 ${incoming.count} 台设备正在控制此电脑',
                           style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.92),
+                            color: Colors.white.mdAlpha(0.92),
                             fontSize: 13.5,
                           ),
                         ),
@@ -465,7 +465,7 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                             height: 30,
                             decoration: BoxDecoration(
                               color: _collapseHover
-                                  ? Colors.white.withValues(alpha: 0.18)
+                                  ? Colors.white.mdAlpha(0.18)
                                   : Colors.transparent,
                               borderRadius: BorderRadius.circular(6),
                             ),

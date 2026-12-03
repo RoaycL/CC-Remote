@@ -89,7 +89,7 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
                 scale: 0.75,
                 child: Switch(
                   value: _serviceOn,
-                  activeThumbColor: Colors.white,
+                  thumbColor: const WidgetStatePropertyAll(Colors.white),
                   activeTrackColor: MdColors.accent,
                   onChanged: _toggleService,
                 ),

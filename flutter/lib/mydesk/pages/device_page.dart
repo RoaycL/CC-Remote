@@ -157,7 +157,7 @@ class _HeroState extends State<_Hero> {
                     height: 240,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: Colors.white.withValues(alpha: 0.22),
+                      color: Colors.white.mdAlpha(0.22),
                     ),
                   ),
                 ),
@@ -169,7 +169,7 @@ class _HeroState extends State<_Hero> {
                     height: 220,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: MdColors.accent.withValues(alpha: 0.14),
+                      color: MdColors.accent.mdAlpha(0.14),
                     ),
                   ),
                 ),
@@ -179,15 +179,15 @@ class _HeroState extends State<_Hero> {
                   mdPlatformIcon(p),
                   size: 68,
                   color: online
-                      ? Colors.white.withValues(alpha: 0.55)
-                      : Colors.black.withValues(alpha: 0.05),
+                      ? Colors.white.mdAlpha(0.55)
+                      : Colors.black.mdAlpha(0.05),
                 ),
               ),
               if (online)
                 AnimatedContainer(
                   duration: const Duration(milliseconds: 150),
                   color: _hover
-                      ? Colors.black.withValues(alpha: 0.12)
+                      ? Colors.black.mdAlpha(0.12)
                       : Colors.transparent,
                 ),
               if (online)
@@ -203,7 +203,7 @@ class _HeroState extends State<_Hero> {
                         borderRadius: BorderRadius.circular(22),
                         boxShadow: [
                           BoxShadow(
-                            color: MdColors.accent.withValues(alpha: 0.35),
+                            color: MdColors.accent.mdAlpha(0.35),
                             blurRadius: 12,
                             offset: const Offset(0, 4),
                           ),
@@ -236,8 +236,8 @@ class _HeroState extends State<_Hero> {
                   style: TextStyle(
                     fontSize: 12,
                     color: online
-                        ? MdColors.textPrimary.withValues(alpha: 0.6)
-                        : MdColors.textMuted.withValues(alpha: 0.75),
+                        ? MdColors.textPrimary.mdAlpha(0.6)
+                        : MdColors.textMuted.mdAlpha(0.75),
                   ),
                 ),
               ),

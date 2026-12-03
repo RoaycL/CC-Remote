@@ -64,3 +64,9 @@ BoxDecoration mdCard({Color? color, List<BoxShadow>? boxShadow}) =>
       border: Border.all(color: MdColors.cardBorder),
       boxShadow: boxShadow,
     );
+
+/// Opacity helper that compiles on Flutter 3.24 (Windows/Linux CI) and 3.44
+/// (macOS): `Color.withValues` is 3.27+, `withOpacity` is deprecated there.
+extension MdColorAlpha on Color {
+  Color mdAlpha(double opacity) => withAlpha((opacity * 255).round());
+}
