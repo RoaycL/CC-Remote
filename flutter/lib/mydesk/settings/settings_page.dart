@@ -45,7 +45,7 @@ Future<void> showMdSettings(BuildContext context,
     barrierColor: Colors.black.mdAlpha(0.18),
     transitionDuration: const Duration(milliseconds: 160),
     pageBuilder: (_, __, ___) =>
-        Center(child: _MacSettingsWindow(initial: tab)),
+        mdThemed(Center(child: _MacSettingsWindow(initial: tab))),
     transitionBuilder: (_, a, __, child) {
       final c = CurvedAnimation(parent: a, curve: Curves.easeOutCubic);
       return FadeTransition(
@@ -76,8 +76,10 @@ class _MacSettingsWindowState extends State<_MacSettingsWindow> {
     return Material(
       type: MaterialType.transparency,
       child: Container(
+        // Fixed size: switching tabs must not resize the window; long tabs
+        // scroll inside it.
         width: 600,
-        constraints: BoxConstraints(maxHeight: (h - 60).clamp(320.0, 640.0)),
+        height: (h - 60).clamp(320.0, 580.0),
         decoration: BoxDecoration(
           color: const Color(0xFFF5F5F7),
           borderRadius: BorderRadius.circular(12),
@@ -91,10 +93,9 @@ class _MacSettingsWindowState extends State<_MacSettingsWindow> {
         ),
         clipBehavior: Clip.antiAlias,
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           children: [
             _MacToolbar(tab: _tab, onTab: (t) => setState(() => _tab = t)),
-            Flexible(
+            Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
                 child: _TabBody(tab: _tab),
@@ -609,22 +610,36 @@ class _TabBody extends StatelessWidget {
       _Group(
         header: tr('功能快捷键'),
         footer: tr('按下以下快捷键时，只在本机触发对应功能，不会发送到被控端。'),
-        trailingAction: _LinkButton(label: tr('还原默认'), onTap: s.resetShortcuts),
+        trailingAction: s.shortcutsEnabled
+            ? _LinkButton(label: tr('还原默认'), onTap: s.resetShortcuts)
+            : null,
         children: [
-          for (final k in s.shortcuts)
-            _Row(
-              title: k.label,
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final cap in k.keys) _Keycap(cap),
-                  const SizedBox(width: 10),
-                  _Button(
-                      label: tr('编辑'),
-                      onTap: () => s.editShortcut(context, k.id)),
-                ],
+          _Row(
+            icon: Icons.keyboard_command_key_rounded,
+            title: tr('启用功能快捷键'),
+            desc: s.shortcutsEnabled ? null : tr('开启后可在远控时用快捷键操作本机功能。'),
+            trailing: _Toggle(
+                value: s.shortcutsEnabled, onChanged: s.setShortcutsEnabled),
+          ),
+          if (s.shortcutsEnabled)
+            for (final k in s.shortcuts)
+              _Row(
+                title: k.label,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (k.keys.isEmpty)
+                      Text(tr('未设置'),
+                          style: const TextStyle(
+                              fontSize: 12, color: MdColors.textTertiary)),
+                    for (final cap in k.keys) _Keycap(cap),
+                    const SizedBox(width: 10),
+                    _Button(
+                        label: tr('编辑'),
+                        onTap: () => s.editShortcut(context, k.id)),
+                  ],
+                ),
               ),
-            ),
         ],
       ),
       if (s.keyboardModes.length > 1)

@@ -102,10 +102,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
   Widget build(BuildContext context) {
     final incoming = MdIncomingState.instance;
     return Theme(
-      data: Theme.of(context).copyWith(
-        scaffoldBackgroundColor: MdColors.contentBg,
-        dividerColor: MdColors.divider,
-      ),
+      data: mdThemeData(),
       child: Container(
         color: MdColors.contentBg,
         child: AnimatedBuilder(

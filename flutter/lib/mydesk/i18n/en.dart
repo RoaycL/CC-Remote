@@ -554,4 +554,62 @@ const Map<String, String> mdEn = {
   '登录已过期，请重新登录账号。': 'Your sign-in has expired. Sign in again.',
   'CC远程':
       'CC Remote',
+  '不支持按键 {0}':
+      'Key {0} is not supported',
+  '需要包含至少一个修饰键（{0}）':
+      'Include at least one modifier ({0})',
+  '已被「{0}」使用，保存将替换':
+      'Used by "{0}"; saving will replace it',
+  '可以使用':
+      'Available',
+  '按 Esc 取消':
+      'Press Esc to cancel',
+  '设置快捷键':
+      'Set Shortcut',
+  '替换':
+      'Replace',
+  '为「{0}」按下新的组合键':
+      'Press a new key combination for "{0}"',
+  '请按下组合键…':
+      'Press a key combination…',
+  '还没有账号？':
+      'No account?',
+  '注册':
+      'Sign up',
+  '密码':
+      'Password',
+  '正在登录…':
+      'Signing in…',
+  '正在获取登录方式…':
+      'Loading sign-in options…',
+  '无法获取其他登录方式':
+      'Couldn\'t load other sign-in options',
+  '账号密码登录已关闭，且没有可用的其他登录方式':
+      'Password sign-in is disabled and no other sign-in option is available',
+  '或':
+      'or',
+  '显示密码':
+      'Show password',
+  '隐藏密码':
+      'Hide password',
+  '仅使用临时验证码':
+      'One-time code only',
+  '仅使用自定义验证码':
+      'Custom code only',
+  '修改失败：{0}':
+      'Couldn\'t change: {0}',
+  '立即刷新':
+      'Refresh now',
+  '验证方式：':
+      'Verification: ',
+  '验证码设置':
+      'Code settings',
+  '复制 ID':
+      'Copy ID',
+  '使用你设置的自定义验证码连接本机':
+      'Peers connect with the custom code you set',
+  '启用功能快捷键':
+      'Enable shortcuts',
+  '开启后可在远控时用快捷键操作本机功能。':
+      'When on, shortcuts trigger local actions during remote sessions.',
 };

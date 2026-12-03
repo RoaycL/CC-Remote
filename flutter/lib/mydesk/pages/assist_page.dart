@@ -9,6 +9,8 @@ import 'package:provider/provider.dart';
 
 import '../connect.dart';
 import '../theme.dart';
+import '../settings/settings_model.dart';
+import '../widgets/popover.dart';
 import '../widgets/setup_cards.dart';
 import '../i18n/i18n.dart';
 
@@ -55,6 +57,65 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
   void initState() {
     super.initState();
     _loadService();
+    MdSettings.instance.load();
+  }
+
+  static String _methodLabel(MdVerifyMethod m) => switch (m) {
+        MdVerifyMethod.temporary => tr('仅使用临时验证码'),
+        MdVerifyMethod.permanent => tr('仅使用自定义验证码'),
+        MdVerifyMethod.both => tr('同时使用两种验证码'),
+      };
+
+  Future<void> _pickMethod(BuildContext anchor) async {
+    final s = MdSettings.instance;
+    final current = s.verifyMethod;
+    final picked = await showMdPopover<MdVerifyMethod>(
+      anchor: anchor,
+      alignLeft: true,
+      width: 210,
+      gap: 4,
+      builder: (ctx) => MdMenuSurface(children: [
+        for (final m in MdVerifyMethod.values)
+          MdMenuItem(
+            label: _methodLabel(m),
+            trailing: m == current
+                ? const Icon(Icons.check_rounded,
+                    size: 16, color: MdColors.accent)
+                : null,
+            onTap: () => Navigator.of(ctx).pop(m),
+          ),
+      ]),
+    );
+    if (picked == null || picked == current || !mounted) return;
+    try {
+      if (s.isLocked(kOptionVerificationMethod)) {
+        await s.unlockSecurity(context);
+        if (!mounted || s.isLocked(kOptionVerificationMethod)) return;
+      }
+      await s.setVerifyMethod(picked, context: context);
+    } catch (e) {
+      showToast(tr('修改失败：{0}', [e]));
+    } finally {
+      s.lock();
+    }
+  }
+
+  Future<void> _openCodeMenu(BuildContext anchor) async {
+    await showMdPopover<void>(
+      anchor: anchor,
+      width: 200,
+      gap: 4,
+      builder: (ctx) => MdMenuSurface(children: [
+        MdMenuItem(
+          icon: Icons.refresh_rounded,
+          label: tr('立即刷新'),
+          onTap: () {
+            Navigator.of(ctx).pop();
+            bind.mainUpdateTemporaryPassword();
+          },
+        ),
+      ]),
+    );
   }
 
   Future<void> _loadService() async {
@@ -73,7 +134,6 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
     final model = context.watch<ServerModel>();
     final id = model.serverId.text;
     final code = model.serverPasswd.text;
-    final shownCode = _showCode ? code : '••••••';
     return Container(
       decoration: mdCard(),
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
@@ -106,7 +166,13 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(tr('本设备 ID'), style: MdText.caption),
+                    SizedBox(
+                      height: _labelRowHeight,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(tr('本设备 ID'), style: MdText.caption),
+                      ),
+                    ),
                     const SizedBox(height: 6),
                     FittedBox(
                       fit: BoxFit.scaleDown,
@@ -118,41 +184,9 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
               ),
               Expanded(
                 flex: 6,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(tr('一次性验证码'), style: MdText.caption),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Text(shownCode, softWrap: false, style: MdText.big),
-                        const SizedBox(width: 8),
-                        _IconBtn(
-                          icon: _showCode
-                              ? Icons.visibility_outlined
-                              : Icons.visibility_off_outlined,
-                          tooltip: _showCode ? tr('隐藏') : tr('显示'),
-                          onTap: () => setState(() => _showCode = !_showCode),
-                        ),
-                        _IconBtn(
-                          icon: Icons.refresh_rounded,
-                          tooltip: tr('刷新验证码'),
-                          onTap: () => bind.mainUpdateTemporaryPassword(),
-                        ),
-                        const SizedBox(width: 4),
-                        _SmallButton(
-                          label: tr('复制并分享'),
-                          onTap: () {
-                            Clipboard.setData(ClipboardData(
-                                text: tr('设备 ID：{0}\n验证码：{1}', [id, code])));
-                            showToast(tr('已复制'));
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(tr('每次远控结束后自动刷新'), style: MdText.caption),
-                  ],
+                child: ListenableBuilder(
+                  listenable: MdSettings.instance,
+                  builder: (context, _) => _codeColumn(context, id, code),
                 ),
               ),
             ],
@@ -161,7 +195,134 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
       ),
     );
   }
+  static const _labelRowHeight = 24.0;
+
+  Widget _codeColumn(BuildContext context, String id, String code) {
+    final method = MdSettings.instance.verifyMethod;
+    final showsTemp = method != MdVerifyMethod.permanent;
+    final shownCode = _showCode ? code : '••••••';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          height: _labelRowHeight,
+          child: Row(children: [
+            Text(tr('验证方式：'), style: MdText.caption),
+            Builder(
+              builder: (anchor) => _MethodChip(
+                label: _methodLabel(method),
+                onTap: () => _pickMethod(anchor),
+              ),
+            ),
+          ]),
+        ),
+        const SizedBox(height: 6),
+        if (showsTemp)
+          Row(
+            children: [
+              Flexible(
+                child: Text(shownCode,
+                    softWrap: false,
+                    overflow: TextOverflow.fade,
+                    style: MdText.big),
+              ),
+              const SizedBox(width: 8),
+              _IconBtn(
+                icon: _showCode
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+                tooltip: _showCode ? tr('隐藏') : tr('显示'),
+                onTap: () => setState(() => _showCode = !_showCode),
+              ),
+              Builder(
+                builder: (anchor) => _IconBtn(
+                  icon: Icons.settings_outlined,
+                  tooltip: tr('验证码设置'),
+                  onTap: () => _openCodeMenu(anchor),
+                ),
+              ),
+              const SizedBox(width: 6),
+              _SmallButton(
+                label: tr('复制并分享'),
+                onTap: () {
+                  Clipboard.setData(ClipboardData(
+                      text: tr('设备 ID：{0}\n验证码：{1}', [id, code])));
+                  showToast(tr('已复制'));
+                },
+              ),
+            ],
+          )
+        else
+          Row(
+            children: [
+              const Text('••••••', style: MdText.big),
+              const SizedBox(width: 10),
+              _SmallButton(
+                label: tr('修改'),
+                onTap: () =>
+                    MdSettings.instance.changePermanentPassword(context),
+              ),
+              const SizedBox(width: 6),
+              _SmallButton(
+                label: tr('复制 ID'),
+                onTap: () {
+                  Clipboard.setData(ClipboardData(text: id));
+                  showToast(tr('已复制'));
+                },
+              ),
+            ],
+          ),
+        const SizedBox(height: 4),
+        Text(
+          showsTemp ? tr('每次远控结束后自动刷新') : tr('使用你设置的自定义验证码连接本机'),
+          style: MdText.caption,
+        ),
+      ],
+    );
+  }
 }
+
+class _MethodChip extends StatefulWidget {
+  final String label;
+  final VoidCallback onTap;
+  const _MethodChip({required this.label, required this.onTap});
+
+  @override
+  State<_MethodChip> createState() => _MethodChipState();
+}
+
+class _MethodChipState extends State<_MethodChip> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 90),
+            height: _ThisDeviceCardState._labelRowHeight,
+            padding: const EdgeInsets.only(left: 6, right: 4),
+            decoration: BoxDecoration(
+              color: _hover ? Colors.black.mdAlpha(0.05) : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Text(widget.label,
+                  style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: MdColors.textPrimary)),
+              const Icon(Icons.expand_more_rounded,
+                  size: 16, color: MdColors.textSecondary),
+            ]),
+          ),
+        ),
+      );
+}
+
 
 class _PartnerCard extends StatefulWidget {
   const _PartnerCard();

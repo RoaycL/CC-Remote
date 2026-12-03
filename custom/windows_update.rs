@@ -86,7 +86,7 @@ pub(in crate::platform::windows) fn install(
     )?;
 
     let shell = path_for_cmd_environment(&power_shell)?;
-    let powershell = |script| {
+    let powershell = |script: &str| {
         format!(
             "\"{shell}\" -NoLogo -NoProfile -NonInteractive -EncodedCommand {}",
             encoded(script)

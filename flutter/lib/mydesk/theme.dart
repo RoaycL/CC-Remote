@@ -1,6 +1,31 @@
 // MyDesk desktop UI — design tokens.
 // Light, airy layout: grey sidebar + white content, blue accent.
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart' show MyTheme;
+
+/// MyDesk surfaces are always light. Wrapping them in this theme keeps the
+/// app's dark theme (followed from the OS) from leaking into text selection,
+/// popups and upstream widgets hosted inside MyDesk views.
+ThemeData mdThemeData() {
+  final base = MyTheme.lightTheme;
+  return base.copyWith(
+    colorScheme: base.colorScheme.copyWith(
+      primary: MdColors.accent,
+      surface: MdColors.contentBg,
+      onSurface: MdColors.textPrimary,
+    ),
+    scaffoldBackgroundColor: MdColors.contentBg,
+    dividerColor: MdColors.divider,
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: MdColors.accent,
+      selectionColor: MdColors.accent.mdAlpha(0.22),
+      selectionHandleColor: MdColors.accent,
+    ),
+  );
+}
+
+/// Applies [mdThemeData] to [child].
+Widget mdThemed(Widget child) => Theme(data: mdThemeData(), child: child);
 
 class MdColors {
   static const accent = Color(0xFF2F7CF6);

@@ -8,7 +8,9 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart'
     show changeUnlockPinDialog, checkUnlockPinDialog;
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
-import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/recording_dialog.dart';
+import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/recording_dialog.dart'
+    show RecordingResult;
+import '../widgets/shortcut_recorder.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/shortcut_actions.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/shortcut_utils.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -86,6 +88,10 @@ class MdSettings extends ChangeNotifier {
     'Option': '⌥',
     'Shift': '⇧',
     'Enter': '↩',
+    'Left': '←',
+    'Right': '→',
+    'Up': '↑',
+    'Down': '↓',
   };
 
   Future<void> _pending = Future.value();
@@ -545,7 +551,7 @@ class MdSettings extends ChangeNotifier {
     _dialogOpen = true;
     RecordingResult? result;
     try {
-      result = await showRecordingDialog(
+      result = await showMdShortcutRecorder(
         context: context,
         actionId: id,
         actionLabel: translate(label),

@@ -1338,6 +1338,20 @@ def patch_ui(overlay, brand):
         imp + "import 'package:flutter_hbb/mydesk/home.dart'; // MYDESK_UI\n",
     )
     login = "flutter/lib/common/widgets/login.dart"
+    overlay.literal(
+        login, "MyDesk OIDC button style",
+        '''    final buttonLabel = translate("Continue with {${branding.label}}");
+    return Row(children: [''',
+        '''    final buttonLabel = translate("Continue with {${branding.label}}");
+    final mdStyle = MdOidcStyle.maybeOf(context); // MYDESK_UI
+    if (mdStyle != null) {
+      return Obx(() => mdStyle.buildButton(
+          buttonLabel,
+          _IconOP(op: branding.iconKey, icon: icon, margin: EdgeInsets.zero),
+          curOP.value == 'rustdesk' || !canStartAuth() ? null : onTap));
+    }
+    return Row(children: [''',
+    )
     imp = "import 'package:flutter_hbb/models/user_model.dart';\n"
     overlay.literal(
         login, "MyDesk login dialog import", imp,
@@ -1351,24 +1365,39 @@ def patch_ui(overlay, brand):
         login, "MyDesk login dialog presentation", anchor,
         """    if (isDesktop && desktopType == DesktopType.main && !bind.isIncomingOnly()) { // MYDESK_UI
       return MdLoginDialog(
-        content: Column(
-          children: [
-            if (!hideAccountPasswordLogin)
-              LoginWidgetUserPass(
-                username: username,
-                pass: password,
-                usernameMsg: usernameMsg,
-                passMsg: passwordMsg,
-                isInProgress: isInProgress,
-                curOP: curOP,
-                onLogin: onLogin,
-                userFocusNode: userFocusNode,
-              ),
-            thirdAuthWidget(),
-          ],
+        username: username,
+        password: password,
+        userFocusNode: userFocusNode,
+        usernameMsg: usernameMsg,
+        passwordMsg: passwordMsg,
+        isInProgress: isInProgress,
+        curOP: curOP,
+        showUserPass: !hideAccountPasswordLogin,
+        onLogin: onLogin,
+        onClose: onDialogCancel,
+        loginOptions: loginOptions,
+        optionsError: loginOptionsError,
+        optionsInProgress: loginOptionsInProgress,
+        onRetryOptions: fetchLoginOptions,
+        buildOidc: (e) => WidgetOP(
+          config: ConfigOP(op: e['name'], icon: e['icon']),
+          curOP: curOP,
+          startAuth: oidcAuth.start,
+          cancelAuth: oidcAuth.cancelCurrent,
+          canStartAuth: oidcAuth.canStart,
+          cbLogin: (Map<String, dynamic> authBody) async {
+            LoginResponse? resp;
+            try {
+              resp = gFFI.userModel.getLoginResponseFromAuthBody(authBody);
+            } catch (e) {
+              debugPrint('Failed to parse oidc login body: "$authBody"');
+            }
+            close(true);
+            if (resp != null) {
+              handleLoginResponse(resp, false, null);
+            }
+          },
         ),
-        onCancel: onDialogCancel,
-        onSubmit: hideAccountPasswordLogin ? null : onLogin,
       );
     }
 """
@@ -2090,21 +2119,116 @@ UINT __stdcall CreateStartService(__in MSIHANDLE hInstall)""")
 
 def patch_wake(overlay):
     desktop = 'any(target_os = "windows", target_os = "macos", target_os = "linux")'
-    anchor = '    if key == "is-printer-installed" {'
     overlay.literal(
-        "src/flutter_ffi.rs", "desktop wake interface and discovery bridge", anchor,
-        f"    #[cfg({desktop})]\n"
-        '    if key == "md-wake:interfaces" {\n        return md_wake::interfaces();\n    }\n'
-        f"    #[cfg({desktop})]\n"
-        '    if let Some(id) = key.strip_prefix("md-wake:has-mac:") {\n'
-        '        return md_wake::has_lan_mac(id).to_string();\n    }\n'
-        '    if key == "is-printer-installed" {',
-    )
-    overlay.literal(
-        "src/flutter_ffi.rs", "wake interface module", "pub fn main_get_lan_peers() -> String {",
+        "src/lib.rs", "desktop wake module", "mod ui_cm_interface;",
         f'#[cfg({desktop})]\nmod md_wake {{\n'
         '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/wake.rs"));\n}\n\n'
-        'pub fn main_get_lan_peers() -> String {',
+        'mod ui_cm_interface;',
+    )
+    overlay.literal(
+        "src/server.rs", "start wake host in the background server",
+        '        allow_err!(crate::trusted_devices::initialize());\n        #[cfg(target_os = "windows")]',
+        f'        #[cfg({desktop})]\n        crate::md_wake::start_background();\n'
+        '        allow_err!(crate::trusted_devices::initialize());\n        #[cfg(target_os = "windows")]',
+    )
+    overlay.literal(
+        "src/core_main.rs", "dispatch the Windows user wake worker",
+        '    hbb_common::init_log(false, &log_name);',
+        '    hbb_common::init_log(false, &log_name);\n'
+        '    #[cfg(windows)]\n    if crate::md_wake::dispatch_worker(&args) {\n        return None;\n    }',
+    )
+    overlay.literal(
+        "Cargo.toml", "Windows wake user process and job APIs",
+        '    "ioapiset",\n    "winspool",',
+        '    "ioapiset",\n    "jobapi2",\n    "netioapi",\n    "processthreadsapi",\n    "userenv",\n'
+        '    "wtsapi32",\n    "winsock2",\n    "winspool",',
+    )
+    overlay.literal(
+        "flutter/pubspec.yaml", "wake account fingerprint dependency",
+        "  http: ^1.1.0", "  http: ^1.1.0\n  crypto: ^3.0.3",
+    )
+    overlay.literal(
+        "flutter/pubspec.lock", "wake account fingerprint lockfile",
+        '  crypto:\n    dependency: transitive',
+        '  crypto:\n    dependency: "direct main"',
+    )
+    overlay.literal(
+        "flutter/lib/models/user_model.dart", "wake account lifecycle import",
+        "import '../common.dart';",
+        "import '../common.dart';\nimport '../mydesk/wake/wake_model.dart';",
+    )
+    overlay.literal(
+        "flutter/lib/models/user_model.dart", "bind a refreshed wake login",
+        "      _parseAndUpdateUser(user);",
+        "      if (token == bind.mainGetLocalOption(key: 'access_token')) {\n"
+        "        await MdWakeAgent.instance.rememberAccount(url, token, user.name);\n"
+        "      }\n"
+        "      _parseAndUpdateUser(user);",
+    )
+    overlay.literal(
+        "flutter/lib/models/user_model.dart", "bind a new wake login",
+        "    return getLoginResponseFromAuthBody(body);",
+        "    return getLoginResponseFromAuthBody(body, wakeApi: url);",
+    )
+    overlay.literal(
+        "flutter/lib/models/user_model.dart", "accept the wake login API origin",
+        "  LoginResponse getLoginResponseFromAuthBody(Map<String, dynamic> body) {",
+        "  LoginResponse getLoginResponseFromAuthBody(Map<String, dynamic> body, {String? wakeApi}) {",
+    )
+    overlay.literal(
+        "flutter/lib/models/user_model.dart", "bind the account to the login token",
+        "      _parseAndUpdateUser(loginResponse.user!);",
+        "      _parseAndUpdateUser(loginResponse.user!);\n"
+        "      unawaited(MdWakeAgent.instance.rememberLogin(\n"
+        "          wakeApi, loginResponse.access_token!, loginResponse.user!.name));",
+    )
+    overlay.literal(
+        "flutter/lib/models/user_model.dart", "undeclare the wake agent before logout",
+        '''    try {
+      final url = apiServer ?? await bind.mainGetApiServer();''',
+        '''    try {
+      await MdWakeAgent.instance.beforeLogout();
+      final url = apiServer ?? await bind.mainGetApiServer();''',
+    )
+    overlay.literal(
+        "flutter/lib/models/user_model.dart", "resume wake lifecycle after logout",
+        '''      await reset(resetOther: true);
+      gFFI.dialogManager.dismissByTag(tag);''',
+        '''      try {
+        await reset(resetOther: true);
+      } finally {
+        MdWakeAgent.instance.afterLogout();
+        gFFI.dialogManager.dismissByTag(tag);
+      }''',
+    )
+    anchor = '    if key == "is-printer-installed" {'
+    overlay.literal(
+        "src/flutter_ffi.rs", "desktop wake ownership, interface and discovery bridge", anchor,
+        f"    #[cfg({desktop})]\n"
+        '    match key.as_str() {\n'
+        '        "md-wake:background" => return crate::md_wake::background_status(),\n'
+        '        "md-wake:acquire" => return crate::md_wake::acquire_foreground().to_string(),\n'
+        '        "md-wake:release" => {\n'
+        '            crate::md_wake::release_foreground();\n'
+        '            return String::new();\n'
+        '        }\n'
+        '        "md-wake:interfaces" => return crate::md_wake::interfaces(),\n'
+        '        _ => {}\n'
+        '    }\n'
+        f"    #[cfg({desktop})]\n"
+        '    if let Some(id) = key.strip_prefix("md-wake:has-mac:") {\n'
+        '        return crate::md_wake::has_lan_mac(id).to_string();\n    }\n'
+        f"    #[cfg({desktop})]\n"
+        '    if let Some(id) = key.strip_prefix("md-wake:local:") {\n'
+        '        return crate::md_wake::send_local(id);\n    }\n'
+        f"    #[cfg({desktop})]\n"
+        '    if let Some(payload) = key.strip_prefix("md-wake:send:") {\n'
+        '        return crate::md_wake::send_agent_round(payload);\n    }\n'
+        '    #[cfg(target_os = "macos")]\n'
+        '    if let Some(enabled) = key.strip_prefix("md-wake:activity:") {\n'
+        '        crate::md_wake::foreground_activity(enabled == "true");\n'
+        '        return String::new();\n    }\n'
+        '    if key == "is-printer-installed" {',
     )
     overlay.literal(
         "flutter/lib/web/bridge.dart", "unsupported web wake bridge",
@@ -2112,7 +2236,12 @@ def patch_wake(overlay):
         '    throw UnimplementedError("mainGetCommon");',
         '  Future<String> mainGetCommon({required String key, dynamic hint}) {\n'
         "    if (key == 'md-wake:interfaces') return Future.value('[]');\n"
+        "    if (key == 'md-wake:acquire') return Future.value('false');\n"
+        "    if (key == 'md-wake:release' || key == 'md-wake:background') return Future.value('');\n"
         "    if (key.startsWith('md-wake:has-mac:')) return Future.value('false');\n"
+        "    if (key.startsWith('md-wake:send:') || key.startsWith('md-wake:local:')) {\n"
+        "      return Future.value('udp_send_failed');\n    }\n"
+        "    if (key.startsWith('md-wake:activity:')) return Future.value('');\n"
         '    throw UnimplementedError("mainGetCommon");',
     )
     overlay.literal(

@@ -23,7 +23,7 @@ Future<T?> showMdDialog<T>(
     barrierLabel: tr('关闭'),
     barrierColor: Colors.black.mdAlpha(0.18),
     transitionDuration: const Duration(milliseconds: 150),
-    pageBuilder: (ctx, _, __) => builder(ctx),
+    pageBuilder: (ctx, _, __) => mdThemed(Builder(builder: builder)),
     transitionBuilder: (_, a, __, child) {
       final c = CurvedAnimation(parent: a, curve: Curves.easeOutCubic);
       return FadeTransition(
