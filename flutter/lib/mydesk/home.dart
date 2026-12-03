@@ -1,6 +1,8 @@
 // MyDesk desktop home: sidebar navigation + top bar + content pages.
 // Hosted inside upstream DesktopHomePage (which keeps its lifecycle logic:
 // permission checks, service start, deep links), see custom/apply.py hook.
+import 'security/app_lock.dart';
+import 'widgets/lock_view.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 
@@ -106,8 +108,9 @@ class _MyDeskHomeState extends State<MyDeskHome> {
       child: Container(
         color: MdColors.contentBg,
         child: AnimatedBuilder(
-          animation: incoming,
+          animation: Listenable.merge([incoming, MdAppLock.instance]),
           builder: (_, __) {
+            if (MdAppLock.instance.locked) return const MdLockView();
             if (incoming.expanded && incoming.count > 0) {
               return const BeingControlledView();
             }
@@ -128,8 +131,8 @@ class _MyDeskHomeState extends State<MyDeskHome> {
                         Expanded(
                           child: AnimatedBuilder(
                             animation: devices,
-                            builder: (_, __) => Obx(() => MdSidebar(
-                                state: nav.value, onNavigate: _go)),
+                            builder: (_, __) => Obx(() =>
+                                MdSidebar(state: nav.value, onNavigate: _go)),
                           ),
                         ),
                       ],

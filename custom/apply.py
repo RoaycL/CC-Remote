@@ -1961,6 +1961,50 @@ def patch_updater(overlay):
         overlay.literal(components, f"{action} service preservation",
                         head + condition, head + f"({condition} OR CC_KEEP_SERVICE=1)")
 
+def patch_wake(overlay):
+    desktop = 'any(target_os = "windows", target_os = "macos", target_os = "linux")'
+    anchor = '    if key == "is-printer-installed" {'
+    overlay.literal(
+        "src/flutter_ffi.rs", "desktop wake interface and discovery bridge", anchor,
+        f"    #[cfg({desktop})]\n"
+        '    if key == "md-wake:interfaces" {\n        return md_wake::interfaces();\n    }\n'
+        f"    #[cfg({desktop})]\n"
+        '    if let Some(id) = key.strip_prefix("md-wake:has-mac:") {\n'
+        '        return md_wake::has_lan_mac(id).to_string();\n    }\n'
+        '    if key == "is-printer-installed" {',
+    )
+    overlay.literal(
+        "src/flutter_ffi.rs", "wake interface module", "pub fn main_get_lan_peers() -> String {",
+        f'#[cfg({desktop})]\nmod md_wake {{\n'
+        '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/wake.rs"));\n}\n\n'
+        'pub fn main_get_lan_peers() -> String {',
+    )
+    overlay.literal(
+        "flutter/lib/web/bridge.dart", "unsupported web wake bridge",
+        '  Future<String> mainGetCommon({required String key, dynamic hint}) {\n'
+        '    throw UnimplementedError("mainGetCommon");',
+        '  Future<String> mainGetCommon({required String key, dynamic hint}) {\n'
+        "    if (key == 'md-wake:interfaces') return Future.value('[]');\n"
+        "    if (key.startsWith('md-wake:has-mac:')) return Future.value('false');\n"
+        '    throw UnimplementedError("mainGetCommon");',
+    )
+    overlay.literal(
+        "flutter/lib/main.dart", "desktop wake model import", "import 'mobile/widgets/deploy_dialog.dart';",
+        "import 'mobile/widgets/deploy_dialog.dart';\nimport 'mydesk/wake/wake_model.dart';",
+    )
+    overlay.literal(
+        "flutter/lib/main.dart", "start desktop wake agent and network reporting",
+        "  await bind.mainCheckConnectStatus();",
+        "  await bind.mainCheckConnectStatus();\n  MdWakeAgent.instance.start();",
+    )
+    overlay.literal(
+        f"{MACOS}/Runner/Info.plist", "wake agent local network purpose",
+        "\t<key>NSPrincipalClass</key>",
+        "\t<key>NSLocalNetworkUsageDescription</key>\n"
+        "\t<string>用于在局域网内唤醒你的其他设备</string>\n\t<key>NSPrincipalClass</key>",
+    )
+
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -1984,6 +2028,7 @@ def main():
         patch_windows(overlay, brand)
         patch_linux(overlay, brand)
         patch_updater(overlay)
+        patch_wake(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

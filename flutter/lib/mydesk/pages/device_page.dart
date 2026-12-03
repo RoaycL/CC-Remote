@@ -1,13 +1,13 @@
-// Device detail: large preview card with quick actions underneath.
+// Device detail: preview card (进入桌面 / 远程开机) with the pinned tool strip.
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../connect.dart';
 import '../devices.dart';
+import '../devices/device_actions.dart';
 import '../theme.dart';
+import '../widgets/device_sheets.dart';
 
 class DevicePage extends StatelessWidget {
   final Peer peer;
@@ -20,12 +20,7 @@ class DevicePage extends StatelessWidget {
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: MdSizes.contentMaxWidth),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _PreviewCard(peer: peer),
-            ],
-          ),
+          child: _PreviewCard(peer: peer),
         ),
       ),
     );
@@ -38,59 +33,46 @@ class _PreviewCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final online = peer.online;
+    final actions = MdDeviceActions.instance;
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: mdCard(
         color: Colors.white,
         boxShadow: const [
           BoxShadow(
-            color: Color(0x0A000000),
-            blurRadius: 10,
-            offset: Offset(0, 2),
-          ),
+              color: Color(0x0A000000), blurRadius: 10, offset: Offset(0, 2)),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          AspectRatio(
-            aspectRatio: 16 / 8.2,
-            child: _Hero(peer: peer),
-          ),
+          AspectRatio(aspectRatio: 16 / 8.2, child: _Hero(peer: peer)),
           const Divider(height: 1, thickness: 1, color: MdColors.cardBorder),
           SizedBox(
             height: 52,
-            child: Row(
-              children: [
-                _Action(
-                    icon: Icons.drive_folder_upload_outlined,
-                    label: '文件传输',
-                    enabled: online,
-                    onTap: () =>
-                        mdConnect(context, peer.id, isFileTransfer: true)),
-                const _Sep(),
-                _Action(
-                    icon: Icons.ondemand_video_outlined,
-                    label: '观看模式',
-                    enabled: online,
-                    onTap: () => mdConnect(context, peer.id, viewOnly: true)),
-                const _Sep(),
-                _Action(
-                    icon: Icons.terminal_outlined,
-                    label: '终端',
-                    enabled: online,
-                    onTap: () => mdConnect(context, peer.id, isTerminal: true)),
-                const _Sep(),
-                _Action(
-                    icon: Icons.swap_horiz_rounded,
-                    label: '端口映射',
-                    enabled: online,
-                    onTap: () =>
-                        mdConnect(context, peer.id, isTcpTunneling: true)),
-                const _Sep(),
-                _MoreActionsButton(peer: peer),
-              ],
+            child: AnimatedBuilder(
+              animation: actions,
+              builder: (context, _) {
+                final tools = actions.pinned
+                    .where((t) => actions.isSupported(peer, t))
+                    .toList();
+                return Row(children: [
+                  for (var i = 0; i < tools.length; i++) ...[
+                    if (i > 0) const _Sep(),
+                    _Action(
+                      icon: mdToolIcon(tools[i]),
+                      label: mdToolLabel(tools[i]),
+                      enabled: actions.isEnabled(peer, tools[i]),
+                      onTap: () => tools[i] == MdTool.wakeOnLan
+                          ? mdWakePeer(context, peer)
+                          : actions.run(context, peer, tools[i]),
+                    ),
+                  ],
+                  if (tools.isEmpty) const Spacer(),
+                  const _Sep(),
+                  _GridButton(onTap: () => showMdMoreTools(context, peer)),
+                ]);
+              },
             ),
           ),
         ],
@@ -99,8 +81,9 @@ class _PreviewCard extends StatelessWidget {
   }
 }
 
-/// Top area of the preview card. We have no remote screenshot, so show a soft
-/// wallpaper-like gradient with the platform glyph and the primary connect action.
+/// Top area of the preview card. We have no remote screenshot, so show a
+/// soft gradient with the platform glyph. Online: click anywhere to connect.
+/// Offline: dimmed, with a round power button when the device can be woken.
 class _Hero extends StatefulWidget {
   final Peer peer;
   const _Hero({required this.peer});
@@ -116,6 +99,7 @@ class _HeroState extends State<_Hero> {
   Widget build(BuildContext context) {
     final p = widget.peer;
     final online = p.online;
+    final canWake = !online && MdDeviceActions.instance.canWake(p);
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
@@ -132,116 +116,160 @@ class _HeroState extends State<_Hero> {
                     colors: [
                       Color(0xFFDCEAFE),
                       Color(0xFFB5D2FC),
-                      Color(0xFF8AB5F7),
+                      Color(0xFF8AB5F7)
                     ],
                   )
                 : const LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    stops: [0.0, 0.45, 1.0],
+                    stops: [0.0, 0.5, 1.0],
                     colors: [
-                      Color(0xFFF9F9FA),
-                      Color(0xFFF4F5F7),
-                      Color(0xFFB5B7BC),
+                      Color(0xFFF3F4F6),
+                      Color(0xFFE6E8EC),
+                      Color(0xFFC9CCD2)
                     ],
                   ),
           ),
-          child: Stack(
-            children: [
-              if (online) ...[
-                Positioned(
-                  right: -40,
-                  top: -50,
-                  child: Container(
-                    width: 240,
-                    height: 240,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Colors.white.mdAlpha(0.22),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  left: -30,
-                  bottom: -60,
-                  child: Container(
-                    width: 220,
-                    height: 220,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: MdColors.accent.mdAlpha(0.14),
-                    ),
-                  ),
-                ),
-              ],
+          child: Stack(children: [
+            if (online) ...[
+              Positioned(
+                right: -40,
+                top: -50,
+                child: _Blob(240, Colors.white.mdAlpha(0.22)),
+              ),
+              Positioned(
+                left: -30,
+                bottom: -60,
+                child: _Blob(220, MdColors.accent.mdAlpha(0.14)),
+              ),
+            ],
+            if (!canWake)
               Center(
                 child: Icon(
                   mdPlatformIcon(p),
                   size: 68,
                   color: online
                       ? Colors.white.mdAlpha(0.55)
-                      : Colors.black.mdAlpha(0.05),
+                      : Colors.black.mdAlpha(0.06),
                 ),
               ),
-              if (online)
-                AnimatedContainer(
+            if (online)
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                color: _hover ? Colors.black.mdAlpha(0.10) : Colors.transparent,
+              ),
+            if (online)
+              Align(
+                alignment: const Alignment(0, 0.55),
+                child: AnimatedSlide(
                   duration: const Duration(milliseconds: 150),
-                  color: _hover
-                      ? Colors.black.mdAlpha(0.12)
-                      : Colors.transparent,
-                ),
-              if (online)
-                Center(
-                  child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 150),
-                    opacity: _hover ? 1 : 0,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 22, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: MdColors.accent,
-                        borderRadius: BorderRadius.circular(22),
-                        boxShadow: [
-                          BoxShadow(
-                            color: MdColors.accent.mdAlpha(0.35),
-                            blurRadius: 12,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.desktop_windows_outlined,
-                              size: 16, color: Colors.white),
-                          SizedBox(width: 6),
-                          Text(
-                            '远程控制',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              Positioned(
-                left: 14,
-                bottom: 10,
-                child: Text(
-                  'ID ${formatID(p.id)}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: online
-                        ? MdColors.textPrimary.mdAlpha(0.6)
-                        : MdColors.textMuted.mdAlpha(0.75),
+                  offset: Offset(_hover ? 0.03 : 0, 0),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('进入桌面',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            shadows: [
+                              Shadow(color: Color(0x33000000), blurRadius: 6)
+                            ],
+                          )),
+                      SizedBox(width: 8),
+                      Icon(Icons.arrow_forward_rounded,
+                          size: 18, color: Colors.white),
+                    ],
                   ),
                 ),
               ),
-            ],
+            if (canWake)
+              Center(child: _PowerButton(onTap: () => mdWakePeer(context, p))),
+            if (!online && !canWake)
+              const Align(
+                alignment: Alignment(0, 0.62),
+                child: Text('设备离线，开机后会自动显示为在线',
+                    style: TextStyle(fontSize: 12, color: MdColors.textMuted)),
+              ),
+            Positioned(
+              left: 14,
+              bottom: 10,
+              child: Text(
+                'ID ${formatID(p.id)}',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: online
+                      ? MdColors.textPrimary.mdAlpha(0.6)
+                      : MdColors.textMuted.mdAlpha(0.75),
+                ),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class _Blob extends StatelessWidget {
+  final double size;
+  final Color color;
+  const _Blob(this.size, this.color);
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+      );
+}
+
+class _PowerButton extends StatefulWidget {
+  final VoidCallback onTap;
+  const _PowerButton({required this.onTap});
+
+  @override
+  State<_PowerButton> createState() => _PowerButtonState();
+}
+
+class _PowerButtonState extends State<_PowerButton> {
+  bool _hover = false;
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: '远程开机',
+      waitDuration: const Duration(milliseconds: 400),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTapDown: (_) => setState(() => _down = true),
+          onTapCancel: () => setState(() => _down = false),
+          onTapUp: (_) => setState(() => _down = false),
+          onTap: widget.onTap,
+          child: AnimatedScale(
+            duration: const Duration(milliseconds: 100),
+            scale: _down ? 0.94 : (_hover ? 1.04 : 1),
+            child: Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.white.mdAlpha(0.92),
+                border: Border.all(color: Colors.white, width: 1.5),
+                boxShadow: [
+                  BoxShadow(
+                      color: Colors.black.mdAlpha(_hover ? 0.18 : 0.12),
+                      blurRadius: 18,
+                      offset: const Offset(0, 6)),
+                ],
+              ),
+              child: const Icon(Icons.power_settings_new_rounded,
+                  size: 32, color: MdColors.accent),
+            ),
           ),
         ),
       ),
@@ -254,12 +282,11 @@ class _Action extends StatefulWidget {
   final String label;
   final bool enabled;
   final VoidCallback onTap;
-  const _Action({
-    required this.icon,
-    required this.label,
-    required this.enabled,
-    required this.onTap,
-  });
+  const _Action(
+      {required this.icon,
+      required this.label,
+      required this.enabled,
+      required this.onTap});
 
   @override
   State<_Action> createState() => _ActionState();
@@ -294,13 +321,10 @@ class _ActionState extends State<_Action> {
               children: [
                 Icon(widget.icon, size: 17, color: color),
                 const SizedBox(width: 6),
-                Text(
-                  widget.label,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w400,
-                    color: color,
-                  ),
+                Flexible(
+                  child: Text(widget.label,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13.5, color: color)),
                 ),
               ],
             ),
@@ -311,83 +335,39 @@ class _ActionState extends State<_Action> {
   }
 }
 
-class _MoreActionsButton extends StatefulWidget {
-  final Peer peer;
-  const _MoreActionsButton({required this.peer});
+class _GridButton extends StatefulWidget {
+  final VoidCallback onTap;
+  const _GridButton({required this.onTap});
 
   @override
-  State<_MoreActionsButton> createState() => _MoreActionsButtonState();
+  State<_GridButton> createState() => _GridButtonState();
 }
 
-class _MoreActionsButtonState extends State<_MoreActionsButton> {
+class _GridButtonState extends State<_GridButton> {
   bool _hover = false;
 
-  Future<void> _onSelected(String action) async {
-    final p = widget.peer;
-    switch (action) {
-      case 'control':
-        await mdConnect(context, p.id);
-        break;
-      case 'copy':
-        await Clipboard.setData(ClipboardData(text: formatID(p.id)));
-        showToast('已复制设备 ID');
-        break;
-      case 'fav':
-        final added = await MdDevices.instance.toggleFavorite(p.id);
-        showToast(added ? '已加入收藏' : '已取消收藏');
-        break;
-    }
-  }
-
   @override
-  Widget build(BuildContext context) {
-    final p = widget.peer;
-    final isFav = MdDevices.instance.isFavorite(p.id);
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: PopupMenuButton<String>(
-        tooltip: '更多功能',
-        offset: const Offset(0, 48),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: const BorderSide(color: MdColors.cardBorder),
-        ),
-        onSelected: _onSelected,
-        itemBuilder: (_) => [
-          if (p.online)
-            const PopupMenuItem(
-              value: 'control',
-              height: 36,
-              child: Text('远程控制', style: MdText.body),
+  Widget build(BuildContext context) => Tooltip(
+        message: '更多工具',
+        waitDuration: const Duration(milliseconds: 400),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: GestureDetector(
+            onTap: widget.onTap,
+            child: Container(
+              width: 52,
+              height: double.infinity,
+              color: _hover ? MdColors.sidebarBg : Colors.transparent,
+              child: Icon(Icons.grid_view_outlined,
+                  size: 18,
+                  color:
+                      _hover ? MdColors.textPrimary : MdColors.textSecondary),
             ),
-          const PopupMenuItem(
-            value: 'copy',
-            height: 36,
-            child: Text('复制设备 ID', style: MdText.body),
-          ),
-          PopupMenuItem(
-            value: 'fav',
-            height: 36,
-            child: Text(isFav ? '取消收藏' : '收藏设备', style: MdText.body),
-          ),
-        ],
-        child: Container(
-          width: 52,
-          height: double.infinity,
-          color: _hover ? MdColors.sidebarBg : Colors.transparent,
-          child: Icon(
-            Icons.grid_view_outlined,
-            size: 18,
-            color: p.online
-                ? (_hover ? MdColors.textPrimary : MdColors.textSecondary)
-                : MdColors.textMuted,
           ),
         ),
-      ),
-    );
-  }
+      );
 }
 
 class _Sep extends StatelessWidget {

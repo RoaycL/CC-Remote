@@ -20,8 +20,9 @@ Future<void> openMdAccountCenter({bool register = false}) async {
       userInfo: '',
       path: server.path.endsWith('/') ? server.path : '${server.path}/',
     );
-    final url =
-        base.resolve('_admin/').replace(fragment: register ? '/register' : null);
+    final url = base
+        .resolve('_admin/')
+        .replace(fragment: register ? '/register' : null);
     if (await launchUrl(url, mode: LaunchMode.externalApplication)) return;
   } catch (_) {
     // The platform error can contain the configured URL.

@@ -43,7 +43,8 @@ class MdText {
       fontSize: 13.5, fontWeight: FontWeight.w500, color: MdColors.textPrimary);
   static const itemOffline = TextStyle(
       fontSize: 13.5, fontWeight: FontWeight.w400, color: MdColors.textMuted);
-  static const itemDim = TextStyle(fontSize: 13.5, color: MdColors.textTertiary);
+  static const itemDim =
+      TextStyle(fontSize: 13.5, color: MdColors.textTertiary);
   static const title = TextStyle(
       fontSize: 15, fontWeight: FontWeight.w600, color: MdColors.textPrimary);
   static const h2 = TextStyle(

@@ -1,0 +1,303 @@
+// Shared dialog chrome: frame (glass on macOS, flat card elsewhere), buttons,
+// confirm and single-field input dialogs. Used instead of Material
+// AlertDialog so every popup matches the rest of the UI.
+import 'dart:io' show Platform;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../theme.dart';
+import 'popover.dart';
+
+/// Opens [builder] as a centered modal with the shared barrier and a short
+/// fade/scale transition.
+Future<T?> showMdDialog<T>(
+  BuildContext context, {
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+}) {
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    barrierLabel: '关闭',
+    barrierColor: Colors.black.mdAlpha(0.18),
+    transitionDuration: const Duration(milliseconds: 150),
+    pageBuilder: (ctx, _, __) => builder(ctx),
+    transitionBuilder: (_, a, __, child) {
+      final c = CurvedAnimation(parent: a, curve: Curves.easeOutCubic);
+      return FadeTransition(
+        opacity: c,
+        child: ScaleTransition(
+            scale: Tween(begin: 0.97, end: 1.0).animate(c), child: child),
+      );
+    },
+  );
+}
+
+/// Card with a title row, body and a right-aligned action row.
+class MdDialogFrame extends StatelessWidget {
+  final String? title;
+  final Widget? titleTrailing;
+  final Widget child;
+  final List<Widget> actions;
+  final Widget? leadingAction;
+  final double width;
+  final EdgeInsets padding;
+
+  const MdDialogFrame({
+    super.key,
+    this.title,
+    this.titleTrailing,
+    required this.child,
+    this.actions = const [],
+    this.leadingAction,
+    this.width = 380,
+    this.padding = const EdgeInsets.fromLTRB(22, 20, 22, 16),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final maxH = MediaQuery.of(context).size.height - 80;
+    return Center(
+      child: Material(
+        type: MaterialType.transparency,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: width, maxHeight: maxH),
+          child: MdGlass(
+            glass: Platform.isMacOS,
+            radius: Platform.isMacOS ? 16 : 10,
+            padding: padding,
+            child: SizedBox(
+              width: width,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (title != null) ...[
+                    Row(children: [
+                      Expanded(
+                        child: Text(title!,
+                            style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: MdColors.textPrimary)),
+                      ),
+                      if (titleTrailing != null) titleTrailing!,
+                    ]),
+                    const SizedBox(height: 14),
+                  ],
+                  Flexible(child: child),
+                  if (actions.isNotEmpty || leadingAction != null) ...[
+                    const SizedBox(height: 18),
+                    Row(children: [
+                      if (leadingAction != null) leadingAction!,
+                      const Spacer(),
+                      for (var i = 0; i < actions.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 8),
+                        actions[i],
+                      ],
+                    ]),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+enum MdButtonKind { normal, primary, danger, plain }
+
+class MdButton extends StatelessWidget {
+  final String label;
+  final VoidCallback? onTap;
+  final MdButtonKind kind;
+  final IconData? icon;
+  const MdButton(
+      {super.key,
+      required this.label,
+      this.onTap,
+      this.kind = MdButtonKind.normal,
+      this.icon});
+
+  @override
+  Widget build(BuildContext context) {
+    final (Color bg, Color fg) = switch (kind) {
+      MdButtonKind.primary => (MdColors.accent, Colors.white),
+      MdButtonKind.danger => (const Color(0xFFFF3B30), Colors.white),
+      MdButtonKind.normal => (Colors.black.mdAlpha(0.06), MdColors.textPrimary),
+      MdButtonKind.plain => (Colors.transparent, MdColors.accent),
+    };
+    final enabled = onTap != null;
+    return SizedBox(
+      height: 30,
+      child: TextButton(
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          backgroundColor: enabled ? bg : bg.mdAlpha(0.5),
+          foregroundColor: fg,
+          disabledForegroundColor: fg.mdAlpha(0.6),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+        ),
+        onPressed: onTap,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (icon != null) ...[
+            Icon(icon, size: 15),
+            const SizedBox(width: 5),
+          ],
+          Text(label, style: const TextStyle(fontSize: 13)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Yes/no confirmation. Returns true only when confirmed.
+Future<bool> showMdConfirm(
+  BuildContext context, {
+  required String title,
+  required String message,
+  String confirmLabel = '确定',
+  bool destructive = false,
+}) async {
+  final ok = await showMdDialog<bool>(
+    context,
+    builder: (ctx) => MdDialogFrame(
+      title: title,
+      width: 360,
+      actions: [
+        MdButton(label: '取消', onTap: () => Navigator.of(ctx).pop(false)),
+        MdButton(
+          label: confirmLabel,
+          kind: destructive ? MdButtonKind.danger : MdButtonKind.primary,
+          onTap: () => Navigator.of(ctx).pop(true),
+        ),
+      ],
+      child: Text(message,
+          style: const TextStyle(
+              fontSize: 13, height: 1.5, color: MdColors.textSecondary)),
+    ),
+  );
+  return ok == true;
+}
+
+/// Single text field dialog. Returns the trimmed text, or null if cancelled.
+Future<String?> showMdTextInput(
+  BuildContext context, {
+  required String title,
+  String initial = '',
+  String hint = '',
+  String? helper,
+  String confirmLabel = '保存',
+}) {
+  return showMdDialog<String>(
+    context,
+    builder: (ctx) =>
+        _TextInputDialog(title, initial, hint, helper, confirmLabel),
+  );
+}
+
+class _TextInputDialog extends StatefulWidget {
+  final String title, initial, hint, confirmLabel;
+  final String? helper;
+  const _TextInputDialog(
+      this.title, this.initial, this.hint, this.helper, this.confirmLabel);
+
+  @override
+  State<_TextInputDialog> createState() => _TextInputDialogState();
+}
+
+class _TextInputDialogState extends State<_TextInputDialog> {
+  late final _ctrl = TextEditingController(text: widget.initial)
+    ..selection =
+        TextSelection(baseOffset: 0, extentOffset: widget.initial.length);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() => Navigator.of(context).pop(_ctrl.text.trim());
+
+  @override
+  Widget build(BuildContext context) {
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () =>
+            Navigator.of(context).pop(),
+      },
+      child: MdDialogFrame(
+        title: widget.title,
+        width: 360,
+        actions: [
+          MdButton(label: '取消', onTap: () => Navigator.of(context).pop()),
+          MdButton(
+              label: widget.confirmLabel,
+              kind: MdButtonKind.primary,
+              onTap: _submit),
+        ],
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            MdTextField(
+                controller: _ctrl,
+                hint: widget.hint,
+                autofocus: true,
+                onSubmitted: (_) => _submit()),
+            if (widget.helper != null) ...[
+              const SizedBox(height: 8),
+              Text(widget.helper!,
+                  style: const TextStyle(
+                      fontSize: 11.5, color: MdColors.textTertiary)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Rounded text field used in dialogs.
+class MdTextField extends StatelessWidget {
+  final TextEditingController controller;
+  final String hint;
+  final bool autofocus;
+  final ValueChanged<String>? onSubmitted;
+  const MdTextField(
+      {super.key,
+      required this.controller,
+      this.hint = '',
+      this.autofocus = false,
+      this.onSubmitted});
+
+  @override
+  Widget build(BuildContext context) {
+    OutlineInputBorder border(Color c, [double w = 1]) => OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: BorderSide(color: c, width: w),
+        );
+    return TextField(
+      controller: controller,
+      autofocus: autofocus,
+      onSubmitted: onSubmitted,
+      cursorColor: MdColors.accent,
+      style: const TextStyle(fontSize: 13.5, color: MdColors.textPrimary),
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: hint,
+        hintStyle:
+            const TextStyle(fontSize: 13.5, color: MdColors.textTertiary),
+        filled: true,
+        fillColor: Colors.white,
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        enabledBorder: border(Colors.black.mdAlpha(0.12)),
+        focusedBorder: border(MdColors.accent, 1.5),
+      ),
+    );
+  }
+}

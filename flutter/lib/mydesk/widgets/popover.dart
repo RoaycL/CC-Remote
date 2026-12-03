@@ -81,13 +81,15 @@ class MdGlass extends StatelessWidget {
   }
 }
 
-/// Shows [builder]'s content below [anchor], right-aligned to it.
-/// Closes on outside click or Esc. Returns the value passed to Navigator.pop.
+/// Shows [builder]'s content below [anchor], right-aligned to it (or
+/// left-aligned with [alignLeft]). Closes on outside click or Esc. Returns
+/// the value passed to Navigator.pop.
 Future<T?> showMdPopover<T>({
   required BuildContext anchor,
   required WidgetBuilder builder,
   double width = 200,
   double gap = 8,
+  bool alignLeft = false,
 }) {
   final box = anchor.findRenderObject() as RenderBox;
   final overlay =
@@ -100,6 +102,7 @@ Future<T?> showMdPopover<T>({
     anchorRect: rect,
     width: width,
     gap: gap,
+    alignLeft: alignLeft,
     builder: builder,
   ));
 }
@@ -108,12 +111,14 @@ class _MdPopoverRoute<T> extends PopupRoute<T> {
   final Rect anchorRect;
   final double width;
   final double gap;
+  final bool alignLeft;
   final WidgetBuilder builder;
 
   _MdPopoverRoute({
     required this.anchorRect,
     required this.width,
     required this.gap,
+    required this.alignLeft,
     required this.builder,
   });
 
@@ -133,12 +138,16 @@ class _MdPopoverRoute<T> extends PopupRoute<T> {
       Animation<double> secondaryAnimation) {
     final screen = MediaQuery.of(context).size;
     final right = (screen.width - anchorRect.right).clamp(8.0, screen.width);
+    final left =
+        anchorRect.left.clamp(8.0, (screen.width - width - 8).clamp(8.0, 1e9));
     return Stack(children: [
       Positioned(
         top: anchorRect.bottom + gap,
-        right: right,
+        left: alignLeft ? left : null,
+        right: alignLeft ? null : right,
         width: width,
-        child: Material(type: MaterialType.transparency, child: builder(context)),
+        child:
+            Material(type: MaterialType.transparency, child: builder(context)),
       ),
     ]);
   }
@@ -151,7 +160,7 @@ class _MdPopoverRoute<T> extends PopupRoute<T> {
     return FadeTransition(
       opacity: curved,
       child: ScaleTransition(
-        alignment: Alignment.topRight,
+        alignment: alignLeft ? Alignment.topLeft : Alignment.topRight,
         scale: Tween(begin: 0.96, end: 1.0).animate(curved),
         child: child,
       ),

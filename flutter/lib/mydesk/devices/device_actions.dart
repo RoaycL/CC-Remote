@@ -245,10 +245,7 @@ class MdDeviceActions extends ChangeNotifier {
       case MdTool.terminalAdmin:
         return !incomingOnly && isPeerWindows;
       case MdTool.portForward:
-        return !incomingOnly &&
-            host.isDesktop &&
-            !isPeerAndroid &&
-            !isPeerIOS;
+        return !incomingOnly && host.isDesktop && !isPeerAndroid && !isPeerIOS;
       case MdTool.rdp:
         return !incomingOnly && host.isWindows && isPeerWindows;
       case MdTool.wakeOnLan:
@@ -493,6 +490,27 @@ class MdDeviceActions extends ChangeNotifier {
     }
   }
 
+  bool _inWritableAb(String id) =>
+      gFFI.userModel.isLogin &&
+      gFFI.abModel.idContainByCurrent(id) &&
+      gFFI.abModel.current.canWrite();
+
+  /// Current alias as [rename] would pre-fill it (address book first, then
+  /// the local peer option, then the in-memory peer).
+  Future<String> currentAlias(Peer p) async {
+    final id = p.id.trim();
+    var name = _inWritableAb(id) ? (gFFI.abModel.find(id)?.alias ?? '') : '';
+    if (name.isEmpty) name = await bind.mainGetPeerOption(id: id, key: 'alias');
+    if (name.isEmpty) name = p.alias;
+    return name;
+  }
+
+  /// Saves [alias] the same way [rename] does, without upstream's dialog.
+  Future<void> setAlias(Peer p, String alias) {
+    final id = p.id.trim();
+    return _applyRename(id, alias, inWritableAb: _inWritableAb(id));
+  }
+
   Future<void> _applyRename(
     String id,
     String newName, {
@@ -549,8 +567,9 @@ class MdDeviceActions extends ChangeNotifier {
     final stored = _readLocalPeerConfig(p.id);
     final storedInfo = stored?['info'];
     final storedOptions = stored?['options'];
-    final infoMap =
-        storedInfo is Map<String, dynamic> ? storedInfo : const <String, dynamic>{};
+    final infoMap = storedInfo is Map<String, dynamic>
+        ? storedInfo
+        : const <String, dynamic>{};
     final optionsMap = storedOptions is Map<String, dynamic>
         ? storedOptions
         : const <String, dynamic>{};

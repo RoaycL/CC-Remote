@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
-import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -10,6 +8,9 @@ import 'package:get/get.dart';
 import '../devices.dart';
 import '../pages/server_settings_page.dart';
 import '../theme.dart';
+import 'popover.dart';
+import 'device_sheets.dart';
+import '../devices/device_actions.dart';
 
 class MdTopBar extends StatelessWidget {
   final String title;
@@ -113,138 +114,101 @@ class _PeerMoreButton extends StatefulWidget {
 
 class _PeerMoreButtonState extends State<_PeerMoreButton> {
   bool _hover = false;
+  bool _open = false;
 
-  Future<void> _onSelected(String action) async {
+  Future<void> _openMenu(BuildContext anchor) async {
     final p = widget.peer;
+    final isFav = MdDevices.instance.isFavorite(p.id);
+    setState(() => _open = true);
+    final action = await showMdPopover<String>(
+      anchor: anchor,
+      alignLeft: true,
+      width: 168,
+      gap: 6,
+      builder: (ctx) {
+        void pick(String v) => Navigator.of(ctx).pop(v);
+        return MdMenuSurface(children: [
+          MdMenuItem(
+              icon: Icons.refresh_rounded,
+              label: '刷新',
+              onTap: () => pick('refresh')),
+          MdMenuItem(
+              icon: Icons.edit_outlined,
+              label: '重命名',
+              onTap: () => pick('rename')),
+          MdMenuItem(
+              icon: Icons.info_outline_rounded,
+              label: '设备信息',
+              onTap: () => pick('info')),
+          MdMenuItem(
+              icon: isFav ? Icons.star_rounded : Icons.star_outline_rounded,
+              label: isFav ? '取消收藏' : '收藏设备',
+              onTap: () => pick('fav')),
+          MdMenuItem(
+              icon: Icons.copy_rounded,
+              label: '复制设备 ID',
+              onTap: () => pick('copy')),
+          const MdMenuDivider(),
+          MdMenuItem(
+              icon: Icons.delete_outline_rounded,
+              label: '删除设备',
+              color: const Color(0xFFE5484D),
+              onTap: () => pick('delete')),
+        ]);
+      },
+    );
+    if (!mounted) return;
+    setState(() => _open = false);
     switch (action) {
-      case 'copy':
-        await Clipboard.setData(ClipboardData(text: formatID(p.id)));
-        showToast('已复制设备 ID');
+      case 'refresh':
+        await MdDeviceActions.instance.refresh(p);
+        showToast('已刷新');
+        break;
+      case 'rename':
+        await mdRenamePeer(context, p);
+        break;
+      case 'info':
+        await showMdDeviceInfo(context, p);
         break;
       case 'fav':
         final added = await MdDevices.instance.toggleFavorite(p.id);
         showToast(added ? '已加入收藏' : '已取消收藏');
         break;
-      case 'rename':
-        await _showRenameDialog(p);
+      case 'copy':
+        await mdCopyPeerId(p);
         break;
-      case 'remove':
-        await _showRemoveDialog(p);
+      case 'delete':
+        if (await mdDeletePeer(context, p)) widget.onRemoved?.call();
         break;
-    }
-  }
-
-  Future<void> _showRenameDialog(Peer p) async {
-    final ctrl = TextEditingController(text: p.alias);
-    final res = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('修改备注名', style: MdText.h2),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          style: MdText.body,
-          decoration: const InputDecoration(
-            hintText: '留空则显示设备默认名称',
-            isDense: true,
-          ),
-          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-            child: const Text('确定'),
-          ),
-        ],
-      ),
-    );
-    ctrl.dispose();
-    if (res != null) {
-      await MdDevices.instance.renamePeer(p.id, res);
-    }
-  }
-
-  Future<void> _showRemoveDialog(Peer p) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('移除设备', style: MdText.h2),
-        content: Text('确定从列表中移除「${mdDisplayName(p)}」吗？', style: MdText.body),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
-            child: const Text('移除'),
-          ),
-        ],
-      ),
-    );
-    if (ok == true) {
-      await MdDevices.instance.removePeer(p.id);
-      widget.onRemoved?.call();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final isFav = MdDevices.instance.isFavorite(widget.peer.id);
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: PopupMenuButton<String>(
-        tooltip: '更多操作',
-        offset: const Offset(0, 32),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: const BorderSide(color: MdColors.cardBorder),
-        ),
-        onSelected: _onSelected,
-        itemBuilder: (_) => [
-          const PopupMenuItem(
-            value: 'copy',
-            height: 36,
-            child: Text('复制设备 ID', style: MdText.body),
-          ),
-          PopupMenuItem(
-            value: 'fav',
-            height: 36,
-            child: Text(isFav ? '取消收藏' : '收藏设备', style: MdText.body),
-          ),
-          const PopupMenuItem(
-            value: 'rename',
-            height: 36,
-            child: Text('修改备注名', style: MdText.body),
-          ),
-          const PopupMenuDivider(height: 8),
-          PopupMenuItem(
-            value: 'remove',
-            height: 36,
-            child: Text(
-              '移除设备',
-              style: MdText.body.copyWith(color: Colors.redAccent),
+    final active = _hover || _open;
+    return Builder(
+      builder: (anchor) => Tooltip(
+        message: '更多操作',
+        waitDuration: const Duration(milliseconds: 500),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: GestureDetector(
+            onTap: () => _openMenu(anchor),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 90),
+              width: 26,
+              height: 26,
+              decoration: BoxDecoration(
+                color: active ? Colors.black.mdAlpha(0.06) : Colors.transparent,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: Icon(Icons.more_vert_rounded,
+                  size: 18,
+                  color:
+                      active ? MdColors.textPrimary : MdColors.textSecondary),
             ),
-          ),
-        ],
-        child: Container(
-          width: 26,
-          height: 26,
-          decoration: BoxDecoration(
-            color: _hover ? MdColors.sidebarHover : Colors.transparent,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: const Icon(
-            Icons.more_vert,
-            size: 18,
-            color: MdColors.textSecondary,
           ),
         ),
       ),

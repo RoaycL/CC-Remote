@@ -1,3 +1,4 @@
+import '../security/app_lock.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 
@@ -48,6 +49,12 @@ class MdSettingsMenu extends StatelessWidget {
                     ? showMdSettings(context, tab: MdSettingsTab.network)
                     : showMdServerSettings(context)),
               ),
+              if (MdAppLock.instance.available)
+                MdMenuItem(
+                  icon: Icons.lock_outline_rounded,
+                  label: '安全锁定',
+                  onTap: () => run(MdAppLock.instance.lock),
+                ),
               const MdMenuDivider(),
               MdMenuItem(
                 icon: Icons.system_update_alt_rounded,

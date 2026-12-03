@@ -166,7 +166,8 @@ class MdDevices extends ChangeNotifier {
 
   Iterable<Peer> get accountPeers {
     final username = gFFI.userModel.userName.value;
-    final peers = _accountPeers.values.where((peer) => peer.loginName == username);
+    final peers =
+        _accountPeers.values.where((peer) => peer.loginName == username);
     if (peers.isEmpty) return peers;
     final aliases = <String, String>{};
     for (final source in [
@@ -175,7 +176,9 @@ class MdDevices extends ChangeNotifier {
       gFFI.recentPeersModel.peers,
     ]) {
       for (final peer in source) {
-        if (peer.alias.isNotEmpty) aliases.putIfAbsent(peer.id, () => peer.alias);
+        if (peer.alias.isNotEmpty) {
+          aliases.putIfAbsent(peer.id, () => peer.alias);
+        }
       }
     }
     return peers.map((peer) {

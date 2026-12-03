@@ -58,8 +58,7 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
 
   bool _clearGrantedWatches() {
     var changed = false;
-    if (_watchScreenRecording &&
-        bind.mainIsCanScreenRecording(prompt: false)) {
+    if (_watchScreenRecording && bind.mainIsCanScreenRecording(prompt: false)) {
       _watchScreenRecording = false;
       changed = true;
     }
@@ -67,8 +66,7 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
       _watchProcessTrusted = false;
       changed = true;
     }
-    if (_watchInputMonitoring &&
-        bind.mainIsCanInputMonitoring(prompt: false)) {
+    if (_watchInputMonitoring && bind.mainIsCanInputMonitoring(prompt: false)) {
       _watchInputMonitoring = false;
       changed = true;
     }

@@ -142,8 +142,8 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
                         _SmallButton(
                           label: '复制并分享',
                           onTap: () {
-                            Clipboard.setData(ClipboardData(
-                                text: '设备 ID：$id\n验证码：$code'));
+                            Clipboard.setData(
+                                ClipboardData(text: '设备 ID：$id\n验证码：$code'));
                             showToast('已复制');
                           },
                         ),
@@ -220,8 +220,8 @@ class _PartnerCardState extends State<_PartnerCard> {
                     isDense: true,
                     filled: true,
                     fillColor: Colors.white,
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 9),
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                     border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(6),
                         borderSide:

@@ -1,11 +1,11 @@
 // "All devices": grouped list (computers / phones & tablets).
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../connect.dart';
+import '../devices/device_groups.dart' show MdDevicePrefs;
+import '../widgets/device_sheets.dart';
 import '../devices.dart';
 import '../theme.dart';
 import '../brand.dart';
@@ -28,11 +28,23 @@ class AllDevicesPage extends StatefulWidget {
 }
 
 class _AllDevicesPageState extends State<AllDevicesPage> {
-  bool _tipClosed = false;
-  final _open = <MdDeviceKind, bool>{
-    MdDeviceKind.computer: true,
-    MdDeviceKind.mobile: true,
-  };
+  final _prefs = MdDevicePrefs.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _prefs.addListener(_onPrefs);
+  }
+
+  @override
+  void dispose() {
+    _prefs.removeListener(_onPrefs);
+    super.dispose();
+  }
+
+  void _onPrefs() {
+    if (mounted) setState(() {});
+  }
 
   List<Peer> _peersWithSelf() {
     final selfId = MdDevices.instance.selfId;
@@ -53,8 +65,9 @@ class _AllDevicesPageState extends State<AllDevicesPage> {
   Widget build(BuildContext context) {
     final peers = _peersWithSelf();
     final children = <Widget>[];
-    if (widget.grouped && !_tipClosed) {
-      children.add(_Tip(onClose: () => setState(() => _tipClosed = true)));
+    if (widget.grouped && !_prefs.addDeviceBannerDismissed) {
+      children.add(
+          _Tip(onClose: () => _prefs.setAddDeviceBannerDismissed(true)));
       children.add(const SizedBox(height: 18));
     }
     if (peers.isEmpty) {
@@ -71,12 +84,12 @@ class _AllDevicesPageState extends State<AllDevicesPage> {
       for (final kind in MdDeviceKind.values) {
         final list = peers.where((p) => mdKindOf(p) == kind).toList();
         if (list.isEmpty) continue;
-        final open = _open[kind] ?? true;
+        final open = !_prefs.isGroupCollapsed(kind);
         children.add(_GroupHeader(
           label: kind == MdDeviceKind.computer ? '电脑' : '手机/平板',
           count: list.length,
           open: open,
-          onTap: () => setState(() => _open[kind] = !open),
+          onTap: () => _prefs.toggleGroupCollapsed(kind),
         ));
         if (open) {
           children.add(const SizedBox(height: 6));
@@ -199,7 +212,8 @@ class _TipState extends State<_Tip> {
                 width: 24,
                 height: 24,
                 decoration: BoxDecoration(
-                  color: _closeHover ? MdColors.sidebarHover : Colors.transparent,
+                  color:
+                      _closeHover ? MdColors.sidebarHover : Colors.transparent,
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: const Icon(
@@ -295,62 +309,7 @@ class _DeviceRow extends StatefulWidget {
 class _DeviceRowState extends State<_DeviceRow> {
   bool _hover = false;
 
-  void _showInfo(Peer p, bool isSelf) {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            Container(
-              width: 28,
-              height: 28,
-              decoration: BoxDecoration(
-                color: MdColors.accent,
-                borderRadius: BorderRadius.circular(7),
-              ),
-              child: Icon(mdPlatformIcon(p), size: 16, color: Colors.white),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                mdDisplayName(p),
-                overflow: TextOverflow.ellipsis,
-                style: MdText.h2,
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _InfoLine(label: '设备 ID', value: formatID(p.id)),
-            if (p.platform.isNotEmpty)
-              _InfoLine(label: '系统平台', value: p.platform),
-            if (p.hostname.isNotEmpty && p.hostname != mdDisplayName(p))
-              _InfoLine(label: '主机名', value: p.hostname),
-            _InfoLine(
-              label: '当前状态',
-              value: isSelf ? '本机在线' : (p.online ? '在线' : '离线'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: formatID(p.id)));
-              showToast('已复制设备 ID');
-            },
-            child: const Text('复制 ID'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
-    );
-  }
+  void _showInfo(Peer p, bool isSelf) => showMdDeviceInfo(context, p);
 
   @override
   Widget build(BuildContext context) {
@@ -398,8 +357,8 @@ class _DeviceRowState extends State<_DeviceRow> {
                     if (isSelf) ...[
                       const SizedBox(width: 8),
                       Container(
-                        padding:
-                            const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
                           color: MdColors.accentSoft,
                           borderRadius: BorderRadius.circular(4),
@@ -478,30 +437,6 @@ class _InfoIconButtonState extends State<_InfoIconButton> {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _InfoLine extends StatelessWidget {
-  final String label;
-  final String value;
-  const _InfoLine({required this.label, required this.value});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 72,
-            child: Text(label, style: MdText.caption),
-          ),
-          Expanded(
-            child: SelectableText(value, style: MdText.body),
-          ),
-        ],
       ),
     );
   }
