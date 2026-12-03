@@ -24,15 +24,21 @@ class MdTopBar extends StatelessWidget {
             _StatusPill(online: peer!.online),
             const SizedBox(width: 10),
           ],
-          Flexible(
-            child: Text(title,
-                overflow: TextOverflow.ellipsis, style: MdText.title),
+          Expanded(
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(title,
+                      overflow: TextOverflow.ellipsis, style: MdText.title),
+                ),
+                if (peer != null) ...[
+                  const SizedBox(width: 6),
+                  const Icon(Icons.more_vert,
+                      size: 18, color: MdColors.textSecondary),
+                ],
+              ],
+            ),
           ),
-          if (peer != null) ...[
-            const SizedBox(width: 6),
-            const Icon(Icons.more_vert, size: 18, color: MdColors.textSecondary),
-          ],
-          const Spacer(),
           const _ToolCluster(),
           const SizedBox(width: 12),
         ],

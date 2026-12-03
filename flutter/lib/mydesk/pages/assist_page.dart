@@ -98,16 +98,22 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
+                flex: 4,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text('本设备 ID', style: MdText.caption),
                     const SizedBox(height: 6),
-                    SelectableText(id, style: MdText.big),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: SelectableText(id, style: MdText.big),
+                    ),
                   ],
                 ),
               ),
               Expanded(
+                flex: 6,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -115,7 +121,7 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
                     const SizedBox(height: 6),
                     Row(
                       children: [
-                        Flexible(child: Text(shownCode, style: MdText.big)),
+                        Text(shownCode, softWrap: false, style: MdText.big),
                         const SizedBox(width: 8),
                         _IconBtn(
                           icon: _showCode

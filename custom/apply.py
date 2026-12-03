@@ -513,6 +513,7 @@ def patch_ios(overlay, brand):
 
 
 HOME_PAGE = "flutter/lib/desktop/pages/desktop_home_page.dart"
+TAB_BAR = "flutter/lib/desktop/widgets/tabbar_widget.dart"
 
 
 def patch_ui(overlay, brand):
@@ -539,6 +540,14 @@ def patch_ui(overlay, brand):
         + "      return _buildBlock(child: const MyDeskHome()); // MYDESK_UI\n"
         + "    }\n"
         + tail,
+    )
+    # Hide the main window's tab strip while only the home tab is open
+    # (upstream already does this in compatible-UI mode); it reappears when
+    # e.g. the settings tab is opened.
+    overlay.literal(
+        TAB_BAR, "MyDesk UI single-tab bar",
+        "!(kUseCompatibleUiMode && isHideSingleItem())",
+        "!isHideSingleItem() /* MYDESK_UI */",
     )
 
 

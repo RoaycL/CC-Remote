@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:get/get.dart';
+import 'package:window_manager/window_manager.dart';
 
 import 'devices.dart';
 import 'theme.dart';
@@ -37,6 +38,21 @@ class _MyDeskHomeState extends State<MyDeskHome> {
   void initState() {
     super.initState();
     devices.start();
+    _ensureMinSize();
+  }
+
+  static const _minSize = Size(900, 640);
+
+  Future<void> _ensureMinSize() async {
+    try {
+      await windowManager.setMinimumSize(_minSize);
+      final s = await windowManager.getSize();
+      if (s.width < _minSize.width || s.height < _minSize.height) {
+        await windowManager.setSize(Size(
+            s.width < _minSize.width ? _minSize.width : s.width,
+            s.height < _minSize.height ? _minSize.height : s.height));
+      }
+    } catch (_) {}
   }
 
   void _go(MdNavState s) => nav.value = s;
@@ -59,6 +75,9 @@ class _MyDeskHomeState extends State<MyDeskHome> {
                 color: MdColors.sidebarBg,
                 child: Column(
                   children: [
+                    // Room for the macOS traffic lights; also a drag handle
+                    // now that the tab strip is hidden.
+                    const DragToMoveArea(child: SizedBox(height: 32)),
                     const IncomingBanner(),
                     Expanded(
                       child: AnimatedBuilder(
@@ -129,7 +148,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        MdTopBar(title: title, peer: peer),
+        DragToMoveArea(child: MdTopBar(title: title, peer: peer)),
         const Divider(height: 1, thickness: 1, color: MdColors.divider),
         Expanded(child: body),
       ],
