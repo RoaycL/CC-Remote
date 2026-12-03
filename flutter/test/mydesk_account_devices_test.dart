@@ -13,6 +13,7 @@ import 'package:flutter_hbb/mydesk/devices.dart';
 import 'package:flutter_hbb/mydesk/pages/account_page.dart';
 import 'package:flutter_hbb/mydesk/widgets/login_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
 
 class _Binding extends Fake implements RustdeskImpl {
   String token = '';
@@ -240,19 +241,34 @@ void main() {
       navigatorKey: globalKey,
       theme: ThemeData(extensions: [ColorThemeExtension.light]),
       home: Scaffold(
-        body: MdLoginDialog(content: const Text('Login form'), onCancel: () {}),
+        body: MdLoginDialog(
+          username: TextEditingController(),
+          password: TextEditingController(),
+          userFocusNode: FocusNode(),
+          usernameMsg: null,
+          passwordMsg: null,
+          isInProgress: false,
+          curOP: ''.obs,
+          showUserPass: true,
+          onLogin: () {},
+          onClose: () {},
+          loginOptions: [].obs,
+          optionsError: Rxn<Object>(),
+          optionsInProgress: false.obs,
+          onRetryOptions: () {},
+          buildOidc: (_) => const SizedBox.shrink(),
+        ),
       ),
     ));
-    final loginContext = tester.element(find.text('Login form'));
+    final loginContext = tester.element(find.text('登录'));
     expect(MyTheme.color(loginContext), ColorThemeExtension.light);
-    expect(Theme.of(loginContext).extension<TabbarTheme>(), TabbarTheme.light);
-    await tester.tap(find.text('没有账号？注册'));
+    await tester.tap(find.text('注册'));
     await tester.pumpAndSettle();
     expect(launches, ['https://example.com:8443/rd/_admin/#/register']);
-    expect(find.text('Login form'), findsOneWidget);
+    expect(find.text('还没有账号？'), findsOneWidget);
 
     binding.apiServer = '';
-    await tester.tap(find.text('没有账号？注册'));
+    await tester.tap(find.text('注册'));
     await tester.pump();
     expect(launches, hasLength(1));
     expect(find.text('请先在设置中配置账号 API 服务器'), findsOneWidget);
