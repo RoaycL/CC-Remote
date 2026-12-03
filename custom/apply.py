@@ -844,7 +844,7 @@ def patch_windows(overlay, brand):
     )
     package = "res/msi/Package/Package.wxs"
     overlay.literal(package, "MSI display name", '<Package Name="$(var.Product)"',
-                    f'<Package Name="{display}"')
+                    f'<Package Name="{display}" Codepage="65001"')
     components = "res/msi/Package/Components/RustDesk.wxs"
     for key in ("InstallPrinter", "UninstallPrinter"):
         prefix = f'Property="{key}" Value="'
@@ -856,6 +856,11 @@ def patch_windows(overlay, brand):
     language = "res/msi/Package/Language/Package.en-us.wxl"
     overlay.literal(language, "MSI Unicode database codepage",
                     'Culture="en-us" Codepage="1252"', 'Culture="en-us" Codepage="65001"')
+    # The extension strings file has no code page of its own; give it the same one so
+    # the culture's localizations agree and the database is built as UTF-8.
+    overlay.literal("res/msi/Package/Language/WixExt_en-us.wxl", "MSI extension strings codepage",
+                    '<WixLocalization Culture="en-us"\n',
+                    '<WixLocalization Culture="en-us" Codepage="65001"\n')
     # The summary stream carries the package title (the Chinese display name) and
     # must use an ANSI code page (WiX rejects 65001); 936 (GBK) covers it.
     overlay.literal(language, "MSI summary codepage for the Chinese title",
