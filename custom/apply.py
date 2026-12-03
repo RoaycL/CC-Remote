@@ -9,12 +9,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
 import tomllib
+import zlib
 from urllib.parse import urlsplit
 
 
@@ -56,13 +58,28 @@ class Overlay:
         source = self.read(path).decode("utf-8")
         # Match the longer form first when one form contains the other.
         forms = sorted({old, new}, key=len, reverse=True)
-        pattern = re.compile("|".join(map(re.escape, forms)))
-        matches = pattern.findall(source)
+        pattern = re.compile("|".join(
+            r"\r?\n".join(map(re.escape, form.split("\n"))) for form in forms
+        ))
+        matches = [match.replace("\r\n", "\n") for match in pattern.findall(source)]
         if len(matches) != count or (old != new and len(set(matches)) != 1):
             raise PatchError(f"{path}: {anchor}: expected {count} upstream or patched "
                              f"occurrences, found {len(matches)} (mixed states are invalid)")
         patched = matches[0] == new
-        self.outputs[path] = (source if patched else pattern.sub(lambda _: new, source)).encode()
+        if not patched and "\n" in new:
+            line_ending = re.compile(r"\r?\n")
+
+            def replace(match):
+                endings = line_ending.findall(match[0])
+                nearby = line_ending.search(source, match.end()) or line_ending.search(source)
+                fallback = endings[-1] if endings else nearby[0] if nearby else "\n"
+                existing = iter(endings)
+                return re.sub("\n", lambda _: next(existing, fallback), new)
+
+            source = pattern.sub(replace, source)
+        elif not patched:
+            source = pattern.sub(lambda _: new, source)
+        self.outputs[path] = source.encode("utf-8")
         self.matched(path, anchor, "applied" if patched else "upstream")
 
     def server_line(self, path, name, pattern, upstream_hash, template, value):
@@ -75,17 +92,25 @@ class Overlay:
         template += f" // MYDESK_{name}"
         managed = re.escape(template).replace("@VALUE@", r'"[^"\n]*"')
         patched = re.fullmatch(managed, line) is not None
-        if not patched and digest(line.encode()) != upstream_hash:
+        if not patched and digest(line.encode("utf-8")) != upstream_hash:
             raise PatchError(f"{path}: {name}: upstream declaration changed")
         self.outputs[path] = (
             source[:match.start("line")] + template.replace("@VALUE@", json.dumps(value))
             + source[match.end("line"):]
-        ).encode()
+        ).encode("utf-8")
         self.matched(path, name, "applied" if patched else "upstream")
 
     def asset(self, path, data, upstream_hash=None):
         original = self.read(path, optional=upstream_hash is None)
-        if original != data and original is not None and digest(original) != upstream_hash:
+        anchor_bytes = original
+        if path.endswith(".svg"):
+            data = data.decode("utf-8").replace("\r\n", "\n").encode("utf-8")
+            if original is not None:
+                anchor_bytes = original.decode("utf-8").replace("\r\n", "\n").encode("utf-8")
+                newline = re.search(rb"\r?\n", original)
+                if newline and newline[0] == b"\r\n":
+                    data = data.replace(b"\n", b"\r\n")
+        if original != data and original is not None and digest(anchor_bytes) != upstream_hash:
             raise PatchError(f"{path}: asset anchor: expected upstream bytes or the generated asset")
         self.outputs[path] = data
         state = "applied" if original == data else "absent" if original is None else "upstream"
@@ -113,15 +138,15 @@ def digest(data):
 
 def write_file(path, data):
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
-        temporary_path = Path(temporary.name)
-        try:
+    temporary = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temporary_path = Path(temporary.name)
+    try:
+        with temporary:
             temporary.write(data)
-            temporary.close()
-            temporary_path.chmod(mode)
-            temporary_path.replace(path)
-        finally:
-            temporary_path.unlink(missing_ok=True)
+        temporary_path.chmod(mode)
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
 
 def preview(path, original, output):
@@ -129,15 +154,15 @@ def preview(path, original, output):
         print(f"Binary files {'/dev/null' if original is None else f'a/{path}'} and b/{path} differ")
         return
 
-    before = (original or b"").decode().splitlines(keepends=True)
-    after = output.decode().splitlines(keepends=True)
+    before = (original or b"").decode("utf-8").replace("\r\n", "\n").splitlines(keepends=True)
+    after = output.decode("utf-8").replace("\r\n", "\n").splitlines(keepends=True)
     if path in (CONFIG, "src/common.rs"):
         for anchor, predicate in (
             ("RS_PUB_KEY", lambda line: line.startswith("pub const RS_PUB_KEY:")),
             ("RENDEZVOUS_SERVERS", lambda line: line.startswith("pub const RENDEZVOUS_SERVERS:")),
             ("RELAY_SERVER", lambda line: line.startswith("    pub static ref DEFAULT_SETTINGS:")),
             ("API_SERVER", lambda line: line.endswith(" // MYDESK_API_SERVER\n")
-             or digest(line.rstrip("\n").encode()) == UPSTREAM_API_FALLBACK),
+             or digest(line.rstrip("\n").encode("utf-8")) == UPSTREAM_API_FALLBACK),
         ):
             redact_diff(before, after, anchor, predicate)
     for line in difflib.unified_diff(
@@ -174,8 +199,8 @@ def valid_http_url(value, *, https_only=False):
 
 
 def load_brand(path):
-    with path.open("rb") as file:
-        brand = tomllib.load(file)
+    with path.open(encoding="utf-8", newline="") as file:
+        brand = tomllib.loads(file.read())
     rules = {
         "app_name": r"[A-Z][A-Za-z0-9-]*",
         "org": r"[a-z0-9-]+(?:\.[a-z0-9-]+)+",
@@ -441,21 +466,21 @@ def patch_servers(overlay):
 
     if "RENDEZVOUS_SERVER" in values:
         overlay.server_line(
-            CONFIG, "RENDEZVOUS_SERVER", r'^(?P<line>pub const RENDEZVOUS_SERVERS:[^\n]*)$',
+            CONFIG, "RENDEZVOUS_SERVER", r'^(?P<line>pub const RENDEZVOUS_SERVERS:[^\r\n]*)\r?$',
             "c36cc63cfa9008a80e05621836d7cc7a4d9f174b5ee95642f9b0d36dcc42932a",
             "pub const RENDEZVOUS_SERVERS: &[&str] = &[@VALUE@];",
             normalized_server(values["RENDEZVOUS_SERVER"], 21116),
         )
     if "RS_PUB_KEY" in values:
         overlay.server_line(
-            CONFIG, "RS_PUB_KEY", r'^(?P<line>pub const RS_PUB_KEY:[^\n]*)$',
+            CONFIG, "RS_PUB_KEY", r'^(?P<line>pub const RS_PUB_KEY:[^\r\n]*)\r?$',
             "ec31933deda0957a591988fdc929ec2e8d356d2193b8439393cf2945207605a7",
             "pub const RS_PUB_KEY: &str = @VALUE@;",
             values["RS_PUB_KEY"],
         )
     if "RELAY_SERVER" in values:
         overlay.server_line(
-            CONFIG, "RELAY_SERVER", r'^(?P<line>    pub static ref DEFAULT_SETTINGS:[^\n]*)$',
+            CONFIG, "RELAY_SERVER", r'^(?P<line>    pub static ref DEFAULT_SETTINGS:[^\r\n]*)\r?$',
             "c208d4ea133693aa093ad72de95209ae75fee5b27216e9bd006afa8cd13e08af",
             "    pub static ref DEFAULT_SETTINGS: RwLock<HashMap<String, String>> = "
             "RwLock::new(HashMap::from([(keys::OPTION_RELAY_SERVER.to_owned(), @VALUE@.to_owned())]));",
@@ -464,8 +489,8 @@ def patch_servers(overlay):
     if "API_SERVER" in values:
         overlay.server_line(
             "src/common.rs", "API_SERVER",
-            r'^fn get_api_server_\(api: String, custom: String\) -> String \{\n'
-            r'(?:(?!\}).*\n)*?(?P<line>    "[^"\n]*"\.to_owned\(\)[^\n]*)\n\}',
+            r'^fn get_api_server_\(api: String, custom: String\) -> String \{\r?\n'
+            r'(?:(?!\}).*\n)*?(?P<line>    "[^"\r\n]*"\.to_owned\(\)[^\r\n]*)\r?\n\}',
             UPSTREAM_API_FALLBACK, "    @VALUE@.to_owned()", values["API_SERVER"],
         )
 
@@ -489,8 +514,14 @@ def patch_icons(overlay):
                   "9cdb04fa68095414b536eb819314a1e018050a7f5ebd9e03771951946c525652")
     overlay.asset("res/mac-tray-light-x2.png", sources["mac-tray-light-x2.png"],
                   "19538515700f63b5a5d5c75d7c1f0dc25253cea37f71f8671be80d25f0839f76")
-    overlay.asset(f"{MACOS}/Runner/AppIcon.icns", build_icns(base / "icon-1024.png"),
-                  "41800c48c9c4274477df43caff519219fc156414af7f13790ac347dfdf2a790f")
+    if sys.platform == "darwin":
+        missing = [tool for tool in ("sips", "iconutil") if not shutil.which(tool)]
+        if missing:
+            raise PatchError(f"{MACOS}/Runner/AppIcon.icns: missing macOS tools: {', '.join(missing)}")
+        overlay.asset(f"{MACOS}/Runner/AppIcon.icns", build_icns(base / "icon-1024.png"),
+                      "41800c48c9c4274477df43caff519219fc156414af7f13790ac347dfdf2a790f")
+    else:
+        print(f"{MACOS}/Runner/AppIcon.icns: skipped (macOS only)")
 
 
 def build_icns(png):
@@ -515,7 +546,7 @@ def build_icns(png):
         icns = iconset.with_suffix(".icns")
         conversion = subprocess.run(
             ["iconutil", "-c", "icns", str(iconset), "-o", str(icns)],
-            capture_output=True, text=True,
+            capture_output=True,
         )
         if conversion.returncode:
             # Restricted macOS sessions can fail to compile even a valid iconset.
@@ -548,6 +579,8 @@ def run_icon_tool(tool, *args):
 
 def resize_brand_pngs(sizes):
     png = ROOT / "custom/icons/icon-1024.png"
+    if sys.platform != "darwin":
+        return resize_png_portably(png, sizes)
     with tempfile.TemporaryDirectory(prefix="mydesk-png-") as temporary:
         images = {}
         for size in sizes:
@@ -562,6 +595,116 @@ def resize_brand_pngs(sizes):
                 raise PatchError(f"custom/icons/icon-1024.png: sips failed ({error})") from None
             images[size] = output.read_bytes()
         return images
+
+
+def resize_png_portably(path, sizes):
+    try:
+        rows = read_png_rows(path.read_bytes())
+    except (ValueError, zlib.error) as error:
+        raise PatchError(f"{path}: {error}") from None
+    return {size: downsample_png(rows, size) for size in sizes}
+
+
+def read_png_rows(data):
+    signature = b"\x89PNG\r\n\x1a\n"
+    if len(data) < 33 or data[:16] != signature + b"\x00\x00\x00\rIHDR":
+        raise ValueError("invalid PNG header")
+    width, height, depth, color, compression, filtering, interlace = struct.unpack(
+        ">IIBBBBB", data[16:29]
+    )
+    if (
+        (width, height, depth, compression, filtering, interlace) != (1024, 1024, 8, 0, 0, 0)
+        or color not in (2, 6)
+    ):
+        raise ValueError("expected a non-interlaced 1024×1024 8-bit RGB or RGBA PNG")
+    channels = 4 if color == 6 else 3
+    compressed = bytearray()
+    offset = 33
+    while offset + 12 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, offset)
+        start = offset + 8
+        offset = start + length + 4
+        if offset > len(data):
+            raise ValueError("truncated PNG chunk")
+        if kind == b"IDAT":
+            compressed.extend(data[start:start + length])
+        if kind == b"IEND":
+            break
+    else:
+        raise ValueError("missing PNG end chunk")
+
+    stride = width * channels
+    pixels = zlib.decompress(compressed)
+    if len(pixels) != height * (stride + 1):
+        raise ValueError("invalid PNG image data length")
+    rows = []
+    above = bytearray(stride)
+    for start in range(0, len(pixels), stride + 1):
+        filtering = pixels[start]
+        row = bytearray(pixels[start + 1:start + 1 + stride])
+        if filtering > 4:
+            raise ValueError("invalid PNG row filter")
+        if filtering:
+            for i, value in enumerate(row):
+                left = row[i - channels] if i >= channels else 0
+                up = above[i]
+                if filtering == 1:
+                    predictor = left
+                elif filtering == 2:
+                    predictor = up
+                elif filtering == 3:
+                    predictor = (left + up) // 2
+                else:
+                    upper_left = above[i - channels] if i >= channels else 0
+                    predictor = paeth(left, up, upper_left)
+                row[i] = (value + predictor) & 255
+        rows.append(row)
+        above = row
+    if channels == 3:
+        for i, row in enumerate(rows):
+            rgba = bytearray(b"\xff" * (width * 4))
+            for channel in range(3):
+                rgba[channel::4] = row[channel::3]
+            rows[i] = rgba
+    return rows
+
+
+def paeth(left, up, upper_left):
+    estimate = left + up - upper_left
+    dl, du, dul = abs(estimate - left), abs(estimate - up), abs(estimate - upper_left)
+    if dl <= du and dl <= dul:
+        return left
+    return up if du <= dul else upper_left
+
+
+def downsample_png(rows, size):
+    def chunk(kind, payload):
+        checksum = zlib.crc32(kind + payload)
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", checksum)
+
+    edges = [i * len(rows) // size for i in range(size + 1)]
+    spans = list(zip(edges, edges[1:]))
+    pixels = bytearray()
+    for top, bottom in spans:
+        pixels.append(0)  # PNG filter type None.
+        for left, right in spans:
+            # Weight color by alpha to avoid dark fringes at transparent edges.
+            red = green = blue = alpha = 0
+            for row in rows[top:bottom]:
+                for i in range(left * 4, right * 4, 4):
+                    opacity = row[i + 3]
+                    red += row[i] * opacity
+                    green += row[i + 1] * opacity
+                    blue += row[i + 2] * opacity
+                    alpha += opacity
+            area = (bottom - top) * (right - left)
+            pixels.extend((
+                red // alpha if alpha else 0, green // alpha if alpha else 0,
+                blue // alpha if alpha else 0, (alpha + area // 2) // area,
+            ))
+    header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
 
 
 def build_ico(images):
@@ -1272,6 +1415,9 @@ pub mod mydesk_incoming {
 
 
 def main():
+    if sys.platform == "win32":
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--brand", type=Path, default=ROOT / "custom/brand.toml")
     modes = parser.add_mutually_exclusive_group()

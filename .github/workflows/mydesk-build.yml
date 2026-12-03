@@ -19,6 +19,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  RUST_VERSION: "1.75"
+  FLUTTER_VERSION: "3.24.5"
+  LLVM_VERSION: "15.0.6"
   MAC_RUST_VERSION: "1.81"
   FLUTTER_MACOS_ARM_VERSION: "3.44.9"
   CARGO_EXPAND_VERSION: "1.0.95"
@@ -330,8 +333,540 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  # windows-x64:
-  #   runs-on: windows-2022
-  #   steps:
-  #     # TODO: Set up the pinned Windows Rust, Flutter, bridge and vcpkg toolchains.
-  #     # TODO: Apply the Windows overlay, package the installer and encrypt injected builds.
+  # These reusable jobs run on the original checkout without MyDesk server secrets.
+  generate-bridge:
+    uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: false
+
+  build-topmost-window:
+    uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
+    with:
+      upload-artifact: true
+      target: windows-2022
+      configuration: Release
+      platform: x64
+      target_version: Windows10
+
+  windows-x64:
+    runs-on: windows-2022
+    needs: [generate-bridge, build-topmost-window]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+      WINDOWS_DIST: flutter/build/windows/x64/runner/Release
+    steps:
+      - name: Preserve LF for the overlay anchors
+        run: git config --global core.autocrlf false
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Check for previously injected server defaults
+        run: |
+          if grep -qE '// MYDESK_(RENDEZVOUS_SERVER|RELAY_SERVER|API_SERVER|RS_PUB_KEY)$' \
+            libs/hbb_common/src/config.rs src/common.rs; then
+            echo "::error::The checkout already contains MyDesk server defaults. Build from clean sources."
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+
+      - name: Apply MyDesk branding
+        if: env.WITH_SERVER == 'false'
+        run: python3 custom/apply.py --brand custom/brand.toml
+
+      - name: Apply MyDesk branding and optional server defaults
+        id: overlay
+        if: env.WITH_SERVER == 'true'
+        env:
+          MYDESK_RENDEZVOUS_SERVER: ${{ secrets.MYDESK_RENDEZVOUS_SERVER }}
+          MYDESK_RELAY_SERVER: ${{ secrets.MYDESK_RELAY_SERVER }}
+          MYDESK_API_SERVER: ${{ secrets.MYDESK_API_SERVER }}
+          MYDESK_RS_PUB_KEY: ${{ secrets.MYDESK_RS_PUB_KEY }}
+        run: |
+          injected=false
+          for name in MYDESK_RENDEZVOUS_SERVER MYDESK_RELAY_SERVER MYDESK_API_SERVER MYDESK_RS_PUB_KEY; do
+            if [[ -n "${!name}" ]]; then
+              injected=true
+            else
+              unset "$name"
+            fi
+          done
+          python3 custom/apply.py --brand custom/brand.toml
+          echo "injected=$injected" >> "$GITHUB_OUTPUT"
+
+      - name: Require a password for an injected build
+        if: steps.overlay.outputs.injected == 'true'
+        env:
+          MYDESK_ARTIFACT_PASSWORD: ${{ secrets.MYDESK_ARTIFACT_PASSWORD }}
+        run: |
+          if [[ -z "$MYDESK_ARTIFACT_PASSWORD" ]]; then
+            echo "::error::Set MYDESK_ARTIFACT_PASSWORD before building with server defaults."
+            exit 1
+          fi
+
+      - name: Restore the Flutter 3.22 bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: .
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: stable
+          architecture: x64
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Install the upstream x64 Flutter engine
+        shell: pwsh
+        run: |
+          flutter precache --windows
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter engine precache failed' }
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          $flutterRoot = Split-Path (Split-Path (Get-Command flutter.bat).Source)
+          Copy-Item -Recurse -Force windows-x64-release/* "$flutterRoot/bin/cache/artifacts/engine/windows-x64-release/"
+
+      - name: Patch Flutter dropdown filtering
+        run: |
+          flutter_root="$(dirname "$(dirname "$(command -v flutter)")")"
+          git -C "$flutter_root" apply "$PWD/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: mydesk-x86_64-pc-windows-msvc
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
+        run: |
+          if ! "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"; then
+            find "$VCPKG_ROOT" -name '*.log' -print -exec cat {} +
+            exit 1
+          fi
+
+      - name: Save vcpkg binary cache
+        if: github.ref == 'refs/heads/mydesk'
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: mydesk-x86_64-pc-windows-msvc
+
+      - name: Build MyDesk
+        env:
+          INJECTED: ${{ steps.overlay.outputs.injected }}
+        run: |
+          build_app() {
+            python3 build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          }
+          if [[ "$INJECTED" == 'true' ]]; then
+            build_app >/dev/null 2>&1 || { echo "::error::MyDesk compilation failed for the injected build."; exit 1; }
+          else
+            build_app
+          fi
+          test -f "$WINDOWS_DIST/MyDesk.exe"
+
+      - name: Add the upstream topmost-window DLL
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: topmostwindow-artifacts-x64
+          path: ${{ env.WINDOWS_DIST }}
+
+      - name: Stage the upstream Windows drivers
+        shell: pwsh
+        run: |
+          $downloads = @(
+            @{
+              Url = 'https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip'
+              Name = 'usbmmidd_v2'
+              Sha256 = '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51'
+            },
+            @{
+              Url = 'https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.4.zip'
+              Name = 'rustdesk_printer_driver_v4-1.4'
+              Sha256 = 'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5'
+            },
+            @{
+              Url = 'https://github.com/rustdesk/hbb_common/releases/download/driver/printer_driver_adapter.zip'
+              Name = 'printer_driver_adapter'
+              Sha256 = 'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781'
+            }
+          )
+          foreach ($driver in $downloads) {
+            $zip = "$env:RUNNER_TEMP/$($driver.Name).zip"
+            Invoke-WebRequest -Uri $driver.Url -OutFile $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $driver.Sha256) {
+              throw "$($driver.Name): SHA-256 mismatch"
+            }
+            Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/mydesk-drivers"
+          }
+          $drivers = "$env:RUNNER_TEMP/mydesk-drivers"
+          Remove-Item -Path "$drivers/usbmmidd_v2/Win32" -Recurse
+          Remove-Item -Path "$drivers/usbmmidd_v2/deviceinstaller64.exe", "$drivers/usbmmidd_v2/deviceinstaller.exe", "$drivers/usbmmidd_v2/usbmmidd.bat"
+          Move-Item "$drivers/usbmmidd_v2" "$env:WINDOWS_DIST/"
+          New-Item -ItemType Directory -Path "$env:WINDOWS_DIST/drivers"
+          Move-Item "$drivers/rustdesk_printer_driver_v4-1.4" "$env:WINDOWS_DIST/drivers/RustDeskPrinterDriver"
+          Move-Item "$drivers/printer_driver_adapter.dll" "$env:WINDOWS_DIST/"
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+
+      - name: Package the MyDesk MSI
+        id: package
+        env:
+          INJECTED: ${{ steps.overlay.outputs.injected }}
+        run: |
+          version=$(python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import tomllib
+
+          version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?", version):
+              raise SystemExit("Unexpected Cargo package version")
+          print(version)
+          PY
+          )
+          stem="MyDesk-$version-x86_64-windows"
+          if [[ "$INJECTED" != 'true' ]]; then
+            stem="MyDesk-$version-unconfigured-x86_64-windows"
+          fi
+          build_msi() (
+            cd res/msi || exit 1
+            python3 preprocess.py --arp -d "../../$WINDOWS_DIST" || exit 1
+            nuget restore msi.sln || exit 1
+            msbuild msi.sln -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10
+          )
+          if [[ "$INJECTED" == 'true' ]]; then
+            build_msi >/dev/null 2>&1 || { echo "::error::MSI packaging failed for the injected build."; exit 1; }
+          else
+            build_msi
+          fi
+          shopt -s nullglob
+          installers=(res/msi/Package/bin/*/Release/en-us/Package.msi)
+          if [[ "${#installers[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one x64 Package.msi."
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/mydesk-artifact"
+          mv -- "${installers[0]}" "$RUNNER_TEMP/mydesk-artifact/$stem.msi"
+          echo "stem=$stem" >> "$GITHUB_OUTPUT"
+
+      - name: Encrypt the injected MSI
+        if: steps.overlay.outputs.injected == 'true'
+        working-directory: ${{ runner.temp }}/mydesk-artifact
+        env:
+          STEM: ${{ steps.package.outputs.stem }}
+          MYDESK_ARTIFACT_PASSWORD: ${{ secrets.MYDESK_ARTIFACT_PASSWORD }}
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: |
+          : "${MYDESK_ARTIFACT_PASSWORD:?MYDESK_ARTIFACT_PASSWORD is required}"
+          seven_zip="$(cygpath -u "${ProgramFiles:-C:\Program Files}")/7-Zip/7z.exe"
+          if ! "$seven_zip" a -t7z -mhe=on -mx=0 "-p$MYDESK_ARTIFACT_PASSWORD" "$STEM.7z" "$STEM.msi" >/dev/null 2>&1 \
+            || ! "$seven_zip" t "-p$MYDESK_ARTIFACT_PASSWORD" "$STEM.7z" >/dev/null 2>&1; then
+            echo "::error::Failed to create or verify the encrypted MyDesk archive."
+            exit 1
+          fi
+          rm -- "$STEM.msi"
+
+      - name: Upload the encrypted archive
+        if: steps.overlay.outputs.injected == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.package.outputs.stem }}-encrypted
+          path: ${{ runner.temp }}/mydesk-artifact/${{ steps.package.outputs.stem }}.7z
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload the unconfigured installer
+        if: steps.overlay.outputs.injected != 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.package.outputs.stem }}
+          path: ${{ runner.temp }}/mydesk-artifact/${{ steps.package.outputs.stem }}.msi
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  linux-x64:
+    runs-on: ubuntu-22.04
+    needs: generate-bridge
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      DEB_ARCH: amd64
+      VCPKG_CMAKE_VERSION: "4.3.0"
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Check for previously injected server defaults
+        run: |
+          if grep -qE '// MYDESK_(RENDEZVOUS_SERVER|RELAY_SERVER|API_SERVER|RS_PUB_KEY)$' \
+            libs/hbb_common/src/config.rs src/common.rs; then
+            echo "::error::The checkout already contains MyDesk server defaults. Build from clean sources."
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+
+      - name: Apply MyDesk branding
+        if: env.WITH_SERVER == 'false'
+        run: python3 custom/apply.py --brand custom/brand.toml
+
+      - name: Apply MyDesk branding and optional server defaults
+        id: overlay
+        if: env.WITH_SERVER == 'true'
+        env:
+          MYDESK_RENDEZVOUS_SERVER: ${{ secrets.MYDESK_RENDEZVOUS_SERVER }}
+          MYDESK_RELAY_SERVER: ${{ secrets.MYDESK_RELAY_SERVER }}
+          MYDESK_API_SERVER: ${{ secrets.MYDESK_API_SERVER }}
+          MYDESK_RS_PUB_KEY: ${{ secrets.MYDESK_RS_PUB_KEY }}
+        run: |
+          injected=false
+          for name in MYDESK_RENDEZVOUS_SERVER MYDESK_RELAY_SERVER MYDESK_API_SERVER MYDESK_RS_PUB_KEY; do
+            if [[ -n "${!name}" ]]; then
+              injected=true
+            else
+              unset "$name"
+            fi
+          done
+          python3 custom/apply.py --brand custom/brand.toml
+          echo "injected=$injected" >> "$GITHUB_OUTPUT"
+
+      - name: Require a password for an injected build
+        if: steps.overlay.outputs.injected == 'true'
+        env:
+          MYDESK_ARTIFACT_PASSWORD: ${{ secrets.MYDESK_ARTIFACT_PASSWORD }}
+        run: |
+          if [[ -z "$MYDESK_ARTIFACT_PASSWORD" ]]; then
+            echo "::error::Set MYDESK_ARTIFACT_PASSWORD before building with server defaults."
+            exit 1
+          fi
+
+      - name: Restore the Flutter 3.22 bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: .
+
+      - name: Free build space
+        run: sudo rm -rf /opt/ghc /usr/local/lib/android /usr/share/dotnet
+
+      - name: Set swap space
+        uses: pierotofy/set-swap-space@49819abfb41bd9b44fb781159c033dba90353a7c # v1.0
+        with:
+          swap-size-gb: 12
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            build-essential clang cmake curl libclang-dev llvm-dev meson nasm ninja-build \
+            pkg-config unzip wget xz-utils libayatana-appindicator3-dev libasound2-dev \
+            libdrm-dev libegl1-mesa-dev libgles2-mesa-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev libgtk-3-dev libpulse-dev libssl-dev libva-dev \
+            libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxdo-dev libxfixes-dev
+          echo "LIBCLANG_PATH=$(llvm-config --libdir)" >> "$GITHUB_ENV"
+
+      - name: Install 7-Zip for encrypted packaging
+        if: steps.overlay.outputs.injected == 'true'
+        run: sudo apt-get install -y p7zip-full
+
+      - name: Install Flutter
+        run: |
+          cd "$RUNNER_TEMP"
+          archive="flutter_linux_$FLUTTER_VERSION-stable.tar.xz"
+          wget "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/$archive"
+          case "$FLUTTER_VERSION" in
+            3.24.5) flutter_sha256=a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae ;;
+          esac
+          echo "${flutter_sha256:?No pinned SHA-256 for this Flutter version}  $archive" | sha256sum -c -
+          tar xf "$archive"
+          rm -- "$archive"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Patch Flutter dropdown filtering
+        run: |
+          flutter_root="$(dirname "$(dirname "$(command -v flutter)")")"
+          git -C "$flutter_root" apply "$PWD/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-unknown-linux-gnu
+          components: rustfmt
+
+      - name: Build only the Rust dynamic library
+        run: sed -i 's/\["cdylib", "staticlib", "rlib"\]/["cdylib"]/g' Cargo.toml
+
+      - name: Install CMake for vcpkg
+        run: |
+          python3 -m venv "$RUNNER_TEMP/vcpkg-cmake"
+          "$RUNNER_TEMP/vcpkg-cmake/bin/python" -m pip install "cmake==$VCPKG_CMAKE_VERSION"
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: /opt/artifacts/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: mydesk-x86_64-unknown-linux-gnu
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
+        run: |
+          export PATH="$RUNNER_TEMP/vcpkg-cmake/bin:$PATH"
+          if ! "$VCPKG_ROOT/vcpkg" install --triplet x64-linux --x-install-root="$VCPKG_ROOT/installed"; then
+            find "$VCPKG_ROOT" -name '*.log' -print -exec cat {} +
+            exit 1
+          fi
+
+      - name: Save vcpkg binary cache
+        if: github.ref == 'refs/heads/mydesk'
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: mydesk-x86_64-unknown-linux-gnu
+
+      - name: Build MyDesk and package the Debian installer
+        env:
+          INJECTED: ${{ steps.overlay.outputs.injected }}
+        run: |
+          build_app() {
+            python3 build.py --flutter --hwcodec --unix-file-copy-paste
+          }
+          if [[ "$INJECTED" == 'true' ]]; then
+            build_app >/dev/null 2>&1 || { echo "::error::MyDesk build or Debian packaging failed for the injected build."; exit 1; }
+          else
+            build_app
+          fi
+
+      - name: Validate and stage the MyDesk Debian package
+        id: package
+        env:
+          INJECTED: ${{ steps.overlay.outputs.injected }}
+        run: |
+          version=$(python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import tomllib
+
+          version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?", version):
+              raise SystemExit("Unexpected Cargo package version")
+          print(version)
+          PY
+          )
+          stem="MyDesk-$version-x86_64-linux"
+          if [[ "$INJECTED" != 'true' ]]; then
+            stem="MyDesk-$version-unconfigured-x86_64-linux"
+          fi
+          deb="mydesk-$version.deb"
+          test "$(dpkg-deb -f "$deb" Package)" = mydesk
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          contents="$(dpkg-deb -c "$deb")"
+          if [[ "$contents" != *"/usr/share/mydesk/mydesk"* \
+             || "$contents" != *"/usr/share/mydesk/lib/librustdesk.so"* \
+             || ! "$contents" =~ /usr/lib/mydesk/libdrmtap\.so\.0\.[0-9]+\.[0-9]+ \
+             || "$contents" != *"/usr/lib/mydesk/libdrmtap.so.0 ->"* ]]; then
+            echo "::error::The MyDesk Debian package is missing the Flutter application or libdrmtap."
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/mydesk-artifact"
+          mv -- "$deb" "$RUNNER_TEMP/mydesk-artifact/$stem.deb"
+          echo "stem=$stem" >> "$GITHUB_OUTPUT"
+
+      - name: Encrypt the injected Debian package
+        if: steps.overlay.outputs.injected == 'true'
+        working-directory: ${{ runner.temp }}/mydesk-artifact
+        env:
+          STEM: ${{ steps.package.outputs.stem }}
+          MYDESK_ARTIFACT_PASSWORD: ${{ secrets.MYDESK_ARTIFACT_PASSWORD }}
+        run: |
+          : "${MYDESK_ARTIFACT_PASSWORD:?MYDESK_ARTIFACT_PASSWORD is required}"
+          if ! 7z a -t7z -mhe=on -mx=0 "-p$MYDESK_ARTIFACT_PASSWORD" "$STEM.7z" "$STEM.deb" >/dev/null 2>&1 \
+            || ! 7z t "-p$MYDESK_ARTIFACT_PASSWORD" "$STEM.7z" >/dev/null 2>&1; then
+            echo "::error::Failed to create or verify the encrypted MyDesk archive."
+            exit 1
+          fi
+          rm -- "$STEM.deb"
+
+      - name: Upload the encrypted archive
+        if: steps.overlay.outputs.injected == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.package.outputs.stem }}-encrypted
+          path: ${{ runner.temp }}/mydesk-artifact/${{ steps.package.outputs.stem }}.7z
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload the unconfigured installer
+        if: steps.overlay.outputs.injected != 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.package.outputs.stem }}
+          path: ${{ runner.temp }}/mydesk-artifact/${{ steps.package.outputs.stem }}.deb
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

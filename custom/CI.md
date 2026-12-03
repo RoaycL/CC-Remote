@@ -22,15 +22,24 @@
 
 - 手动构建时，打开 **Actions → MyDesk build → Run workflow**，选择 `mydesk`。勾选 `with_server`（默认）会读取已设置的服务器 Secrets，取消勾选则只应用品牌定制。
 - 推送形如 `mydesk-v1.5.3` 的标签会自动构建，标签应指向包含该工作流的 MyDesk 提交。标签构建始终读取已设置的服务器 Secrets。
-- 打开成功运行的页面，在 **Artifacts** 下载产物。产物保留 **7 天**，文件名中的版本来自 `Cargo.toml` 的 `[package].version`。macOS 应用包使用临时签名（ad-hoc）。
-- 只应用品牌定制时，解开 GitHub 下载外层 ZIP 即可得到 `MyDesk-<ver>-unconfigured-aarch64.dmg`。即使启用了 `with_server`，四项服务器 Secrets 全空也会走这个路径。
-- 注入任意一项时，先解开外层 ZIP，再用 7-Zip 打开里面的 `MyDesk-<ver>-aarch64.7z`。macOS 可用 `brew install sevenzip` 安装命令行工具，在该文件所在目录执行下列命令，把 `<ver>` 换成实际版本，并在提示时输入 `MYDESK_ARTIFACT_PASSWORD`。
+- 打开成功运行的页面，在 **Artifacts** 下载对应平台的 MyDesk 产物。产物保留 **7 天**，文件名中的版本来自 `Cargo.toml` 的 `[package].version`。macOS 应用包使用临时签名（ad-hoc），Windows MSI 未签名，Linux `.deb` 在 Ubuntu 22.04 上原生构建。
+- 解开 GitHub 下载的外层 ZIP。只应用品牌定制时即可得到安装包。启用 `with_server` 但四项服务器 Secrets 全空时，也使用这一列的文件名。
+
+| 平台 | 仅品牌定制 | 注入任意服务器配置 |
+| --- | --- | --- |
+| macOS arm64 | `MyDesk-<ver>-unconfigured-aarch64.dmg` | `MyDesk-<ver>-aarch64.7z` |
+| Windows x64 | `MyDesk-<ver>-unconfigured-x86_64-windows.msi` | `MyDesk-<ver>-x86_64-windows.7z` |
+| Linux x64 | `MyDesk-<ver>-unconfigured-x86_64-linux.deb` | `MyDesk-<ver>-x86_64-linux.7z` |
+
+注入构建的 7z 内含对应的 `.dmg`、`.msi` 或 `.deb`，安装包与归档同名，仅扩展名不同。Windows 可用 7-Zip 的图形界面解压。用命令行时，在归档所在目录执行对应平台的命令，把 `<ver>` 换成实际版本，并在提示时输入 `MYDESK_ARTIFACT_PASSWORD`。macOS 可用 `brew install sevenzip` 安装 `7zz`。Ubuntu 22.04 可用 `sudo apt install p7zip-full` 安装 `7z`。
 
 ```sh
 7zz x 'MyDesk-<ver>-aarch64.7z'
+7z x 'MyDesk-<ver>-x86_64-windows.7z'
+7z x 'MyDesk-<ver>-x86_64-linux.7z'
 ```
 
-公开仓库的访问者可以下载加密包。包内 DMG 及文件名以 AES-256 加密，密码应通过私密渠道分享。解密后的 DMG 包含已注入的服务器配置。
+公开仓库的访问者可以下载加密包。7z 使用 AES-256 加密包内的文件和文件名，密码应通过私密渠道分享。解密后的安装包包含已注入的服务器配置。
 
 ## 上游同步
 
