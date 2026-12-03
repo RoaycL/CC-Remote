@@ -129,8 +129,8 @@ class _MacToolbar extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                         color: MdColors.textPrimary)),
                 Positioned(
-                  left: 12,
-                  child: _TrafficClose(
+                  right: 8,
+                  child: _CloseButton(
                       onTap: () => Navigator.of(context).maybePop()),
                 ),
               ],
@@ -153,36 +153,42 @@ class _MacToolbar extends StatelessWidget {
   }
 }
 
-class _TrafficClose extends StatefulWidget {
+/// Quiet round × in the sheet's title row (a lone red traffic light looked
+/// out of place on an in-window panel).
+class _CloseButton extends StatefulWidget {
   final VoidCallback onTap;
-  const _TrafficClose({required this.onTap});
+  const _CloseButton({required this.onTap});
 
   @override
-  State<_TrafficClose> createState() => _TrafficCloseState();
+  State<_CloseButton> createState() => _CloseButtonState();
 }
 
-class _TrafficCloseState extends State<_TrafficClose> {
+class _CloseButtonState extends State<_CloseButton> {
   bool _hover = false;
 
   @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Container(
-          width: 12,
-          height: 12,
-          decoration: BoxDecoration(
-            color: const Color(0xFFFF5F57),
-            shape: BoxShape.circle,
-            border: Border.all(color: const Color(0xFFE2463F), width: 0.5),
+    return Tooltip(
+      message: '关闭',
+      waitDuration: const Duration(milliseconds: 600),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 90),
+            width: 22,
+            height: 22,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: Colors.black.mdAlpha(_hover ? 0.10 : 0.05),
+            ),
+            child: Icon(Icons.close_rounded,
+                size: 14,
+                color: _hover ? MdColors.textPrimary : MdColors.textSecondary),
           ),
-          child: _hover
-              ? const Icon(Icons.close_rounded,
-                  size: 9, color: Color(0xFF7A0F0A))
-              : null,
         ),
       ),
     );

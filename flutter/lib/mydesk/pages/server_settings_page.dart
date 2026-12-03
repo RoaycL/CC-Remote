@@ -8,6 +8,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import '../server_config.dart';
 import '../settings/settings_page.dart';
 import '../theme.dart';
+import '../update.dart';
 import '../widgets/popover.dart';
 
 void showMdServerSettings(BuildContext context) {
@@ -47,6 +48,11 @@ class MdSettingsMenu extends StatelessWidget {
                     : showMdServerSettings(context)),
               ),
               const MdMenuDivider(),
+              MdMenuItem(
+                icon: Icons.system_update_alt_rounded,
+                label: '检查更新',
+                onTap: () => run(() => showMdCheckUpdate(context)),
+              ),
               MdMenuItem(
                 icon: Icons.info_outline_rounded,
                 label: '关于 MyDesk',
