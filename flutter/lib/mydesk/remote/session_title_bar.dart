@@ -95,21 +95,46 @@ class _SecurityShield extends StatelessWidget {
       final encrypted = connection.secure.value == ConnectionType.strSecure;
       final direct = connection.direct.value == ConnectionType.strDirect;
       final fingerprint = FingerprintState.find(id).value;
-      final security = encrypted ? tr('加密连接') : tr('未加密连接');
-      final transport = direct ? tr('直连') : tr('中继');
+      final streamType = connection.stream_type.value;
+      final lan = streamType == 'LAN' || streamType == 'LAN (unverified)';
+      final lanUnverified = streamType == 'LAN (unverified)';
+      final security = lanUnverified
+          ? tr('对方身份未经核实')
+          : encrypted
+              ? tr('加密连接')
+              : tr('未加密连接');
+      final transport = lan
+          ? tr('局域网直连')
+          : direct
+              ? tr('直连')
+              : tr('中继');
+      final trusted = encrypted && !lanUnverified;
       return Tooltip(
         message: [
           if (valid) '$security / $transport' else tr('正在连接'),
           if (valid && fingerprint.isNotEmpty) tr('指纹 {0}', [fingerprint]),
         ].join('\n'),
-        child: Icon(
-          encrypted ? Icons.verified_user_outlined : Icons.shield_outlined,
-          size: 15,
-          color: !valid
-              ? const Color(0xff818995)
-              : encrypted
-                  ? const Color(0xff327b59)
-                  : const Color(0xffa46832),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              trusted ? Icons.verified_user_outlined : Icons.shield_outlined,
+              size: 15,
+              color: !valid
+                  ? const Color(0xff818995)
+                  : trusted
+                      ? const Color(0xff327b59)
+                      : const Color(0xffa46832),
+            ),
+            if (valid && lan) ...[
+              const SizedBox(width: 4),
+              Text(
+                tr('局域网'),
+                style: const TextStyle(
+                    fontSize: 11, height: 1.2, color: Color(0xff646a73)),
+              ),
+            ],
+          ],
         ),
       );
     });

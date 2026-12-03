@@ -3009,7 +3009,7 @@ message RelayGrant {
 
     server = "src/server.rs"
     anchor = "    let mut stream = stream;\n    // The address the connection layer keys on, whitelist and admission alike."
-    overlay.literal(server, "Require a keyed connection for hand-off sessions", anchor, """    create_tcp_connection_inner(server, stream, addr, secure, meta, false).await
+    overlay.literal(server, "Require a keyed connection for hand-off sessions", anchor, """    create_tcp_connection_inner(server, stream, addr, secure, meta, ConnectionHandshake::Upstream).await
 }
 
 pub(crate) async fn create_tcp_connection_for_handoff(
@@ -3018,7 +3018,24 @@ pub(crate) async fn create_tcp_connection_for_handoff(
     addr: SocketAddr,
     meta: ConnectionMeta,
 ) -> ResultType<()> {
-    create_tcp_connection_inner(server, stream, addr, true, meta, true).await
+    create_tcp_connection_inner(server, stream, addr, true, meta, ConnectionHandshake::RelayHandoff).await
+}
+
+pub(crate) async fn create_mydesk_lan_connection(
+    server: ServerPtr,
+    stream: Stream,
+    addr: SocketAddr,
+) -> ResultType<()> {
+    create_tcp_connection_inner(
+        server, stream, addr, true, ConnectionMeta::default(), ConnectionHandshake::Lan,
+    ).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectionHandshake {
+    Upstream,
+    RelayHandoff,
+    Lan,
 }
 
 async fn create_tcp_connection_inner(
@@ -3027,12 +3044,12 @@ async fn create_tcp_connection_inner(
     addr: SocketAddr,
     secure: bool,
     meta: ConnectionMeta,
-    require_encryption: bool,
+    handshake: ConnectionHandshake,
 ) -> ResultType<()> {
 """ + anchor)
     anchor = '    #[cfg(target_os = "macos")]\n    {\n        use std::process::Command;'
     overlay.literal(server, "Do not run a hand-off session over an unkeyed stream", anchor,
-                    '    if require_encryption && !stream.is_secured() {\n'
+                    '    if handshake == ConnectionHandshake::RelayHandoff && !stream.is_secured() {\n'
                     '        bail!("Relay hand-off did not establish end-to-end encryption");\n'
                     '    }\n\n' + anchor)
 
@@ -3149,6 +3166,292 @@ async fn create_tcp_connection_inner(
         }""")
 
 
+def patch_lan(overlay):
+    anchor = "pub use libc;"
+    overlay.literal("libs/hbb_common/src/lib.rs", "Reuse the existing socket dependency for LAN hosting",
+                    anchor, anchor + "\npub use socket2;")
+
+    proto = "libs/hbb_common/protos/rendezvous.proto"
+    anchor = "message PeerDiscovery {"
+    overlay.literal(proto, "Optional LAN-by-ID data in the discovery protocol", anchor, """message MydeskLanProbe {
+  bytes nonce = 1;
+  uint32 port = 2;
+  bytes public_key = 3;
+}
+
+message PeerDiscovery {
+  MydeskLanProbe mydesk_lan = 100;""")
+    anchor = "mod lan;"
+    overlay.literal("src/lib.rs", "MyDesk LAN-by-ID module", anchor,
+                    anchor + '\nmod md_lan {\n'
+                    '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/lan.rs"));\n}')
+
+    discovery = "src/lan.rs"
+    anchor = "pub(super) fn start_listening() -> ResultType<()> {"
+    overlay.literal(discovery, "Share the discovery socket with the ID probe", anchor,
+                    "pub(super) fn start_listening(legacy_discovery: bool) -> ResultType<()> {\n"
+                    "    let mut id_replies = crate::md_lan::Replies::default();")
+    anchor = '                        if p.cmd == "ping"'
+    overlay.literal(discovery, "Dispatch targeted probes before stock peer-list discovery", anchor,
+                    """                        if p.cmd == crate::md_lan::PROBE {
+                            if let Err(err) = id_replies.respond(&socket, addr, &p, len) {
+                                log::trace!("LAN ID discovery reply: {err}");
+                            }
+                            continue;
+                        }
+                        if legacy_discovery && p.cmd == "ping"
+""".rstrip())
+
+    mediator = "src/rendezvous_mediator.rs"
+    anchor = """        if start_lan_listening {
+            std::thread::spawn(move || {
+                allow_err!(super::lan::start_listening());
+            });
+        }"""
+    overlay.literal(mediator, "Run LAN-by-ID discovery in portable and installed hosts", anchor,
+                    """        std::thread::spawn(move || {
+            loop {
+                if let Err(err) = super::lan::start_listening(start_lan_listening) {
+                    hbb_common::throttled_log!(
+                        std::time::Duration::from_secs(60), warn, "LAN discovery listener: {err}"
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });""")
+    anchor = "async fn direct_server(server: ServerPtr) {"
+    overlay.literal(mediator, "Track the separate LAN listener beside direct-IP hosting", anchor,
+                    anchor + "\n    let mut lan = crate::md_lan::Listener::default();")
+    anchor = "        if !disabled && listener.is_none() {\n            port = get_direct_port();"
+    overlay.literal(mediator, "Release the LAN default port before enabling unrestricted direct IP",
+                    anchor, """        lan.update(
+            &server,
+            (!disabled).then(|| get_direct_port() as u16),
+            listener.as_ref().map(|_| port as u16),
+        )
+        .await;
+""" + anchor)
+    anchor = """                        if port != get_direct_port() {
+                            break;
+                        }
+                        sleep(1.).await;"""
+    overlay.literal(mediator, "Keep LAN hosting responsive while direct-IP bind is blocked", anchor,
+                    """                        if port != get_direct_port()
+                            || !option2bool(OPTION_DIRECT_SERVER, &Config::get_option(OPTION_DIRECT_SERVER))
+                            || option2bool("stop-service", &Config::get_option("stop-service"))
+                        {
+                            break;
+                        }
+                        lan.update(&server, Some(port as u16), None).await;
+                        sleep(1.).await;""")
+
+    server = "src/server.rs"
+    anchor = "        handshake = identity_handshake(&mut stream, secure) => handshake?,"
+    overlay.literal(server, "Keep the LAN key exchange inside the unauthenticated admission limit",
+                    anchor, """        handshake = async {
+            if handshake == ConnectionHandshake::Lan {
+                tokio::time::timeout(crate::md_lan::HANDSHAKE_TIME, async {
+                    identity_handshake(&mut stream, true, true).await?;
+                    if !stream.is_secured() || !crate::md_lan::hosting() {
+                        bail!("LAN handshake could not be completed");
+                    }
+                    stream.send_raw(crate::md_lan::READY.to_vec()).await
+                }).await?
+            } else {
+                identity_handshake(&mut stream, secure, false).await
+            }
+        } => handshake?,""")
+    anchor = "async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()> {"
+    overlay.literal(server, "Require a strict key exchange for LAN-by-ID", anchor,
+                    anchor.replace("secure: bool", "secure: bool, lan: bool"))
+    anchor = "                    if let Some(message::Union::PublicKey(pk)) = msg_in.union {"
+    overlay.literal(server, "LAN exchanges require key material and separate direction keys", anchor,
+                    anchor + """
+                        if lan && (pk.kx_version == 0 || pk.asymmetric_value.len() != box_::PUBLICKEYBYTES) {
+                            bail!("Invalid LAN key exchange");
+                        }""")
+    anchor = """                    } else {
+                        log::error!("Handshake failed: invalid message type");
+                    }"""
+    overlay.literal(server, "Reject invalid LAN handshakes without triggering legacy fallback", anchor,
+                    """                    } else if lan {
+                        bail!("Expected LAN key exchange");
+""" + anchor)
+
+    client = "src/client.rs"
+    anchor = "        let (rendezvous_server, servers, contained) = if other_server.is_empty() {"
+    overlay.literal(client, "Start LAN probing independently of rendezvous lookup", anchor,
+                    """        let (identity, _) = tokio::sync::watch::channel(crate::md_lan::RendezvousIdentity::default());
+        let normal = Self::start_id(peer, other_server, key, token, conn_type, interface, &identity);
+        crate::md_lan::race(peer, other_server, key, &identity, normal).await
+    }
+
+    async fn start_id(
+        peer: &str,
+        other_server: &str,
+        key: &str,
+        token: &str,
+        conn_type: ConnType,
+        interface: impl Interface,
+        identity: &tokio::sync::watch::Sender<crate::md_lan::RendezvousIdentity>,
+    ) -> crate::md_lan::StartResult {
+""" + anchor)
+    for name, webrtc in (("preferred", "webrtc_offerer"), ("fallback", "None")):
+        tail = "rendezvous_server.clone()," if name == "preferred" else "rendezvous_server,"
+        anchor = f"            {webrtc},\n            {tail}"
+        overlay.literal(client, f"Share the signed hbbs identity with the {name} attempt", anchor,
+                        f"            identity,\n" + anchor)
+    anchor = "        webrtc_offerer: Option<WebRTCStream>,\n        mut rendezvous_server: String,"
+    overlay.literal(client, "Receive identity updates from the existing punch attempts", anchor,
+                    "        identity: &tokio::sync::watch::Sender<crate::md_lan::RendezvousIdentity>,\n"
+                    + anchor)
+    anchor = "                    Some(rendezvous_message::Union::PunchHoleResponse(ph)) => {"
+    overlay.literal(client, "Publish the signed identity from a punch response", anchor,
+                    anchor + "\n                        crate::md_lan::RendezvousIdentity::record("
+                    "identity, &peer, &key, &ph.pk);")
+    anchor = "                        signed_id_pk = rr.pk().into();"
+    overlay.literal(client, "Publish the signed identity from a relay response", anchor,
+                    anchor + "\n                        crate::md_lan::RendezvousIdentity::record("
+                    "identity, &peer, &key, &signed_id_pk);")
+
+    anchor = "    fn get_lch(&self) -> Arc<RwLock<LoginConfigHandler>>;"
+    overlay.literal(client, "Optional LAN session events", anchor,
+                    """    fn mydesk_lan_unverified(&self, _request: Uuid) -> bool {
+        false
+    }
+
+    fn mydesk_lan_connection_ready(&self, _stream_type: &str) {}
+
+""" + anchor)
+    anchor = "    ContinueInsecureConnection,"
+    overlay.literal(client, "Bind the UI consent to the current LAN attempt", anchor,
+                    anchor + "\n    MydeskLanDecision(Uuid, bool),")
+
+    session = "src/ui_session_interface.rs"
+    anchor = "    pub fn continue_insecure_connection(&self, continue_insecure: bool) {"
+    overlay.literal(session, "Forward an attempt-specific LAN decision to the session", anchor,
+                    """    #[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
+    pub(crate) fn mydesk_lan_decision(&self, decision: &str) {
+        let Some((request, action)) = decision.split_once(':') else { return };
+        let Ok(request) = uuid::Uuid::parse_str(request) else { return };
+        let allow = match action {
+            "continue" => true,
+            "cancel" => false,
+            _ => return,
+        };
+        self.send(Data::MydeskLanDecision(request, allow));
+    }
+
+""" + anchor)
+    anchor = "    fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool);"
+    overlay.literal(session, "Default unverified LAN handling for non-Flutter clients", anchor,
+                    "    fn mydesk_lan_unverified(&self, _request: uuid::Uuid) -> bool {\n"
+                    "        false\n"
+                    "    }\n" + anchor)
+    anchor = "    fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str) {"
+    overlay.literal(session, "Send LAN connection metadata to the session UI handler", anchor,
+                    """    fn mydesk_lan_unverified(&self, request: uuid::Uuid) -> bool {
+        self.ui_handler.mydesk_lan_unverified(request)
+    }
+
+    fn mydesk_lan_connection_ready(&self, stream_type: &str) {
+        self.ui_handler.set_connection_type(stream_type == crate::md_lan::VERIFIED, true, stream_type);
+    }
+
+""" + anchor)
+
+    io_loop = "src/client/io_loop.rs"
+    anchor = """                if !is_secured
+                    && !crate::common::is_direct_ip_access(&self.handler.get_id())
+                    && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
+                {"""
+    overlay.literal(io_loop, "Block session login until the user accepts an unverified LAN peer", anchor,
+                    """                let rejected = if stream_type == crate::md_lan::UNVERIFIED {
+                    !crate::md_lan::confirm_unverified(&self.handler, &mut self.receiver).await
+                } else {
+                    !is_secured
+                        && !crate::common::is_direct_ip_access(&self.handler.get_id())
+                        && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
+                };
+                if rejected {""")
+
+    forward = "src/port_forward.rs"
+    anchor = "kcp, _stream_type), (feedback, rendezvous_server))"
+    overlay.literal(forward, "Read the transport of both forwarding login paths", anchor,
+                    "kcp, stream_type), (feedback, rendezvous_server))", count=2)
+    anchor = "    if !stream.is_secured() && !crate::common::is_direct_ip_access(id) {"
+    overlay.literal(forward, "Gate both forwarding login paths before any peer messages are processed",
+                    anchor, """    if matches!(stream_type, crate::md_lan::VERIFIED | crate::md_lan::UNVERIFIED) {
+        interface.mydesk_lan_connection_ready(stream_type);
+        if stream_type == crate::md_lan::UNVERIFIED
+            && !crate::md_lan::confirm_unverified(&interface, ui_receiver).await
+        {
+            *close_port_forward = true;
+            return Ok(None);
+        }
+    }
+""" + anchor, count=2)
+
+    flutter = "src/flutter.rs"
+    anchor = '    fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str) {'
+    overlay.literal(flutter, "Emit an attempt-specific Flutter LAN verification event", anchor,
+                    """    fn mydesk_lan_unverified(&self, request: uuid::Uuid) -> bool {
+        self.push_event(crate::md_lan::UNVERIFIED_EVENT, &[("request_id", &request.to_string())], &[]);
+        true
+    }
+
+""" + anchor)
+    anchor = '                ("secure", &is_secured.to_string()),\n                ("direct", &direct.to_string()),'
+    overlay.literal(flutter, "Add LAN and verification flags to connection_ready", anchor,
+                    """                ("secure", &(is_secured && stream_type != crate::md_lan::UNVERIFIED).to_string()),
+                ("direct", &direct.to_string()),
+                ("lan", &matches!(stream_type, crate::md_lan::VERIFIED | crate::md_lan::UNVERIFIED).to_string()),
+                ("lan_unverified", &(stream_type == crate::md_lan::UNVERIFIED).to_string()),""")
+    anchor = '        if key == "continue-insecure-connection"'
+    overlay.literal("src/flutter_ffi.rs", "Expose the LAN decision through the existing session bridge",
+                    anchor, """        if key == crate::md_lan::UNVERIFIED_EVENT {
+            s.mydesk_lan_decision(&value);
+            return;
+        }
+""" + anchor)
+
+    model = "flutter/lib/models/model.dart"
+    anchor = "class FfiModel with ChangeNotifier {"
+    overlay.literal(model, "Expose LAN transport and consent state on the session model", anchor,
+                    anchor + "\n  final mydeskLan = MyDeskLanSession();")
+    anchor = "import '../common.dart';"
+    overlay.literal(model, "Import the MyDesk LAN session state", anchor,
+                    anchor + "\nimport '../mydesk/lan/session.dart';"
+                    "\nimport '../mydesk/widgets/lan_dialog.dart';")
+    anchor = "  clear() {\n    _pi = PeerInfo();"
+    overlay.literal(model, "Clear LAN state with the existing session state", anchor,
+                    "  clear() {\n    mydeskLan.reset();\n    _pi = PeerInfo();")
+    anchor = "    setConnectionType(peerId, data.secure, data.direct, data.streamType);"
+    overlay.literal(model, "Restore the LAN transport after moving a session between windows", anchor,
+                    "    mydeskLan.connectionReady(data.streamType);\n" + anchor)
+    anchor = """      } else if (name == 'connection_ready') {
+        setConnectionType(peerId, evt['secure'] == 'true',"""
+    overlay.literal(model, "Handle LAN metadata and the explicit decision callback", anchor,
+                    """      } else if (name == MyDeskLanSession.unverifiedEvent) {
+        mydeskLan.requireConfirmation(evt['request_id'] ?? '', (value) =>
+            bind.sessionSetCommon(sessionId: sessionId,
+                key: MyDeskLanSession.unverifiedEvent, value: value));
+        if (isDesktop) { // MYDESK_UI
+          showMdLanUnverified(
+              parent.target!.dialogManager, mydeskLan, evt['request_id'] ?? '', peerId);
+        }
+      } else if (name == 'connection_ready') {
+        mydeskLan.connectionReady(evt['stream_type'] ?? '');
+        setConnectionType(peerId, evt['secure'] == 'true',""")
+
+    web = "flutter/lib/web/bridge.dart"
+    anchor = """  Future<void> sessionSetCommon(
+      {required UuidValue sessionId, required String key, required String value, dynamic hint}) {
+      js.context.callMethod('setByName', ["""
+    overlay.literal(web, "Keep native LAN consent out of the web transport", anchor,
+                    anchor.replace("      js.context", "      if (key == 'mydesk-lan-unverified') return Future.value();\n      js.context"))
+
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -3178,6 +3481,7 @@ def main():
             patch_relay(overlay)
             patch_account_gate(overlay)
             patch_relay_handoff(overlay)
+            patch_lan(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

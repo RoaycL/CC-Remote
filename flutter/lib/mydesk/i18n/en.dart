@@ -694,4 +694,20 @@ const Map<String, String> mdEn = {
       'Open TCP port 21117 in the server firewall and your cloud provider\'s security group. If you use another port, it must be 1024 or higher.',
   '打开「设置 → 网络」，填写中继地址和密钥。登录后会自动同步到你的其他设备；由你发起连接时，对方也会使用你的中继，无需在对方设备上设置。':
       'Open Settings → Network and enter the relay address and key. Once you sign in, they sync to your other devices. When you start a connection, the other device uses your relay too, with no setup on its side.',
+  '无法确认对方身份':
+      'Can\'t verify this device',
+  '取消连接':
+      'Cancel',
+  '仍然连接':
+      'Connect anyway',
+  '在局域网中找到了设备 {0}，但现在无法通过服务器核实它的身份，也没有与它连接过的记录。':
+      'Device {0} answered on your local network, but its identity can\'t be checked with the server right now, and you haven\'t connected to it before.',
+  '同一网络里的其他设备可能冒充它。确认这就是你要连接的电脑后再继续；继续之前不会发送密码。':
+      'Another device on the same network could be pretending to be it. Continue only if you\'re sure this is the right computer. Your password isn\'t sent until you continue.',
+  '对方身份未经核实':
+      'Device not verified',
+  '局域网直连':
+      'Direct over local network',
+  '局域网':
+      'LAN',
 };
