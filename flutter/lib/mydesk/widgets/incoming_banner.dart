@@ -1,10 +1,8 @@
 // "This computer is being controlled" banner at the top of the sidebar.
 //
-// Incoming connections are owned by the connection-manager (CM) process on
-// desktop; the main window polls `cmGetClientsState` and simply hides the
-// banner when it cannot see any authorized client.
-// TODO(mydesk): verify this sees CM clients from the main window process;
-// otherwise wire an IPC query.
+// Incoming connections live in the separate `--cm` process on desktop, so the
+// main window reads `video_conn_count` from `bind.mainGetConnectStatus()`
+// (synced every 1s from `--server` via `ipc::Data::VideoConnCount`).
 import 'dart:async';
 import 'dart:convert';
 
@@ -34,12 +32,11 @@ class _IncomingBannerState extends State<IncomingBanner> {
   Future<void> _poll() async {
     int n = 0;
     try {
-      final raw = await bind.cmGetClientsState();
-      final list = jsonDecode(raw);
-      if (list is List) {
-        n = list
-            .where((c) => c is Map && c['authorized'] == true)
-            .length;
+      final raw = await bind.mainGetConnectStatus();
+      final status = jsonDecode(raw);
+      if (status is Map && status['status_num'] != -1) {
+        final v = status['video_conn_count'];
+        if (v is int) n = v;
       }
     } catch (_) {}
     if (mounted && n != _count) setState(() => _count = n);

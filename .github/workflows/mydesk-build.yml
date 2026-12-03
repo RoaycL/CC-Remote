@@ -1,0 +1,299 @@
+name: MyDesk build
+
+on:
+  workflow_dispatch:
+    inputs:
+      with_server:
+        description: Inject the configured MyDesk server defaults
+        type: boolean
+        default: true
+  push:
+    tags:
+      - 'mydesk-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mydesk-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MAC_RUST_VERSION: "1.81"
+  FLUTTER_MACOS_ARM_VERSION: "3.44.9"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  APP_PATH: flutter/build/macos/Build/Products/Release/MyDesk.app
+  WITH_SERVER: ${{ github.event_name == 'push' || inputs.with_server }}
+
+jobs:
+  macos-arm64:
+    runs-on: macos-26
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Check for previously injected server defaults
+        run: |
+          if grep -qE '// MYDESK_(RENDEZVOUS_SERVER|RELAY_SERVER|API_SERVER|RS_PUB_KEY)$' \
+            libs/hbb_common/src/config.rs src/common.rs; then
+            echo "::error::The checkout already contains MyDesk server defaults. Build from clean sources."
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+
+      - name: Apply MyDesk branding
+        if: env.WITH_SERVER == 'false'
+        run: python3 custom/apply.py --brand custom/brand.toml
+
+      - name: Apply MyDesk branding and optional server defaults
+        id: overlay
+        if: env.WITH_SERVER == 'true'
+        env:
+          MYDESK_RENDEZVOUS_SERVER: ${{ secrets.MYDESK_RENDEZVOUS_SERVER }}
+          MYDESK_RELAY_SERVER: ${{ secrets.MYDESK_RELAY_SERVER }}
+          MYDESK_API_SERVER: ${{ secrets.MYDESK_API_SERVER }}
+          MYDESK_RS_PUB_KEY: ${{ secrets.MYDESK_RS_PUB_KEY }}
+        run: |
+          injected=false
+          for name in MYDESK_RENDEZVOUS_SERVER MYDESK_RELAY_SERVER MYDESK_API_SERVER MYDESK_RS_PUB_KEY; do
+            if [[ -n "${!name}" ]]; then
+              injected=true
+            else
+              unset "$name"
+            fi
+          done
+          python3 custom/apply.py --brand custom/brand.toml
+          echo "injected=$injected" >> "$GITHUB_OUTPUT"
+
+      - name: Require a password for an injected build
+        if: steps.overlay.outputs.injected == 'true'
+        env:
+          MYDESK_ARTIFACT_PASSWORD: ${{ secrets.MYDESK_ARTIFACT_PASSWORD }}
+        run: |
+          if [[ -z "$MYDESK_ARTIFACT_PASSWORD" ]]; then
+            echo "::error::Set MYDESK_ARTIFACT_PASSWORD before building with server defaults."
+            exit 1
+          fi
+
+      - name: Install build runtime
+        run: |
+          brew install llvm create-dmg gnu-sed
+          command -v pkg-config >/dev/null || brew install pkg-config
+          command -v pod >/dev/null || brew install cocoapods
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+
+      - name: Install 7-Zip for encrypted packaging
+        if: steps.overlay.outputs.injected == 'true'
+        run: brew install sevenzip
+
+      - name: Install NASM
+        run: |
+          cd "$RUNNER_TEMP"
+          wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
+          unzip nasm-2.16.03-macosx.zip
+          ./nasm-2.16.03/nasm --version
+          echo "$RUNNER_TEMP/nasm-2.16.03" >> "$GITHUB_PATH"
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          architecture: arm64
+          flutter-version: ${{ env.FLUTTER_MACOS_ARM_VERSION }}
+
+      - name: Keep CocoaPods for Flutter 3.44
+        run: flutter config --no-enable-swift-package-manager
+
+      - name: Work around Flutter scheduler issue
+        run: |
+          cd "$(dirname "$(command -v flutter)")"
+          sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart
+          grep -n '_setFramesEnabledState(false);' ../packages/flutter/lib/src/scheduler/binding.dart
+
+      - name: Patch sources for Flutter 3.44
+        run: |
+          export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+          bash .github/patches/apply_flutter_3.44_source_patches.sh
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: aarch64-apple-darwin
+          components: rustfmt
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: mydesk-aarch64-apple-darwin
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
+        run: |
+          if ! "$VCPKG_ROOT/vcpkg" install --x-install-root="$VCPKG_ROOT/installed"; then
+            find "$VCPKG_ROOT" -name '*.log' -print -exec cat {} +
+            exit 1
+          fi
+
+      - name: Save vcpkg binary cache
+        if: github.ref == 'refs/heads/mydesk'
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: mydesk-aarch64-apple-darwin
+
+      - name: Install Flutter Rust Bridge tools
+        run: |
+          cargo install cargo-expand --version "$CARGO_EXPAND_VERSION" --locked
+          cargo install flutter_rust_bridge_codegen --version "$FLUTTER_RUST_BRIDGE_VERSION" --features uuid --locked
+
+      - name: Generate Flutter Rust Bridge
+        env:
+          INJECTED: ${{ steps.overlay.outputs.injected }}
+        run: |
+          generate_bridge() {
+            ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs \
+              --dart-output ./flutter/lib/generated_bridge.dart \
+              --c-output ./flutter/macos/Runner/bridge_generated.h
+          }
+          # Compiler diagnostics can include source literals from the overlay.
+          if [[ "$INJECTED" == 'true' ]]; then
+            generate_bridge >/dev/null 2>&1 || { echo "::error::Bridge generation failed for the injected build."; exit 1; }
+          else
+            generate_bridge
+          fi
+          cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
+
+      - name: Set the macOS deployment target
+        run: |
+          export MACOSX_DEPLOYMENT_TARGET=12.3
+          sed -i -e "s/MACOSX_DEPLOYMENT_TARGET=[0-9]*\.[0-9]*/MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET/" build.py
+          sed -i -e "s/platform :osx, '.*'/platform :osx, '$MACOSX_DEPLOYMENT_TARGET'/" flutter/macos/Podfile
+          sed -i -e "s/osx_minimum_system_version = \"[0-9]*\.[0-9]*\"/osx_minimum_system_version = \"$MACOSX_DEPLOYMENT_TARGET\"/" Cargo.toml
+          sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*\.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = $MACOSX_DEPLOYMENT_TARGET;/" flutter/macos/Runner.xcodeproj/project.pbxproj
+          # Xcode 26 also needs the generated CocoaPods targets raised to the deployment target.
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          podfile = Path("flutter/macos/Podfile")
+          source = podfile.read_text()
+          anchor = "    flutter_additional_macos_build_settings(target)\n"
+          deployment_target = os.environ["MACOSX_DEPLOYMENT_TARGET"]
+          setting = (
+              "    target.build_configurations.each { |c| "
+              f"c.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '{deployment_target}' }}\n"
+          )
+          if source.count(anchor) != 1:
+              raise SystemExit("CocoaPods deployment target anchor changed")
+          if setting not in source:
+              podfile.write_text(source.replace(anchor, anchor + setting))
+          PY
+          echo "MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET" >> "$GITHUB_ENV"
+
+      - name: Build MyDesk
+        env:
+          INJECTED: ${{ steps.overlay.outputs.injected }}
+        run: |
+          build_app() {
+            ./build.py --flutter --hwcodec --unix-file-copy-paste --screencapturekit
+          }
+          if [[ "$INJECTED" == 'true' ]]; then
+            build_app >/dev/null 2>&1 || { echo "::error::MyDesk compilation failed for the injected build."; exit 1; }
+          else
+            build_app
+          fi
+
+      - name: Ad-hoc sign the bundle and create the DMG
+        id: dmg
+        env:
+          INJECTED: ${{ steps.overlay.outputs.injected }}
+        run: |
+          version=$(python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import tomllib
+
+          version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?", version):
+              raise SystemExit("Unexpected Cargo package version")
+          print(version)
+          PY
+          )
+          stem="MyDesk-$version-aarch64"
+          if [[ "$INJECTED" != 'true' ]]; then
+            stem="MyDesk-$version-unconfigured-aarch64"
+          fi
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict "$APP_PATH"
+          create_dmg=$(readlink -f "$(command -v create-dmg)")
+          sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$create_dmg"
+          mkdir "$RUNNER_TEMP/mydesk-artifact"
+          create-dmg --volname "MyDesk Installer" --icon "MyDesk.app" 200 190 \
+            --hide-extension "MyDesk.app" --window-size 800 400 --app-drop-link 600 185 \
+            "$RUNNER_TEMP/mydesk-artifact/$stem.dmg" "$APP_PATH"
+          echo "stem=$stem" >> "$GITHUB_OUTPUT"
+
+      - name: Encrypt the injected DMG
+        if: steps.overlay.outputs.injected == 'true'
+        working-directory: ${{ runner.temp }}/mydesk-artifact
+        env:
+          STEM: ${{ steps.dmg.outputs.stem }}
+          MYDESK_ARTIFACT_PASSWORD: ${{ secrets.MYDESK_ARTIFACT_PASSWORD }}
+        run: |
+          : "${MYDESK_ARTIFACT_PASSWORD:?MYDESK_ARTIFACT_PASSWORD is required}"
+          7zz a -t7z -mhe=on -mx=0 "-p$MYDESK_ARTIFACT_PASSWORD" "${STEM}.7z" "${STEM}.dmg"
+          7zz t "-p$MYDESK_ARTIFACT_PASSWORD" "${STEM}.7z"
+          rm -- "${STEM}.dmg"
+
+      - name: Upload the encrypted DMG archive
+        if: steps.overlay.outputs.injected == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.dmg.outputs.stem }}-encrypted
+          path: ${{ runner.temp }}/mydesk-artifact/${{ steps.dmg.outputs.stem }}.7z
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload the unconfigured DMG
+        if: steps.overlay.outputs.injected != 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.dmg.outputs.stem }}
+          path: ${{ runner.temp }}/mydesk-artifact/${{ steps.dmg.outputs.stem }}.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  # windows-x64:
+  #   runs-on: windows-2022
+  #   steps:
+  #     # TODO: Set up the pinned Windows Rust, Flutter, bridge and vcpkg toolchains.
+  #     # TODO: Apply the Windows overlay, package the installer and encrypt injected builds.

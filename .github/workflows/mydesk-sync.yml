@@ -1,0 +1,135 @@
+name: MyDesk upstream sync
+
+on:
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: mydesk-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # apply.py --check also validates the generated macOS icon with sips and iconutil.
+    runs-on: macos-26
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout mydesk
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: mydesk
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Fast-forward the master mirror
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git remote add upstream https://github.com/rustdesk/rustdesk.git
+          git fetch --no-tags upstream refs/heads/master:refs/remotes/upstream/master
+          if ! git merge-base --is-ancestor origin/master upstream/master; then
+            echo "::error::Cannot fast-forward origin/master to upstream/master. Check the mirror history."
+            exit 1
+          fi
+          if [[ "$(git rev-parse origin/master)" != "$(git rev-parse upstream/master)" ]]; then
+            gh auth setup-git --hostname github.com
+            git push origin refs/remotes/upstream/master:refs/heads/master
+          fi
+
+      - name: Merge master into a temporary branch
+        id: merge
+        run: |
+          if git merge-base --is-ancestor upstream/master HEAD; then
+            echo "mydesk already contains upstream/master."
+            exit 0
+          fi
+
+          branch="sync/upstream-$(date -u +'%Y-%m-%dT%H%M%SZ')"
+          git switch -c "$branch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git merge --no-ff --no-edit upstream/master; then
+            echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          else
+            git diff --name-only --diff-filter=U > "$RUNNER_TEMP/mydesk-conflicts.txt"
+            git merge --abort
+            if [[ ! -s "$RUNNER_TEMP/mydesk-conflicts.txt" ]]; then
+              echo "::error::Git merge failed without reporting conflicting files."
+              exit 1
+            fi
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check overlay anchors on the merged tree
+        id: overlay
+        if: steps.merge.outputs.branch != ''
+        env:
+          # Exercise all optional anchors with placeholders, even when the fork has no server secrets.
+          MYDESK_RENDEZVOUS_SERVER: rendezvous.example.invalid:21116
+          MYDESK_RELAY_SERVER: relay.example.invalid:21117
+          MYDESK_API_SERVER: https://api.example.invalid
+          MYDESK_RS_PUB_KEY: FAKE_KEY_FOR_TEST
+        run: |
+          git submodule update --init --recursive
+          if ! python3 custom/apply.py --check 2>"$RUNNER_TEMP/mydesk-overlay-stderr.txt"; then
+            echo "drift=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update the sync issue
+        if: steps.merge.outputs.conflict == 'true' || steps.overlay.outputs.drift == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFLICT: ${{ steps.merge.outputs.conflict }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ "$CONFLICT" == 'true' ]]; then
+            title="Upstream sync conflict"
+            details="$RUNNER_TEMP/mydesk-conflicts.txt"
+            heading="Conflicting files"
+          else
+            title="Overlay anchors drifted after upstream sync"
+            details="$RUNNER_TEMP/mydesk-overlay-stderr.txt"
+            heading="Overlay check stderr"
+          fi
+
+          body="$RUNNER_TEMP/mydesk-sync-issue.md"
+          {
+            printf 'Upstream commit `%s`\n\nWorkflow run: %s\n\n### %s\n\n' \
+              "$(git rev-parse upstream/master)" "$RUN_URL" "$heading"
+            sed 's/^/    /' "$details"
+          } > "$body"
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 \
+            --json number,title \
+            | jq -r --arg title "$title" 'map(select(.title == $title)) | first | .number // empty')
+          if [[ -n "$number" ]]; then
+            gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$body"
+          fi
+          echo "::error::$title"
+          exit 1
+
+      - name: Push the sync branch and open a PR
+        if: steps.merge.outputs.branch != '' && steps.overlay.outputs.drift != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.merge.outputs.branch }}
+        run: |
+          gh auth setup-git --hostname github.com
+          git push origin "HEAD:refs/heads/$BRANCH"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base mydesk --head "$BRANCH" \
+            --title "Sync upstream master (${BRANCH#sync/upstream-})" \
+            --body "Merges rustdesk/rustdesk master at $(git rev-parse upstream/master). The MyDesk overlay anchor check passed."

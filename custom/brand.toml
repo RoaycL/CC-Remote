@@ -3,5 +3,9 @@ org = "com.mydesk"
 bundle_id_macos = "com.mydesk.mydesk"
 docs_url = "https://github.com/RoaycL/mydesk"
 
+# Optional overrides. Defaults are app_name and org + lowercase app_name.
+# windows_company = "MyDesk"
+# linux_app_id = "com.mydesk.mydesk"
+
 # desktop UI: "mydesk" (flutter/lib/mydesk) or "upstream"
 ui = "mydesk"

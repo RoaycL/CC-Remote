@@ -125,7 +125,7 @@ def write_file(path, data):
 
 
 def preview(path, original, output):
-    if path.endswith((".png", ".icns")):
+    if path.endswith((".png", ".icns", ".ico")):
         print(f"Binary files {'/dev/null' if original is None else f'a/{path}'} and b/{path} differ")
         return
 
@@ -188,6 +188,21 @@ def load_brand(path):
         brand["docs_url"], https_only=True
     ):
         raise PatchError(f"{path}: docs_url must be an HTTPS URL")
+    if brand["app_name"].lower() == "rustdesk":
+        raise PatchError(f"{path}: app_name must differ from the upstream brand")
+    defaults = {
+        "windows_company": brand["app_name"],
+        "linux_app_id": f'{brand["org"]}.{brand["app_name"].lower()}'.replace("-", "_"),
+    }
+    for key, pattern in (
+        ("windows_company", r"[A-Za-z0-9][A-Za-z0-9 .,'()-]*"),
+        ("linux_app_id", r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+"),
+    ):
+        value = brand.setdefault(key, defaults[key])
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            raise PatchError(f"{path}: invalid {key} (expected {pattern})")
+    if len(brand["linux_app_id"] + ".ipc") > 255:
+        raise PatchError(f"{path}: linux_app_id is too long for the D-Bus endpoint")
     return brand
 
 
@@ -496,12 +511,426 @@ def run_icon_tool(tool, *args):
         raise PatchError(f"{MACOS}/Runner/AppIcon.icns: {tool} failed ({error})") from None
 
 
+def resize_brand_pngs(sizes):
+    png = ROOT / "custom/icons/icon-1024.png"
+    with tempfile.TemporaryDirectory(prefix="mydesk-png-") as temporary:
+        images = {}
+        for size in sizes:
+            pixels = str(size)
+            output = Path(temporary) / f"{pixels}.png"
+            try:
+                subprocess.run(
+                    ["sips", "-z", pixels, pixels, str(png), "--out", str(output)],
+                    check=True, stdout=subprocess.DEVNULL,
+                )
+            except (OSError, subprocess.CalledProcessError) as error:
+                raise PatchError(f"custom/icons/icon-1024.png: sips failed ({error})") from None
+            images[size] = output.read_bytes()
+        return images
+
+
+def build_ico(images):
+    offset = 6 + 16 * len(images)
+    directory = [struct.pack("<HHH", 0, 1, len(images))]
+    for size, data in images.items():
+        directory.append(struct.pack(
+            "<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(data), offset,
+        ))
+        offset += len(data)
+    return b"".join(directory + list(images.values()))
+
+
 def patch_windows(overlay, brand):
-    """Reserved for Windows packaging and resources."""
+    name = brand["app_name"]
+    slug = name.lower()
+    company = brand["windows_company"]
+    runner = "flutter/windows/runner"
+    cmake = "flutter/windows/CMakeLists.txt"
+    overlay.literal(cmake, "project name", "project(rustdesk LANGUAGES CXX)",
+                    f"project({name} LANGUAGES CXX)")
+    overlay.literal(cmake, "BINARY_NAME", 'set(BINARY_NAME "rustdesk")',
+                    f'set(BINARY_NAME "{name}")')
+
+    resources = f"{runner}/Runner.rc"
+    for key, old, new in (
+        ("CompanyName", "Purslane Tech Pte. Ltd.", company),
+        ("FileDescription", "RustDesk Remote Desktop", f"{name} Remote Desktop"),
+        ("InternalName", "rustdesk", slug),
+        ("OriginalFilename", "rustdesk.exe", f"{name}.exe"),
+        ("ProductName", "RustDesk", name),
+        ("LegalCopyright", "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved.",
+         f"Copyright © 2026 {company.rstrip('.')}. All rights reserved."),
+    ):
+        overlay.literal(resources, key, f'VALUE "{key}", "{old}"', f'VALUE "{key}", "{new}"')
+    overlay.literal(f"{runner}/main.cpp", "fallback window title",
+                    'std::wstring app_name = L"RustDesk";', f'std::wstring app_name = L"{name}";')
+    for path in (f"{runner}/win32_window.cpp", "src/platform/windows.rs"):
+        overlay.literal(path, "Flutter window class", '"FLUTTER_RUNNER_WIN32_WINDOW"',
+                        f'"{name.upper().replace("-", "_")}_FLUTTER_RUNNER_WIN32_WINDOW"')
+
+    windows = "src/platform/windows.rs"
+    overlay.literal(
+        windows, "stock Inno Setup registry fallback",
+        'const IS1: &str = "{54E86BC2-6C85-41F3-A9EB-1A94AC9B1F93}_is1";\n\nfn get_subkey(',
+        "fn get_subkey(",
+    )
+    overlay.literal(
+        windows, "branded install registry lookup",
+        """    let subkey = get_subkey(IS1, false);
+    if !get_reg_of(&subkey, "InstallLocation").is_empty() {
+        return subkey;
+    }
+    let subkey = get_subkey(IS1, true);
+    if !get_reg_of(&subkey, "InstallLocation").is_empty() {
+        return subkey;
+    }
+    let subkey = get_subkey(&app_name, true);
+    if !get_reg_of(&subkey, "InstallLocation").is_empty() {
+        return subkey;
+    }
+    return get_subkey(&app_name, false);
+}""",
+        """    let subkey = get_subkey(&app_name, true);
+    if !get_reg_of(&subkey, "InstallLocation").is_empty() {
+        return subkey;
+    }
+    return get_subkey(&app_name, false);
+}""",
+    )
+    overlay.literal(
+        windows, "Sciter pre-login helper paths",
+        '.join("rustdesk-sciter");\n    let dst = dir.join("rustdesk.exe");',
+        f'.join("{slug}-sciter");\n    let dst = dir.join("{name}.exe");',
+    )
+
+    images = resize_brand_pngs((16, 24, 32, 48, 64, 128, 256))
+    icon = build_ico(images)
+    overlay.asset(f"{runner}/resources/app_icon.ico", icon,
+                  "4df7655c74f6027bed31b266d69e6dbcf12f075ff0b0a316a2a5fe6f05c53edc")
+    overlay.asset("res/icon.ico", icon,
+                  "202b8adaaad92b15bb43f587b11ed131a805dbc27ddabab38f836ecb71e5b267")
+    overlay.asset("res/tray-icon.ico", build_ico({size: images[size] for size in (16, 24, 32, 48)}),
+                  "47c04c61824bfeb5916945d74232af798151994251bb4ec58caa4c4897cffe47")
+
+    msi = "res/msi/preprocess.py"
+    overlay.literal(msi, "default product and UpgradeCode input",
+                    '--app-name", type=str, default="RustDesk"',
+                    f'--app-name", type=str, default="{name}"')
+    overlay.literal(
+        msi, "product-specific UUIDv5 UpgradeCode",
+        'upgrade_code = uuid.uuid5(uuid.NAMESPACE_OID, app_name + ".exe")',
+        'upgrade_code = uuid.uuid5(uuid.NAMESPACE_URL, f"urn:mydesk:msi:{args.app_name.lower()}")',
+    )
+    overlay.literal(msi, "default manufacturer",
+                    'default="Purslane Tech Pte. Ltd.",\n        help="The app manufacturer.",',
+                    f'default="{company}",\n        help="The app manufacturer.",')
+    overlay.literal(msi, "default MSI staging directory", 'default="../../rustdesk",',
+                    f'default="../../{slug}",')
+    for label, prop, suffix in (
+        ("contact", "ARPCONTACT", ""), ("help", "ARPHELPLINK", "/issues/"),
+        ("readme", "ARPREADME", ""),
+    ):
+        prefix = f'        "msi": "{prop}",\n        "v": '
+        overlay.literal(msi, f"Add/Remove Programs {label} URL",
+                        f'{prefix}"https://github.com/rustdesk/rustdesk{suffix}",',
+                        f'{prefix}"{brand["docs_url"]}",')
+
+    for key, old, new in (
+        ("ProductName", "RustDesk", name),
+        ("OriginalFilename", "rustdesk.exe", f"{slug}_portable.exe"),
+        ("FileDescription", "RustDesk Remote Desktop", f"{name} Remote Desktop"),
+        ("LegalCopyright", "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved.",
+         f"Copyright © 2026 {company.rstrip('.')}. All rights reserved."),
+    ):
+        overlay.literal("libs/portable/Cargo.toml", f"portable {key}",
+                        f'{key} = "{old}"', f'{key} = "{new}"')
+    for anchor, old, new, count in (
+        ("Flutter portable input", "/{flutter_build_dir_2}/rustdesk.exe",
+         f"/{{flutter_build_dir_2}}/{name}.exe", 1),
+        ("portable intermediate executable", "/rustdesk_portable.exe", f"/{slug}_portable.exe", 5),
+        ("portable distribution executable", "/rustdesk-{version}-install.exe",
+         f"/{slug}-{{version}}-install.exe", 2),
+        ("legacy executable rename and staging", "target/release/RustDesk.exe",
+         f"target/release/{name}.exe", 2),
+        ("legacy signing input", r"target\\release\\rustdesk.exe",
+         rf"target\\release\\{name}.exe", 1),
+        ("legacy portable packing",
+         "/{res_dir}/rustdesk-{version}-win7-install.exe')\n"
+         "        system2(f'mv ../../{res_dir}/rustdesk-{version}-win7-install.exe ../..')",
+         f"/{{res_dir}}/{name}.exe')\n"
+         "        os.chdir('../..')\n"
+         "        os.replace('./target/release/rustdesk-portable-packer.exe',\n"
+         f"                   f'./{slug}-{{version}}-win7-install.exe')", 1),
+    ):
+        overlay.literal("build.py", anchor, old, new, count)
 
 
 def patch_linux(overlay, brand):
-    """Reserved for Linux packaging and desktop integration."""
+    name, app_id, docs = (brand[key] for key in ("app_name", "linux_app_id", "docs_url"))
+    slug = name.lower()
+    cmake = "flutter/linux/CMakeLists.txt"
+    overlay.literal(cmake, "BINARY_NAME", 'set(BINARY_NAME "rustdesk")',
+                    f'set(BINARY_NAME "{slug}")')
+    overlay.literal(cmake, "APPLICATION_ID", 'set(APPLICATION_ID "com.carriez.flutter_hbb")',
+                    f'set(APPLICATION_ID "{app_id}")')
+    for anchor, old, new in (
+        ("icon theme lookup", 'load_icon(theme, "rustdesk",', f'load_icon(theme, "{slug}",'),
+        ("header bar title", 'set_title(header_bar, "rustdesk");', f'set_title(header_bar, "{name}");'),
+        ("window title", 'set_title(window, "rustdesk");', f'set_title(window, "{name}");'),
+    ):
+        overlay.literal("flutter/linux/my_application.cc", anchor, old, new)
+
+    for path, launches in (("res/rustdesk.desktop", 2), ("res/rustdesk-link.desktop", 1)):
+        for key, old, new, count in (
+            ("Name", "RustDesk", name, 1),
+            ("Exec", "rustdesk %u", f"{slug} %u", launches),
+            ("Icon", "rustdesk", slug, 1),
+            ("StartupWMClass", "rustdesk", slug, 1),
+        ):
+            # The leading newline distinguishes Exec from TryExec.
+            overlay.literal(path, key, f"\n{key}={old}\n", f"\n{key}={new}\n", count)
+    link = "res/rustdesk-link.desktop"
+    overlay.literal(link, "scheme handler", "MimeType=x-scheme-handler/rustdesk;",
+                    f"MimeType=x-scheme-handler/{slug};")
+    overlay.literal(link, "TryExec", "TryExec=rustdesk\n", f"TryExec={slug}\n")
+
+    service = "res/rustdesk.service"
+    for anchor, old, new, count in (
+        ("unit description", "Description=RustDesk", f"Description={name}", 1),
+        ("service executable", "/usr/bin/rustdesk --service", f"/usr/bin/{slug} --service", 1),
+        ("service stop process patterns", 'pkill -f "rustdesk --', f'pkill -f "{slug} --', 3),
+        ("PID file", "/run/rustdesk.pid", f"/run/{slug}.pid", 1),
+    ):
+        overlay.literal(service, anchor, old, new, count)
+
+    # GApplication and the Rust URL handler use separate names on the same session bus.
+    dbus = "src/server/dbus.rs"
+    overlay.literal(dbus, "D-Bus destination, interface, and CLI example",
+                    "org.rustdesk.rustdesk", f"{app_id}.ipc", 3)
+    overlay.literal(dbus, "D-Bus error label", '"RustDesk DBus Error: {}"',
+                    f'"{name} DBus Error: {{}}"')
+    overlay.literal("src/ui.rs", "Sciter shared library paths",
+                    '/share/rustdesk/libsciter-gtk.so"',
+                    f'/share/{slug}/libsciter-gtk.so"', 2)
+    overlay.literal("libs/scrap/src/common/drmtap_dl.rs", "private DRM library directory",
+                    "/usr/lib/rustdesk/", f"/usr/lib/{slug}/", 1)
+    overlay.literal("libs/scrap/src/common/drmtap_dl.rs", "private DRM library directory comment",
+                    "privately under /usr/lib/rustdesk and", f"privately under /usr/lib/{slug} and")
+
+    icon_dir = ROOT / "custom/icons"
+    overlay.asset("res/scalable.svg", (icon_dir / "icon.svg").read_bytes(),
+                  "fd74e32e142f06cc3ac42ba8dba65b6c3a6c11ea690f70bcc80dd0e84838103a")
+    # The original PNGs are also used by cargo-bundle on macOS.
+    overlay.asset("res/linux-icon.png", resize_brand_pngs((256,))[256])
+    patch_linux_packages(overlay, name, slug, docs)
+    patch_linux_build(overlay, name, slug, docs)
+
+
+def patch_linux_packages(overlay, name, slug, docs):
+    rpm = ("res/rpm.spec", "res/rpm-suse.spec")
+    flutter_rpm = ("res/rpm-flutter.spec", "res/rpm-flutter-suse.spec")
+    arch_install = "res/pacman_install"
+    # Keep res/ source basenames and private staging inputs while branding installed files.
+    substitutions = (
+        ('/usr/share/rustdesk', '/usr/share/@slug@'),
+        ('/usr/lib/rustdesk', '/usr/lib/@slug@'),
+        ('/usr/local/rustdesk', '/usr/local/@slug@'),
+        ('/usr/share/@slug@/rustdesk ', '/usr/share/@slug@/@slug@ '),
+        ('/usr/bin/rustdesk', '/usr/bin/@slug@'),
+        ('usr/bin/rustdesk &&', 'usr/bin/@slug@ &&'),
+        ('/root/.config/rustdesk', '/root/.config/@slug@'),
+        ('/system/rustdesk.service', '/system/@slug@.service'),
+        ('/user/rustdesk.service', '/user/@slug@.service'),
+        ('/apps/rustdesk.', '/apps/@slug@.'),
+        ('/applications/rustdesk', '/applications/@slug@'),
+        ('/files/rustdesk.desktop /usr/share/applications/', '/files/rustdesk.desktop /usr/share/applications/@slug@.desktop'),
+        ('/files/rustdesk-link.desktop /usr/share/applications/', '/files/rustdesk-link.desktop /usr/share/applications/@slug@-link.desktop'),
+        ('enable rustdesk', 'enable @slug@'),
+        ('disable rustdesk', 'disable @slug@'),
+        ('start rustdesk', 'start @slug@'),
+        ('stop rustdesk', 'stop @slug@'),
+        ('service rustdesk stop', 'service @slug@ stop'),
+        ("'rustdesk +--server'", "'@slug@ +--server'"),
+        ('# Failed to reload rustdesk.service: Unit rustdesk.service', '# Failed to reload @slug@.service: Unit @slug@.service'),
+        ('pkill -f "rustdesk --"', 'pkill -f "@slug@ --"'),
+        ('Name:       rustdesk', 'Name:       @slug@'),
+        ('pkgname=rustdesk', 'pkgname=@slug@'),
+        ('URL:        https://rustdesk.com', 'URL:        @docs@'),
+        ('Vendor:     rustdesk <info@rustdesk.com>', 'Vendor:     @name@'),
+        ('/res/128x128@2x.png', '/res/linux-icon.png'),
+    )
+    for paths, count, lines in (
+        (("res/DEBIAN/preinst",), 1, (
+            '\t\t\tservice rustdesk stop || true',
+        )),
+        (("res/DEBIAN/postinst",), 1, (
+            '\tln -f -s /usr/share/rustdesk/rustdesk /usr/bin/rustdesk',
+            '\t\tif [ -e /etc/systemd/system/rustdesk.service ]; then',
+            '\t\t\trm -f /etc/systemd/system/rustdesk.service /usr/lib/systemd/system/rustdesk.service /usr/lib/systemd/user/rustdesk.service >/dev/null  2>&1',
+            '\t\tcp /usr/share/rustdesk/files/systemd/rustdesk.service /usr/lib/systemd/system/rustdesk.service',
+            '\t\t# Failed to reload rustdesk.service: Unit rustdesk.service is not loaded properly: Exec format error.',
+            '\t\t# /usr/lib/systemd/system/rustdesk.service:10: Executable path is not absolute: pkill -f "rustdesk --"',
+            '\t\t\tsed -i "s|pkill|/usr/bin/pkill|g" /usr/lib/systemd/system/rustdesk.service',
+            '\t\tsystemctl enable rustdesk',
+            '\t\tsystemctl start rustdesk',
+        )),
+        (("res/DEBIAN/prerm",), 1, (
+            '\t\trm -f /usr/bin/rustdesk',
+            '\t\t\tsystemctl stop rustdesk || true',
+            '\t\t\tsystemctl disable rustdesk || true',
+            '\t\t\trm /etc/systemd/system/rustdesk.service /usr/lib/systemd/system/rustdesk.service || true',
+            "\t\t\tserverUser=$(ps -ef | grep -E 'rustdesk +--server' | grep -v 'sudo ' | awk '{print $1}' | head -1)",
+            '\t\t\t\tsystemctl --machine=${serverUser}@.host --user stop rustdesk >/dev/null 2>&1 || true',
+            '\t\t\trm /usr/lib/systemd/user/rustdesk.service >/dev/null 2>&1 || true',
+        )),
+        (("res/DEBIAN/postrm",), 1, (
+            '\t\trm -rf /root/.config/rustdesk || true',
+        )),
+        (("res/PKGBUILD",), 1, (
+            'pkgname=rustdesk',
+            '\t  mkdir -p "${pkgdir}/usr/share/rustdesk" && cp -r ${HBB}/flutter/build/linux/x64/release/bundle/* -t "${pkgdir}/usr/share/rustdesk"',
+            '\t    install -Dm 755 "$so" -t "${pkgdir}/usr/lib/rustdesk"',
+            '\t    ln -s "$(basename "$so")" "${pkgdir}/usr/lib/rustdesk/libdrmtap.so.0"',
+            '  pushd ${pkgdir} && ln -s /usr/share/rustdesk/rustdesk usr/bin/rustdesk && popd',
+            '  install -Dm 644 $HBB/res/rustdesk.service -t "${pkgdir}/usr/share/rustdesk/files"',
+            '  install -Dm 644 $HBB/res/rustdesk.desktop -t "${pkgdir}/usr/share/rustdesk/files"',
+            '  install -Dm 644 $HBB/res/rustdesk-link.desktop -t "${pkgdir}/usr/share/rustdesk/files"',
+            '  install -Dm 644 $HBB/res/128x128@2x.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/rustdesk.png"',
+            '  install -Dm 644 $HBB/res/scalable.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/rustdesk.svg"',
+        )),
+        ((arch_install,), 2, (
+            '\tcp /usr/share/rustdesk/files/rustdesk.service /etc/systemd/system/rustdesk.service',
+            '\tcp /usr/share/rustdesk/files/rustdesk.desktop /usr/share/applications/',
+            '\tcp /usr/share/rustdesk/files/rustdesk-link.desktop /usr/share/applications/',
+            '\tsystemctl enable rustdesk',
+            '\tsystemctl start rustdesk',
+        )),
+        ((arch_install,), 1, (
+            '    systemctl stop rustdesk || true',
+        )),
+        (rpm + flutter_rpm, 2, (
+            '    systemctl stop rustdesk || true',
+        )),
+        ((arch_install,), 1, (
+            '\tsystemctl stop rustdesk || true',
+            '\tsystemctl disable rustdesk || true',
+            '\trm /etc/systemd/system/rustdesk.service || true',
+            '\trm /usr/share/applications/rustdesk.desktop || true',
+            '\trm /usr/share/applications/rustdesk-link.desktop || true',
+        )),
+        (rpm + flutter_rpm, 1, (
+            'Name:       rustdesk',
+            '/usr/share/rustdesk/files/rustdesk.service',
+            '/usr/share/icons/hicolor/256x256/apps/rustdesk.png',
+            '/usr/share/icons/hicolor/scalable/apps/rustdesk.svg',
+            '/usr/share/rustdesk/files/rustdesk.desktop',
+            '/usr/share/rustdesk/files/rustdesk-link.desktop',
+            'cp /usr/share/rustdesk/files/rustdesk.service /etc/systemd/system/rustdesk.service',
+            'cp /usr/share/rustdesk/files/rustdesk.desktop /usr/share/applications/',
+            'cp /usr/share/rustdesk/files/rustdesk-link.desktop /usr/share/applications/',
+            'systemctl enable rustdesk',
+            'systemctl start rustdesk',
+            '    systemctl disable rustdesk || true',
+            '    rm /etc/systemd/system/rustdesk.service || true',
+            '    rm /usr/share/applications/rustdesk.desktop || true',
+            '    rm /usr/share/applications/rustdesk-link.desktop || true',
+        )),
+        (("res/rpm.spec", "res/rpm-flutter.spec", "res/rpm-flutter-suse.spec"), 1, (
+            'URL:        https://rustdesk.com',
+            'Vendor:     rustdesk <info@rustdesk.com>',
+        )),
+        (rpm, 1, (
+            'mkdir -p %{buildroot}/usr/share/rustdesk/',
+            'mkdir -p %{buildroot}/usr/share/rustdesk/files/',
+            'install -m 755 $HBB/target/release/rustdesk %{buildroot}/usr/bin/rustdesk',
+            'install $HBB/libsciter-gtk.so %{buildroot}/usr/share/rustdesk/libsciter-gtk.so',
+            'install $HBB/res/rustdesk.service %{buildroot}/usr/share/rustdesk/files/',
+            'install $HBB/res/128x128@2x.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/rustdesk.png',
+            'install $HBB/res/scalable.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/rustdesk.svg',
+            'install $HBB/res/rustdesk.desktop %{buildroot}/usr/share/rustdesk/files/',
+            'install $HBB/res/rustdesk-link.desktop %{buildroot}/usr/share/rustdesk/files/',
+            '/usr/bin/rustdesk',
+            '/usr/share/rustdesk/libsciter-gtk.so',
+        )),
+        (("res/rpm.spec",), 1, (
+            '/usr/share/rustdesk/files/__pycache__/*',
+        )),
+        (flutter_rpm, 1, (
+            '%global __requires_exclude_from ^/usr/lib/rustdesk/.*$',
+            '%global __provides_exclude_from ^/usr/lib/rustdesk/.*$',
+            'mkdir -p "%{buildroot}/usr/share/rustdesk" && cp -r ${HBB}/flutter/build/linux/x64/release/bundle/* -t "%{buildroot}/usr/share/rustdesk"',
+            'install -Dm 644 $HBB/res/rustdesk.service -t "%{buildroot}/usr/share/rustdesk/files"',
+            'install -Dm 644 $HBB/res/rustdesk.desktop -t "%{buildroot}/usr/share/rustdesk/files"',
+            'install -Dm 644 $HBB/res/rustdesk-link.desktop -t "%{buildroot}/usr/share/rustdesk/files"',
+            'install -Dm 644 $HBB/res/128x128@2x.png "%{buildroot}/usr/share/icons/hicolor/256x256/apps/rustdesk.png"',
+            'install -Dm 644 $HBB/res/scalable.svg "%{buildroot}/usr/share/icons/hicolor/scalable/apps/rustdesk.svg"',
+            'mkdir -p "%{buildroot}/usr/lib/rustdesk"',
+            'if [ -n "$so" ]; then install -Dm 755 "$so" -t "%{buildroot}/usr/lib/rustdesk"; ln -s "$(basename "$so")" "%{buildroot}/usr/lib/rustdesk/libdrmtap.so.0"; fi',
+            '/usr/share/rustdesk/*',
+            '/usr/lib/rustdesk',
+            'ln -sf /usr/share/rustdesk/rustdesk /usr/bin/rustdesk',
+            '    rm /usr/bin/rustdesk || true',
+            '    rmdir /usr/share/rustdesk || true',
+        )),
+        (flutter_rpm, 2, (
+            '    rmdir /usr/lib/rustdesk || true',
+            '    rmdir /usr/local/rustdesk || true',
+        )),
+    ):
+        for old in lines:
+            new = old
+            for upstream, branded in substitutions:
+                new = new.replace(upstream, branded)
+            new = new.replace("@name@", name).replace("@slug@", slug).replace("@docs@", docs.replace("%", "%%"))
+            for path in paths:
+                prefix = "" if old.startswith(("pkgname=", "Name:")) else "\n"
+                overlay.literal(path, old.strip(), prefix + old + "\n",
+                                prefix + new + "\n", count)
+
+
+def patch_linux_build(overlay, name, slug, docs):
+    path = "build.py"
+    # The bundle executable, packaging paths, and in-binary DRM probe must agree.
+    for anchor, old, new, count in (
+        ("deb package name", '"""Package: rustdesk\n', f'"""Package: {slug}\n', 1),
+        ("deb maintainer", "Maintainer: rustdesk <info@rustdesk.com>\n", f"Maintainer: {name}\n", 1),
+        ("deb homepage", "Homepage: https://rustdesk.com\n", f'Homepage: {docs.replace("%", "%%")}\n', 1),
+        ("deb upstream package conflict",
+         "Conflicts: rustdesk-unattended-wayland\nReplaces: rustdesk-unattended-wayland\nDescription:",
+         "Description:", 1),
+        ("private DRM library staging and probe", "/usr/lib/rustdesk", f"/usr/lib/{slug}", 6),
+        ("deb payload directory", "tmpdeb/usr/share/rustdesk", f"tmpdeb/usr/share/{slug}", 24),
+        ("deb bundle executable probes", f"glob.glob('tmpdeb/usr/share/{slug}/rustdesk'",
+         f"glob.glob('tmpdeb/usr/share/{slug}/{slug}'", 2),
+        ("deb Sciter executable destination", f"mv tmpdeb/usr/bin/rustdesk tmpdeb/usr/share/{slug}/'",
+         f"mv tmpdeb/usr/bin/rustdesk tmpdeb/usr/share/{slug}/{slug}'", 1),
+        ("deb remove stale staged launcher", "rm tmpdeb/usr/bin/rustdesk || true",
+         f"rm tmpdeb/usr/bin/{slug} || true", 2),
+        ("deb desktop launcher", "/applications/rustdesk.desktop')",
+         f"/applications/{slug}.desktop')", 3),
+        ("deb URL launcher", "/applications/rustdesk-link.desktop')",
+         f"/applications/{slug}-link.desktop')", 3),
+        ("deb PNG icon path", "/apps/rustdesk.png')", f"/apps/{slug}.png')", 3),
+        ("deb SVG icon path", "/apps/rustdesk.svg')", f"/apps/{slug}.svg')", 3),
+        ("deb PNG source", "res/128x128@2x.png tmpdeb/", "res/linux-icon.png tmpdeb/", 3),
+        ("deb intermediate name for Flutter and repack", "tmpdeb rustdesk.deb;",
+         f"tmpdeb {slug}.deb;", 3),
+        ("deb output filename", "rustdesk-%s.deb", f"{slug}-%s.deb", 3),
+        ("deb packaged file rename source", "os.rename('rustdesk.deb',", f"os.rename('{slug}.deb',", 3),
+        ("legacy deb cargo-bundle handoff", "mv target/release/bundle/deb/rustdesk*.deb ./rustdesk.deb')\n"
+         "                system2('dpkg-deb -R rustdesk.deb tmpdeb')",
+         f"mv target/release/bundle/deb/rustdesk*.deb ./{slug}.deb')\n"
+         f"                system2('dpkg-deb -R {slug}.deb tmpdeb')\n"
+         '                system2("rm -f tmpdeb/usr/share/applications/rustdesk.desktop '
+         'tmpdeb/usr/share/icons/hicolor/*/apps/rustdesk.png tmpdeb/DEBIAN/md5sums")', 1),
+        ("legacy deb maintainer scripts", "cp -a DEBIAN/* tmpdeb/DEBIAN/",
+         "cp -a res/DEBIAN/* tmpdeb/DEBIAN/", 1),
+        ("Arch artifact filename", "mv rustdesk-%s-0-x86_64.pkg.tar.zst rustdesk-%s-manjaro-arch.pkg.tar.zst",
+         f"mv {slug}-%s-0-x86_64.pkg.tar.zst {slug}-%s-manjaro-arch.pkg.tar.zst", 1),
+        ("RPM artifact names", "rustdesk-%s-0.x86_64.rpm ./rustdesk-%s-",
+         f"{slug}-%s-0.x86_64.rpm ./{slug}-%s-", 2),
+    ):
+        overlay.literal(path, anchor, old, new, count)
 
 
 def patch_android(overlay, brand):
@@ -568,6 +997,8 @@ def main():
         patch_servers(overlay)
         patch_icons(overlay)
         patch_ui(overlay, brand)
+        patch_windows(overlay, brand)
+        patch_linux(overlay, brand)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)
