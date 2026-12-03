@@ -11,6 +11,7 @@ import 'theme.dart';
 import 'pages/all_devices_page.dart';
 import 'pages/assist_page.dart';
 import 'pages/device_page.dart';
+import 'pages/server_settings_page.dart';
 import 'widgets/incoming_banner.dart';
 import 'widgets/sidebar.dart';
 import 'widgets/top_bar.dart';
@@ -153,7 +154,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
         );
         break;
       case MdNav.assist:
-        body = const AssistPage();
+        body = const MdServerSetupGate(child: AssistPage());
         break;
     }
     return Column(

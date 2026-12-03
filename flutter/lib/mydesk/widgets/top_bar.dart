@@ -3,11 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
-import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:get/get.dart';
 
 import '../devices.dart';
+import '../pages/server_settings_page.dart';
 import '../theme.dart';
 
 class MdTopBar extends StatelessWidget {
@@ -278,11 +278,7 @@ class _ToolCluster extends StatelessWidget {
               onTap: () => logged ? logOutConfirmDialog() : loginDialog(),
             );
           }),
-          _ToolButton(
-            icon: Icons.menu_rounded,
-            tooltip: '设置',
-            onTap: () => DesktopTabPage.onAddSetting(),
-          ),
+          const MdSettingsMenu(),
         ],
       ),
     );

@@ -446,7 +446,8 @@ def normalized_server(value, default_port):
     return value
 
 
-def patch_servers(overlay):
+def patch_servers(overlay, brand):
+    mydesk_ui = brand.get("ui", "mydesk") == "mydesk"
     values = {}
     for option, validate in (
         ("RENDEZVOUS_SERVER", valid_server),
@@ -456,6 +457,10 @@ def patch_servers(overlay):
     ):
         variable = f"MYDESK_{option}"
         value = os.environ.get(variable)
+        if mydesk_ui:
+            if option != "API_SERVER":
+                continue
+            value = value or "https://remote.roayc.com"
         if value is None:
             if overlay.check:
                 print(f"{variable}: skipped (unset)")
@@ -1123,6 +1128,135 @@ HOME_PAGE = "flutter/lib/desktop/pages/desktop_home_page.dart"
 TAB_BAR = "flutter/lib/desktop/widgets/tabbar_widget.dart"
 
 
+def patch_server_settings_ui(overlay):
+    main = "flutter/lib/main.dart"
+    imp = "import 'models/platform_model.dart';\n"
+    overlay.literal(
+        main, "MyDesk startup server settings import", imp,
+        imp + "import 'package:flutter_hbb/mydesk/server_config.dart'; // MYDESK_UI\n",
+    )
+    startup = "  runApp(App());\n\n  bool? alwaysOnTop;"
+    overlay.literal(
+        main, "MyDesk startup server settings sync", startup,
+        "  runApp(App());\n"
+        "  if (!bind.isIncomingOnly()) MdServerSettings.instance.start(); // MYDESK_UI\n"
+        "\n  bool? alwaysOnTop;",
+    )
+    user = "flutter/lib/models/user_model.dart"
+    imp = "import '../utils/http_service.dart' as http;\n"
+    overlay.literal(
+        user, "MyDesk account server settings import", imp,
+        imp + "import '../mydesk/server_config.dart'; // MYDESK_UI\n",
+    )
+    models = "  static Future<void> updateOtherModels() async {\n"
+    overlay.literal(
+        user, "MyDesk account settings after login", models,
+        models + "    MdServerSettings.instance.accountChanged(); // MYDESK_UI\n",
+    )
+    reset = "    userName.value = '';\n    displayName.value = '';\n    avatar.value = '';\n"
+    overlay.literal(
+        user, "MyDesk account settings after logout", reset,
+        reset + "    MdServerSettings.instance.accountChanged(); // MYDESK_UI\n",
+    )
+
+    infer_api = """    let s0 = get_custom_rendezvous_server(custom);
+    if !s0.is_empty() {
+        let s = crate::increase_port(&s0, -2);
+        if s == s0 {
+            let s = if hbb_common::is_ipv6_str(&s) && !s.starts_with('[') {
+                format!("[{s}]")
+            } else {
+                s
+            };
+            return format!("http://{}:{}", s, config::RENDEZVOUS_PORT - 2);
+        } else {
+            return format!("http://{}", s);
+        }
+    }
+"""
+    overlay.literal(
+        "src/common.rs", "MyDesk account endpoint independent of ID server",
+        infer_api, "    let _ = custom; // MYDESK_UI\n",
+    )
+
+    single = """        if rendezvous_server.is_empty() {
+            rendezvous_server = PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
+        }
+"""
+    multiple = """        let s = PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
+        if !s.is_empty() {
+            return vec![s];
+        }
+"""
+    desktop = '        #[cfg(not(any(target_os = "android", target_os = "ios")))]\n'
+    allowed = 'Self::get_option("mydesk-use-public-server") != "Y"'
+    overlay.literal(
+        CONFIG, "MyDesk opt-in for default rendezvous address", single,
+        single + desktop
+        + f"        if rendezvous_server.is_empty() && {allowed} {{ // MYDESK_UI\n"
+        + "            return String::new();\n"
+        + "        }\n",
+    )
+    overlay.literal(
+        CONFIG, "MyDesk opt-in for default rendezvous list", multiple,
+        multiple + desktop
+        + f"        if {allowed} {{ // MYDESK_UI\n"
+        + "            return Vec::new();\n"
+        + "        }\n",
+    )
+    nat = "    let server1 = Config::get_rendezvous_server();\n"
+    overlay.literal(
+        "src/common.rs", "MyDesk NAT test without rendezvous",
+        nat, nat + "    if server1.is_empty() { // MYDESK_UI\n"
+        + "        return Ok(true);\n"
+        + "    }\n",
+    )
+    overlay.literal(
+        "src/common.rs", "MyDesk HTTP fallback without rendezvous",
+        "    check_port(Config::get_rendezvous_server(), RENDEZVOUS_PORT)\n",
+        "    let server = Config::get_rendezvous_server(); // MYDESK_UI\n"
+        "    if server.is_empty() {\n"
+        "        return server;\n"
+        "    }\n"
+        "    check_port(server, RENDEZVOUS_PORT)\n",
+    )
+    ipc = "src/ipc.rs"
+    restart = "            RendezvousMediator::restart();\n        }\n        if self.audio_input"
+    overlay.literal(
+        ipc, "MyDesk NAT test on first server configuration", restart,
+        "            RendezvousMediator::restart();\n"
+        "            if self.rendezvous_servers.is_empty() && !Config::get_rendezvous_servers().is_empty() { // MYDESK_UI\n"
+        "                crate::test_nat_type();\n"
+        "            }\n"
+        "        }\n        if self.audio_input",
+    )
+    overlay.literal(
+        ipc, "MyDesk empty rendezvous IPC response",
+        "let b: Vec<String> = urls.map(|x| x.to_owned()).collect();",
+        "let b: Vec<String> = urls.filter(|x| !x.is_empty()).map(|x| x.to_owned()).collect(); // MYDESK_UI",
+    )
+    overlay.literal(
+        ipc, "MyDesk empty rendezvous list IPC response",
+        "return v.split(',').map(|x| x.to_owned()).collect();",
+        "return v.split(',').filter(|x| !x.is_empty()).map(|x| x.to_owned()).collect(); // MYDESK_UI",
+    )
+    client = "        // Same relay gate as the v6 socket below:"
+    overlay.literal(
+        "src/client.rs", "MyDesk outgoing ID connection requires rendezvous",
+        client,
+        "        if rendezvous_server.is_empty() { // MYDESK_UI\n"
+        '            bail!("ID server is not configured");\n'
+        "        }\n\n" + client,
+    )
+    change_id = "    let mut futs = Vec::new();\n    let err: Arc<Mutex<&str>> = Default::default();"
+    overlay.literal(
+        "src/ui_interface.rs", "MyDesk ID change requires rendezvous", change_id,
+        "    if rendezvous_servers.is_empty() { // MYDESK_UI\n"
+        "        return UNKNOWN_ERROR;\n"
+        "    }\n\n" + change_id,
+    )
+
+
 def patch_ui(overlay, brand):
     """Route the desktop home page to the MyDesk UI (flutter/lib/mydesk/).
 
@@ -1133,6 +1267,7 @@ def patch_ui(overlay, brand):
     if brand.get("ui", "mydesk") != "mydesk":
         print("ui: upstream layout (brand.toml ui != \"mydesk\")")
         return
+    patch_server_settings_ui(overlay)
     imp = "import 'package:flutter_hbb/desktop/pages/connection_page.dart';\n"
     overlay.literal(
         HOME_PAGE, "MyDesk UI import", imp,
@@ -1431,7 +1566,7 @@ def main():
         patch_shared(overlay, brand)
         patch_macos_build(overlay, brand)
         patch_macos_services(overlay, brand)
-        patch_servers(overlay)
+        patch_servers(overlay, brand)
         patch_icons(overlay)
         patch_ui(overlay, brand)
         patch_windows(overlay, brand)

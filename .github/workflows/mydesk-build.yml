@@ -2,11 +2,6 @@ name: MyDesk build
 
 on:
   workflow_dispatch:
-    inputs:
-      with_server:
-        description: Inject the configured MyDesk server defaults
-        type: boolean
-        default: true
   push:
     tags:
       - 'mydesk-v*'
@@ -28,7 +23,6 @@ env:
   FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   APP_PATH: flutter/build/macos/Build/Products/Release/MyDesk.app
-  WITH_SERVER: ${{ github.event_name == 'push' || inputs.with_server }}
 
 jobs:
   macos-arm64:
@@ -59,38 +53,7 @@ jobs:
           fi
 
       - name: Apply MyDesk branding
-        if: env.WITH_SERVER == 'false'
         run: python3 custom/apply.py --brand custom/brand.toml
-
-      - name: Apply MyDesk branding and optional server defaults
-        id: overlay
-        if: env.WITH_SERVER == 'true'
-        env:
-          MYDESK_RENDEZVOUS_SERVER: ${{ secrets.MYDESK_RENDEZVOUS_SERVER }}
-          MYDESK_RELAY_SERVER: ${{ secrets.MYDESK_RELAY_SERVER }}
-          MYDESK_API_SERVER: ${{ secrets.MYDESK_API_SERVER }}
-          MYDESK_RS_PUB_KEY: ${{ secrets.MYDESK_RS_PUB_KEY }}
-        run: |
-          injected=false
-          for name in MYDESK_RENDEZVOUS_SERVER MYDESK_RELAY_SERVER MYDESK_API_SERVER MYDESK_RS_PUB_KEY; do
-            if [[ -n "${!name}" ]]; then
-              injected=true
-            else
-              unset "$name"
-            fi
-          done
-          python3 custom/apply.py --brand custom/brand.toml
-          echo "injected=$injected" >> "$GITHUB_OUTPUT"
-
-      - name: Require a password for an injected build
-        if: steps.overlay.outputs.injected == 'true'
-        env:
-          MYDESK_ARTIFACT_PASSWORD: ${{ secrets.MYDESK_ARTIFACT_PASSWORD }}
-        run: |
-          if [[ -z "$MYDESK_ARTIFACT_PASSWORD" ]]; then
-            echo "::error::Set MYDESK_ARTIFACT_PASSWORD before building with server defaults."
-            exit 1
-          fi
 
       - name: Install build runtime
         run: |
@@ -98,10 +61,6 @@ jobs:
           command -v pkg-config >/dev/null || brew install pkg-config
           command -v pod >/dev/null || brew install cocoapods
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
-
-      - name: Install 7-Zip for encrypted packaging
-        if: steps.overlay.outputs.injected == 'true'
-        run: brew install sevenzip
 
       - name: Install NASM
         run: |
@@ -251,7 +210,7 @@ jobs:
           )
           stem="MyDesk-$version-aarch64"
           if [[ "$INJECTED" != 'true' ]]; then
-            stem="MyDesk-$version-unconfigured-aarch64"
+            stem="MyDesk-$version-aarch64"
           fi
           entitlements=flutter/macos/Runner/Release.entitlements
           main_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Contents/Info.plist")
@@ -301,30 +260,7 @@ jobs:
             "$RUNNER_TEMP/mydesk-artifact/$stem.dmg" "$APP_PATH"
           echo "stem=$stem" >> "$GITHUB_OUTPUT"
 
-      - name: Encrypt the injected DMG
-        if: steps.overlay.outputs.injected == 'true'
-        working-directory: ${{ runner.temp }}/mydesk-artifact
-        env:
-          STEM: ${{ steps.dmg.outputs.stem }}
-          MYDESK_ARTIFACT_PASSWORD: ${{ secrets.MYDESK_ARTIFACT_PASSWORD }}
-        run: |
-          : "${MYDESK_ARTIFACT_PASSWORD:?MYDESK_ARTIFACT_PASSWORD is required}"
-          7zz a -t7z -mhe=on -mx=0 "-p$MYDESK_ARTIFACT_PASSWORD" "${STEM}.7z" "${STEM}.dmg"
-          7zz t "-p$MYDESK_ARTIFACT_PASSWORD" "${STEM}.7z"
-          rm -- "${STEM}.dmg"
-
-      - name: Upload the encrypted DMG archive
-        if: steps.overlay.outputs.injected == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ${{ steps.dmg.outputs.stem }}-encrypted
-          path: ${{ runner.temp }}/mydesk-artifact/${{ steps.dmg.outputs.stem }}.7z
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-      - name: Upload the unconfigured DMG
-        if: steps.overlay.outputs.injected != 'true'
+      - name: Upload the DMG
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.dmg.outputs.stem }}
@@ -384,38 +320,7 @@ jobs:
           fi
 
       - name: Apply MyDesk branding
-        if: env.WITH_SERVER == 'false'
         run: python3 custom/apply.py --brand custom/brand.toml
-
-      - name: Apply MyDesk branding and optional server defaults
-        id: overlay
-        if: env.WITH_SERVER == 'true'
-        env:
-          MYDESK_RENDEZVOUS_SERVER: ${{ secrets.MYDESK_RENDEZVOUS_SERVER }}
-          MYDESK_RELAY_SERVER: ${{ secrets.MYDESK_RELAY_SERVER }}
-          MYDESK_API_SERVER: ${{ secrets.MYDESK_API_SERVER }}
-          MYDESK_RS_PUB_KEY: ${{ secrets.MYDESK_RS_PUB_KEY }}
-        run: |
-          injected=false
-          for name in MYDESK_RENDEZVOUS_SERVER MYDESK_RELAY_SERVER MYDESK_API_SERVER MYDESK_RS_PUB_KEY; do
-            if [[ -n "${!name}" ]]; then
-              injected=true
-            else
-              unset "$name"
-            fi
-          done
-          python3 custom/apply.py --brand custom/brand.toml
-          echo "injected=$injected" >> "$GITHUB_OUTPUT"
-
-      - name: Require a password for an injected build
-        if: steps.overlay.outputs.injected == 'true'
-        env:
-          MYDESK_ARTIFACT_PASSWORD: ${{ secrets.MYDESK_ARTIFACT_PASSWORD }}
-        run: |
-          if [[ -z "$MYDESK_ARTIFACT_PASSWORD" ]]; then
-            echo "::error::Set MYDESK_ARTIFACT_PASSWORD before building with server defaults."
-            exit 1
-          fi
 
       - name: Restore the Flutter 3.22 bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -567,7 +472,7 @@ jobs:
           )
           stem="MyDesk-$version-x86_64-windows"
           if [[ "$INJECTED" != 'true' ]]; then
-            stem="MyDesk-$version-unconfigured-x86_64-windows"
+            stem="MyDesk-$version-x86_64-windows"
           fi
           build_msi() (
             cd res/msi || exit 1
@@ -590,35 +495,7 @@ jobs:
           mv -- "${installers[0]}" "$RUNNER_TEMP/mydesk-artifact/$stem.msi"
           echo "stem=$stem" >> "$GITHUB_OUTPUT"
 
-      - name: Encrypt the injected MSI
-        if: steps.overlay.outputs.injected == 'true'
-        working-directory: ${{ runner.temp }}/mydesk-artifact
-        env:
-          STEM: ${{ steps.package.outputs.stem }}
-          MYDESK_ARTIFACT_PASSWORD: ${{ secrets.MYDESK_ARTIFACT_PASSWORD }}
-          MSYS2_ARG_CONV_EXCL: '*'
-        run: |
-          : "${MYDESK_ARTIFACT_PASSWORD:?MYDESK_ARTIFACT_PASSWORD is required}"
-          seven_zip="$(cygpath -u "${ProgramFiles:-C:\Program Files}")/7-Zip/7z.exe"
-          if ! "$seven_zip" a -t7z -mhe=on -mx=0 "-p$MYDESK_ARTIFACT_PASSWORD" "$STEM.7z" "$STEM.msi" >/dev/null 2>&1 \
-            || ! "$seven_zip" t "-p$MYDESK_ARTIFACT_PASSWORD" "$STEM.7z" >/dev/null 2>&1; then
-            echo "::error::Failed to create or verify the encrypted MyDesk archive."
-            exit 1
-          fi
-          rm -- "$STEM.msi"
-
-      - name: Upload the encrypted archive
-        if: steps.overlay.outputs.injected == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ${{ steps.package.outputs.stem }}-encrypted
-          path: ${{ runner.temp }}/mydesk-artifact/${{ steps.package.outputs.stem }}.7z
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-      - name: Upload the unconfigured installer
-        if: steps.overlay.outputs.injected != 'true'
+      - name: Upload the installer
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.package.outputs.stem }}
@@ -660,38 +537,7 @@ jobs:
           fi
 
       - name: Apply MyDesk branding
-        if: env.WITH_SERVER == 'false'
         run: python3 custom/apply.py --brand custom/brand.toml
-
-      - name: Apply MyDesk branding and optional server defaults
-        id: overlay
-        if: env.WITH_SERVER == 'true'
-        env:
-          MYDESK_RENDEZVOUS_SERVER: ${{ secrets.MYDESK_RENDEZVOUS_SERVER }}
-          MYDESK_RELAY_SERVER: ${{ secrets.MYDESK_RELAY_SERVER }}
-          MYDESK_API_SERVER: ${{ secrets.MYDESK_API_SERVER }}
-          MYDESK_RS_PUB_KEY: ${{ secrets.MYDESK_RS_PUB_KEY }}
-        run: |
-          injected=false
-          for name in MYDESK_RENDEZVOUS_SERVER MYDESK_RELAY_SERVER MYDESK_API_SERVER MYDESK_RS_PUB_KEY; do
-            if [[ -n "${!name}" ]]; then
-              injected=true
-            else
-              unset "$name"
-            fi
-          done
-          python3 custom/apply.py --brand custom/brand.toml
-          echo "injected=$injected" >> "$GITHUB_OUTPUT"
-
-      - name: Require a password for an injected build
-        if: steps.overlay.outputs.injected == 'true'
-        env:
-          MYDESK_ARTIFACT_PASSWORD: ${{ secrets.MYDESK_ARTIFACT_PASSWORD }}
-        run: |
-          if [[ -z "$MYDESK_ARTIFACT_PASSWORD" ]]; then
-            echo "::error::Set MYDESK_ARTIFACT_PASSWORD before building with server defaults."
-            exit 1
-          fi
 
       - name: Restore the Flutter 3.22 bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -717,10 +563,6 @@ jobs:
             libgstreamer-plugins-base1.0-dev libgtk-3-dev libpulse-dev libssl-dev libva-dev \
             libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxdo-dev libxfixes-dev
           echo "LIBCLANG_PATH=$(llvm-config --libdir)" >> "$GITHUB_ENV"
-
-      - name: Install 7-Zip for encrypted packaging
-        if: steps.overlay.outputs.injected == 'true'
-        run: sudo apt-get install -y p7zip-full
 
       - name: Install Flutter
         run: |
@@ -819,7 +661,7 @@ jobs:
           )
           stem="MyDesk-$version-x86_64-linux"
           if [[ "$INJECTED" != 'true' ]]; then
-            stem="MyDesk-$version-unconfigured-x86_64-linux"
+            stem="MyDesk-$version-x86_64-linux"
           fi
           deb="mydesk-$version.deb"
           test "$(dpkg-deb -f "$deb" Package)" = mydesk
@@ -836,33 +678,7 @@ jobs:
           mv -- "$deb" "$RUNNER_TEMP/mydesk-artifact/$stem.deb"
           echo "stem=$stem" >> "$GITHUB_OUTPUT"
 
-      - name: Encrypt the injected Debian package
-        if: steps.overlay.outputs.injected == 'true'
-        working-directory: ${{ runner.temp }}/mydesk-artifact
-        env:
-          STEM: ${{ steps.package.outputs.stem }}
-          MYDESK_ARTIFACT_PASSWORD: ${{ secrets.MYDESK_ARTIFACT_PASSWORD }}
-        run: |
-          : "${MYDESK_ARTIFACT_PASSWORD:?MYDESK_ARTIFACT_PASSWORD is required}"
-          if ! 7z a -t7z -mhe=on -mx=0 "-p$MYDESK_ARTIFACT_PASSWORD" "$STEM.7z" "$STEM.deb" >/dev/null 2>&1 \
-            || ! 7z t "-p$MYDESK_ARTIFACT_PASSWORD" "$STEM.7z" >/dev/null 2>&1; then
-            echo "::error::Failed to create or verify the encrypted MyDesk archive."
-            exit 1
-          fi
-          rm -- "$STEM.deb"
-
-      - name: Upload the encrypted archive
-        if: steps.overlay.outputs.injected == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ${{ steps.package.outputs.stem }}-encrypted
-          path: ${{ runner.temp }}/mydesk-artifact/${{ steps.package.outputs.stem }}.7z
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-      - name: Upload the unconfigured installer
-        if: steps.overlay.outputs.injected != 'true'
+      - name: Upload the installer
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.package.outputs.stem }}
