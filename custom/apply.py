@@ -238,6 +238,12 @@ def patch_macos_build(overlay, brand):
         settings, "PRODUCT_BUNDLE_IDENTIFIER", "\nPRODUCT_BUNDLE_IDENTIFIER = com.carriez.flutterHbb\n",
         f"\nPRODUCT_BUNDLE_IDENTIFIER = {bundle}\n",
     )
+    company = brand["windows_company"].rstrip(".")
+    overlay.literal(
+        settings, "PRODUCT_COPYRIGHT",
+        "PRODUCT_COPYRIGHT = Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved.",
+        f"PRODUCT_COPYRIGHT = Copyright © 2026 {company}. All rights reserved.",
+    )
     project = f"{PROJECT}/project.pbxproj"
     overlay.literal(
         project, "PRODUCT_BUNDLE_IDENTIFIER overrides",
@@ -261,6 +267,10 @@ def patch_macos_build(overlay, brand):
         overlay.literal(path, "macOS app paths and packaging references", "RustDesk.app", f"{name}.app", count)
     overlay.literal("build.py", "Flutter DMG volume name", "RustDesk Installer", f"{name} Installer")
     overlay.literal("build.py", "cargo-bundle DMG staging name", "RustDesk %s.dmg", f"{name} %s.dmg", 2)
+    overlay.literal("res/osx-dist.sh", "DMG filename",
+                    "rustdesk-$VERSION.dmg", f"{name.lower()}-$VERSION.dmg", 4)
+    overlay.literal("res/osx-dist.sh", "notarization comment",
+                    "# notarize the rustdesk-", f"# notarize the {name.lower()}-")
 
 
 def patch_macos_services(overlay, brand):
@@ -366,6 +376,31 @@ def patch_macos_services(overlay, brand):
     for socket in ("service/ipc_service", "$uid/ipc"):
         overlay.literal(update_test, f"IPC readiness test socket {socket}",
                         f'"/tmp/RustDesk-{socket}"', f'"/tmp/{name}-{socket}"')
+
+    overlay.literal("src/platform/macos/update_temp.rs", "user update temp directory prefixes",
+                    ".rustdeskupdate-", f".{scheme}update-", 3)
+    overlay.literal("src/platform/macos/verified_dmg.rs", "DMG mount directory template",
+                    "/tmp/.rustdeskmount-XXXXXX", f"/tmp/.{scheme}mount-XXXXXX")
+    overlay.literal(path, "embedded privileged update staging directory",
+                    "/tmp/.rustdeskupdate-verified.XXXXXX", f"/tmp/.{scheme}update-verified.XXXXXX")
+    root_prefix = ".rustdeskupdate-root-"
+    branded_root_prefix = f".{scheme}update-root-"
+    updater = "src/updater.rs"
+    overlay.literal(path, "root update temp directory template",
+                    f"/tmp/{root_prefix}XXXXXX", f"/tmp/{branded_root_prefix}XXXXXX")
+    overlay.literal(updater, "stale root update directory prefix", root_prefix, branded_root_prefix)
+    for target in (path, updater):
+        overlay.literal(target, "root update failure marker",
+                        "/var/root/.rustdeskupdate_failed", f"/var/root/.{scheme}update_failed")
+    overlay.literal(updater, "macOS update lock",
+                    "/var/run/rustdesk-update.lock", f"/var/run/{scheme}-update.lock")
+    overlay.literal(updater, "download directory template and cleanup prefix",
+                    ".rustdeskdownload-", f".{scheme}download-", 2)
+    overlay.literal(path, "root update script basename", "rustdesk_update.sh", f"{scheme}_update.sh")
+    overlay.literal(path, "root update log basename", "rustdesk_root_update.log",
+                    f"{scheme}_root_update.log", 25)
+    overlay.literal("src/whiteboard/macos.rs", "whiteboard window title",
+                    '.with_title("RustDesk whiteboard")', f'.with_title("{name} whiteboard")')
 
 
 def valid_server(value):

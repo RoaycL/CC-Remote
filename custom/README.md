@@ -29,10 +29,14 @@ python3 build.py --flutter
 签名、版本探测和打包步骤使用 `flutter/build/macos/Build/Products/Release/MyDesk.app`，
 GUI 可执行文件为 `Contents/MacOS/MyDesk`，服务可执行文件为 `Contents/MacOS/service`。
 上游 GitHub Actions 仍引用 `RustDesk.app`，使用此层的 CI 作业需要接入自己的 apply 步骤和对应产物路径。
-Cargo 包名、原生可执行文件名 `rustdesk`、Flutter 链接的 `liblibrustdesk.dylib` 和最终 DMG 文件名沿用现有构建约定。
+Cargo 包名、原生可执行文件名 `rustdesk` 和 Flutter 链接的 `liblibrustdesk.dylib` 沿用现有构建约定。
+`res/osx-dist.sh` 使用小写应用名生成 `mydesk-$VERSION.dmg`，版权信息使用 `windows_company`，默认取应用名。
 `build.py --flutter` 产出应用包，DMG 由后续打包步骤生成。旧 Sciter 包仍使用 Cargo bundle 的上游图标资源。
+CI 和本地构建脚本在 `build.py` 拷入 `service` 后，从内向外执行 ad-hoc 签名。
+最后给应用包应用 `Release.entitlements`，校验整个包的签名，并核对签名中的 entitlements。
 
 上游把 MyDesk 识别为定制客户端，跳过 RustDesk 官方自动更新。
+macOS 更新使用小写应用名派生暂存路径、挂载路径、更新锁及失败标记。更新脚本、Rust 更新器和清理逻辑使用匹配的路径。
 若分发带签名元数据的离线更新，客户端按自己的 Bundle ID 校验包标识。
 
 ## Windows

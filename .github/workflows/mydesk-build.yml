@@ -250,8 +250,46 @@ jobs:
           if [[ "$INJECTED" != 'true' ]]; then
             stem="MyDesk-$version-unconfigured-aarch64"
           fi
-          codesign --force --deep --sign - "$APP_PATH"
+          entitlements=flutter/macos/Runner/Release.entitlements
+          main_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Contents/Info.plist")
+          main_binary="$APP_PATH/Contents/MacOS/$main_executable"
+          test -f "$main_binary"
+          test -f "$APP_PATH/Contents/MacOS/service"
+
+          find "$APP_PATH/Contents/Frameworks" "$APP_PATH/Contents/MacOS" -depth -print0 |
+            while IFS= read -r -d '' code; do
+              if [[ "$code" == "$main_binary" || -L "$code" ]]; then
+                continue
+              fi
+              if [[ -d "$code" && "$code" == *.framework ]]; then
+                if [[ -d "$code/Versions" ]]; then
+                  for version_dir in "$code"/Versions/*; do
+                    if [[ -d "$version_dir" && ! -L "$version_dir" ]]; then
+                      codesign --force --sign - --bundle-version "${version_dir##*/}" "$code"
+                    fi
+                  done
+                else
+                  codesign --force --sign - "$code"
+                fi
+              elif [[ -f "$code" ]]; then
+                file_type=$(file -b "$code")
+                if [[ "$file_type" == Mach-O* ]]; then
+                  codesign --force --sign - "$code"
+                fi
+              fi
+            done
+
+          codesign --force --sign - --entitlements "$entitlements" "$APP_PATH"
           codesign --verify --deep --strict "$APP_PATH"
+          codesign -d --entitlements - --xml "$APP_PATH" | python3 -c '
+          import plistlib
+          import sys
+
+          signed = sys.stdin.buffer.read()
+          with open(sys.argv[1], "rb") as expected:
+              if not signed or plistlib.loads(signed) != plistlib.load(expected):
+                  sys.exit("Signed app entitlements differ from Release.entitlements")
+          ' "$entitlements"
           create_dmg=$(readlink -f "$(command -v create-dmg)")
           sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$create_dmg"
           mkdir "$RUNNER_TEMP/mydesk-artifact"
