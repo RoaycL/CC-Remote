@@ -8,6 +8,7 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import '../connect.dart';
 import '../devices.dart';
 import '../theme.dart';
+import '../brand.dart';
 
 class AllDevicesPage extends StatefulWidget {
   final List<Peer> peers;
@@ -181,7 +182,7 @@ class _TipState extends State<_Tip> {
                 ),
                 const SizedBox(height: 5),
                 Text(
-                  '在其他设备上安装 MyDesk 并登录同一账号，或将常用设备加入收藏，即可快速进行远程控制和文件传输。',
+                  '在其他设备上安装 $kMdDisplayName 并登录同一账号，或将常用设备加入收藏，即可快速进行远程控制和文件传输。',
                   style: MdText.caption.copyWith(fontSize: 12.5, height: 1.5),
                 ),
               ],

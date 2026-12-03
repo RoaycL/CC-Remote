@@ -3,6 +3,7 @@ import 'package:flutter_hbb/common.dart';
 
 import '../account.dart';
 import '../theme.dart';
+import '../brand.dart';
 
 class MdLoginDialog extends CustomAlertDialog {
   MdLoginDialog({
@@ -31,7 +32,7 @@ class MdLoginDialog extends CustomAlertDialog {
           title: Row(
             children: [
               const Expanded(
-                child: Text('登录 MyDesk 账号', style: MdText.h2),
+                child: Text('登录 $kMdDisplayName 账号', style: MdText.h2),
               ),
               IconButton(
                 tooltip: translate('Close'),

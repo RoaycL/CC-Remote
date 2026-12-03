@@ -10,14 +10,7 @@ import 'package:flutter_hbb/common/hbbs/hbbs.dart' show RequestException;
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import 'account_devices.dart';
-
-enum MdDeviceKind { computer, mobile }
-
-MdDeviceKind mdKindOf(Peer p) {
-  final s = p.platform.toLowerCase();
-  if (s.contains('android') || s.contains('ios')) return MdDeviceKind.mobile;
-  return MdDeviceKind.computer;
-}
+export 'devices/device_groups.dart' show MdDeviceKind, mdKindOf;
 
 IconData mdPlatformIcon(Peer p) {
   final s = p.platform.toLowerCase();
@@ -58,6 +51,7 @@ class MdDevices extends ChangeNotifier {
     gFFI.recentPeersModel.addListener(_changed);
     gFFI.favoritePeersModel.addListener(_changed);
     gFFI.abModel.peersModel.addListener(_changed);
+    gFFI.lanPeersModel.addListener(_changed);
     _accountSub = gFFI.userModel.userName.listen((username) {
       _accountRetry?.cancel();
       _accountPeers.clear();
@@ -78,6 +72,7 @@ class MdDevices extends ChangeNotifier {
     });
     bind.mainLoadRecentPeers();
     bind.mainLoadFavPeers();
+    if (!isWeb && !isTest) bind.mainLoadLanPeers();
     _queryOnlines();
     unawaited(refreshAccount());
     _onlineTimer = Timer.periodic(const Duration(seconds: 20), (_) {
@@ -97,6 +92,7 @@ class MdDevices extends ChangeNotifier {
   void refresh() {
     bind.mainLoadRecentPeers();
     bind.mainLoadFavPeers();
+    if (!isWeb && !isTest) bind.mainLoadLanPeers();
     _queryOnlines();
     unawaited(refreshAccount());
   }
@@ -319,6 +315,7 @@ class MdDevices extends ChangeNotifier {
     _accountSub = null;
     platformFFI.unregisterEventHandler(_onlineEvent, _onlineListener);
     gFFI.abModel.peersModel.removeListener(_changed);
+    gFFI.lanPeersModel.removeListener(_changed);
     gFFI.serverModel.removeListener(_onServerChanged);
     gFFI.recentPeersModel.removeListener(_changed);
     gFFI.favoritePeersModel.removeListener(_changed);

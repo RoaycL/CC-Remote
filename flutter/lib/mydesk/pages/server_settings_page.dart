@@ -10,6 +10,7 @@ import '../settings/settings_page.dart';
 import '../theme.dart';
 import '../update.dart';
 import '../widgets/popover.dart';
+import '../brand.dart';
 
 void showMdServerSettings(BuildContext context) {
   Navigator.of(
@@ -51,11 +52,12 @@ class MdSettingsMenu extends StatelessWidget {
               MdMenuItem(
                 icon: Icons.system_update_alt_rounded,
                 label: '检查更新',
+                trailing: const MdUpdateDot(),
                 onTap: () => run(() => showMdCheckUpdate(context)),
               ),
               MdMenuItem(
                 icon: Icons.info_outline_rounded,
-                label: '关于 MyDesk',
+                label: '关于 $kMdDisplayName',
                 onTap: () => run(() => showMdAbout(context)),
               ),
             ]);
@@ -96,8 +98,14 @@ class _MenuIconButtonState extends State<_MenuIconButton> {
               color: _hover ? Colors.black.mdAlpha(0.06) : Colors.transparent,
               borderRadius: BorderRadius.circular(13),
             ),
-            child: const Icon(Icons.menu_rounded,
-                size: 18, color: MdColors.textSecondary),
+            child: const Stack(
+              alignment: Alignment.center,
+              children: [
+                Icon(Icons.menu_rounded,
+                    size: 18, color: MdColors.textSecondary),
+                Positioned(top: 3, right: 3, child: MdUpdateDot()),
+              ],
+            ),
           ),
         ),
       ),
@@ -133,7 +141,7 @@ Future<void> showMdAbout(BuildContext context) async {
                         color: MdColors.accent)),
               ),
               const SizedBox(height: 12),
-              const Text('MyDesk',
+              const Text(kMdDisplayName,
                   style: TextStyle(
                       fontSize: 17,
                       fontWeight: FontWeight.w700,

@@ -215,6 +215,11 @@ def load_brand(path):
         raise PatchError(f"{path}: docs_url must be an HTTPS URL")
     if brand["app_name"].lower() == "rustdesk":
         raise PatchError(f"{path}: app_name must differ from the upstream brand")
+    display_name = brand.setdefault("display_name", brand["app_name"])
+    if not isinstance(display_name, str) or not re.fullmatch(
+        r"[^\W_][\w .()'-]*", display_name
+    ):
+        raise PatchError(f"{path}: invalid display_name")
     defaults = {
         "windows_company": brand["app_name"],
         "linux_app_id": f'{brand["org"]}.{brand["app_name"].lower()}'.replace("-", "_"),
@@ -280,6 +285,11 @@ def patch_macos_build(overlay, brand):
         'BuildableName = "RustDesk.app"', f'BuildableName = "{name}.app"', 4,
     )
     info = f"{MACOS}/Runner/Info.plist"
+    bundle_name = "\t<key>CFBundleName</key>\n\t<string>$(PRODUCT_NAME)</string>"
+    display = brand["display_name"]
+    overlay.literal(info, "bundle display names", bundle_name,
+                    f"\t<key>CFBundleDisplayName</key>\n\t<string>{display}</string>\n"
+                    f"\t<key>CFBundleName</key>\n\t<string>{display}</string>")
     overlay.literal(info, "CFBundleURLName", f"<string>{PUBLIC_ID}</string>", f"<string>{bundle}</string>")
     overlay.literal(info, "CFBundleURLSchemes", "<string>rustdesk</string>", f"<string>{name.lower()}</string>")
     menu = f"{MACOS}/Runner/Base.lproj/MainMenu.xib"
@@ -727,6 +737,8 @@ def patch_windows(overlay, brand):
     name = brand["app_name"]
     slug = name.lower()
     company = brand["windows_company"]
+    display = brand["display_name"]
+    wide_display = "".join(c if c.isascii() else f"\\U{ord(c):08X}" for c in display)
     runner = "flutter/windows/runner"
     cmake = "flutter/windows/CMakeLists.txt"
     overlay.literal(cmake, "project name", "project(rustdesk LANGUAGES CXX)",
@@ -745,8 +757,28 @@ def patch_windows(overlay, brand):
          f"Copyright © 2026 {company.rstrip('.')}. All rights reserved."),
     ):
         overlay.literal(resources, key, f'VALUE "{key}", "{old}"', f'VALUE "{key}", "{new}"')
-    overlay.literal(f"{runner}/main.cpp", "fallback window title",
-                    'std::wstring app_name = L"RustDesk";', f'std::wstring app_name = L"{name}";')
+    overlay.literal(f"{runner}/main.cpp", "main window title and instance lookup",
+                    '  std::wstring app_name = L"RustDesk";\n'
+                    '  FUNC_RUSTDESK_GET_APP_NAME get_rustdesk_app_name = (FUNC_RUSTDESK_GET_APP_NAME)GetProcAddress(hInstance, "get_rustdesk_app_name");\n'
+                    '  if (get_rustdesk_app_name) {\n'
+                    '    wchar_t app_name_buffer[512] = {0};\n'
+                    '    if (get_rustdesk_app_name(app_name_buffer, 512) == 0) {\n'
+                    '      app_name = std::wstring(app_name_buffer);\n'
+                    '    }\n'
+                    '  }',
+                    f'  const std::wstring app_name = L"{wide_display}";')
+    common = "flutter/lib/common.dart"
+    dart_display = display.replace("'", "\\'")
+    overlay.literal("flutter/lib/mydesk/brand.dart", "Dart display name",
+                    "const kMdDisplayName = 'CC远程';", f"const kMdDisplayName = '{dart_display}';")
+    overlay.literal(common, "display name import", "import '../consts.dart';",
+                    "import '../consts.dart';\nimport 'mydesk/brand.dart';")
+    overlay.literal(common, "Windows Flutter window title", "  final name = bind.mainGetAppNameSync();\n  switch (overrideType ?? kWindowType) {",
+                    "  final name = isWindows ? kMdDisplayName : bind.mainGetAppNameSync();\n"
+                    "  switch (overrideType ?? kWindowType) {")
+    overlay.literal("src/core_main.rs", "Windows URI dispatch window title",
+                    "&crate::get_app_name(),\n            (WM_USER + 2)",
+                    f'{json.dumps(display, ensure_ascii=False)},\n            (WM_USER + 2)')
     for path in (f"{runner}/win32_window.cpp", "src/platform/windows.rs"):
         overlay.literal(path, "Flutter window class", '"FLUTTER_RUNNER_WIN32_WINDOW"',
                         f'"{name.upper().replace("-", "_")}_FLUTTER_RUNNER_WIN32_WINDOW"')
@@ -795,6 +827,38 @@ def patch_windows(overlay, brand):
     overlay.asset("res/tray-icon.ico", build_ico({size: images[size] for size in (16, 24, 32, 48)}),
                   "47c04c61824bfeb5916945d74232af798151994251bb4ec58caa4c4897cffe47")
 
+    overlay.literal(
+        "src/platform/windows/msi_registry.rs", "match the branded MSI by its install location",
+        "        Ok(display_name) => Ok(display_name.eq_ignore_ascii_case(app_name)),",
+        f"        Ok(display_name) if app_name == {json.dumps(name)} && display_name == "
+        f"{json.dumps(display, ensure_ascii=False)} => {{\n"
+        "            let (_, installed, _, _) = super::get_install_info();\n"
+        '            Ok(entry.get_value::<String, _>("InstallLocation").is_ok_and(|location| {\n'
+        "                location.trim_end_matches('\\\\').eq_ignore_ascii_case(&installed)\n"
+        "            }))\n        }\n"
+        "        Ok(display_name) => Ok(display_name.eq_ignore_ascii_case(app_name)),",
+    )
+    package = "res/msi/Package/Package.wxs"
+    overlay.literal(package, "MSI display name", '<Package Name="$(var.Product)"',
+                    f'<Package Name="{display}"')
+    components = "res/msi/Package/Components/RustDesk.wxs"
+    for key in ("InstallPrinter", "UninstallPrinter"):
+        prefix = f'Property="{key}" Value="'
+        overlay.literal(components, f"{key} technical name",
+                        prefix + "[ProductName]", prefix + "$(var.Product)")
+    overlay.literal("res/msi/Package/Components/Folders.wxs", "Start menu folder display name",
+                    '<Directory Id="App.StartMenu" Name="$(var.Product)" />',
+                    f'<Directory Id="App.StartMenu" Name="{display}" />')
+    language = "res/msi/Package/Language/Package.en-us.wxl"
+    overlay.literal(language, "MSI Unicode database codepage",
+                    'Culture="en-us" Codepage="1252"', 'Culture="en-us" Codepage="65001"')
+    for key, old, new in (
+        ("SC_Client", "RustDesk", display),
+        ("SC_Uninstall", "Uninstall RustDesk", f"Uninstall {display}"),
+        ("SC_Client_Tray", "RustDesk Tray", f"{name} Tray"),
+    ):
+        overlay.literal(language, key, f'<String Id="{key}" Value="{old}" />',
+                        f'<String Id="{key}" Value="{new}" />')
     msi = "res/msi/preprocess.py"
     overlay.literal(msi, "default product and UpgradeCode input",
                     '--app-name", type=str, default="RustDesk"',
@@ -865,7 +929,7 @@ def patch_linux(overlay, brand):
 
     for path, launches in (("res/rustdesk.desktop", 2), ("res/rustdesk-link.desktop", 1)):
         for key, old, new, count in (
-            ("Name", "RustDesk", name, 1),
+            ("Name", "RustDesk", brand["display_name"], 1),
             ("Exec", "rustdesk %u", f"{slug} %u", launches),
             ("Icon", "rustdesk", slug, 1),
             ("StartupWMClass", "rustdesk", slug, 1),
@@ -1738,6 +1802,165 @@ pub mod mydesk_incoming {
     )
 
 
+def patch_updater(overlay):
+    desktop = 'any(target_os = "windows", target_os = "macos", target_os = "linux")'
+    updater = "src/updater.rs"
+    overlay.literal(updater, "CC Remote release updater", "mod download;",
+                    f'mod download;\n#[cfg({desktop})]\npub(crate) mod cc {{\n'
+                    '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/updater.rs"));\n}')
+    overlay.literal("src/updater/download.rs", "verified download writer",
+                    "fn write_verified_update_artifact<R: Read>(",
+                    "pub(super) fn write_verified_update_artifact<R: Read>(")
+    overlay.literal("src/common.rs", "CC Remote release check",
+                    "    let (request, url) =\n        hbb_common::version_check_request(",
+                    f"    #[cfg({desktop})]\n"
+                    "    if crate::updater::cc::enabled() {\n"
+                    "        return tokio::task::spawn_blocking(crate::updater::cc::refresh_legacy_check).await?;\n"
+                    "    }\n"
+                    "    let (request, url) =\n        hbb_common::version_check_request(")
+    for name in ("start_auto_update", "start_auto_update_macos"):
+        head = f"pub fn {name}() {{"
+        overlay.literal(updater, f"disable unattended {name}",
+                        head, f"{head}\n    #[cfg({desktop})]\n"
+                        "    if crate::updater::cc::enabled() {\n        return;\n    }")
+    main = "flutter/lib/main.dart"
+    overlay.literal(main, "desktop updater model import", "import 'consts.dart';\n",
+                    "import 'consts.dart';\nimport 'mydesk/updater/update_model.dart';\n")
+    overlay.literal(main, "start desktop update checks",
+                    "void runMainApp(bool startService) async {\n"
+                    "  // register uni links\n  await initEnv(kAppTypeMain);\n  checkUpdate();",
+                    "void runMainApp(bool startService) async {\n"
+                    "  // register uni links\n  await initEnv(kAppTypeMain);\n"
+                    "  MdUpdateModel.instance.startAutoCheck();")
+    ffi = "src/flutter_ffi.rs"
+    overlay.literal(ffi, "comparable release version", "pub fn main_get_version() -> String {",
+                    f"pub fn main_get_version() -> String {{\n    #[cfg({desktop})]\n"
+                    "    if crate::updater::cc::enabled() {\n"
+                    "        return crate::updater::cc::current_version().to_owned();\n    }")
+    overlay.literal(ffi, "CC Remote update commands", "pub fn main_get_common(key: String) -> String {",
+                    f"pub fn main_get_common(key: String) -> String {{\n    #[cfg({desktop})]\n"
+                    '    if let Some(command) = key.strip_prefix("cc-update:") {\n'
+                    "        return crate::updater::cc::command(command);\n    }")
+    overlay.literal("src/ipc.rs", "update session status",
+                    '                if name == "id" {\n                    value = Some(Config::get_id());',
+                    f'                if cfg!({desktop}) && name == "cc-update-idle" {{\n'
+                    '                    #[cfg(' + desktop + ')]\n'
+                    "                    { value = Some(crate::updater::has_no_active_conns().to_string()); }\n"
+                    f"                    #[cfg(not({desktop}))]\n"
+                    "                    { value = None; }\n"
+                    '                } else if name == "id" {\n                    value = Some(Config::get_id());')
+    overlay.literal("build.rs", "recompile when CI version changes", "    hbb_common::gen_version();",
+                    '    println!("cargo:rerun-if-env-changed=CC_REMOTE_VERSION");\n    hbb_common::gen_version();')
+    overlay.literal("build.py", "Debian build version",
+                    "    version = get_version()\n    features =",
+                    '    version = get_version()\n'
+                    '    if sys.platform.startswith("linux") and linux_packaging_branch() == "deb":\n'
+                    '        version = os.environ.get("CC_REMOTE_VERSION", version)\n    features =')
+
+    macos = "src/platform/macos.rs"
+    overlay.literal(macos, "explicit macOS release update", "fn update_from_verified_dmg(",
+                    "pub(crate) fn install_cc_update(\n"
+                    "    path: &str, sha256: &str, size: u64, confirmed: bool,\n"
+                    ") -> ResultType<()> {\n"
+                    "    let verified = copy_and_verify_dmg_file(path, sha256, Some(size))?;\n"
+                    "    update_me_from_source_with_policy(verified_dmg_update_source(&verified)?, Some(confirmed))?;\n"
+                    "    drop(verified);\n"
+                    "    crate::updater::cc::cleanup_installed_download(Path::new(path));\n"
+                    "    quit_gui();\n    Ok(())\n}\n\nfn update_from_verified_dmg(")
+    overlay.literal(macos, "macOS release update policy",
+                    "fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {",
+                    "fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {\n"
+                    "    update_me_from_source_with_policy(update_source, None)\n}\n\n"
+                    "fn update_me_from_source_with_policy(\n"
+                    "    update_source: UpdateSource, cc_confirmed: Option<bool>,\n"
+                    ") -> ResultType<()> {")
+    overlay.literal(macos, "reload installed launchd service after CC Remote upgrade",
+                    "    if is_installed_daemon && !is_service_stopped {",
+                    "    if is_installed_daemon && (cc_confirmed.is_some() || !is_service_stopped) {")
+    overlay.literal(macos, "late session guard for launchd upgrade",
+                    "fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) -> ResultType<()> {",
+                    "fn update_daemon_agent(\n"
+                    "    agent_plist_file: String, update_source: UpdateSource, require_idle: bool,\n"
+                    ") -> ResultType<()> {")
+    overlay.literal(macos, "pass late session guard to launchd upgrade",
+                    "update_daemon_agent(agent_plist_file, update_source)?;",
+                    "update_daemon_agent(agent_plist_file, update_source, cc_confirmed == Some(false))?;")
+    overlay.literal(macos, "launchd updater arguments",
+                    "            .arg(expected_sha256);\n        match cmd.output()",
+                    '            .arg(expected_sha256)\n'
+                    '            .arg(if require_idle { "1" } else { "0" });\n        match cmd.output()')
+    overlay.literal(macos, "standalone updater arguments",
+                    "            .arg(expected_bundle_id)\n            .output();",
+                    '            .arg(expected_bundle_id)\n'
+                    '            .arg(if cc_confirmed == Some(false) { "1" } else { "0" })\n            .output();')
+    for path, end, next_step, check, user in (
+        ("src/platform/privileges_scripts/update.scpt",
+         "source_path, expected_sha256}",
+         ' & "transaction_started=1;" & unload_agent',
+         'quoted form of service_executable', 'quoted form of user'),
+        (macos, "expected_sha256, expected_bundle_id}",
+         ' & kill_others & copy_files',
+         'quoted form of (app_bundle & "/Contents/MacOS/service")', 'user_name_q'),
+    ):
+        overlay.literal(path, "session guard argument", end, end[:-1] + ", require_idle}")
+        overlay.literal(path, "session check immediately before swap",
+                        next_step, " & check_idle" + next_step)
+        old = "set sh to \"set -e; transaction_started=0;"
+        prefix = (" " * 2 if path.endswith("scpt") else "\t    ")
+        overlay.literal(path, "privileged session check",
+                        prefix + old,
+                        prefix + 'set check_idle to ""\n' + prefix
+                        + f'if require_idle is "1" then set check_idle to "/usr/bin/sudo -u " & {user} & " -- " & {check} & " --cc-update-idle;"\n'
+                        + prefix + old)
+    overlay.literal("res/update/test_macos_update_scripts.py", "launchd script fixture arguments",
+                    '["osascript", "-e", script, "test", "0", "", ""],',
+                    '["osascript", "-e", script, "test", "0", "", "", "0"],')
+    overlay.literal(macos, "session status for privileged Mac installer",
+                    "pub fn quit_gui() {",
+                    "pub fn cc_update_idle() -> bool {\n    crate::updater::has_no_active_conns_ipc()\n}\n\n"
+                    "pub fn quit_gui() {")
+    overlay.literal("src/service.rs", "macOS late session check",
+                    "    if args.len() > 1 && args[1] == \"--write-plists\" {",
+                    '    if args.get(1).map(String::as_str) == Some("--cc-update-idle") {\n'
+                    '        std::process::exit(if librustdesk::platform::cc_update_idle() { 0 } else { 1 });\n'
+                    '    }\n    if args.len() > 1 && args[1] == "--write-plists" {')
+
+    windows = "src/platform/windows.rs"
+    overlay.literal(windows, "verified CC Remote MSI handoff", "pub fn update_me_msi(",
+                    "pub(crate) fn install_cc_update(msi: &str, sha256: &str, confirmed: bool) -> ResultType<()> {\n"
+                    "    verified_update::cc::install(msi, sha256, confirmed)\n}\n\npub fn update_me_msi(")
+    verified = "src/platform/windows/verified_update.rs"
+    overlay.literal(verified, "same-user MSI relaunch", "mod file;",
+                    'mod file;\npub(super) mod cc {\n'
+                    '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/windows_update.rs"));\n}')
+    overlay.literal(verified, "MSI update service property",
+                    "fn verified_msi_install_commands(msi: &Path, quiet: bool) -> ResultType<String> {",
+                    "fn verified_msi_install_commands(msi: &Path, quiet: bool, service_args: &str) -> ResultType<String> {")
+    overlay.literal(verified, "MSI update argument forwarding",
+                    "{quiet_args}{printer_args} REBOOT=", "{quiet_args}{printer_args}{service_args} REBOOT=")
+    overlay.literal(verified, "existing MSI update arguments",
+                    "verified_msi_install_commands(update.path(), quiet)?",
+                    'verified_msi_install_commands(update.path(), quiet, "")?')
+    overlay.literal("src/core_main.rs", "Windows late session check",
+                    '        if args[0] == "--version" {',
+                    '        #[cfg(windows)]\n'
+                    '        if args[0] == "--cc-update-idle" {\n'
+                    '            std::process::exit(i32::from(crate::updater::cc::has_active_sessions()));\n'
+                    '        }\n'
+                    '        if args[0] == "--version" {')
+    components = "res/msi/Package/Components/RustDesk.wxs"
+    overlay.literal(components, "preserve previously installed service on quiet upgrade",
+                    '\t\t<Property Id="TerminateProcesses" Value="AppTest.exe" />',
+                    '\t\t<Property Id="CC_KEEP_SERVICE" Secure="yes" />\n'
+                    '\t\t<Property Id="TerminateProcesses" Value="AppTest.exe" />')
+    condition = '(NOT STOP_SERVICE=&quot;&apos;Y&apos;&quot;)'
+    for action in ("CreateStartService", "CreateStartService.SetParam"):
+        head = (f'<Custom Action="{action}" Before="'
+                + ("InstallFinalize" if action == "CreateStartService" else "CreateStartService")
+                + '" Condition="(NOT (Installed AND REMOVE AND NOT UPGRADINGPRODUCTCODE)) AND ')
+        overlay.literal(components, f"{action} service preservation",
+                        head + condition, head + f"({condition} OR CC_KEEP_SERVICE=1)")
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -1760,6 +1983,7 @@ def main():
         patch_ui(overlay, brand)
         patch_windows(overlay, brand)
         patch_linux(overlay, brand)
+        patch_updater(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

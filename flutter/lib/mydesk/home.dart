@@ -21,6 +21,8 @@ import 'settings/settings_page.dart';
 import 'widgets/incoming_banner.dart';
 import 'widgets/sidebar.dart';
 import 'widgets/top_bar.dart';
+import 'update.dart';
+import 'updater/update_model.dart';
 
 Future<void> ensureMyDeskMinSize() async {
   const minSize = Size(900, 640);
@@ -67,11 +69,27 @@ class _MyDeskHomeState extends State<MyDeskHome> {
     });
     devices.start();
     MdIncomingState.instance.start();
+    // Background check + auto-download; once the package is ready, ask
+    // whether to update and restart (once per version).
+    final upd = MdUpdateModel.instance;
+    upd.addListener(_onUpdateState);
+    upd.startAutoCheck();
+  }
+
+  String? _promptedVersion;
+
+  void _onUpdateState() {
+    final upd = MdUpdateModel.instance;
+    if (upd.phase != MdUpdatePhase.ready || !mounted) return;
+    if (upd.latestVersion == _promptedVersion) return;
+    _promptedVersion = upd.latestVersion;
+    unawaited(showMdUpdateDialog(context));
   }
 
   @override
   void dispose() {
     unawaited(_accountSub.cancel());
+    MdUpdateModel.instance.removeListener(_onUpdateState);
     super.dispose();
   }
 

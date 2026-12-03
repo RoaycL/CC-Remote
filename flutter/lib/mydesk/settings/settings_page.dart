@@ -119,7 +119,8 @@ class _MacToolbar extends StatelessWidget {
       child: Column(
         children: [
           SizedBox(
-            height: 30,
+            width: double.infinity,
+            height: 36,
             child: Stack(
               alignment: Alignment.center,
               children: [
