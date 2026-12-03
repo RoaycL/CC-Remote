@@ -2,9 +2,11 @@
 // Reuses upstream DesktopHomePage.buildHelpCards() conditions, order, actions,
 // and 1s watch polling (plus window focus refresh).
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/login.dart' show loginDialog;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
@@ -90,10 +92,55 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
     setState(() {});
   }
 
+  /// Account-gated built-in ID server in use while signed out: this device
+  /// can't register its ID, so nobody can reach it until the user signs in.
+  static bool _needsLogin() {
+    if (bind.isOutgoingOnly()) return false;
+    try {
+      final v = jsonDecode(bind.mainGetCommonSync(key: 'md-account-gate'));
+      return v is Map && v['required'] == true && v['logged_in'] != true;
+    } catch (_) {
+      return false; // older core without the gate
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (!isMacOS) return const SizedBox.shrink();
+    // Rebuilds on sign-in/out; the gate state itself is read synchronously.
+    return Obx(() {
+      gFFI.userModel.userName.value;
+      return _buildCards();
+    });
+  }
 
+  Widget _buildCards() {
+    final cards = <Widget>[];
+    if (_needsLogin()) {
+      cards.add(_SetupCard(
+        icon: Icons.person_outline_rounded,
+        title: tr('登录后才能被远程'),
+        description: tr('登录 {0} 账号后，其他人才能通过设备 ID 连接这台电脑', [tr('CC远程')]),
+        actionLabel: tr('登录'),
+        onAction: () => loginDialog(),
+      ));
+    }
+    if (isMacOS) cards.addAll(_macCards());
+    if (cards.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < cards.length; i++) ...[
+            if (i > 0) const SizedBox(height: 10),
+            cards[i],
+          ],
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _macCards() {
     final isOutgoingOnly = bind.isOutgoingOnly();
     final hideHelpCards =
         bind.mainGetBuildinOption(key: kOptionHideHelpCards) == 'Y';
@@ -156,29 +203,19 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
       ));
     }
 
-    if (cards.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < cards.length; i++) ...[
-            if (i > 0) const SizedBox(height: 10),
-            cards[i],
-          ],
-        ],
-      ),
-    );
+    return cards;
   }
 }
 
 class _SetupCard extends StatelessWidget {
+  final IconData icon;
   final String title;
   final String description;
   final String actionLabel;
   final VoidCallback onAction;
 
   const _SetupCard({
+    this.icon = Icons.warning_amber_rounded,
     required this.title,
     required this.description,
     required this.actionLabel,
@@ -199,11 +236,7 @@ class _SetupCard extends StatelessWidget {
               color: _warnBg,
               borderRadius: BorderRadius.circular(6),
             ),
-            child: const Icon(
-              Icons.warning_amber_rounded,
-              size: 17,
-              color: _warnAccent,
-            ),
+            child: Icon(icon, size: 17, color: _warnAccent),
           ),
           const SizedBox(width: 12),
           Expanded(

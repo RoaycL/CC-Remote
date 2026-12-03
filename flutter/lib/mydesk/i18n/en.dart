@@ -656,4 +656,8 @@ const Map<String, String> mdEn = {
       'The ID server couldn\'t confirm your account. The network may be unstable or the service may be under maintenance. Try connecting again later.',
   '{0} 的连接服务仅对已登录用户开放。登录后重新发起连接即可，你的画面和数据仍然在设备之间直接传输。':
       '{0}\'s connection service is available to signed-in users only. Sign in and connect again. Your screen and data still travel directly between your devices.',
+  '登录后才能被远程':
+      'Sign in to be reachable',
+  '登录 {0} 账号后，其他人才能通过设备 ID 连接这台电脑':
+      'Others can connect to this computer by its ID after you sign in to your {0} account',
 };

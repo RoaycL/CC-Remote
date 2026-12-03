@@ -856,10 +856,11 @@ def patch_windows(overlay, brand):
     language = "res/msi/Package/Language/Package.en-us.wxl"
     overlay.literal(language, "MSI Unicode database codepage",
                     'Culture="en-us" Codepage="1252"', 'Culture="en-us" Codepage="65001"')
-    # The summary stream carries the package title (the Chinese display name).
-    overlay.literal(language, "MSI Unicode summary codepage",
+    # The summary stream carries the package title (the Chinese display name) and
+    # must use an ANSI code page (WiX rejects 65001); 936 (GBK) covers it.
+    overlay.literal(language, "MSI summary codepage for the Chinese title",
                     '<String Id="SummaryCodepage" Value="1252" />',
-                    '<String Id="SummaryCodepage" Value="65001" />')
+                    '<String Id="SummaryCodepage" Value="936" />')
     for key, old, new in (
         ("SC_Client", "RustDesk", display),
         ("SC_Uninstall", "Uninstall RustDesk", f"Uninstall {display}"),
