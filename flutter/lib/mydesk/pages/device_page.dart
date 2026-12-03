@@ -1,9 +1,9 @@
 // Device detail: large preview card with quick actions underneath.
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
+import '../connect.dart';
 import '../devices.dart';
 import '../theme.dart';
 
@@ -57,27 +57,26 @@ class _PreviewCard extends StatelessWidget {
                     label: '文件传输',
                     enabled: online,
                     onTap: () =>
-                        connect(context, peer.id, isFileTransfer: true)),
+                        mdConnect(context, peer.id, isFileTransfer: true)),
                 const _Sep(),
                 _Action(
                     icon: Icons.ondemand_video_outlined,
                     label: '观看模式',
-                    enabled: false,
-                    tooltip: '即将支持：连接后在工具栏切换"仅查看"',
-                    onTap: () {}),
+                    enabled: online,
+                    onTap: () => mdConnect(context, peer.id, viewOnly: true)),
                 const _Sep(),
                 _Action(
                     icon: Icons.terminal_outlined,
                     label: '终端',
                     enabled: online,
-                    onTap: () => connect(context, peer.id, isTerminal: true)),
+                    onTap: () => mdConnect(context, peer.id, isTerminal: true)),
                 const _Sep(),
                 _Action(
                     icon: Icons.swap_horiz_rounded,
                     label: '端口映射',
                     enabled: online,
                     onTap: () =>
-                        connect(context, peer.id, isTcpTunneling: true)),
+                        mdConnect(context, peer.id, isTcpTunneling: true)),
                 const _Sep(),
                 SizedBox(
                   width: 50,
@@ -118,7 +117,7 @@ class _HeroState extends State<_Hero> {
       onExit: (_) => setState(() => _hover = false),
       cursor: online ? SystemMouseCursors.click : SystemMouseCursors.basic,
       child: GestureDetector(
-        onTap: online ? () => connect(context, p.id) : null,
+        onTap: online ? () => mdConnect(context, p.id) : null,
         child: Container(
           decoration: BoxDecoration(
             gradient: online
@@ -182,19 +181,17 @@ class _Action extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool enabled;
-  final String? tooltip;
   final VoidCallback onTap;
   const _Action(
       {required this.icon,
       required this.label,
       required this.enabled,
-      required this.onTap,
-      this.tooltip});
+      required this.onTap});
 
   @override
   Widget build(BuildContext context) {
     final color = enabled ? MdColors.textPrimary : MdColors.textTertiary;
-    Widget child = InkWell(
+    final child = InkWell(
       onTap: enabled ? onTap : null,
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -205,7 +202,6 @@ class _Action extends StatelessWidget {
         ],
       ),
     );
-    if (tooltip != null) child = Tooltip(message: tooltip!, child: child);
     return Expanded(child: child);
   }
 }

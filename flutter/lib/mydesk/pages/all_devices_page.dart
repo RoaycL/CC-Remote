@@ -4,6 +4,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
+import '../connect.dart';
 import '../devices.dart';
 import '../theme.dart';
 
@@ -170,7 +171,7 @@ class _DeviceRowState extends State<_DeviceRow> {
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
         onTap: widget.onOpen,
-        onDoubleTap: p.online ? () => connect(context, p.id) : null,
+        onDoubleTap: p.online ? () => mdConnect(context, p.id) : null,
         child: Container(
           height: 54,
           margin: const EdgeInsets.only(bottom: 10),

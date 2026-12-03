@@ -15,6 +15,21 @@ import 'widgets/incoming_banner.dart';
 import 'widgets/sidebar.dart';
 import 'widgets/top_bar.dart';
 
+Future<void> ensureMyDeskMinSize() async {
+  const minSize = Size(900, 640);
+  try {
+    await windowManager.setMinimumSize(minSize);
+    final size = await windowManager.getSize();
+    if (size.width < minSize.width || size.height < minSize.height) {
+      await windowManager.setSize(Size(
+          size.width < minSize.width ? minSize.width : size.width,
+          size.height < minSize.height ? minSize.height : size.height));
+    }
+  } catch (error) {
+    debugPrint('Unable to set MyDesk main window size: $error');
+  }
+}
+
 enum MdNav { device, allDevices, assist, favorites }
 
 class MdNavState {
@@ -38,21 +53,6 @@ class _MyDeskHomeState extends State<MyDeskHome> {
   void initState() {
     super.initState();
     devices.start();
-    _ensureMinSize();
-  }
-
-  static const _minSize = Size(900, 640);
-
-  Future<void> _ensureMinSize() async {
-    try {
-      await windowManager.setMinimumSize(_minSize);
-      final s = await windowManager.getSize();
-      if (s.width < _minSize.width || s.height < _minSize.height) {
-        await windowManager.setSize(Size(
-            s.width < _minSize.width ? _minSize.width : s.width,
-            s.height < _minSize.height ? _minSize.height : s.height));
-      }
-    } catch (_) {}
   }
 
   void _go(MdNavState s) => nav.value = s;

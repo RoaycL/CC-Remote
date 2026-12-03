@@ -67,6 +67,13 @@ Linux 包、服务配置和 Windows MSI 产品系列均使用新标识。改名�
 Flutter、WiX、Debian、RPM 和 Arch 构建及安装验证应在各自平台进行。
 上游发布工作流及 AppImage、Flatpak 等独立打包入口仍使用原有路径约定。
 
+## MyDesk 桌面 UI
+
+当 `ui = "mydesk"` 时，`patch_ui` 启用 MyDesk 首页、单标签时隐藏标签栏，并应用以下两处行为：
+
+- `src/ui_interface.rs` 的 `set_peer_option` 在写入 `view_only` 时同步更新 `PeerConfig.view_only`。MyDesk 首页发起远控前写入观看模式或普通模式，会话登录从这个字段读取初始状态。已打开的远控会话仍由上游逻辑聚焦，当前模式由会话工具栏切换。
+- `flutter/lib/main.dart` 导入 `ensureMyDeskMinSize`，并在恢复主窗口位置和尺寸后、显示窗口前调用。MyDesk 主窗口最小为 900 × 640，恢复的宽高按各自下限补足。仅被控的上游首页保留原有窗口尺寸逻辑。
+
 ## 服务器默认值
 
 在 apply 步骤的环境中按需设置变量。示例格式中的域名和密钥均为占位值。

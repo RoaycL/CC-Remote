@@ -7,6 +7,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:provider/provider.dart';
 
+import '../connect.dart';
 import '../theme.dart';
 
 class AssistPage extends StatelessWidget {
@@ -184,7 +185,7 @@ class _PartnerCardState extends State<_PartnerCard> {
   void _connect() {
     final id = _ctrl.text.replaceAll(' ', '');
     if (id.isEmpty) return;
-    connect(context, id);
+    mdConnect(context, id);
   }
 
   @override

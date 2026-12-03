@@ -978,6 +978,30 @@ def patch_ui(overlay, brand):
         "!(kUseCompatibleUiMode && isHideSingleItem())",
         "!isHideSingleItem() /* MYDESK_UI */",
     )
+    peer_option = (
+        "pub fn set_peer_option(id: String, name: String, value: String) {\n"
+        "    let mut c = PeerConfig::load(&id);\n"
+    )
+    overlay.literal(
+        "src/ui_interface.rs", "MyDesk UI peer view-only option", peer_option,
+        peer_option
+        + '    if name == "view_only" { // MYDESK_UI\n'
+        + '        c.view_only.v = value == "Y";\n'
+        + "    }\n",
+    )
+    imp = "import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';\n"
+    overlay.literal(
+        "flutter/lib/main.dart", "MyDesk UI window sizing import", imp,
+        imp + "import 'package:flutter_hbb/mydesk/home.dart' show ensureMyDeskMinSize; // MYDESK_UI\n",
+    )
+    restore = "    await restoreWindowPosition(WindowType.Main);\n"
+    overlay.literal(
+        "flutter/lib/main.dart", "MyDesk UI main window minimum after restore", restore,
+        restore
+        + "    if (!bind.isIncomingOnly()) { // MYDESK_UI\n"
+        + "      await ensureMyDeskMinSize();\n"
+        + "    }\n",
+    )
 
 
 def main():
