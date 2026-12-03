@@ -479,6 +479,11 @@ class _TabBody extends StatelessWidget {
           'local_network_denied' =>
             tr('没有本地网络权限。请在「系统设置 → 隐私与安全性 → 本地网络」中允许 {0}。', [mdAppName]),
           'unauthorized' => tr('登录已过期，请重新登录账号。'),
+          'starting' => tr('正在启动唤醒代理…'),
+          'forbidden' => tr('这台设备的唤醒代理正由另一次登录使用，请稍后再试或在那边关闭。'),
+          'limit_exceeded' => tr('这个账号的唤醒代理数量已达上限，请先在其他设备上关闭「作为唤醒代理」。'),
+          'invalid_interface' => tr('没有找到可用的有线或无线网卡，暂时无法代为开机。'),
+          'rate_limited' || 'too_many_polls' => tr('请求过于频繁，已暂停一会儿，稍后会自动恢复。'),
           _ => tr('登录账号后开始工作。'),
         };
       }

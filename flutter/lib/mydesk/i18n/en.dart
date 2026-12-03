@@ -710,4 +710,18 @@ const Map<String, String> mdEn = {
       'Direct over local network',
   '局域网':
       'LAN',
+  '正在启动唤醒代理…':
+      'Starting the wake agent…',
+  '这台设备的唤醒代理正由另一次登录使用，请稍后再试或在那边关闭。':
+      'This device\'s wake agent is in use by another sign-in. Try again later or turn it off there.',
+  '这个账号的唤醒代理数量已达上限，请先在其他设备上关闭「作为唤醒代理」。':
+      'This account has reached its wake agent limit. Turn off "Act as wake agent" on another device first.',
+  '没有找到可用的有线或无线网卡，暂时无法代为开机。':
+      'No usable wired or wireless network adapter was found, so this device can\'t wake others right now.',
+  '请求过于频繁，已暂停一会儿，稍后会自动恢复。':
+      'Too many requests. Paused for a moment; it will resume automatically.',
+  '这个账号登记的局域网数量已达上限，请在不再使用的设备上关闭远程开机后重试':
+      'This account has reached its limit of registered networks. Turn off remote power-on on devices you no longer use, then try again.',
+  '操作太频繁了，请稍等片刻再试':
+      'Too many attempts. Wait a moment and try again.',
 };

@@ -86,6 +86,10 @@ String mdWakeFailureText(MdWakeFailure? f) => switch (f) {
       MdWakeFailure.agentOffline => tr('唤醒代理设备当前不在线'),
       MdWakeFailure.timeout => tr('已发送开机指令，但设备没有上线。请检查它的 BIOS 网络唤醒设置'),
       MdWakeFailure.notLoggedIn => tr('登录账号后才能通过唤醒代理远程开机'),
+      MdWakeFailure.limitExceeded => tr('这个账号登记的局域网数量已达上限，请在不再使用的设备上关闭远程开机后重试'),
+      MdWakeFailure.rateLimited ||
+      MdWakeFailure.tooManyPolls =>
+        tr('操作太频繁了，请稍等片刻再试'),
       _ => tr('网络异常，开机指令未能送达，请稍后重试'),
     };
 
