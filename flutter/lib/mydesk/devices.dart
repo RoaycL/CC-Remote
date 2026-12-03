@@ -1,4 +1,4 @@
-// Aggregates peers from address book (when logged in), favorites and recents
+// Aggregates peers from the account, address book, favorites and recents
 // into one de-duplicated "my devices" list, and keeps online state fresh.
 import 'dart:async';
 import 'dart:io';
@@ -6,7 +6,10 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/hbbs/hbbs.dart' show RequestException;
 import 'package:flutter_hbb/models/platform_model.dart';
+
+import 'account_devices.dart';
 
 enum MdDeviceKind { computer, mobile }
 
@@ -36,23 +39,51 @@ class MdDevices extends ChangeNotifier {
   MdDevices._();
 
   bool _started = false;
+  bool _pullingAccount = false;
+  bool _pendingAccountRefresh = false;
   Timer? _onlineTimer;
-  StreamSubscription? _abSub;
+  Timer? _accountRetry;
+  StreamSubscription<String>? _accountSub;
+  Map<String, Peer> _accountPeers = {};
   String _lastSelfId = '';
+  static const _onlineEvent = 'callback_query_onlines';
+  static const _onlineListener = 'mydesk_devices';
 
   void start() {
     if (_started) return;
     _started = true;
+    _accountPeers.clear();
     _lastSelfId = selfId;
     gFFI.serverModel.addListener(_onServerChanged);
     gFFI.recentPeersModel.addListener(_changed);
     gFFI.favoritePeersModel.addListener(_changed);
-    _abSub = gFFI.abModel.currentAbPeers.listen((_) => _changed());
+    gFFI.abModel.peersModel.addListener(_changed);
+    _accountSub = gFFI.userModel.userName.listen((username) {
+      _accountRetry?.cancel();
+      _accountPeers.clear();
+      _changed();
+      if (username.isEmpty) return;
+      if (bind.mainGetLocalOption(key: 'access_token').isEmpty) {
+        // Password login publishes the username before storing the token.
+        _accountRetry = Timer(const Duration(milliseconds: 300), () {
+          unawaited(refreshAccount());
+        });
+      } else {
+        unawaited(refreshAccount());
+      }
+    });
+    platformFFI.registerEventHandler(_onlineEvent, _onlineListener,
+        (event) async {
+      _updateAccountOnline(event);
+    });
     bind.mainLoadRecentPeers();
     bind.mainLoadFavPeers();
     _queryOnlines();
-    _onlineTimer =
-        Timer.periodic(const Duration(seconds: 20), (_) => _queryOnlines());
+    unawaited(refreshAccount());
+    _onlineTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      _queryOnlines();
+      unawaited(refreshAccount());
+    });
   }
 
   void _onServerChanged() {
@@ -67,16 +98,102 @@ class MdDevices extends ChangeNotifier {
     bind.mainLoadRecentPeers();
     bind.mainLoadFavPeers();
     _queryOnlines();
+    unawaited(refreshAccount());
+  }
+
+  Future<void> refreshAccount() async {
+    if (!_started || !gFFI.userModel.isLogin) return;
+    if (_pullingAccount) {
+      _pendingAccountRefresh = true;
+      return;
+    }
+    final username = gFFI.userModel.userName.value;
+    final token = bind.mainGetLocalOption(key: 'access_token');
+    if (token.isEmpty) return;
+    _accountRetry?.cancel();
+    final headers = getHttpHeaders();
+    bool isCurrentSession() =>
+        _started &&
+        username == gFFI.userModel.userName.value &&
+        token == bind.mainGetLocalOption(key: 'access_token');
+
+    _pullingAccount = true;
+    try {
+      final server = await bind.mainGetApiServer();
+      if (server.isEmpty) return;
+      final peers = await fetchMdAccountDevices(
+          apiServer: server, username: username, headers: headers);
+      if (!isCurrentSession()) return;
+      if (peers.length == _accountPeers.length &&
+          peers.values.every((p) => _accountPeers[p.id]?.equal(p) == true)) {
+        return;
+      }
+      for (final peer in peers.values) {
+        peer.online = _accountPeers[peer.id]?.online ?? false;
+      }
+      _accountPeers = peers;
+      _changed();
+      _queryOnlines();
+    } catch (error) {
+      if (error is RequestException && error.statusCode == 401) {
+        if (isCurrentSession()) gFFI.userModel.refreshCurrentUser();
+      } else {
+        debugPrint('Unable to refresh MyDesk account devices');
+      }
+    } finally {
+      _pullingAccount = false;
+      if (_pendingAccountRefresh) {
+        _pendingAccountRefresh = false;
+        unawaited(refreshAccount());
+      }
+    }
+  }
+
+  void _updateAccountOnline(Map<String, dynamic> event) {
+    var changed = false;
+    void update(String field, bool online) {
+      for (final id in (event[field] as String).split(',')) {
+        final peer = _accountPeers[id];
+        if (peer != null && peer.online != online) {
+          peer.online = online;
+          changed = true;
+        }
+      }
+    }
+
+    update('onlines', true);
+    update('offlines', false);
+    if (changed) _changed();
   }
 
   void _changed() => notifyListeners();
+
+  Iterable<Peer> get accountPeers {
+    final username = gFFI.userModel.userName.value;
+    final peers = _accountPeers.values.where((peer) => peer.loginName == username);
+    if (peers.isEmpty) return peers;
+    final aliases = <String, String>{};
+    for (final source in [
+      gFFI.abModel.currentAbPeers,
+      gFFI.favoritePeersModel.peers,
+      gFFI.recentPeersModel.peers,
+    ]) {
+      for (final peer in source) {
+        if (peer.alias.isNotEmpty) aliases.putIfAbsent(peer.id, () => peer.alias);
+      }
+    }
+    return peers.map((peer) {
+      final alias = aliases[peer.id];
+      return alias == null ? peer : (Peer.copy(peer)..alias = alias);
+    });
+  }
 
   void _queryOnlines() {
     final ids = all.map((e) => e.id).toSet().toList(growable: false);
     if (ids.isNotEmpty) bind.queryOnlines(ids: ids);
   }
 
-  /// Address book first, then favorites, then recents; first occurrence wins.
+  /// Keep address-book credentials and local aliases for duplicate IDs.
   List<Peer> get all {
     final seen = <String>{};
     final out = <Peer>[];
@@ -88,9 +205,11 @@ class MdDevices extends ChangeNotifier {
       }
     }
 
-    addAll(gFFI.abModel.currentAbPeers);
+    final loggedIn = gFFI.userModel.isLogin;
+    if (loggedIn) addAll(gFFI.abModel.currentAbPeers);
     addAll(gFFI.favoritePeersModel.peers);
     addAll(gFFI.recentPeersModel.peers);
+    if (loggedIn) addAll(_accountPeers.values);
     return out;
   }
 
@@ -188,13 +307,26 @@ class MdDevices extends ChangeNotifier {
     return null;
   }
 
-  @override
-  void dispose() {
+  void stop() {
+    if (!_started) return;
+    _started = false;
+    _pendingAccountRefresh = false;
     _onlineTimer?.cancel();
-    _abSub?.cancel();
+    _onlineTimer = null;
+    _accountRetry?.cancel();
+    _accountRetry = null;
+    _accountSub?.cancel();
+    _accountSub = null;
+    platformFFI.unregisterEventHandler(_onlineEvent, _onlineListener);
+    gFFI.abModel.peersModel.removeListener(_changed);
     gFFI.serverModel.removeListener(_onServerChanged);
     gFFI.recentPeersModel.removeListener(_changed);
     gFFI.favoritePeersModel.removeListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    stop();
     super.dispose();
   }
 }

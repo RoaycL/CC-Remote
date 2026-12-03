@@ -1,13 +1,17 @@
 // MyDesk desktop home: sidebar navigation + top bar + content pages.
 // Hosted inside upstream DesktopHomePage (which keeps its lifecycle logic:
 // permission checks, service start, deep links), see custom/apply.py hook.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart' show gFFI;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'devices.dart';
 import 'theme.dart';
+import 'pages/account_page.dart';
 import 'pages/all_devices_page.dart';
 import 'pages/assist_page.dart';
 import 'pages/device_page.dart';
@@ -31,7 +35,7 @@ Future<void> ensureMyDeskMinSize() async {
   }
 }
 
-enum MdNav { device, allDevices, assist, favorites }
+enum MdNav { device, allDevices, assist, favorites, account }
 
 class MdNavState {
   final MdNav nav;
@@ -49,12 +53,24 @@ class MyDeskHome extends StatefulWidget {
 class _MyDeskHomeState extends State<MyDeskHome> {
   final nav = Rx<MdNavState>(const MdNavState(MdNav.assist));
   final devices = MdDevices.instance;
+  late final StreamSubscription<String> _accountSub;
 
   @override
   void initState() {
     super.initState();
+    _accountSub = gFFI.userModel.userName.listen((username) {
+      if (username.isEmpty && nav.value.nav == MdNav.account) {
+        _go(const MdNavState(MdNav.assist));
+      }
+    });
     devices.start();
     MdIncomingState.instance.start();
+  }
+
+  @override
+  void dispose() {
+    unawaited(_accountSub.cancel());
+    super.dispose();
   }
 
   void _go(MdNavState s) => nav.value = s;
@@ -115,9 +131,13 @@ class _MyDeskHomeState extends State<MyDeskHome> {
   }
 
   Widget _content(MdNavState s) {
+    final username =
+        s.nav == MdNav.account ? gFFI.userModel.userName.value : '';
+    final page =
+        s.nav == MdNav.account && username.isEmpty ? MdNav.assist : s.nav;
     Peer? peer;
     String title;
-    switch (s.nav) {
+    switch (page) {
       case MdNav.device:
         peer = s.deviceId == null ? null : devices.byId(s.deviceId!);
         title = peer == null ? '' : mdDisplayName(peer);
@@ -131,9 +151,12 @@ class _MyDeskHomeState extends State<MyDeskHome> {
       case MdNav.favorites:
         title = '收藏设备';
         break;
+      case MdNav.account:
+        title = '我的';
+        break;
     }
     final Widget body;
-    switch (s.nav) {
+    switch (page) {
       case MdNav.device:
         body = peer == null
             ? const Center(child: Text('设备不存在', style: MdText.itemDim))
@@ -156,6 +179,13 @@ class _MyDeskHomeState extends State<MyDeskHome> {
       case MdNav.assist:
         body = const MdServerSetupGate(child: AssistPage());
         break;
+      case MdNav.account:
+        body = MdAccountPage(
+          key: ValueKey(username),
+          username: username,
+          devices: devices.accountPeers,
+        );
+        break;
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -164,6 +194,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
           child: MdTopBar(
             title: title,
             peer: peer,
+            onAccount: () => _go(const MdNavState(MdNav.account)),
             onPeerRemoved: () => _go(const MdNavState(MdNav.allDevices)),
           ),
         ),

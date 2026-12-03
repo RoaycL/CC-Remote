@@ -1273,6 +1273,43 @@ def patch_ui(overlay, brand):
         HOME_PAGE, "MyDesk UI import", imp,
         imp + "import 'package:flutter_hbb/mydesk/home.dart'; // MYDESK_UI\n",
     )
+    login = "flutter/lib/common/widgets/login.dart"
+    imp = "import 'package:flutter_hbb/models/user_model.dart';\n"
+    overlay.literal(
+        login, "MyDesk login dialog import", imp,
+        imp + "import 'package:flutter_hbb/mydesk/widgets/login_dialog.dart'; // MYDESK_UI\n",
+    )
+    anchor = (
+        "    final title = Row(\n"
+        "      mainAxisAlignment: MainAxisAlignment.spaceBetween,\n"
+    )
+    overlay.literal(
+        login, "MyDesk login dialog presentation", anchor,
+        """    if (isDesktop && desktopType == DesktopType.main && !bind.isIncomingOnly()) { // MYDESK_UI
+      return MdLoginDialog(
+        content: Column(
+          children: [
+            if (!hideAccountPasswordLogin)
+              LoginWidgetUserPass(
+                username: username,
+                pass: password,
+                usernameMsg: usernameMsg,
+                passMsg: passwordMsg,
+                isInProgress: isInProgress,
+                curOP: curOP,
+                onLogin: onLogin,
+                userFocusNode: userFocusNode,
+              ),
+            thirdAuthWidget(),
+          ],
+        ),
+        onCancel: onDialogCancel,
+        onSubmit: hideAccountPasswordLogin ? null : onLogin,
+      );
+    }
+"""
+        + anchor,
+    )
     head = "    final isIncomingOnly = bind.isIncomingOnly();\n"
     tail = "    return _buildBlock(\n        child: Row(\n"
     overlay.literal(

@@ -4,6 +4,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 
 import '../devices.dart';
@@ -13,10 +14,12 @@ import '../theme.dart';
 class MdTopBar extends StatelessWidget {
   final String title;
   final Peer? peer;
+  final VoidCallback onAccount;
   final VoidCallback? onPeerRemoved;
   const MdTopBar({
     Key? key,
     required this.title,
+    required this.onAccount,
     this.peer,
     this.onPeerRemoved,
   }) : super(key: key);
@@ -55,7 +58,7 @@ class MdTopBar extends StatelessWidget {
               ],
             ),
           ),
-          const _ToolCluster(),
+          _ToolCluster(onAccount: onAccount),
           const SizedBox(width: 16),
         ],
       ),
@@ -249,7 +252,8 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
 
 /// Rounded "capsule" holding the global actions, top-right.
 class _ToolCluster extends StatelessWidget {
-  const _ToolCluster();
+  final VoidCallback onAccount;
+  const _ToolCluster({required this.onAccount});
 
   @override
   Widget build(BuildContext context) {
@@ -269,15 +273,7 @@ class _ToolCluster extends StatelessWidget {
             tooltip: '刷新设备',
             onTap: () => MdDevices.instance.refresh(),
           ),
-          Obx(() {
-            final logged = gFFI.userModel.isLogin;
-            return _ToolButton(
-              icon: Icons.account_circle_outlined,
-              tooltip: logged ? gFFI.userModel.userName.value : '登录',
-              badge: logged,
-              onTap: () => logged ? logOutConfirmDialog() : loginDialog(),
-            );
-          }),
+          _AccountButton(onAccount: onAccount),
           const MdSettingsMenu(),
         ],
       ),
@@ -285,16 +281,99 @@ class _ToolCluster extends StatelessWidget {
   }
 }
 
+enum _AccountAction { account, logout }
+
+class _AccountButton extends StatelessWidget {
+  final VoidCallback onAccount;
+  const _AccountButton({required this.onAccount});
+
+  @override
+  Widget build(BuildContext context) {
+    if (bind.isDisableAccount()) return const SizedBox.shrink();
+    return Obx(() {
+      final user = gFFI.userModel;
+      final username = user.userName.value.trim();
+      if (username.isEmpty) {
+        return _ToolButton(
+          icon: Icons.account_circle_outlined,
+          tooltip: '登录',
+          onTap: () async {
+            await loginDialog();
+            await MdDevices.instance.refreshAccount();
+          },
+        );
+      }
+      final accountLabel = user.accountLabelWithHandle;
+      return PopupMenuButton<_AccountAction>(
+        tooltip: accountLabel,
+        offset: const Offset(0, 32),
+        color: MdColors.contentBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: const BorderSide(color: MdColors.cardBorder),
+        ),
+        onSelected: (action) {
+          switch (action) {
+            case _AccountAction.account:
+              onAccount();
+              break;
+            case _AccountAction.logout:
+              logOutConfirmDialog();
+              break;
+          }
+        },
+        itemBuilder: (_) => [
+          PopupMenuItem<_AccountAction>(
+            enabled: false,
+            height: 36,
+            child: Text(accountLabel, style: MdText.title),
+          ),
+          const PopupMenuDivider(height: 8),
+          const PopupMenuItem<_AccountAction>(
+            value: _AccountAction.account,
+            height: 36,
+            child: Text('个人中心', style: MdText.body),
+          ),
+          const PopupMenuItem<_AccountAction>(
+            value: _AccountAction.logout,
+            height: 36,
+            child: Text('退出登录', style: MdText.body),
+          ),
+        ],
+        child: SizedBox(
+          width: 36,
+          height: 28,
+          child: Center(
+            child: CircleAvatar(
+              radius: 11,
+              backgroundColor: MdColors.accentSoft,
+              child: Text(
+                user.displayNameOrUserName
+                    .trim()
+                    .characters
+                    .first
+                    .toUpperCase(),
+                style: MdText.caption.copyWith(
+                  color: MdColors.accent,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
 class _ToolButton extends StatefulWidget {
   final IconData icon;
   final String tooltip;
-  final bool badge;
   final VoidCallback onTap;
   const _ToolButton({
     required this.icon,
     required this.tooltip,
     required this.onTap,
-    this.badge = false,
   });
 
   @override
@@ -322,30 +401,8 @@ class _ToolButtonState extends State<_ToolButton> {
               color: _hover ? MdColors.sidebarSelected : Colors.transparent,
               borderRadius: BorderRadius.circular(14),
             ),
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                Icon(widget.icon, size: 18, color: MdColors.textSecondary),
-                if (widget.badge)
-                  Positioned(
-                    right: 7,
-                    bottom: 4,
-                    child: Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        color: MdColors.online,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: _hover
-                              ? MdColors.sidebarSelected
-                              : MdColors.cardHover,
-                          width: 1.2,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
+            child: Center(
+              child: Icon(widget.icon, size: 18, color: MdColors.textSecondary),
             ),
           ),
         ),
