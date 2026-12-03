@@ -81,18 +81,13 @@ Flutter、WiX、Debian、RPM 和 Arch 构建及安装验证应在各自平台进
 
 ## 服务器默认值
 
-在 apply 步骤的环境中按需设置变量。示例格式中的域名和密钥均为占位值。
+MyDesk 通过构建环境注入 ID 地址、公钥和账号 API 地址。环境变量及本机构建方式见 [MyDesk CI](CI.md)。内置 ID 地址默认启用，显式自建 ID 地址优先。关闭默认 ID 地址或切换到公共 ID 服务器时，本机 relay 设置会保留。
 
-| 变量 | 写入位置和优先级 | 示例 |
-| --- | --- | --- |
-| `MYDESK_RENDEZVOUS_SERVER` | `RENDEZVOUS_SERVERS` 内置列表，保留客户端已有的优先级 | `rendezvous.example.invalid:21116` |
-| `MYDESK_RELAY_SERVER` | `relay-server` 默认选项，优先使用客户端显式配置 | `relay.example.invalid:21117` |
-| `MYDESK_API_SERVER` | API 最终回退，先使用显式 API 地址或由自定义 rendezvous 地址推导的 API 地址 | `https://api.example.invalid` |
-| `MYDESK_RS_PUB_KEY` | `RS_PUB_KEY` 内置公钥，先使用客户端显式设置的公钥 | `FAKE_KEY_FOR_TEST` |
+在服务器设置中可单独填写自建 hbbr 和可选密钥。登录后，客户端通过 HTTPS 每 20 秒检查账号的 relay 设置。清空地址或密钥也会同步。账号设置服务需支持 T51 的 `PATCH`、`ETag` 和 `If-Match`。切换 ID 服务器时，可继续使用同一账号的 relay。
 
-未设置的变量跳过，空字符串会报错。若同一 checkout 已经注入过值，取消变量后会保留该值。恢复默认值请从干净的 checkout 开始。
-IPv6 地址使用方括号，例如 `[2001:db8::1]:21116`。
-公钥及服务器默认值会进入构建产物，预览和日志会隐藏这些值。
+使用已升级的内置 hbbs 时，两个已登录的 MyDesk 设备可跨账号协商 relay。如果被控端通告的 relay 无需密钥且能从被控端拨通，优先使用它。两端配置同一 relay 时直接使用发起端的地址与密钥配对。其余情况下，发起端的 relay 需通过公共单播地址及端口检查。该 relay 只用于当前连接。被控端会收到发起端的 hbbr 密钥，可用它连接该 hbbr，直至所有者轮换密钥。会话数据使用双方设备之间的加密连接。
+
+IPv6 地址可写为 `[2001:db8::1]:21116`。已在构建目录注入配置时，从干净的 checkout 切换构建环境。预览和日志隐藏构建注入的值。
 
 ## 上游合并与还原
 

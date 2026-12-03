@@ -2,7 +2,6 @@
 // Reuses upstream DesktopHomePage.buildHelpCards() conditions, order, actions,
 // and 1s watch polling (plus window focus refresh).
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
@@ -13,6 +12,7 @@ import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../server_config.dart';
 import '../theme.dart';
 import '../i18n/i18n.dart';
 
@@ -96,21 +96,21 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
   /// can't register its ID, so nobody can reach it until the user signs in.
   static bool _needsLogin() {
     if (bind.isOutgoingOnly()) return false;
-    try {
-      final v = jsonDecode(bind.mainGetCommonSync(key: 'md-account-gate'));
-      return v is Map && v['required'] == true && v['logged_in'] != true;
-    } catch (_) {
-      return false; // older core without the gate
-    }
+    final gate = MdServerSettings.instance;
+    return gate.accountGateRequired && !gate.accountGateLoggedIn;
   }
 
   @override
   Widget build(BuildContext context) {
-    // Rebuilds on sign-in/out; the gate state itself is read synchronously.
-    return Obx(() {
-      gFFI.userModel.userName.value;
-      return _buildCards();
-    });
+    // Gate state changes arrive through MdServerSettings (login/logout,
+    // server change, registration rejected).
+    return ListenableBuilder(
+      listenable: MdServerSettings.instance,
+      builder: (_, __) => Obx(() {
+        gFFI.userModel.userName.value;
+        return _buildCards();
+      }),
+    );
   }
 
   Widget _buildCards() {

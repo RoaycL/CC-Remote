@@ -9,6 +9,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import '../server_config.dart';
 import '../settings/settings_page.dart';
 import '../theme.dart';
+import '../widgets/relay_guide.dart';
 import '../update.dart';
 import '../widgets/popover.dart';
 import '../brand.dart';
@@ -237,7 +238,11 @@ class MdServerSetupGate extends StatelessWidget {
                           onPressed: settings.busy
                               ? null
                               : () => settings.setPublicServer(true),
-                          child: Text(tr('使用公共服务器')),
+                          child: Text(bind.mainGetCommonSync(
+                                      key: 'md-public-server-default') ==
+                                  'Y'
+                              ? tr('使用内置服务器')
+                              : tr('使用公共服务器')),
                         ),
                       ],
                     ),
@@ -264,6 +269,7 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
   final _account = TextEditingController();
   final _id = TextEditingController();
   final _relay = TextEditingController();
+  final _relayKey = TextEditingController();
   final _key = TextEditingController();
   MdServerConfig? _shown;
   bool _showKey = false;
@@ -284,6 +290,7 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
     _account.dispose();
     _id.dispose();
     _relay.dispose();
+    _relayKey.dispose();
     _key.dispose();
     super.dispose();
   }
@@ -304,6 +311,7 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
     _account.text = config.apiServer;
     _id.text = config.idServer;
     _relay.text = config.relayServer;
+    _relayKey.text = config.relayKey ?? '';
     _key.text = config.key;
   }
 
@@ -311,6 +319,7 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
         apiServer: _account.text,
         idServer: _id.text,
         relayServer: _relay.text,
+        relayKey: _relayKey.text,
         key: _key.text,
       );
 
@@ -359,11 +368,31 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _field(tr('账号服务器'), _account, enabled, hint: 'https://…'),
-                  _field(tr('ID 服务器'), _id, enabled, hint: tr('hbbs 主机名或 IP')),
-                  _field(tr('中继服务器'), _relay, enabled,
-                      hint: tr('hbbr 主机名或 IP')),
+                  _field(tr('中继地址'), _relay, enabled,
+                      hint: tr('host 或 host:21117')),
+                  _field(tr('中继密钥'), _relayKey, enabled,
+                      hint: tr('中继服务器的公钥，可留空'), secret: true),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Row(children: [
+                      Expanded(
+                        child: Text(
+                          tr('中继设置会自动同步到你登录的其他设备。由你发起连接时，对方也会使用你的中继。'),
+                          style: MdText.caption,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => showMdRelayGuide(context),
+                        child: Text(tr('如何部署')),
+                      ),
+                    ]),
+                  ),
+                  _field(tr('ID 服务器'), _id, enabled,
+                      hint: _settings.usePublicServer
+                          ? tr('留空使用内置服务器')
+                          : tr('host 或 host:21116')),
                   _field('Key', _key, enabled, secret: true),
+                  _field(tr('账号服务器'), _account, enabled, hint: 'https://…'),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -387,7 +416,7 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
                           onPressed: enabled
                               ? () => _settings.setPublicServer(false)
                               : null,
-                          child: Text(tr('停用公共服务器')),
+                          child: Text(tr('停用内置服务器')),
                         ),
                     ],
                   ),

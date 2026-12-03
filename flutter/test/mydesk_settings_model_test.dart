@@ -1,4 +1,4 @@
-import 'package:flutter_hbb/common.dart' show initGlobalFFI, isTest;
+import 'package:flutter_hbb/common.dart' show gFFI, initGlobalFFI, isTest;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -11,6 +11,8 @@ class _Binding extends Fake implements RustdeskImpl {
   final userDefaults = <String, String>{};
   final fixed = <String>{};
   bool installed = false;
+  bool permanentPasswordSet = true;
+  bool permanentPasswordChangesDisabled = false;
   String sources = '[["Input source 1","tip"],["Input source 2","tip"]]';
   List<String> socks = ['http://user:secret@[::1]:8080', 'user', 'secret'];
 
@@ -52,7 +54,11 @@ class _Binding extends Fake implements RustdeskImpl {
       fixed.contains(key);
 
   @override
-  String mainGetBuildinOption({required String key, dynamic hint}) => '';
+  String mainGetBuildinOption({required String key, dynamic hint}) =>
+      permanentPasswordChangesDisabled &&
+              key == kOptionDisableChangePermanentPassword
+          ? 'Y'
+          : '';
 
   @override
   String mainGetUnlockPin({dynamic hint}) => '1234';
@@ -124,7 +130,7 @@ class _Binding extends Fake implements RustdeskImpl {
 
   @override
   Future<String> mainGetCommon({required String key, dynamic hint}) async =>
-      key == 'permanent-password-set' ? 'true' : '';
+      key == 'permanent-password-set' ? permanentPasswordSet.toString() : '';
 
   @override
   Future<String> mainGetTemporaryPassword({dynamic hint}) async => '123456';
@@ -164,6 +170,7 @@ void main() {
     }
 
     expect(settings.verifyMethod, MdVerifyMethod.both);
+    await settings.setApproveMode(MdApproveMode.password);
     for (final entry in const {
       MdVerifyMethod.temporary: 'use-temporary-password',
       MdVerifyMethod.permanent: 'use-permanent-password',
@@ -172,6 +179,9 @@ void main() {
       await settings.setVerifyMethod(entry.key);
       expect(binding.options[kOptionVerificationMethod], entry.value);
       expect(settings.verifyMethod, entry.key);
+      expect(gFFI.serverModel.verificationMethod, entry.value);
+      expect(gFFI.serverModel.serverPasswd.text,
+          entry.key == MdVerifyMethod.permanent ? '-' : '123456');
     }
 
     for (final mode in MdKeyboardMode.values) {
@@ -199,6 +209,39 @@ void main() {
       await settings.load();
       expect(settings.theme, mode);
     }
+  });
+
+  test(
+      'loads the saved method and notifies after changes from the legacy model',
+      () async {
+    final server = gFFI.serverModel;
+    binding.options[kOptionVerificationMethod] = 'use-permanent-password';
+    await settings.load();
+    expect(settings.verifyMethod, MdVerifyMethod.permanent);
+
+    final seen = <MdVerifyMethod>[];
+    void onChange() => seen.add(settings.verifyMethod);
+    settings.addListener(onChange);
+    addTearDown(() => settings.removeListener(onChange));
+
+    await server.setVerificationMethod('use-temporary-password');
+    await server.updatePasswordModel();
+    expect(seen, [MdVerifyMethod.temporary]);
+    expect(server.serverPasswd.text, '123456');
+  });
+
+  test('permanent-only refuses a missing password even if edits are disabled',
+      () async {
+    binding.permanentPasswordSet = false;
+    binding.permanentPasswordChangesDisabled = true;
+    await settings.setVerifyMethod(MdVerifyMethod.temporary);
+
+    await expectLater(
+        settings.setVerifyMethod(MdVerifyMethod.permanent), throwsStateError);
+    expect(
+        binding.options[kOptionVerificationMethod], 'use-temporary-password');
+    expect(settings.verifyMethod, MdVerifyMethod.temporary);
+    expect(gFFI.serverModel.serverPasswd.text, '123456');
   });
 
   test('valid ports persist and notify, invalid ports leave the option intact',

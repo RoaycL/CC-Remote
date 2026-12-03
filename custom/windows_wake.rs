@@ -1,4 +1,4 @@
-use super::{host, time, tokio, Duration};
+use super::{blocking, host, next_backoff, time, tokio, Duration, Instant};
 use crate::ipc::{self, Data};
 use std::{
     io,
@@ -10,7 +10,7 @@ use std::{
     ptr::{null, null_mut},
 };
 use winapi::{
-    shared::{minwindef::FALSE, ntdef::HANDLE},
+    shared::{minwindef::FALSE, ntdef::HANDLE, winerror::ERROR_NO_TOKEN},
     um::{
         jobapi2::{AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject},
         processthreadsapi::{
@@ -68,13 +68,44 @@ pub(super) async fn host_config() -> Option<(String, String, String)> {
     }
 }
 
+pub(super) fn foreground_allowed() -> bool {
+    use windows_service::{
+        service::{ServiceAccess, ServiceState},
+        service_manager::{ServiceManager, ServiceManagerAccess},
+        Error,
+    };
+    let result = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|manager| {
+            manager.open_service(crate::get_app_name(), ServiceAccess::QUERY_STATUS)
+        })
+        .and_then(|service| service.query_status());
+    match result {
+        Ok(status) => status.current_state == ServiceState::Stopped,
+        Err(Error::Winapi(error)) => {
+            error.raw_os_error()
+                == Some(winapi::shared::winerror::ERROR_SERVICE_DOES_NOT_EXIST as i32)
+        }
+        Err(_) => false,
+    }
+}
+
 pub(super) async fn supervise() {
+    const CHECK_INTERVAL: Duration = Duration::from_secs(5);
+    const STABLE_RUN: Duration = Duration::from_secs(30);
+    const MAX_FAILURES: u8 = 5;
     let Some(session) = crate::platform::get_current_process_session_id() else {
         return;
     };
-    let mut worker: Option<(OwnedHandle, OwnedHandle)> = None;
-    while crate::platform::is_self_service_running() {
-        if let Some((_, process)) = &worker {
+    let mut worker: Option<((OwnedHandle, OwnedHandle), Instant)> = None;
+    let mut failures = 0;
+    let mut backoff = CHECK_INTERVAL;
+    let mut launch_at = Instant::now();
+    while matches!(
+        blocking(crate::platform::is_self_service_running).await,
+        Ok(true)
+    ) {
+        let mut failed = false;
+        if let Some(((_, process), started)) = &worker {
             let status = unsafe { WaitForSingleObject(process.as_raw_handle().cast(), 0) };
             if status == WAIT_FAILED {
                 hbb_common::throttled_log!(
@@ -85,20 +116,43 @@ pub(super) async fn supervise() {
                 );
             }
             if status == WAIT_OBJECT_0 || status == WAIT_FAILED {
+                failed = true;
                 worker = None;
+            } else if started.elapsed() >= STABLE_RUN {
+                failures = 0;
+                backoff = CHECK_INTERVAL;
             }
         }
-        if worker.is_none() {
-            match launch(session) {
-                Ok(child) => worker = Some(child),
-                Err(error) => hbb_common::throttled_log!(
-                    Duration::from_secs(60),
-                    debug,
-                    "MyDesk wake user session unavailable: {error}"
-                ),
+        if !failed && worker.is_none() && Instant::now() >= launch_at {
+            match blocking(move || launch(session)).await {
+                Ok(Ok(child)) => worker = Some((child, Instant::now())),
+                Ok(Err(error)) if error.raw_os_error() == Some(ERROR_NO_TOKEN as i32) => {
+                    // There is no interactive user yet.
+                    launch_at = Instant::now() + Duration::from_secs(30);
+                }
+                Ok(Err(error)) => {
+                    hbb_common::throttled_log!(
+                        Duration::from_secs(60),
+                        warn,
+                        "Could not launch the MyDesk wake worker: {error}"
+                    );
+                    failed = true;
+                }
+                Err(_) => return,
             }
         }
-        time::sleep(Duration::from_secs(5)).await;
+        if failed {
+            failures += 1;
+            if failures >= MAX_FAILURES {
+                hbb_common::log::warn!(
+                    "MyDesk wake worker stopped after repeated startup failures"
+                );
+                return;
+            }
+            launch_at = Instant::now() + backoff;
+            backoff = next_backoff(backoff);
+        }
+        time::sleep(CHECK_INTERVAL).await;
     }
 }
 
@@ -183,7 +237,7 @@ fn launch(session: u32) -> io::Result<(OwnedHandle, OwnedHandle)> {
 // This entry point is in the standalone user process, outside the server runtime.
 #[tokio::main(flavor = "current_thread")]
 pub(super) async fn run() {
-    if !crate::platform::is_root() && crate::platform::is_self_service_running() {
+    if !crate::platform::is_root() {
         host().await;
     }
 }

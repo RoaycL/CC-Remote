@@ -660,4 +660,38 @@ const Map<String, String> mdEn = {
       'Sign in to be reachable',
   '登录 {0} 账号后，其他人才能通过设备 ID 连接这台电脑':
       'Others can connect to this computer by its ID after you sign in to your {0} account',
+  '如何部署':
+      'How to set up',
+  '中继设置会自动同步到你登录的其他设备。由你发起连接时，对方也会使用你的中继。':
+      'Relay settings sync automatically to your other signed-in devices. When you start a connection, the other device uses your relay too.',
+  '只在设备之间无法直连时使用。登录账号后，中继设置会自动同步到你的其他设备。':
+      'Used only when devices can\'t connect directly. Sign in to sync relay settings to your other devices automatically.',
+  '中继地址':
+      'Relay address',
+  '中继密钥':
+      'Relay key',
+  '中继服务器的公钥，可留空':
+      'Relay server public key (optional)',
+  '当前使用内置 ID 服务器。如需使用自建服务器，填写地址和公钥后保存。':
+      'Using the built-in ID server. To use your own, enter its address and public key, then save.',
+  '留空使用内置服务器':
+      'Leave blank to use the built-in server',
+  '允许通过 IP 地址连接':
+      'Allow connections by IP address',
+  '其他设备可输入本机 IP 地址直接连接。同一局域网内按 ID 连接时会自动直连，无需开启。':
+      'Other devices can connect by entering this computer\'s IP address. Connections by ID on the same local network go direct automatically, so you don\'t need this for them.',
+  '使用内置服务器':
+      'Use built-in server',
+  '停用内置服务器':
+      'Stop using built-in server',
+  '中继只在两台设备无法直连时转发画面，流量走你自己的服务器。需要一台有公网 IPv4 或 IPv6 地址的服务器（Linux，已安装 Docker）。':
+      'A relay forwards the session only when two devices can\'t connect directly, and the traffic goes through your own server. You need a Linux server with a public IPv4 or IPv6 address and Docker installed.',
+  '查看中继密钥':
+      'Get the relay key',
+  '密钥用于阻止其他人使用你的中继，运行以下命令后复制输出内容：':
+      'The key keeps others from using your relay. Run this command and copy the output:',
+  '在服务器防火墙和云服务商安全组中放行 TCP 21117 端口。如果改用其他端口，端口号需不小于 1024。':
+      'Open TCP port 21117 in the server firewall and your cloud provider\'s security group. If you use another port, it must be 1024 or higher.',
+  '打开「设置 → 网络」，填写中继地址和密钥。登录后会自动同步到你的其他设备；由你发起连接时，对方也会使用你的中继，无需在对方设备上设置。':
+      'Open Settings → Network and enter the relay address and key. Once you sign in, they sync to your other devices. When you start a connection, the other device uses your relay too, with no setup on its side.',
 };

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -18,6 +19,9 @@ enum MdWakeFailure {
   timeout,
   network,
   notLoggedIn,
+  limitExceeded,
+  rateLimited,
+  tooManyPolls,
 }
 
 const _prefix = '/api/mydesk';
@@ -35,6 +39,11 @@ const _agentErrors = {
   'udp_send_failed',
   'local_network_denied',
   'unauthorized',
+  'forbidden',
+  'limit_exceeded',
+  'invalid_interface',
+  'rate_limited',
+  'too_many_polls',
 };
 
 String _token() => bind.mainGetLocalOption(key: 'access_token');
@@ -71,9 +80,30 @@ MdWakeState mdWakeAgentResult(List<Map<String, dynamic>> results) {
   return MdWakeState.sending;
 }
 
+@visibleForTesting
+Duration mdWakeRetryAfter(String? header) {
+  final seconds = int.tryParse(header?.trim() ?? '', radix: 10);
+  if (seconds == null || seconds < 0 || seconds > 0xffffffff) {
+    return Duration.zero;
+  }
+  return Duration(seconds: seconds);
+}
+
+@visibleForTesting
+Map<String, dynamic>? mdWakeJsonObject(String raw) {
+  try {
+    final data = jsonDecode(raw);
+    return data is Map<String, dynamic> ? data : null;
+  } on FormatException {
+    return null;
+  }
+}
+
 class _WakeHttpError implements Exception {
-  const _WakeHttpError(this.status);
+  const _WakeHttpError(this.status, {this.code, this.retryAt});
   final int status;
+  final String? code;
+  final DateTime? retryAt;
 }
 
 class _WakeSession {
@@ -85,6 +115,8 @@ class _WakeSession {
   final String deviceId;
   HttpClient? _client;
   HttpClient? _metadataClient;
+  _WakeHttpError? _rateLimit;
+  _WakeHttpError? _pollLimit;
 
   HttpClient _connect() => HttpClient()
     ..connectionTimeout = const Duration(seconds: 5)
@@ -119,11 +151,11 @@ class _WakeSession {
       server == other.server &&
       deviceId == other.deviceId;
 
-  static Future<_WakeSession?> load() async {
+  static Future<_WakeSession?> load({String? apiServer}) async {
     final user = gFFI.userModel.userName.value;
     final token = _token();
     if (user.isEmpty || token.isEmpty) return null;
-    final server = _server(await bind.mainGetApiServer());
+    final server = _server(apiServer ?? await bind.mainGetApiServer());
     final uri = Uri.tryParse(server);
     if (uri == null || !mdWakeApiAllowed(uri)) {
       throw const FormatException('MyDesk API server unavailable');
@@ -149,6 +181,15 @@ class _WakeSession {
     Duration timeout = _requestTimeout,
   }) async {
     if (!unregister && !current) throw const _WakeHttpError(401);
+    final limit = _rateLimit;
+    final now = DateTime.now();
+    if (limit != null && limit.retryAt?.isAfter(now) == true) throw limit;
+    final pollLimit = _pollLimit;
+    if (path == '$_agentPath/poll' &&
+        pollLimit != null &&
+        pollLimit.retryAt?.isAfter(now) == true) {
+      throw pollLimit;
+    }
     final uri = Uri.parse('$server$path').replace(queryParameters: query);
     final metadata = path == _networkIndex || path.endsWith('/network');
     final client =
@@ -177,12 +218,33 @@ class _WakeSession {
       }
       final response = await outgoing.close();
       if (response.statusCode != 200) {
-        if (response.statusCode == 401) {
+        final status = response.statusCode;
+        if (status == 429) {
+          final retryAt = DateTime.now().add(
+            mdWakeRetryAfter(
+                response.headers.value(HttpHeaders.retryAfterHeader)),
+          );
+          final data = mdWakeJsonObject(
+            await const Utf8Decoder(allowMalformed: true).bind(response).join(),
+          );
+          final code = data?['error'] == 'too_many_polls'
+              ? 'too_many_polls'
+              : 'rate_limited';
+          final error = _WakeHttpError(status, code: code, retryAt: retryAt);
+          if (code == 'too_many_polls') {
+            _pollLimit = error;
+          } else if (_rateLimit?.retryAt?.isAfter(retryAt) != true) {
+            _rateLimit = error;
+          }
+          throw error;
+        }
+        if (status == 401) {
           client.close(force: true);
         } else {
           await response.drain<void>();
         }
-        throw _WakeHttpError(response.statusCode);
+        throw _WakeHttpError(status,
+            code: status == 409 ? 'limit_exceeded' : null);
       }
       if (unregister) {
         await response.drain<void>();
@@ -208,6 +270,17 @@ class _WakeSession {
   }
 }
 
+class _WakeJobResult {
+  _WakeJobResult(this.detail)
+      : expires = DateTime.now().add(
+          const Duration(seconds: 150),
+        );
+  final String detail;
+  final DateTime expires;
+  bool acknowledged = false;
+  bool get sent => detail == 'udp_sent';
+}
+
 class MdWakeAgent extends ChangeNotifier {
   static final instance = MdWakeAgent._();
   MdWakeAgent._();
@@ -220,18 +293,21 @@ class MdWakeAgent extends ChangeNotifier {
   bool _polling = false;
   bool _hostedInBackground = false;
   bool _backgroundRunning = false;
+  bool _foregroundAllowed = true;
   _WakeSession? _session;
   bool? _declaredEnabled;
   String? _unauthorizedToken;
   DateTime? _retryAt;
   Duration _backoff = const Duration(seconds: 3);
-  final _handledJobs = <String, DateTime>{};
+  final _handledJobs = <String, _WakeJobResult>{};
+  final _random = Random();
   bool _activity = false;
   String? _reportedInterfaces;
   DateTime? _reportAt;
   DateTime? _indexAt;
   DateTime? _lastWakeAt;
   String? _lastError;
+  String? _reportError;
   Future<void> _preferenceWrite = Future<void>.value();
 
   bool get enabled => _enabled;
@@ -243,7 +319,16 @@ class MdWakeAgent extends ChangeNotifier {
       _session?.current == true &&
       _unauthorizedToken != _session?.token;
   DateTime? get lastWakeAt => _lastWakeAt;
-  String? get lastError => _lastError;
+  String? get lastError =>
+      _lastError ??
+      _reportError ??
+      (_enabled &&
+              _hostedInBackground &&
+              !_backgroundRunning &&
+              !_loggingOut &&
+              _session?.current == true
+          ? 'starting'
+          : null);
 
   void start() {
     if (_started || !isDesktop || isWeb || isTest) return;
@@ -260,10 +345,10 @@ class MdWakeAgent extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> rememberLogin(String? api, String token, String user) async {
+  Future<void> rememberLogin(String token, String user) async {
     if (!isDesktop || isWeb || isTest || _loggingOut) return;
     try {
-      await rememberAccount(api ?? await bind.mainGetApiServer(), token, user);
+      await rememberAccount(await bind.mainGetApiServer(), token, user);
     } catch (_) {
       _setError('preference_write_failed');
     }
@@ -276,6 +361,7 @@ class MdWakeAgent extends ChangeNotifier {
         isTest ||
         user.isEmpty ||
         token.isEmpty ||
+        token != _token() ||
         _loggingOut) {
       return;
     }
@@ -292,26 +378,41 @@ class MdWakeAgent extends ChangeNotifier {
     }
   }
 
-  Future<void> beforeLogout() async {
+  Future<void> beforeLogout({String? apiServer}) async {
     if (!isDesktop || isWeb || isTest) return;
     _loggingOut = true;
     final old = _session;
     old?.close();
     try {
-      final session = old ?? await _WakeSession.load();
+      _WakeSession? session;
       try {
-        await bind.mainSetLocalOption(key: _accountOption, value: '');
-        if (session != null &&
-            _unauthorizedToken != session.token &&
-            (_enabled ||
-                bind.mainGetLocalOption(key: session.preference) == 'Y')) {
-          await _unregister(session);
+        session = old?.current == true &&
+                (apiServer == null || old?.server == _server(apiServer))
+            ? old
+            : await _WakeSession.load(apiServer: apiServer);
+        if (!identical(session, old) && session?.authenticated != true) {
+          session = null;
         }
       } finally {
-        session?.close();
+        await bind.mainSetLocalOption(key: _accountOption, value: '');
+      }
+      if (session != null &&
+          _unauthorizedToken != session.token &&
+          (bind.mainGetLocalOption(key: session.preference) == 'Y' ||
+              (identical(session, old) &&
+                  (_enabled || _declaredEnabled == true)))) {
+        await _unregister(session);
       }
     } catch (_) {
       _setError('sync_unavailable');
+    } finally {
+      _unauthorizedToken = null;
+      _changeSession(null);
+      try {
+        await _setActivity(false);
+      } catch (_) {
+        _setError('sync_unavailable');
+      }
     }
   }
 
@@ -321,7 +422,8 @@ class MdWakeAgent extends ChangeNotifier {
   }
 
   Future<void> _unregister(_WakeSession old) async {
-    final cleanup = _WakeSession(old.user, old.token, old.server, old.deviceId);
+    final cleanup = _WakeSession(old.user, old.token, old.server, old.deviceId)
+      .._rateLimit = old._rateLimit;
     try {
       await cleanup.request(
         _agentPath,
@@ -331,7 +433,9 @@ class MdWakeAgent extends ChangeNotifier {
         body: {'device_id': cleanup.deviceId, 'enabled': false},
       );
     } on _WakeHttpError catch (error) {
-      if (error.status != 401 && error.status != 404) rethrow;
+      if (error.status != 401 && error.status != 403 && error.status != 404) {
+        rethrow;
+      }
     } finally {
       cleanup.close();
     }
@@ -344,6 +448,7 @@ class MdWakeAgent extends ChangeNotifier {
       return;
     }
     _enabled = value;
+    _resetBackoff();
     _lastError = null;
     if (!value) session.close();
     notifyListeners();
@@ -362,6 +467,7 @@ class MdWakeAgent extends ChangeNotifier {
       }
     });
     await _preferenceWrite;
+    _resetBackoff();
     unawaited(_sync());
   }
 
@@ -373,6 +479,7 @@ class MdWakeAgent extends ChangeNotifier {
 
   bool _active(_WakeSession session) =>
       !_hostedInBackground &&
+      _foregroundAllowed &&
       !_loggingOut &&
       _enabled &&
       identical(_session, session) &&
@@ -384,15 +491,16 @@ class MdWakeAgent extends ChangeNotifier {
     _session = session;
     _enabled = session != null &&
         bind.mainGetLocalOption(key: session.preference) == 'Y';
-    _retryAt = null;
-    _backoff = const Duration(seconds: 3);
-    if (session != null && _unauthorizedToken != session.token) {
+    _resetBackoff();
+    if (session == null || _unauthorizedToken != session.token) {
       _unauthorizedToken = null;
     }
+    _handledJobs.clear();
     _declaredEnabled = null;
     _backgroundRunning = false;
     _reportedInterfaces = null;
     _reportAt = null;
+    _reportError = null;
     _indexAt = null;
     _lastWakeAt = null;
     _lastError = null;
@@ -422,19 +530,29 @@ class MdWakeAgent extends ChangeNotifier {
         if (unregister && previous != null) await _unregister(previous);
       }
       await _refreshBackground();
-      await _setActivity(!_hostedInBackground && !_loggingOut && _enabled);
       final session = _session;
+      await _setActivity(session != null &&
+          _active(session) &&
+          _unauthorizedToken != session.token);
       if (session == null || !session.current || _loggingOut) return;
       if (_unauthorizedToken == session.token) {
         _setError('unauthorized');
         return;
       }
-      if (_retryAt?.isAfter(DateTime.now()) == true) return;
-      if (_hostedInBackground) {
+      final retryAt = _retryAt;
+      if (retryAt?.isAfter(DateTime.now()) == true) return;
+      if (_hostedInBackground || !_foregroundAllowed) {
         await _refreshIndex(session);
       } else {
+        await _syncNetwork(session);
         await _syncAgent(session);
-        if (_declaredEnabled != null) await _syncNetwork(session);
+      }
+      if (_retryAt == retryAt) {
+        _resetBackoff();
+        if (_lastError == 'sync_unavailable' ||
+            (!_enabled && _lastError == 'rate_limited')) {
+          _setError(null);
+        }
       }
     } catch (error) {
       final session = _session;
@@ -459,44 +577,66 @@ class MdWakeAgent extends ChangeNotifier {
     _activity = enabled;
   }
 
+  void _resetBackoff() {
+    _retryAt = null;
+    _backoff = const Duration(seconds: 3);
+  }
+
   void _requestFailed(_WakeSession session, Object error, String code) {
     if (error is _WakeHttpError && error.status == 401) {
       _unauthorizedToken = session.token;
       session.close();
       _setError('unauthorized');
+      unawaited(_sync());
       return;
     }
     if (_unauthorizedToken == session.token) return;
-    _retryAt = DateTime.now().add(_backoff);
+    final now = DateTime.now();
+    final serverRetry = error is _WakeHttpError ? error.retryAt : null;
+    final retry = error is _WakeHttpError && error.status == 409
+        ? const Duration(minutes: 5)
+        : _backoff;
+    final localRetry = now.add(retry);
+    _retryAt =
+        (serverRetry?.isAfter(localRetry) == true ? serverRetry! : localRetry)
+            .add(Duration(milliseconds: _random.nextInt(1000)));
     _backoff = Duration(seconds: (_backoff.inSeconds * 2).clamp(3, 300));
-    if (_lastError != 'local_network_denied') _setError(code);
+    _setError(error is _WakeHttpError
+        ? error.code ?? (error.status == 403 ? 'forbidden' : code)
+        : code);
   }
 
   Future<void> _refreshBackground() async {
     final raw = await bind.mainGetCommon(key: 'md-wake:background');
     final hosted = raw.isNotEmpty;
-    final data = hosted ? jsonDecode(raw) as Map<String, dynamic> : null;
+    final allowed = !hosted &&
+        await bind.mainGetCommon(key: 'md-wake:foreground-allowed') == 'true';
+    final data = hosted ? mdWakeJsonObject(raw) : null;
     final session = _session;
     final status =
         session != null && data?['account_binding'] == session.accountBinding
             ? data
             : null;
     final running = status?['running'] == true;
-    final lastWake = status?['last_wake_ms'] as int?;
+    final lastWake = status?['last_wake_ms'];
     final timestamp =
-        lastWake == null ? null : DateTime.fromMillisecondsSinceEpoch(lastWake);
+        lastWake is int && lastWake >= 0 && lastWake <= 8640000000000000
+            ? DateTime.fromMillisecondsSinceEpoch(lastWake)
+            : null;
     final rawError = status?['error'];
     final error = _agentErrors.contains(rawError) ? rawError as String : null;
     if (error == 'unauthorized' && session != null) {
       _unauthorizedToken = session.token;
       session.close();
     }
-    if (_hostedInBackground != hosted) {
+    if (_hostedInBackground != hosted || _foregroundAllowed != allowed) {
       _hostedInBackground = hosted;
-      if (hosted && _polling) _session?.close();
+      _foregroundAllowed = allowed;
+      if (!hosted && !allowed && _polling) session?.close();
       _declaredEnabled = null;
       _reportedInterfaces = null;
       _reportAt = null;
+      _reportError = null;
       _lastWakeAt = timestamp;
       _lastError = error;
       _backgroundRunning = running;
@@ -513,19 +653,30 @@ class MdWakeAgent extends ChangeNotifier {
   }
 
   Future<void> _syncAgent(_WakeSession session) async {
-    if (session.deviceId.isEmpty || _polling || _loggingOut) return;
+    if (session.deviceId.isEmpty ||
+        _polling ||
+        _loggingOut ||
+        !_foregroundAllowed) {
+      return;
+    }
     if (await bind.mainGetCommon(key: 'md-wake:acquire') != 'true') return;
     var polling = false;
     try {
       if (!session.current || _loggingOut) return;
       if (_declaredEnabled != _enabled) {
         final desired = _enabled;
-        await session.request(
-          _agentPath,
-          put: true,
-          body: {'device_id': session.deviceId, 'enabled': desired},
-        );
-        _declaredEnabled = desired;
+        if (desired && !session.authenticated) return;
+        try {
+          await session.request(
+            _agentPath,
+            put: true,
+            body: {'device_id': session.deviceId, 'enabled': desired},
+          );
+          _declaredEnabled = desired;
+        } on _WakeHttpError catch (error) {
+          if (error.status != 403 || desired) rethrow;
+          _declaredEnabled = null;
+        }
       }
       if (_active(session) && _declaredEnabled == true) {
         polling = true;
@@ -548,9 +699,12 @@ class MdWakeAgent extends ChangeNotifier {
     if (interfaces.isEmpty || _loggingOut) return;
     final now = DateTime.now();
     final last = _reportAt;
+    final interval = _reportError == 'forbidden'
+        ? const Duration(seconds: 30)
+        : const Duration(minutes: 30);
     if (snapshot == _reportedInterfaces &&
         last != null &&
-        now.difference(last) < const Duration(minutes: 30)) {
+        now.difference(last) < interval) {
       return;
     }
     final id = Uri.encodeComponent(session.deviceId);
@@ -558,15 +712,33 @@ class MdWakeAgent extends ChangeNotifier {
       RegExp(r'\.local$'),
       '',
     );
-    await session.request(
-      '$_prefix/devices/$id/network',
-      put: true,
-      body: {
-        'device_id': session.deviceId,
-        'name': String.fromCharCodes(hostname.runes.take(150)),
-        'interfaces': interfaces,
-      },
-    );
+    String? reportError;
+    try {
+      await session.request(
+        '$_prefix/devices/$id/network',
+        put: true,
+        body: {
+          'device_id': session.deviceId,
+          'name': String.fromCharCodes(hostname.runes.take(150)),
+          'interfaces': interfaces,
+        },
+      );
+    } on _WakeHttpError catch (error) {
+      switch (error.status) {
+        case 400:
+          reportError = 'invalid_interface';
+        case 403:
+          reportError = 'forbidden';
+        case 409:
+          reportError = 'limit_exceeded';
+        default:
+          rethrow;
+      }
+    }
+    if (_reportError != reportError) {
+      _reportError = reportError;
+      notifyListeners();
+    }
     _reportedInterfaces = snapshot;
     _reportAt = now;
     _indexAt = null;
@@ -599,30 +771,62 @@ class MdWakeAgent extends ChangeNotifier {
             query: {'device_id': session.deviceId},
           );
         } on _WakeHttpError catch (error) {
-          if (error.status == 404 && _active(session)) _declaredEnabled = null;
+          if ((error.status == 403 || error.status == 404) &&
+              _active(session)) {
+            _declaredEnabled = null;
+          }
           rethrow;
         }
         if (!_active(session)) break;
         final received = Stopwatch()..start();
-        var dropped = false;
         for (final job in (response['jobs'] as List<dynamic>)
             .cast<Map<String, dynamic>>()) {
           if (!_active(session)) break;
           final ttl = Duration(milliseconds: job['ttl_ms'] as int);
+          if (received.elapsed >= ttl) continue;
           final id = job['job_id'] as String;
-          if (!_rememberJob(id) || received.elapsed >= ttl) {
-            dropped = true;
+          final now = DateTime.now();
+          _handledJobs.removeWhere((_, result) => !result.expires.isAfter(now));
+          var result = _handledJobs[id];
+          if (result == null) {
+            result = await _send(session, job, () => received.elapsed < ttl);
+            if (result == null) break;
+            if (_handledJobs.length >= 512) {
+              _handledJobs.remove(_handledJobs.keys.first);
+            }
+            _handledJobs[id] = result;
+          }
+          if (result.acknowledged ||
+              !_active(session) ||
+              received.elapsed >= ttl) {
             continue;
           }
-          if (!await _send(session, job, () => received.elapsed < ttl)) {
-            dropped = true;
+          try {
+            await session.request(
+              '$_wakePath/${Uri.encodeComponent(id)}/result',
+              body: {'sent': result.sent, 'detail': result.detail},
+              timeout: const Duration(seconds: 3),
+            );
+            result.acknowledged = true;
+          } on _WakeHttpError catch (error) {
+            if (error.status == 401 || error.status == 429) rethrow;
+            if (error.status == 404) {
+              result.acknowledged = true;
+            } else {
+              debugPrint('MyDesk wake result could not be reported');
+            }
+          } catch (_) {
+            debugPrint('MyDesk wake result could not be reported');
           }
         }
-        if (dropped) throw StateError('Expired or duplicate wake job');
-        _retryAt = null;
-        _backoff = const Duration(seconds: 3);
+        if (!_active(session)) break;
+        _resetBackoff();
         if (_lastError == 'poll_unavailable' ||
-            _lastError == 'sync_unavailable') {
+            _lastError == 'sync_unavailable' ||
+            _lastError == 'forbidden' ||
+            _lastError == 'too_many_polls' ||
+            _lastError == 'rate_limited' ||
+            _lastError == 'limit_exceeded') {
           _setError(null);
         }
         final remaining = const Duration(seconds: 1) - elapsed.elapsed;
@@ -644,18 +848,7 @@ class MdWakeAgent extends ChangeNotifier {
     }
   }
 
-  bool _rememberJob(String id) {
-    final now = DateTime.now();
-    _handledJobs.removeWhere((_, until) => !until.isAfter(now));
-    if (_handledJobs.containsKey(id)) return false;
-    if (_handledJobs.length >= 512) {
-      _handledJobs.remove(_handledJobs.keys.first);
-    }
-    _handledJobs[id] = now.add(const Duration(seconds: 150));
-    return true;
-  }
-
-  Future<bool> _send(
+  Future<_WakeJobResult?> _send(
     _WakeSession session,
     Map<String, dynamic> job,
     bool Function() unexpired,
@@ -676,7 +869,7 @@ class MdWakeAgent extends ChangeNotifier {
         // Other rounds can still send successfully.
       }
     }
-    if (!_active(session)) return false;
+    if (!_active(session)) return null;
     final detail = sent
         ? 'udp_sent'
         : denied
@@ -685,13 +878,7 @@ class MdWakeAgent extends ChangeNotifier {
     if (sent) _lastWakeAt = DateTime.now();
     _lastError = sent ? null : detail;
     notifyListeners();
-    if (!unexpired()) return false;
-    final id = Uri.encodeComponent(job['job_id'] as String);
-    await session.request(
-      '$_wakePath/$id/result',
-      body: {'sent': sent, 'detail': detail},
-    );
-    return true;
+    return _WakeJobResult(detail);
   }
 }
 
@@ -709,6 +896,7 @@ class MdWake extends ChangeNotifier {
 
   final _attempts = <String, _WakeAttempt>{};
   Set<String> _knownDevices = const {};
+  (String, _WakeHttpError)? _createLimit;
 
   void _startTracking() => MdDevices.instance.addListener(_updateAttempts);
 
@@ -755,6 +943,7 @@ class MdWake extends ChangeNotifier {
   bool hasNetworkInfo(String peerId) => _knownDevices.contains(peerId);
 
   void _clearSession() {
+    _createLimit = null;
     if (_attempts.isEmpty && _knownDevices.isEmpty) return;
     _attempts.clear();
     _knownDevices = const {};
@@ -815,6 +1004,7 @@ class MdWake extends ChangeNotifier {
     try {
       try {
         session = await _WakeSession.load();
+        if (session?.authenticated != true) session = null;
       } catch (_) {
         if (!local) rethrow;
       }
@@ -860,6 +1050,12 @@ class MdWake extends ChangeNotifier {
       if (session == null) {
         failure = MdWakeFailure.notLoggedIn;
       } else {
+        final limit = _createLimit;
+        if (limit != null &&
+            limit.$1 == session.accountBinding &&
+            limit.$2.retryAt?.isAfter(DateTime.now()) == true) {
+          throw limit.$2;
+        }
         final response = await session.request(
           _wakePath,
           query: {'target_id': peerId},
@@ -878,7 +1074,16 @@ class MdWake extends ChangeNotifier {
         if (active()) notifyListeners();
       }
     } on _WakeHttpError catch (error) {
-      if (error.status == 401) failure = MdWakeFailure.notLoggedIn;
+      if (session != null && error.status == 429) {
+        _createLimit = (session.accountBinding, error);
+      }
+      failure = switch (error.status) {
+        401 => MdWakeFailure.notLoggedIn,
+        409 => MdWakeFailure.limitExceeded,
+        429 when error.code == 'too_many_polls' => MdWakeFailure.tooManyPolls,
+        429 => MdWakeFailure.rateLimited,
+        _ => MdWakeFailure.network,
+      };
     } catch (_) {
       failure = MdWakeFailure.network;
     }
@@ -901,7 +1106,10 @@ class MdWake extends ChangeNotifier {
         publish(MdWakeState.online);
         return;
       }
-      if (!sent && jobId != null && session != null) {
+      if (!sent &&
+          jobId != null &&
+          session != null &&
+          session._rateLimit?.retryAt?.isAfter(DateTime.now()) != true) {
         try {
           final remaining = _timeout - started.elapsed;
           final status = await session.request(

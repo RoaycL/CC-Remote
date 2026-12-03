@@ -1,15 +1,16 @@
 use default_net::interface::{Interface, InterfaceType};
 use hbb_common::{
-    config::{Config, LanPeers, LocalConfig},
-    log, throttled_log,
-    tokio::{self, time},
+    config::{Config, LanPeers, DEFAULT_LOCAL_SETTINGS, OVERWRITE_LOCAL_SETTINGS},
+    log, rand, throttled_log,
+    tokio::{self, sync::watch, time},
+    toml,
 };
 use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     fs::{self, File, OpenOptions},
     io,
     net::{Ipv4Addr, UdpSocket},
@@ -40,7 +41,7 @@ pub(super) fn interfaces() -> String {
 }
 
 fn broadcast(addr: Ipv4Addr, prefix: u8) -> Option<Ipv4Addr> {
-    if !(1..=30).contains(&prefix) {
+    if !(8..=30).contains(&prefix) || addr.octets()[0] >= 240 {
         return None;
     }
     Some(Ipv4Addr::from(u32::from(addr) | (u32::MAX >> prefix)))
@@ -54,7 +55,6 @@ struct WakeInterface {
     mask: Ipv4Addr,
     broadcast: Ipv4Addr,
     wired: bool,
-    direct: bool,
 }
 
 fn valid_mac(mac: &default_net::mac::MacAddr) -> bool {
@@ -94,6 +94,9 @@ fn wake_interfaces() -> Vec<WakeInterface> {
                     continue;
                 }
                 if let Some(broadcast) = broadcast(addr, ipv4.prefix_len) {
+                    if u32::from(ipv4.netmask) != u32::MAX << (32 - ipv4.prefix_len) {
+                        continue;
+                    }
                     rows.push(WakeInterface {
                         name: iface.name.clone(),
                         index: iface.index,
@@ -102,7 +105,6 @@ fn wake_interfaces() -> Vec<WakeInterface> {
                         mask: ipv4.netmask,
                         broadcast,
                         wired: !is_wifi(source),
-                        direct,
                     });
                 }
             }
@@ -305,7 +307,7 @@ pub(super) fn has_lan_mac(id: &str) -> bool {
 }
 
 // The per-user files carry no data. The host holds the first lock for its
-// lifetime so the GUI can drain any in-flight request before yielding the second.
+// lifetime so the GUI can finish its current poll before yielding the second.
 const HOST_LOCK: &str = "mydesk-wake-host.lock";
 const POLL_LOCK: &str = "mydesk-wake-poll.lock";
 const ACCOUNT: &str = "mydesk-wake-account";
@@ -401,51 +403,75 @@ static FOREGROUND: Mutex<Option<File>> = Mutex::new(None);
 
 const STATUS_FILE: &str = "mydesk-wake-status.json";
 
-#[derive(Default, Serialize)]
-struct AgentStatus {
-    #[serde(skip)]
-    path: Option<PathBuf>,
+#[derive(Clone, Default, Serialize)]
+struct AgentState {
     account_binding: Option<String>,
     running: bool,
     last_wake_ms: Option<u64>,
     error: Option<&'static str>,
 }
 
+#[derive(Default)]
+struct AgentStatus {
+    state: AgentState,
+    publisher: Option<watch::Sender<AgentState>>,
+}
+
 impl AgentStatus {
     fn publish(&self) {
-        let Some(path) = &self.path else {
-            return;
-        };
-        let temp = path.with_extension("tmp");
-        let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options
-                .mode(0o600)
-                .custom_flags(hbb_common::libc::O_NOFOLLOW);
-        }
-        let result = (|| -> hbb_common::ResultType<()> {
-            let file = options.open(&temp)?;
-            serde_json::to_writer(file, self)?;
-            fs::rename(&temp, path)?;
-            Ok(())
-        })();
-        if let Err(error) = result {
-            throttled_log!(
-                Duration::from_secs(60),
-                warn,
-                "MyDesk wake status unavailable: {error}"
-            );
+        if let Some(publisher) = &self.publisher {
+            publisher.send_replace(self.state.clone());
         }
     }
 
     fn update(&mut self, running: bool, error: Option<&'static str>) {
-        if self.running != running || self.error != error {
-            self.running = running;
-            self.error = error;
+        if self.state.running != running || self.state.error != error {
+            self.state.running = running;
+            self.state.error = error;
             self.publish();
+        }
+    }
+}
+
+fn write_status(path: &std::path::Path, state: &AgentState) -> hbb_common::ResultType<()> {
+    let temp = path.with_extension("tmp");
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(hbb_common::libc::O_NOFOLLOW);
+    }
+    let file = options.open(&temp)?;
+    serde_json::to_writer(&file, state)?;
+    drop(file);
+    fs::rename(&temp, path)?;
+    Ok(())
+}
+
+async fn publish_status(path: PathBuf, mut states: watch::Receiver<AgentState>) {
+    loop {
+        let state = states.borrow_and_update().clone();
+        let path = path.clone();
+        match tokio::task::spawn_blocking(move || write_status(&path, &state)).await {
+            Ok(Ok(())) => {
+                if states.changed().await.is_err() {
+                    return;
+                }
+            }
+            _ => {
+                throttled_log!(
+                    Duration::from_secs(60),
+                    warn,
+                    "MyDesk wake status unavailable"
+                );
+                time::sleep(CONFIG_INTERVAL).await;
+                if states.has_changed().is_err() {
+                    return;
+                }
+            }
         }
     }
 }
@@ -455,7 +481,8 @@ pub(super) fn background_status() -> String {
         return String::new();
     }
     match fs::read_to_string(Config::path(STATUS_FILE)) {
-        Ok(status) => status,
+        Ok(status) if !status.trim().is_empty() => status,
+        Ok(_) => "{}".into(),
         Err(error) => {
             if error.kind() != io::ErrorKind::NotFound {
                 throttled_log!(
@@ -469,7 +496,26 @@ pub(super) fn background_status() -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn console_user() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata("/dev/console")
+        .is_ok_and(|metadata| metadata.uid() == unsafe { hbb_common::libc::geteuid() })
+}
+
+pub(super) fn foreground_allowed() -> bool {
+    #[cfg(target_os = "macos")]
+    return console_user();
+    #[cfg(windows)]
+    return windows::foreground_allowed();
+    #[cfg(target_os = "linux")]
+    true
+}
+
 pub(super) fn acquire_foreground() -> bool {
+    if !foreground_allowed() {
+        return false;
+    }
     let mut foreground = FOREGROUND.lock().unwrap();
     if foreground.is_some() || !matches!(lock(HOST_LOCK), Ok(Some(_))) {
         return false;
@@ -490,7 +536,7 @@ pub(super) fn start_background() {
         return;
     }
     #[cfg(windows)]
-    if crate::platform::is_root() && crate::platform::is_self_service_running() {
+    if crate::platform::is_root() {
         tokio::spawn(windows::supervise());
     }
     #[cfg(unix)]
@@ -506,59 +552,113 @@ struct AgentConfig {
     device_id: String,
     enabled: bool,
     account_binding: String,
-    #[cfg(windows)]
     user: String,
-    #[cfg(windows)]
     preference: String,
 }
 
-impl AgentConfig {
-    async fn load(_previous: Option<&Self>) -> Option<Self> {
-        let (token, account) = tokio::task::spawn_blocking(|| {
-            (
-                LocalConfig::get_option_from_file("access_token"),
-                LocalConfig::get_option_from_file(ACCOUNT),
-            )
+#[derive(Default, Deserialize)]
+struct WakePreferences {
+    #[serde(default)]
+    options: HashMap<String, toml::Value>,
+}
+
+impl WakePreferences {
+    async fn load() -> Option<Self> {
+        blocking(|| {
+            let path = Config::path(format!("{}_local.toml", crate::get_app_name()));
+            match fs::read_to_string(path) {
+                Ok(content) => match toml::from_str(&content) {
+                    Ok(preferences) => Some(preferences),
+                    Err(_) => {
+                        throttled_log!(
+                            Duration::from_secs(60),
+                            warn,
+                            "Could not parse MyDesk wake preferences"
+                        );
+                        None
+                    }
+                },
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(_) => {
+                    throttled_log!(
+                        Duration::from_secs(60),
+                        warn,
+                        "Could not read MyDesk wake preferences"
+                    );
+                    None
+                }
+            }
         })
         .await
-        .map_err(|_| log::warn!("Could not read MyDesk wake preferences"))
-        .ok()?;
+        .ok()?
+    }
+
+    fn option(&self, key: &str) -> String {
+        if let Some(value) = OVERWRITE_LOCAL_SETTINGS.read().unwrap().get(key) {
+            return value.clone();
+        }
+        if let Some(value) = self.options.get(key).and_then(toml::Value::as_str) {
+            return value.to_owned();
+        }
+        DEFAULT_LOCAL_SETTINGS
+            .read()
+            .unwrap()
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn binding(&self) -> Option<(String, String)> {
+        serde_json::from_str::<(String, String)>(&self.option(ACCOUNT))
+            .ok()
+            .filter(|(_, user)| !user.is_empty())
+    }
+}
+
+type HostIdentity = (String, String, String);
+
+#[derive(Default)]
+struct HostConfig {
+    #[cfg(windows)]
+    identity: Option<HostIdentity>,
+    #[cfg(windows)]
+    refresh_at: Option<Instant>,
+}
+
+impl HostConfig {
+    async fn load(&mut self) -> Option<AgentConfig> {
+        #[cfg(target_os = "macos")]
+        if !blocking(console_user).await.ok()? {
+            return None;
+        }
+        let preferences = WakePreferences::load().await?;
+        let token = preferences.option("access_token");
+        let (binding, user) = preferences.binding()?;
         if token.is_empty() {
             return None;
         }
-        let (binding, user): (String, String) = serde_json::from_str(&account).ok()?;
-        if user.is_empty() {
-            return None;
-        }
         #[cfg(windows)]
-        let (api, custom, device_id) = match windows::host_config().await {
-            Some(config) => config,
-            // IPC can time out during a server restart. Preserve a stable session
-            // (including its 401 state) while still honoring a local toggle or logout.
-            None => {
-                return _previous
-                    .filter(|previous| {
-                        previous.token == token
-                            && previous.account_binding == binding
-                            && previous.user == user
-                    })
-                    .cloned()
-                    .map(|mut previous| {
-                        previous.enabled =
-                            LocalConfig::get_option_from_file(&previous.preference) == "Y";
-                        previous
-                    })
+        let (api, custom, device_id) = {
+            if self.refresh_at.map_or(true, |at| Instant::now() >= at) {
+                if let Some(identity) = windows::host_config().await {
+                    self.identity = Some(identity);
+                }
+                let delay = if self.identity.is_some() { 30 } else { 3 };
+                self.refresh_at = Some(Instant::now() + Duration::from_secs(delay));
             }
+            self.identity.clone()?
         };
         #[cfg(unix)]
-        let (api, custom, device_id) = {
+        let (api, custom, device_id): HostIdentity = blocking(|| {
             use base::config::keys::{OPTION_API_SERVER, OPTION_CUSTOM_RENDEZVOUS_SERVER};
             (
                 Config::get_option(OPTION_API_SERVER),
                 Config::get_option(OPTION_CUSTOM_RENDEZVOUS_SERVER),
                 Config::get_id(),
             )
-        };
+        })
+        .await
+        .ok()?;
         let api = crate::get_api_server(api, custom);
         let api = api.trim().trim_end_matches('/');
         if device_id.is_empty() || binding != account_token(api, &token) {
@@ -566,18 +666,34 @@ impl AgentConfig {
         }
         let server = wake_server(api)?;
         let preference = account_scope(api, &user);
-        let enabled = LocalConfig::get_option_from_file(&preference) == "Y";
-        Some(Self {
+        Some(AgentConfig {
             server,
             token,
             device_id,
-            enabled,
+            enabled: preferences.option(&preference) == "Y",
             account_binding: binding,
-            #[cfg(windows)]
             user,
-            #[cfg(windows)]
             preference,
         })
+    }
+}
+
+impl AgentConfig {
+    async fn still_enabled(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if !blocking(console_user).await.unwrap_or(false) {
+            return false;
+        }
+        let Some(preferences) = WakePreferences::load().await else {
+            return false;
+        };
+        let Some((binding, user)) = preferences.binding() else {
+            return false;
+        };
+        binding == self.account_binding
+            && user == self.user
+            && preferences.option("access_token") == self.token
+            && preferences.option(&self.preference) == "Y"
     }
 
     fn url(&self, segments: &[&str]) -> Url {
@@ -591,26 +707,28 @@ impl AgentConfig {
     }
 }
 
-async fn host() {
-    let _host = loop {
-        match lock(HOST_LOCK) {
-            Ok(Some(file)) => break file,
+async fn wait_for_lock(name: &'static str) -> Option<File> {
+    loop {
+        match blocking(move || lock(name)).await.ok()? {
+            Ok(Some(file)) => return Some(file),
             Ok(None) => time::sleep(CONFIG_INTERVAL).await,
-            Err(_) => return,
+            Err(_) => return None,
         }
+    }
+}
+
+async fn host() {
+    let Some(_host) = wait_for_lock(HOST_LOCK).await else {
+        return;
     };
     let status_path = Config::path(STATUS_FILE);
-    if let Err(error) = fs::remove_file(&status_path) {
+    if let Err(error) = tokio::fs::remove_file(&status_path).await {
         if error.kind() != io::ErrorKind::NotFound {
             log::warn!("Could not clear the MyDesk wake status: {error}");
         }
     }
-    let _poll = loop {
-        match lock(POLL_LOCK) {
-            Ok(Some(file)) => break file,
-            Ok(None) => time::sleep(CONFIG_INTERVAL).await,
-            Err(_) => return,
-        }
+    let Some(_poll) = wait_for_lock(POLL_LOCK).await else {
+        return;
     };
     let builder = || {
         Client::builder()
@@ -629,20 +747,31 @@ async fn host() {
             &tls
         }
     };
-    let mut config = AgentConfig::load(None).await;
+    let mut host_config = HostConfig::default();
+    let mut config = host_config.load().await;
+    let (publisher, states) = watch::channel(AgentState::default());
+    tokio::spawn(publish_status(status_path, states));
     let mut unauthorized = None;
     let mut handled = HandledJobs::default();
+    let mut limited_until = None;
     loop {
         let mut status = AgentStatus {
-            path: Some(status_path.clone()),
-            account_binding: config.as_ref().map(|config| config.account_binding.clone()),
-            ..AgentStatus::default()
+            publisher: Some(publisher.clone()),
+            state: AgentState {
+                account_binding: config.as_ref().map(|config| config.account_binding.clone()),
+                ..AgentState::default()
+            },
         };
         status.publish();
         let changed = async {
             loop {
-                time::sleep(CONFIG_INTERVAL).await;
-                let current = AgentConfig::load(config.as_ref()).await;
+                let interval = if config.is_some() {
+                    CONFIG_INTERVAL
+                } else {
+                    Duration::from_secs(10)
+                };
+                time::sleep(interval).await;
+                let current = host_config.load().await;
                 if current != config {
                     break current;
                 }
@@ -650,22 +779,31 @@ async fn host() {
         };
         let next = tokio::select! {
             biased;
-            next = changed => next,
+            next = changed => Some(next),
             _ = async {
                 if let Some(config) = &config {
                     if unauthorized.as_ref() == Some(&config.token) {
                         status.update(false, Some("unauthorized"));
-                    } else {
-                        run_agent(client(config), config, &mut status, &mut handled).await;
+                    } else if run_agent(client(config), config, &mut status, &mut handled, &mut limited_until).await {
                         unauthorized = Some(config.token.clone());
+                    } else {
+                        return;
                     }
                 }
                 std::future::pending::<()>().await;
-            } => return,
+            } => None,
+        };
+        let next = match next {
+            Some(next) => next,
+            None => {
+                time::sleep(CONFIG_INTERVAL).await;
+                host_config.load().await
+            }
         };
         if let Some(old) = &config {
             if old.enabled
                 && unauthorized.as_ref() != Some(&old.token)
+                && limited_until.map_or(true, |until| time::Instant::now() >= until)
                 && next.as_ref().map_or(true, |new| {
                     new.token != old.token
                         || new.server != old.server
@@ -673,18 +811,27 @@ async fn host() {
                 })
             {
                 if let Err(error) = declare(client(old), old, false, Duration::from_secs(3)).await {
-                    throttled_log!(
-                        Duration::from_secs(60),
-                        warn,
-                        "Could not unregister the MyDesk wake agent: {error:?}"
-                    );
+                    if !matches!(
+                        error,
+                        RequestError::Status(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)
+                    ) {
+                        throttled_log!(
+                            Duration::from_secs(60),
+                            warn,
+                            "Could not unregister the MyDesk wake agent: {error:?}"
+                        );
+                    }
                 }
             }
         }
-        if let Some(new) = &next {
-            if unauthorized.as_ref() != Some(&new.token) {
-                unauthorized = None;
-            }
+        if next.as_ref().map(|new| &new.token) != unauthorized.as_ref() {
+            unauthorized = None;
+        }
+        if config.as_ref().map(|old| &old.account_binding)
+            != next.as_ref().map(|new| &new.account_binding)
+        {
+            handled = HandledJobs::default();
+            limited_until = None;
         }
         config = next;
     }
@@ -693,9 +840,26 @@ async fn host() {
 #[derive(Debug)]
 enum RequestError {
     Status(StatusCode),
+    Limited {
+        code: &'static str,
+        retry_after: Duration,
+    },
     Transport,
     InvalidResponse,
-    DroppedJob,
+    LocalTask,
+}
+
+async fn blocking<T: Send + 'static>(
+    task: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, RequestError> {
+    tokio::task::spawn_blocking(task).await.map_err(|_| {
+        throttled_log!(
+            Duration::from_secs(60),
+            warn,
+            "MyDesk wake background task failed"
+        );
+        RequestError::LocalTask
+    })
 }
 
 async fn request(config: &AgentConfig, builder: RequestBuilder) -> Result<Response, RequestError> {
@@ -704,8 +868,30 @@ async fn request(config: &AgentConfig, builder: RequestBuilder) -> Result<Respon
         .send()
         .await
         .map_err(|_| RequestError::Transport)?;
-    if response.status() != StatusCode::OK {
-        return Err(RequestError::Status(response.status()));
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .map(|seconds| Duration::from_secs(seconds.into()))
+            .unwrap_or_default();
+        let body = response.json::<Value>().await.ok();
+        let code = if body
+            .as_ref()
+            .and_then(|body| body.get("error"))
+            .and_then(Value::as_str)
+            == Some("too_many_polls")
+        {
+            "too_many_polls"
+        } else {
+            "rate_limited"
+        };
+        return Err(RequestError::Limited { code, retry_after });
+    }
+    if status != StatusCode::OK {
+        return Err(RequestError::Status(status));
     }
     Ok(response)
 }
@@ -715,23 +901,32 @@ fn next_backoff(delay: Duration) -> Duration {
 }
 
 #[derive(Default)]
-struct HandledJobs(VecDeque<(String, Instant)>);
+struct HandledJobs(VecDeque<(String, Instant, Option<SendResult>)>);
 
 impl HandledJobs {
-    fn remember(&mut self, id: &str) -> bool {
+    fn result(&mut self, id: &str) -> Option<Option<SendResult>> {
         let now = Instant::now();
-        while self.0.front().is_some_and(|(_, until)| *until <= now) {
+        while self.0.front().is_some_and(|(_, until, _)| *until <= now) {
             self.0.pop_front();
         }
-        if self.0.iter().any(|(seen, _)| seen == id) {
-            return false;
-        }
+        self.0
+            .iter()
+            .find(|(seen, _, _)| seen == id)
+            .map(|(_, _, result)| *result)
+    }
+
+    fn remember(&mut self, id: String, result: SendResult) {
         if self.0.len() == 512 {
             self.0.pop_front();
         }
         self.0
-            .push_back((id.to_owned(), now + Duration::from_secs(150)));
-        true
+            .push_back((id, Instant::now() + Duration::from_secs(150), Some(result)));
+    }
+
+    fn acknowledge(&mut self, id: &str) {
+        if let Some((_, _, result)) = self.0.iter_mut().find(|(seen, _, _)| seen == id) {
+            *result = None;
+        }
     }
 }
 
@@ -756,11 +951,23 @@ async fn run_agent(
     config: &AgentConfig,
     status: &mut AgentStatus,
     handled: &mut HandledJobs,
-) {
+    limited_until: &mut Option<time::Instant>,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    let _activity = config.enabled.then(AgentActivity::start);
     let mut declared = false;
     let mut report = None;
     let mut backoff = CONFIG_INTERVAL;
     loop {
+        if let Some(until) = *limited_until {
+            if time::Instant::now() < until {
+                status.update(false, Some("rate_limited"));
+                time::sleep_until(until).await;
+            }
+        }
+        if config.enabled && !declared && !config.still_enabled().await {
+            return false;
+        }
         let started = time::Instant::now();
         let result = agent_step(client, config, &mut declared, &mut report, status, handled).await;
         match result {
@@ -779,20 +986,29 @@ async fn run_agent(
             }
             Err(RequestError::Status(StatusCode::UNAUTHORIZED)) => {
                 status.update(false, Some("unauthorized"));
-                return;
+                return true;
             }
             Err(error) => {
-                let detail = status
-                    .error
-                    .filter(|error| *error == "local_network_denied")
-                    .unwrap_or("poll_unavailable");
+                let (detail, minimum) = match error {
+                    RequestError::Limited { code, retry_after } => (code, retry_after),
+                    RequestError::Status(StatusCode::CONFLICT) => {
+                        ("limit_exceeded", Duration::from_secs(300))
+                    }
+                    RequestError::Status(StatusCode::FORBIDDEN) => ("forbidden", Duration::ZERO),
+                    _ => ("poll_unavailable", Duration::ZERO),
+                };
                 status.update(false, Some(detail));
                 throttled_log!(
                     Duration::from_secs(60),
                     warn,
                     "MyDesk wake request failed: {error:?}"
                 );
-                time::sleep(backoff).await;
+                let jitter = Duration::from_millis(rand::random::<u64>() % 1_000);
+                let until = time::Instant::now() + backoff.max(minimum) + jitter;
+                if detail == "rate_limited" {
+                    *limited_until = Some(until);
+                }
+                time::sleep_until(until).await;
                 backoff = next_backoff(backoff);
             }
         }
@@ -803,40 +1019,88 @@ async fn agent_step(
     client: &Client,
     config: &AgentConfig,
     declared: &mut bool,
-    report: &mut Option<(Value, Instant)>,
+    report: &mut Option<(Value, Instant, Option<&'static str>)>,
     status: &mut AgentStatus,
     handled: &mut HandledJobs,
 ) -> Result<(), RequestError> {
     if !*declared {
-        declare(client, config, config.enabled, Duration::from_secs(35)).await?;
-        *declared = true;
+        match declare(client, config, config.enabled, Duration::from_secs(35)).await {
+            Ok(_) => {
+                *declared = true;
+                if config.enabled {
+                    status.update(true, None);
+                }
+            }
+            Err(RequestError::Status(StatusCode::FORBIDDEN)) if !config.enabled => {
+                // A live owner can still reject disable. Report network metadata while waiting.
+            }
+            Err(error) => return Err(error),
+        }
     }
-    let snapshot = interface_snapshot();
+    let (snapshot, hostname) = blocking(|| {
+        (
+            interface_snapshot(),
+            crate::common::hostname()
+                .chars()
+                .take(150)
+                .collect::<String>(),
+        )
+    })
+    .await?;
     if snapshot.as_array().is_some_and(|rows| !rows.is_empty())
-        && report.as_ref().map_or(true, |(last, at)| {
-            snapshot != *last || at.elapsed() >= Duration::from_secs(1800)
+        && report.as_ref().map_or(true, |(last, at, error)| {
+            let interval = if matches!(*error, Some("sync_unavailable" | "forbidden")) {
+                30
+            } else {
+                1800
+            };
+            snapshot != *last || at.elapsed() >= Duration::from_secs(interval)
         })
     {
-        match request(
+        let error = match request(
             config,
             client
                 .put(config.url(&["devices", &config.device_id, "network"]))
+                .timeout(Duration::from_secs(5))
                 .json(&json!({
                     "device_id": config.device_id,
-                    "name": crate::common::hostname().chars().take(150).collect::<String>(),
+                    "name": hostname,
                     "interfaces": snapshot,
                 })),
         )
         .await
         {
-            Ok(_) | Err(RequestError::Status(StatusCode::NOT_FOUND)) => {}
-            Err(error) => return Err(error),
-        }
-        *report = Some((snapshot.clone(), Instant::now()));
+            Ok(_) | Err(RequestError::Status(StatusCode::NOT_FOUND)) => None,
+            Err(RequestError::Status(StatusCode::FORBIDDEN)) => Some("forbidden"),
+            Err(RequestError::Status(StatusCode::CONFLICT)) => Some("limit_exceeded"),
+            Err(RequestError::Status(StatusCode::BAD_REQUEST)) => Some("invalid_interface"),
+            Err(
+                error @ (RequestError::Status(StatusCode::UNAUTHORIZED)
+                | RequestError::Limited { .. }),
+            ) => {
+                return Err(error);
+            }
+            Err(error) => {
+                throttled_log!(
+                    Duration::from_secs(60),
+                    warn,
+                    "MyDesk network report failed: {error:?}"
+                );
+                Some("sync_unavailable")
+            }
+        };
+        *report = Some((snapshot, Instant::now(), error));
     }
+    let report_error = report.as_ref().and_then(|(_, _, error)| *error);
     if !config.enabled {
+        status.update(false, report_error);
         return Ok(());
     }
+    let send_error = status
+        .state
+        .error
+        .filter(|error| matches!(*error, "local_network_denied" | "udp_send_failed"));
+    status.update(true, send_error.or(report_error));
     let poll = request(
         config,
         client
@@ -844,7 +1108,12 @@ async fn agent_step(
             .query(&[("device_id", &config.device_id)]),
     )
     .await;
-    if matches!(poll, Err(RequestError::Status(StatusCode::NOT_FOUND))) {
+    if matches!(
+        poll,
+        Err(RequestError::Status(
+            StatusCode::NOT_FOUND | StatusCode::FORBIDDEN
+        ))
+    ) {
         *declared = false;
     }
     let response: Poll = poll?
@@ -852,43 +1121,61 @@ async fn agent_step(
         .await
         .map_err(|_| RequestError::InvalidResponse)?;
     let received = Instant::now();
-    let error = status.error.filter(|error| *error != "poll_unavailable");
-    status.update(true, error);
-    let mut dropped = false;
     for job in response.jobs {
-        if !handled.remember(&job.job_id) || !job.unexpired(received) {
-            dropped = true;
-            continue;
-        }
-        let result = send_job(&job, received).await;
-        if result.sent {
-            if let Ok(at) = SystemTime::now().duration_since(UNIX_EPOCH) {
-                status.last_wake_ms = Some(at.as_millis() as u64);
-            }
-        }
-        status.error = if result.sent {
-            None
-        } else {
-            Some(result.detail())
-        };
-        status.publish();
         if !job.unexpired(received) {
-            dropped = true;
             continue;
         }
-        request(
+        let result = match handled.result(&job.job_id) {
+            Some(Some(result)) => result,
+            Some(None) => continue,
+            None => {
+                let result = send_job(&job, received).await?;
+                handled.remember(job.job_id.clone(), result);
+                if result.sent {
+                    if let Ok(at) = SystemTime::now().duration_since(UNIX_EPOCH) {
+                        status.state.last_wake_ms = Some(at.as_millis() as u64);
+                    }
+                }
+                status.state.error = if result.sent {
+                    report_error
+                } else {
+                    Some(result.detail())
+                };
+                status.publish();
+                result
+            }
+        };
+        if !job.unexpired(received) {
+            continue;
+        }
+        match request(
             config,
             client
                 .post(config.url(&["wake", &job.job_id, "result"]))
+                .timeout(Duration::from_secs(3))
                 .json(&json!({"sent": result.sent, "detail": result.detail()})),
         )
-        .await?;
+        .await
+        {
+            Ok(_) | Err(RequestError::Status(StatusCode::NOT_FOUND)) => {
+                handled.acknowledge(&job.job_id);
+            }
+            Err(
+                error @ (RequestError::Status(StatusCode::UNAUTHORIZED)
+                | RequestError::Limited { .. }),
+            ) => {
+                return Err(error);
+            }
+            Err(error) => {
+                throttled_log!(
+                    Duration::from_secs(60),
+                    warn,
+                    "MyDesk wake result could not be reported: {error:?}"
+                );
+            }
+        }
     }
-    if dropped {
-        Err(RequestError::DroppedJob)
-    } else {
-        Ok(())
-    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -926,7 +1213,7 @@ fn magic_packets(macs: impl Iterator<Item = default_net::mac::MacAddr>) -> BTree
         .collect()
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct SendResult {
     sent: bool,
     denied: bool,
@@ -955,15 +1242,15 @@ fn send_round(
     packets: &BTreeSet<[u8; 102]>,
     interfaces: &[WakeInterface],
     result: &mut SendResult,
-    wired_only: bool,
 ) {
     if packets.is_empty() {
         return;
     }
-    for iface in interfaces
-        .iter()
-        .filter(|iface| iface.direct && (!wired_only || iface.wired))
-    {
+    let mut routes = BTreeSet::new();
+    for iface in interfaces {
+        if !routes.insert((iface.index, iface.addr, iface.broadcast)) {
+            continue;
+        }
         let socket = UdpSocket::bind((iface.addr, 0)).and_then(|socket| {
             socket.set_nonblocking(true)?;
             socket.set_broadcast(true)?;
@@ -1040,7 +1327,7 @@ fn bind_outgoing_interface(socket: &UdpSocket, index: u32) -> io::Result<()> {
     }
 }
 
-async fn send_job(job: &Job, received: Instant) -> SendResult {
+async fn send_job(job: &Job, received: Instant) -> Result<SendResult, RequestError> {
     let packets = magic_packets(
         job.packets
             .iter()
@@ -1048,19 +1335,27 @@ async fn send_job(job: &Job, received: Instant) -> SendResult {
     );
     let mut result = SendResult::default();
     if packets.is_empty() {
-        return result;
+        return Ok(result);
     }
-    let interfaces = wake_interfaces();
+    let mut interfaces = blocking(wake_interfaces).await?;
+    let mut packets = packets;
+    let ttl = Duration::from_millis(job.ttl_ms);
     for round in 0..3 {
         if round != 0 {
             time::sleep(Duration::from_millis(300)).await;
         }
+        (packets, interfaces, result) = blocking(move || {
+            if received.elapsed() < ttl {
+                send_round(&packets, &interfaces, &mut result);
+            }
+            (packets, interfaces, result)
+        })
+        .await?;
         if !job.unexpired(received) {
             break;
         }
-        send_round(&packets, &interfaces, &mut result, true);
     }
-    result
+    Ok(result)
 }
 
 pub(super) fn send_agent_round(payload: &str) -> String {
@@ -1072,7 +1367,7 @@ pub(super) fn send_agent_round(payload: &str) -> String {
     };
     let packets = magic_packets(packets.iter().filter_map(|packet| packet.mac.parse().ok()));
     let mut result = SendResult::default();
-    send_round(&packets, &wake_interfaces(), &mut result, true);
+    send_round(&packets, &wake_interfaces(), &mut result);
     result.detail().into()
 }
 
@@ -1083,12 +1378,30 @@ pub(super) fn send_local(id: &str) -> String {
     };
     let packets = magic_packets(peer.ip_mac.values().filter_map(|mac| mac.parse().ok()));
     let mut result = SendResult::default();
-    send_round(&packets, &wake_interfaces(), &mut result, false);
+    send_round(&packets, &wake_interfaces(), &mut result);
     result.detail().into()
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn foreground_activity(enabled: bool) {
+struct AgentActivity;
+
+#[cfg(target_os = "macos")]
+impl AgentActivity {
+    fn start() -> Self {
+        set_activity(true);
+        Self
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for AgentActivity {
+    fn drop(&mut self) {
+        set_activity(false);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn set_activity(enabled: bool) {
     use objc::{class, msg_send, rc::autoreleasepool, sel, sel_impl};
     static ACTIVITY: Mutex<Option<usize>> = Mutex::new(None);
     let mut activity = ACTIVITY.lock().unwrap();
@@ -1099,8 +1412,9 @@ pub(super) fn foreground_activity(enabled: bool) {
                 let reason: *mut objc::runtime::Object = msg_send![class!(NSString),
                     stringWithUTF8String: b"MyDesk Wake-on-LAN\0".as_ptr()];
                 // NSActivityUserInitiatedAllowingIdleSystemSleep
+                let options = 0x00ff_ffff_u64 & !(1_u64 << 20);
                 let token: *mut objc::runtime::Object = msg_send![process,
-                    beginActivityWithOptions: 0x00ff_ffff_u64 reason: reason];
+                    beginActivityWithOptions: options reason: reason];
                 if !token.is_null() {
                     let retained: *mut objc::runtime::Object = msg_send![token, retain];
                     *activity = Some(retained as usize);
@@ -1149,6 +1463,9 @@ mod tests {
         let addr = Ipv4Addr::new(192, 168, 42, 67);
         assert_eq!(broadcast(addr, 26), Some(Ipv4Addr::new(192, 168, 42, 127)));
         assert_eq!(broadcast(addr, 24), Some(Ipv4Addr::new(192, 168, 42, 255)));
+        assert_eq!(broadcast(addr, 7), None);
+        assert!(broadcast(addr, 8).is_some());
+        assert_eq!(broadcast(Ipv4Addr::new(240, 0, 0, 1), 24), None);
         assert_eq!(broadcast(addr, 31), None);
         assert_eq!(broadcast(addr, 32), None);
     }
@@ -1166,7 +1483,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fake_server_declares_polls_posts_result_and_stops_on_401() {
+    async fn agent_redeclares_after_403_and_acknowledges_jobs_despite_network_quota() {
         use tokio::{
             io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
             net::TcpListener,
@@ -1179,52 +1496,60 @@ mod tests {
             device_id: "123456".into(),
             enabled: true,
             account_binding: String::new(),
-            #[cfg(windows)]
             user: String::new(),
-            #[cfg(windows)]
             preference: String::new(),
         };
         let server = async {
             let network = (
                 "PUT /api/mydesk/devices/123456/network",
                 None,
+                "409 Conflict",
+                json!({"error": "limit_exceeded"}),
+            );
+            let declare = (
+                "PUT /api/mydesk/wake-agent",
+                Some(json!({"device_id": "123456", "enabled": true})),
                 "200 OK",
                 json!({}),
             );
+            let poll = "GET /api/mydesk/wake-agent/poll?device_id=123456";
+            let sent = json!({"sent": false, "detail": "udp_send_failed"});
+            let jobs = json!({"jobs": [
+                {"job_id": "expired", "ttl_ms": 0, "packets": []},
+                {"job_id": "gone", "ttl_ms": 60000, "packets": []},
+                {"job_id": "retry", "ttl_ms": 60000, "packets": []},
+            ]});
             for (path, body, response_status, response_body) in [
+                declare.clone(),
+                (poll, None, "403 Forbidden", json!({})),
+                declare,
+                (poll, None, "200 OK", jobs.clone()),
                 (
-                    "PUT /api/mydesk/wake-agent",
-                    Some(json!({"device_id": "123456", "enabled": true})),
-                    "200 OK",
-                    json!({}),
-                ),
-                (
-                    "GET /api/mydesk/wake-agent/poll?device_id=123456",
-                    None,
-                    "200 OK",
-                    json!({"jobs": [
-                        {"job_id": "expired", "ttl_ms": 0, "packets": []},
-                        {"job_id": "unusable", "ttl_ms": 60000, "packets": []},
-                    ]}),
-                ),
-                (
-                    "POST /api/mydesk/wake/unusable/result",
-                    Some(json!({"sent": false, "detail": "udp_send_failed"})),
+                    "POST /api/mydesk/wake/gone/result",
+                    Some(sent.clone()),
                     "404 Not Found",
                     json!({}),
                 ),
                 (
-                    "GET /api/mydesk/wake-agent/poll?device_id=123456",
-                    None,
-                    "200 OK",
-                    json!({"jobs": [{"job_id": "unusable", "ttl_ms": 60000, "packets": []}]}),
-                ),
-                (
-                    "GET /api/mydesk/wake-agent/poll?device_id=123456",
-                    None,
-                    "401 Unauthorized",
+                    "POST /api/mydesk/wake/retry/result",
+                    Some(sent.clone()),
+                    "503 Service Unavailable",
                     json!({}),
                 ),
+                (poll, None, "200 OK", jobs),
+                (
+                    "POST /api/mydesk/wake/retry/result",
+                    Some(sent),
+                    "200 OK",
+                    json!({}),
+                ),
+                (
+                    poll,
+                    None,
+                    "429 Too Many Requests",
+                    json!({"error": "too_many_polls"}),
+                ),
+                (poll, None, "401 Unauthorized", json!({})),
             ]
             .into_iter()
             .enumerate()
@@ -1261,8 +1586,13 @@ mod tests {
                     assert_eq!(serde_json::from_slice::<Value>(&data).unwrap(), expected);
                 }
                 let encoded = response_body.to_string();
+                let retry_header = if response_status.starts_with("429") {
+                    "retry-after: 37\r\n"
+                } else {
+                    ""
+                };
                 socket.write_all(format!(
-                    "HTTP/1.1 {response_status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{encoded}",
+                    "HTTP/1.1 {response_status}\r\n{retry_header}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{encoded}",
                     encoded.len(),
                 ).as_bytes()).await.unwrap();
             }
@@ -1270,14 +1600,34 @@ mod tests {
         let client = Client::builder().no_proxy().build().unwrap();
         let mut status = AgentStatus::default();
         let mut handled = HandledJobs::default();
+        let exercise = async {
+            let mut declared = false;
+            let mut report = None;
+            for expected in [403, 200, 200, 429, 401] {
+                let result = agent_step(
+                    &client,
+                    &config,
+                    &mut declared,
+                    &mut report,
+                    &mut status,
+                    &mut handled,
+                )
+                .await;
+                match (expected, result) {
+                    (200, Ok(())) => assert!(status.state.running),
+                    (429, Err(RequestError::Limited { code, retry_after })) => {
+                        assert_eq!(code, "too_many_polls");
+                        assert_eq!(retry_after, Duration::from_secs(37));
+                    }
+                    (code, Err(RequestError::Status(status))) => assert_eq!(status.as_u16(), code),
+                    (code, result) => panic!("Expected HTTP {code}, got {result:?}"),
+                }
+            }
+        };
         time::timeout(Duration::from_secs(20), async {
-            tokio::join!(
-                server,
-                run_agent(&client, &config, &mut status, &mut handled)
-            );
+            tokio::join!(server, exercise);
         })
         .await
         .unwrap();
-        assert_eq!(status.error, Some("unauthorized"));
     }
 }

@@ -13,6 +13,7 @@ import '../brand.dart';
 import '../server_config.dart';
 import '../wake/wake_model.dart';
 import '../theme.dart';
+import '../widgets/relay_guide.dart';
 import '../widgets/popover.dart';
 import '../widgets/wake_setup_sheet.dart';
 import 'settings_model.dart';
@@ -682,6 +683,7 @@ class _NetworkTab extends StatefulWidget {
 class _NetworkTabState extends State<_NetworkTab> {
   final _id = TextEditingController();
   final _relay = TextEditingController();
+  final _relayKey = TextEditingController();
   final _key = TextEditingController();
   final _api = TextEditingController();
   MdServerConfig? _loaded;
@@ -700,13 +702,14 @@ class _NetworkTabState extends State<_NetworkTab> {
     _loaded = l;
     _id.text = l.idServer;
     _relay.text = l.relayServer;
+    _relayKey.text = l.relayKey ?? '';
     _key.text = l.key;
     _api.text = l.apiServer;
   }
 
   @override
   void dispose() {
-    for (final c in [_id, _relay, _key, _api]) {
+    for (final c in [_id, _relay, _relayKey, _key, _api]) {
       c.dispose();
     }
     super.dispose();
@@ -715,6 +718,7 @@ class _NetworkTabState extends State<_NetworkTab> {
   MdServerConfig _draft() => MdServerConfig(
         idServer: _id.text.trim(),
         relayServer: _relay.text.trim(),
+        relayKey: _relayKey.text.trim(),
         key: _key.text.trim(),
         apiServer: _api.text.trim(),
       );
@@ -728,24 +732,40 @@ class _NetworkTabState extends State<_NetworkTab> {
     _fill();
     final s = MdSettings.instance;
     final busy = _srv.busy;
-    final synced = _srv.syncedAt;
+    final builtIn = _srv.usePublicServer;
     return _Sections(children: [
       _Group(
-        header: tr('服务器'),
-        footer: _srv.loggedIn
-            ? (synced != null
-                ? tr('已与账号同步。保存后会自动同步到你登录的其他设备。')
-                : tr('保存后会同步到你的账号，在其他设备登录即可自动使用。'))
-            : tr('登录账号后，服务器设置会随账号同步到你的其他设备。'),
+        header: tr('中继服务器'),
+        trailingAction: _LinkButton(
+            label: tr('如何部署'), onTap: () => showMdRelayGuide(context)),
+        footer: _srv.relaySyncError ??
+            (_srv.loggedIn
+                ? tr('中继设置会自动同步到你登录的其他设备。由你发起连接时，对方也会使用你的中继。')
+                : tr('只在设备之间无法直连时使用。登录账号后，中继设置会自动同步到你的其他设备。')),
+        children: [
+          _FieldRow(
+              label: tr('中继地址'),
+              hint: tr('host 或 host:21117'),
+              controller: _relay),
+          _FieldRow(
+              label: tr('中继密钥'),
+              hint: tr('中继服务器的公钥，可留空'),
+              controller: _relayKey,
+              obscure: true),
+        ],
+      ),
+      _Group(
+        header: tr('ID 服务器'),
+        footer: builtIn
+            ? tr('当前使用内置 ID 服务器。如需使用自建服务器，填写地址和公钥后保存。')
+            : (_srv.loggedIn
+                ? tr('保存后会同步到你的账号，在其他设备登录即可自动使用。')
+                : tr('登录账号后，服务器设置会随账号同步到你的其他设备。')),
         children: [
           _FieldRow(
               label: tr('ID 服务器'),
-              hint: tr('host 或 host:21116'),
+              hint: builtIn ? tr('留空使用内置服务器') : tr('host 或 host:21116'),
               controller: _id),
-          _FieldRow(
-              label: tr('中继服务器'),
-              hint: tr('host 或 host:21117'),
-              controller: _relay),
           _FieldRow(
               label: 'Key', hint: tr('服务器公钥'), controller: _key, obscure: true),
           _FieldRow(label: tr('账号服务器'), hint: 'https://…', controller: _api),
@@ -787,8 +807,8 @@ class _NetworkTabState extends State<_NetworkTab> {
           ),
           _Row(
             icon: Icons.lan_outlined,
-            title: tr('允许局域网直接连接'),
-            desc: tr('同一网络内的设备可直接通过 IP 连接，不经过服务器。'),
+            title: tr('允许通过 IP 地址连接'),
+            desc: tr('其他设备可输入本机 IP 地址直接连接。同一局域网内按 ID 连接时会自动直连，无需开启。'),
             trailing:
                 _Toggle(value: s.directAccess, onChanged: s.setDirectAccess),
           ),

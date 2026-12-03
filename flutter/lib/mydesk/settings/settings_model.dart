@@ -105,6 +105,7 @@ class MdSettings extends ChangeNotifier {
   bool _canUseUnlockPin = false;
   bool _hasUnlockPin = false;
   bool _hasPermanentPassword = false;
+  bool _watchingVerificationMethod = false;
   bool _keepAwakeOutgoing = true;
   Map<String, String> _options = const {};
   String _lang = '';
@@ -226,7 +227,20 @@ class MdSettings extends ChangeNotifier {
     return next;
   }
 
-  Future<void> load() => _serialize(_reload);
+  Future<void> load() => _serialize(() async {
+        if (!_watchingVerificationMethod && !isWeb && !bind.isOutgoingOnly()) {
+          gFFI.serverModel.addListener(_onServerModelChanged);
+          _watchingVerificationMethod = true;
+        }
+        await _reload();
+      });
+
+  void _onServerModelChanged() {
+    final method = bind.mainGetOptionSync(key: kOptionVerificationMethod);
+    if (_options[kOptionVerificationMethod] == method) return;
+    _options = {..._options, kOptionVerificationMethod: method};
+    notifyListeners();
+  }
 
   Future<void> _reload() async {
     final canReadSecurity = !isWeb && !bind.isOutgoingOnly();
@@ -237,7 +251,9 @@ class MdSettings extends ChangeNotifier {
         !isUnlockPinDisabled();
     final options = <String, String>{
       if (canReadSecurity)
-        for (final key in _serverKeys) key: bind.mainGetOptionSync(key: key),
+        for (final key in _serverKeys)
+          if (key != kOptionVerificationMethod)
+            key: bind.mainGetOptionSync(key: key),
     };
     final (rawLanguages, socks, passwordSet) = await (
       bind.mainGetLangs(),
@@ -275,6 +291,10 @@ class MdSettings extends ChangeNotifier {
       _networkUnlocked = false;
     }
     _installed = installed;
+    if (canReadSecurity) {
+      options[kOptionVerificationMethod] =
+          bind.mainGetOptionSync(key: kOptionVerificationMethod);
+    }
     _options = options;
     _supportsService = isDesktop && canReadSecurity;
     _serviceInstalled = installed && bind.mainIsInstalledDaemon(prompt: false);
@@ -376,15 +396,15 @@ class MdSettings extends ChangeNotifier {
       {BuildContext? context}) async {
     _requireUnlocked(kOptionVerificationMethod);
     if (m == MdVerifyMethod.permanent &&
-        !isChangePermanentPasswordDisabled() &&
         await bind.mainGetCommon(key: 'permanent-password-set') != 'true') {
-      if (context == null) {
+      if (context == null || isLocked(permanentPasswordKey)) {
         throw StateError(
             'Set a permanent password before changing the verification method.');
       }
       if (!context.mounted) return;
       await changePermanentPassword(context);
-      if (await bind.mainGetCommon(key: 'permanent-password-set') != 'true') {
+      if (!context.mounted ||
+          await bind.mainGetCommon(key: 'permanent-password-set') != 'true') {
         return;
       }
     }

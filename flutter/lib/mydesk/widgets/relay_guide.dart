@@ -20,13 +20,15 @@ import 'md_overlay_dialog.dart';
 const _kComposeSnippet = '''services:
   hbbr:
     image: rustdesk/rustdesk-server:1.1.16
-    command: hbbr
+    command: ["hbbr", "-k", "_"]
     network_mode: host
     restart: unless-stopped
     volumes:
       - ./data:/root''';
 
 const _kStartCommand = 'docker compose up -d';
+
+const _kKeyCommand = 'cat data/id_ed25519.pub';
 
 /// Window method a session window sends to the main window to open the relay
 /// settings there (settings must not open inside a remote-session window).
@@ -260,7 +262,7 @@ class _RelayGuideFrame extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                tr('中继只在两台设备无法直连时转发画面，流量走你自己的服务器。需要一台有公网 IP 的 Linux 服务器，并已安装 Docker。'),
+                tr('中继只在两台设备无法直连时转发画面，流量走你自己的服务器。需要一台有公网 IPv4 或 IPv6 地址的服务器（Linux，已安装 Docker）。'),
                 style: const TextStyle(
                     fontSize: 13, height: 1.5, color: MdColors.textSecondary),
               ),
@@ -279,13 +281,19 @@ class _RelayGuideFrame extends StatelessWidget {
               ),
               _Step(
                 index: 3,
-                title: tr('放行端口'),
-                desc: tr('在服务器防火墙和云服务商安全组中放行 TCP 21117 端口。'),
+                title: tr('查看中继密钥'),
+                desc: tr('密钥用于阻止其他人使用你的中继，运行以下命令后复制输出内容：'),
+                code: _kKeyCommand,
               ),
               _Step(
                 index: 4,
+                title: tr('放行端口'),
+                desc: tr('在服务器防火墙和云服务商安全组中放行 TCP 21117 端口。如果改用其他端口，端口号需不小于 1024。'),
+              ),
+              _Step(
+                index: 5,
                 title: tr('填写到 {0}', [tr('CC远程')]),
-                desc: tr('在发起控制和被控制的两台设备上，都打开「设置 → 网络」，在「中继服务器」中填写同一个公网 IP 或域名并保存。只填一端不会生效。'),
+                desc: tr('打开「设置 → 网络」，填写中继地址和密钥。登录后会自动同步到你的其他设备；由你发起连接时，对方也会使用你的中继，无需在对方设备上设置。'),
                 last: true,
               ),
             ],
