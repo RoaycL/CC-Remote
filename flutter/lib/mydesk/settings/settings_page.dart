@@ -9,7 +9,9 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 
+import '../brand.dart';
 import '../server_config.dart';
+import '../wake/wake_model.dart';
 import '../theme.dart';
 import '../widgets/popover.dart';
 import 'settings_model.dart';
@@ -373,7 +375,8 @@ class _TabBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = MdSettings.instance;
     return AnimatedBuilder(
-      animation: Listenable.merge([s, MdServerSettings.instance]),
+      animation: Listenable.merge(
+          [s, MdServerSettings.instance, MdWakeAgent.instance]),
       builder: (context, _) {
         switch (tab) {
           case MdSettingsTab.general:
@@ -425,6 +428,7 @@ class _TabBody extends StatelessWidget {
               value: s.keepAwakeOutgoing, onChanged: s.setKeepAwakeOutgoing),
         ),
       ]),
+      if (!Platform.isAndroid && !Platform.isIOS) _wakeAgentGroup(),
       _Group(children: [
         _Row(
           icon: Icons.translate_rounded,
@@ -450,6 +454,40 @@ class _TabBody extends StatelessWidget {
         ),
       ]),
     ]);
+  }
+
+  Widget _wakeAgentGroup() {
+    final agent = MdWakeAgent.instance;
+    String two(int v) => v.toString().padLeft(2, '0');
+    String? status;
+    if (agent.enabled) {
+      if (agent.running) {
+        final t = agent.lastWakeAt?.toLocal();
+        status = t == null
+            ? '代理运行中，正在等待开机请求。'
+            : '代理运行中 · 上次代为开机 ${t.month}月${t.day}日 ${two(t.hour)}:${two(t.minute)}';
+      } else {
+        status = switch (agent.lastError) {
+          'sync_unavailable' || 'poll_unavailable' => '暂时连不上服务器，稍后会自动重试。',
+          'preference_write_failed' => '设置保存失败，请重试。',
+          _ => '登录账号后开始工作。',
+        };
+      }
+    }
+    return _Group(
+      header: '远程开机',
+      footer: status ??
+          '开启后，同一局域网内、登录同一账号的其他设备关机或睡眠时，'
+              '可以通过这台设备发送开机指令。适合一直开机的电脑，如 Mac mini。',
+      children: [
+        _Row(
+          icon: Icons.settings_remote_outlined,
+          title: '作为唤醒代理',
+          desc: '需要保持 $kMdDisplayName 运行并登录账号。',
+          trailing: _Toggle(value: agent.enabled, onChanged: agent.setEnabled),
+        ),
+      ],
+    );
   }
 
   Widget _security(BuildContext context, MdSettings s) {

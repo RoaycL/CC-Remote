@@ -10,6 +10,7 @@ import '../devices.dart';
 import '../devices/device_actions.dart';
 import '../devices/device_groups.dart';
 import '../theme.dart';
+import '../wake/wake_model.dart';
 import 'md_dialog.dart';
 
 MdDeviceActions get _actions => MdDeviceActions.instance;
@@ -71,16 +72,40 @@ Future<bool> mdDeletePeer(BuildContext context, Peer p) async {
   return removed;
 }
 
+/// Remote power-on is possible directly (same LAN, MAC known) or through a
+/// wake agent on the target's LAN (server knows the target's network).
+bool mdCanWake(Peer p) =>
+    !p.online && (_actions.canWake(p) || MdWake.instance.hasNetworkInfo(p.id));
+
+String mdWakeFailureText(MdWakeFailure? f) => switch (f) {
+      MdWakeFailure.noAgent =>
+        '这台设备所在的局域网里没有可用的唤醒代理。请在同一局域网内一台常开的设备上打开「作为唤醒代理」',
+      MdWakeFailure.noNetworkInfo => '还没有这台设备的网卡信息。请先让它开机并登录同一账号一次',
+      MdWakeFailure.agentOffline => '唤醒代理设备当前不在线',
+      MdWakeFailure.timeout => '已发送开机指令，但设备没有上线。请检查它的 BIOS 网络唤醒设置',
+      MdWakeFailure.notLoggedIn => '登录账号后才能通过唤醒代理远程开机',
+      _ => '网络异常，开机指令未能送达，请稍后重试',
+    };
+
 Future<void> mdWakePeer(BuildContext context, Peer p) async {
-  if (!_actions.canWake(p)) {
-    showToast('需要与这台设备处于同一局域网才能远程开机');
+  if (!mdCanWake(p)) {
+    showToast(p.online ? '设备已在线' : '需要同一局域网，或在设备所在局域网开启唤醒代理');
     return;
   }
-  await _actions.wake(p);
-  showToast('已发送开机指令，设备启动后会自动显示为在线');
-  // Nudge the online state a few times while it boots.
-  for (final s in const [15, 40, 75]) {
-    Future.delayed(Duration(seconds: s), () => _actions.refresh(p));
+  final wake = MdWake.instance;
+  showToast('正在发送开机指令…');
+  await wake.wake(p.id);
+  switch (wake.stateOf(p.id)) {
+    case MdWakeState.online:
+      _actions.refresh(p);
+      showToast('${mdDisplayName(p)} 已开机');
+      break;
+    case MdWakeState.failed:
+      showToast(mdWakeFailureText(wake.failureOf(p.id)),
+          timeout: const Duration(seconds: 5));
+      break;
+    default:
+      break;
   }
 }
 
@@ -350,9 +375,10 @@ class _MoreToolsState extends State<_MoreTools> {
           _ToolRow(
             tool: t,
             pinned: pinned.contains(t),
-            enabled: _actions.isEnabled(p, t),
+            enabled:
+                t == MdTool.wakeOnLan ? mdCanWake(p) : _actions.isEnabled(p, t),
             disabledHint: t == MdTool.wakeOnLan
-                ? (p.online ? '设备已在线' : '需同一局域网')
+                ? (p.online ? '设备已在线' : '无可用唤醒方式')
                 : '设备离线',
             onTap: () {
               Navigator.of(context).pop();

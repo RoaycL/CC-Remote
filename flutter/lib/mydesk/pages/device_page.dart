@@ -1,4 +1,5 @@
 // Device detail: preview card (进入桌面 / 远程开机) with the pinned tool strip.
+import '../wake/wake_model.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
@@ -99,7 +100,24 @@ class _HeroState extends State<_Hero> {
   Widget build(BuildContext context) {
     final p = widget.peer;
     final online = p.online;
-    final canWake = !online && MdDeviceActions.instance.canWake(p);
+    return AnimatedBuilder(
+      animation: MdWake.instance,
+      builder: (context, _) => _build(context, p, online),
+    );
+  }
+
+  Widget _build(BuildContext context, Peer p, bool online) {
+    final canWake = mdCanWake(p);
+    final wakeState = MdWake.instance.stateOf(p.id);
+    final waking = wakeState == MdWakeState.sending ||
+        wakeState == MdWakeState.sent ||
+        wakeState == MdWakeState.waitingOnline;
+    final wakeCaption = switch (wakeState) {
+      MdWakeState.sending => '正在发送开机指令…',
+      MdWakeState.sent || MdWakeState.waitingOnline => '已发送开机指令，等待设备上线…',
+      MdWakeState.failed => mdWakeFailureText(MdWake.instance.failureOf(p.id)),
+      _ => '远程开机',
+    };
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
@@ -184,7 +202,29 @@ class _HeroState extends State<_Hero> {
                 ),
               ),
             if (canWake)
-              Center(child: _PowerButton(onTap: () => mdWakePeer(context, p))),
+              Center(
+                child: _PowerButton(
+                  busy: waking,
+                  onTap: () => mdWakePeer(context, p),
+                ),
+              ),
+            if (canWake)
+              Align(
+                alignment: const Alignment(0, 0.78),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 32),
+                  child: Text(
+                    wakeCaption,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: wakeState == MdWakeState.failed
+                          ? const Color(0xFFB4232A)
+                          : MdColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
             if (!online && !canWake)
               const Align(
                 alignment: Alignment(0, 0.62),
@@ -226,7 +266,8 @@ class _Blob extends StatelessWidget {
 
 class _PowerButton extends StatefulWidget {
   final VoidCallback onTap;
-  const _PowerButton({required this.onTap});
+  final bool busy;
+  const _PowerButton({required this.onTap, this.busy = false});
 
   @override
   State<_PowerButton> createState() => _PowerButtonState();
@@ -239,17 +280,18 @@ class _PowerButtonState extends State<_PowerButton> {
   @override
   Widget build(BuildContext context) {
     return Tooltip(
-      message: '远程开机',
+      message: widget.busy ? '正在开机…' : '远程开机',
       waitDuration: const Duration(milliseconds: 400),
       child: MouseRegion(
-        cursor: SystemMouseCursors.click,
+        cursor:
+            widget.busy ? SystemMouseCursors.basic : SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
           onTapDown: (_) => setState(() => _down = true),
           onTapCancel: () => setState(() => _down = false),
           onTapUp: (_) => setState(() => _down = false),
-          onTap: widget.onTap,
+          onTap: widget.busy ? null : widget.onTap,
           child: AnimatedScale(
             duration: const Duration(milliseconds: 100),
             scale: _down ? 0.94 : (_hover ? 1.04 : 1),
@@ -267,8 +309,20 @@ class _PowerButtonState extends State<_PowerButton> {
                       offset: const Offset(0, 6)),
                 ],
               ),
-              child: const Icon(Icons.power_settings_new_rounded,
-                  size: 32, color: MdColors.accent),
+              child: Stack(alignment: Alignment.center, children: [
+                if (widget.busy)
+                  const SizedBox(
+                    width: 64,
+                    height: 64,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2.5, color: MdColors.accent),
+                  ),
+                Icon(Icons.power_settings_new_rounded,
+                    size: 32,
+                    color: widget.busy
+                        ? MdColors.accent.mdAlpha(0.55)
+                        : MdColors.accent),
+              ]),
             ),
           ),
         ),
