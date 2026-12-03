@@ -2,6 +2,7 @@
 // Hosted inside upstream DesktopHomePage (which keeps its lifecycle logic:
 // permission checks, service start, deep links), see custom/apply.py hook.
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show gFFI;
@@ -16,6 +17,7 @@ import 'pages/all_devices_page.dart';
 import 'pages/assist_page.dart';
 import 'pages/device_page.dart';
 import 'pages/server_settings_page.dart';
+import 'settings/settings_page.dart';
 import 'widgets/incoming_banner.dart';
 import 'widgets/sidebar.dart';
 import 'widgets/top_bar.dart';
@@ -35,7 +37,7 @@ Future<void> ensureMyDeskMinSize() async {
   }
 }
 
-enum MdNav { device, allDevices, assist, favorites, account }
+enum MdNav { device, allDevices, assist, favorites, account, settings }
 
 class MdNavState {
   final MdNav nav;
@@ -130,6 +132,14 @@ class _MyDeskHomeState extends State<MyDeskHome> {
     );
   }
 
+  void _openSettings([MdSettingsTab tab = MdSettingsTab.general]) {
+    if (Platform.isMacOS) {
+      showMdSettings(context, tab: tab);
+    } else {
+      _go(const MdNavState(MdNav.settings));
+    }
+  }
+
   Widget _content(MdNavState s) {
     final username =
         s.nav == MdNav.account ? gFFI.userModel.userName.value : '';
@@ -153,6 +163,9 @@ class _MyDeskHomeState extends State<MyDeskHome> {
         break;
       case MdNav.account:
         title = '我的';
+        break;
+      case MdNav.settings:
+        title = '';
         break;
     }
     final Widget body;
@@ -179,6 +192,9 @@ class _MyDeskHomeState extends State<MyDeskHome> {
       case MdNav.assist:
         body = const MdServerSetupGate(child: AssistPage());
         break;
+      case MdNav.settings:
+        body = const MdSettingsPage();
+        break;
       case MdNav.account:
         body = MdAccountPage(
           key: ValueKey(username),
@@ -195,6 +211,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
             title: title,
             peer: peer,
             onAccount: () => _go(const MdNavState(MdNav.account)),
+            onSettings: _openSettings,
             onPeerRemoved: () => _go(const MdNavState(MdNav.allDevices)),
           ),
         ),

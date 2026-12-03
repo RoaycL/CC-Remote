@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
-import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../server_config.dart';
+import '../settings/settings_page.dart';
 import '../theme.dart';
+import '../widgets/popover.dart';
 
 void showMdServerSettings(BuildContext context) {
   Navigator.of(
@@ -14,37 +17,150 @@ void showMdServerSettings(BuildContext context) {
 }
 
 class MdSettingsMenu extends StatelessWidget {
-  const MdSettingsMenu({super.key});
+  final VoidCallback onSettings;
+  const MdSettingsMenu({super.key, required this.onSettings});
 
   @override
   Widget build(BuildContext context) {
-    return PopupMenuButton<bool>(
-      tooltip: '设置',
-      padding: EdgeInsets.zero,
-      offset: const Offset(0, 36),
-      color: MdColors.contentBg,
-      onSelected: (serverSettings) {
-        if (serverSettings) {
-          showMdServerSettings(context);
-        } else {
-          DesktopTabPage.onAddSetting();
-        }
-      },
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: true, child: Text('服务器设置', style: MdText.body)),
-        PopupMenuItem(value: false, child: Text('应用设置', style: MdText.body)),
-      ],
-      child: const SizedBox(
-        width: 36,
-        height: 28,
-        child: Icon(
-          Icons.menu_rounded,
-          size: 18,
-          color: MdColors.textSecondary,
+    return Builder(builder: (anchor) {
+      return _MenuIconButton(
+        onTap: () => showMdPopover<void>(
+          anchor: anchor,
+          width: 180,
+          builder: (ctx) {
+            void run(VoidCallback f) {
+              Navigator.of(ctx).pop();
+              f();
+            }
+
+            return MdMenuSurface(children: [
+              MdMenuItem(
+                icon: Icons.settings_outlined,
+                label: '设置',
+                onTap: () => run(onSettings),
+              ),
+              MdMenuItem(
+                icon: Icons.dns_outlined,
+                label: '服务器设置',
+                onTap: () => run(() => Platform.isMacOS
+                    ? showMdSettings(context, tab: MdSettingsTab.network)
+                    : showMdServerSettings(context)),
+              ),
+              const MdMenuDivider(),
+              MdMenuItem(
+                icon: Icons.info_outline_rounded,
+                label: '关于 MyDesk',
+                onTap: () => run(() => showMdAbout(context)),
+              ),
+            ]);
+          },
+        ),
+      );
+    });
+  }
+}
+
+class _MenuIconButton extends StatefulWidget {
+  final VoidCallback onTap;
+  const _MenuIconButton({required this.onTap});
+
+  @override
+  State<_MenuIconButton> createState() => _MenuIconButtonState();
+}
+
+class _MenuIconButtonState extends State<_MenuIconButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Tooltip(
+          message: '菜单',
+          waitDuration: const Duration(milliseconds: 600),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 100),
+            width: 30,
+            height: 26,
+            decoration: BoxDecoration(
+              color: _hover ? Colors.black.mdAlpha(0.06) : Colors.transparent,
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: const Icon(Icons.menu_rounded,
+                size: 18, color: MdColors.textSecondary),
+          ),
         ),
       ),
     );
   }
+}
+
+/// Small 「关于」 card.
+Future<void> showMdAbout(BuildContext context) async {
+  final version = await bind.mainGetVersion();
+  if (!context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    barrierColor: Colors.black.mdAlpha(0.18),
+    builder: (ctx) => Center(
+      child: Material(
+        type: MaterialType.transparency,
+        child: MdGlass(
+          glass: Platform.isMacOS,
+          radius: 16,
+          padding: const EdgeInsets.fromLTRB(28, 26, 28, 20),
+          child: SizedBox(
+            width: 260,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: Image.asset('assets/icon.png',
+                    width: 64,
+                    height: 64,
+                    errorBuilder: (_, __, ___) => const Icon(
+                        Icons.desktop_mac_outlined,
+                        size: 56,
+                        color: MdColors.accent)),
+              ),
+              const SizedBox(height: 12),
+              const Text('MyDesk',
+                  style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      color: MdColors.textPrimary)),
+              const SizedBox(height: 4),
+              Text('版本 $version',
+                  style: const TextStyle(
+                      fontSize: 12, color: MdColors.textSecondary)),
+              const SizedBox(height: 10),
+              const Text('基于 RustDesk 开源项目（AGPL-3.0）',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 11.5, color: MdColors.textMuted)),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                height: 30,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    backgroundColor: MdColors.accent,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(7)),
+                  ),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('好的', style: TextStyle(fontSize: 13)),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 class MdServerSetupGate extends StatelessWidget {

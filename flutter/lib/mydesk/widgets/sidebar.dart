@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
@@ -24,7 +26,7 @@ class _MdSidebarState extends State<MdSidebar> {
   Widget build(BuildContext context) {
     final devices = MdDevices.instance.sidebar;
     final s = widget.state;
-    return ListView(
+    final list = ListView(
       padding: const EdgeInsets.fromLTRB(10, 6, 10, 16),
       children: [
         _SectionHeader(
@@ -72,6 +74,26 @@ class _MdSidebarState extends State<MdSidebar> {
             onTap: () => widget.onNavigate(const MdNavState(MdNav.favorites)),
           ),
         ],
+      ],
+    );
+    // macOS keeps 设置 in the top-right ≡ menu; Windows/Linux pin it to the
+    // bottom of the sidebar like UU.
+    if (Platform.isMacOS) return list;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: list),
+        Container(height: 1, color: MdColors.divider),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+          child: _NavItem(
+            leading: const Icon(Icons.settings_outlined,
+                size: 18, color: MdColors.textSecondary),
+            label: '设置',
+            selected: s.nav == MdNav.settings,
+            onTap: () => widget.onNavigate(const MdNavState(MdNav.settings)),
+          ),
+        ),
       ],
     );
   }

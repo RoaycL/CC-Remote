@@ -1,0 +1,266 @@
+// Anchored popovers for the top-right tool cluster.
+//
+// macOS: frosted "liquid glass" surface (blurred backdrop, translucent white
+// fill, bright hairline edge, soft wide shadow), like the system menus on
+// macOS 26. Windows/Linux: flat white card with a thin border.
+import 'dart:io' show Platform;
+import 'dart:ui' show ImageFilter;
+
+import 'package:flutter/material.dart';
+
+import '../theme.dart';
+
+bool get mdGlassPlatform => Platform.isMacOS;
+
+/// Frosted surface. On non-macOS platforms it degrades to a flat card.
+class MdGlass extends StatelessWidget {
+  final Widget child;
+  final double radius;
+  final EdgeInsetsGeometry padding;
+  final bool glass;
+
+  const MdGlass({
+    super.key,
+    required this.child,
+    this.radius = 14,
+    this.padding = EdgeInsets.zero,
+    bool? glass,
+  }) : glass = glass ?? false;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = BorderRadius.circular(radius);
+    if (!glass) {
+      return Container(
+        padding: padding,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: r,
+          border: Border.all(color: MdColors.cardBorder),
+          boxShadow: const [
+            BoxShadow(
+                color: Color(0x1F000000), blurRadius: 24, offset: Offset(0, 8)),
+          ],
+        ),
+        child: child,
+      );
+    }
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: r,
+        boxShadow: const [
+          BoxShadow(
+              color: Color(0x22000000), blurRadius: 34, offset: Offset(0, 12)),
+          BoxShadow(
+              color: Color(0x0F000000), blurRadius: 4, offset: Offset(0, 1)),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: r,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+          child: Container(
+            padding: padding,
+            decoration: BoxDecoration(
+              borderRadius: r,
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.white.mdAlpha(0.80),
+                  Colors.white.mdAlpha(0.66),
+                ],
+              ),
+              border: Border.all(color: Colors.white.mdAlpha(0.75), width: 1),
+            ),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Shows [builder]'s content below [anchor], right-aligned to it.
+/// Closes on outside click or Esc. Returns the value passed to Navigator.pop.
+Future<T?> showMdPopover<T>({
+  required BuildContext anchor,
+  required WidgetBuilder builder,
+  double width = 200,
+  double gap = 8,
+}) {
+  final box = anchor.findRenderObject() as RenderBox;
+  final overlay =
+      Navigator.of(anchor).overlay!.context.findRenderObject() as RenderBox;
+  final rect = Rect.fromPoints(
+    box.localToGlobal(Offset.zero, ancestor: overlay),
+    box.localToGlobal(box.size.bottomRight(Offset.zero), ancestor: overlay),
+  );
+  return Navigator.of(anchor).push(_MdPopoverRoute<T>(
+    anchorRect: rect,
+    width: width,
+    gap: gap,
+    builder: builder,
+  ));
+}
+
+class _MdPopoverRoute<T> extends PopupRoute<T> {
+  final Rect anchorRect;
+  final double width;
+  final double gap;
+  final WidgetBuilder builder;
+
+  _MdPopoverRoute({
+    required this.anchorRect,
+    required this.width,
+    required this.gap,
+    required this.builder,
+  });
+
+  @override
+  Color? get barrierColor => null;
+  @override
+  bool get barrierDismissible => true;
+  @override
+  String? get barrierLabel => '关闭';
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 140);
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 90);
+
+  @override
+  Widget buildPage(BuildContext context, Animation<double> animation,
+      Animation<double> secondaryAnimation) {
+    final screen = MediaQuery.of(context).size;
+    final right = (screen.width - anchorRect.right).clamp(8.0, screen.width);
+    return Stack(children: [
+      Positioned(
+        top: anchorRect.bottom + gap,
+        right: right,
+        width: width,
+        child: Material(type: MaterialType.transparency, child: builder(context)),
+      ),
+    ]);
+  }
+
+  @override
+  Widget buildTransitions(BuildContext context, Animation<double> animation,
+      Animation<double> secondaryAnimation, Widget child) {
+    final curved =
+        CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+    return FadeTransition(
+      opacity: curved,
+      child: ScaleTransition(
+        alignment: Alignment.topRight,
+        scale: Tween(begin: 0.96, end: 1.0).animate(curved),
+        child: child,
+      ),
+    );
+  }
+}
+
+/// One row of a popover menu. Hover = soft grey (never a dark fill).
+class MdMenuItem extends StatefulWidget {
+  final IconData? icon;
+  final String label;
+  final VoidCallback? onTap;
+  final Color? color;
+  final Widget? trailing;
+
+  const MdMenuItem({
+    super.key,
+    this.icon,
+    required this.label,
+    this.onTap,
+    this.color,
+    this.trailing,
+  });
+
+  @override
+  State<MdMenuItem> createState() => _MdMenuItemState();
+}
+
+class _MdMenuItemState extends State<MdMenuItem> {
+  bool _hover = false;
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = mdGlassPlatform;
+    final enabled = widget.onTap != null;
+    final fg = !enabled
+        ? MdColors.actionDisabled
+        : (widget.color ?? MdColors.textPrimary);
+    final bg = !enabled
+        ? Colors.transparent
+        : _down
+            ? Colors.black.mdAlpha(glass ? 0.09 : 0.07)
+            : _hover
+                ? Colors.black.mdAlpha(glass ? 0.06 : 0.045)
+                : Colors.transparent;
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: enabled ? (_) => setState(() => _down = true) : null,
+        onTapCancel: () => setState(() => _down = false),
+        onTapUp: enabled ? (_) => setState(() => _down = false) : null,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 90),
+          height: glass ? 32 : 36,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(glass ? 8 : 6),
+          ),
+          child: Row(
+            children: [
+              if (widget.icon != null) ...[
+                Icon(widget.icon, size: 16, color: fg),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: Text(
+                  widget.label,
+                  style: TextStyle(fontSize: 13, color: fg, height: 1.2),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (widget.trailing != null) widget.trailing!,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class MdMenuDivider extends StatelessWidget {
+  const MdMenuDivider({super.key});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
+        child: Container(
+          height: 1,
+          color: Colors.black.mdAlpha(mdGlassPlatform ? 0.08 : 0.06),
+        ),
+      );
+}
+
+/// Menu-shaped popover body.
+class MdMenuSurface extends StatelessWidget {
+  final List<Widget> children;
+  const MdMenuSurface({super.key, required this.children});
+
+  @override
+  Widget build(BuildContext context) => MdGlass(
+        glass: mdGlassPlatform,
+        radius: mdGlassPlatform ? 14 : 8,
+        padding: const EdgeInsets.all(5),
+        child: Column(mainAxisSize: MainAxisSize.min, children: children),
+      );
+}

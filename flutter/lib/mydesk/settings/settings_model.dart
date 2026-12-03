@@ -1,0 +1,627 @@
+import 'dart:convert';
+
+import 'package:back_button_interceptor/back_button_interceptor.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show BuildContext, ThemeMode;
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/dialog.dart'
+    show changeUnlockPinDialog, checkUnlockPinDialog;
+import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
+import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/recording_dialog.dart';
+import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/shortcut_actions.dart';
+import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/shortcut_utils.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart'
+    show setPasswordDialog;
+import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart'
+    show changeSocks5Proxy, shouldShowKeyboardModeSetting;
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/server_model.dart';
+import 'package:flutter_hbb/models/shortcut_model.dart';
+import 'package:flutter_hbb/utils/multi_window_manager.dart';
+
+enum MdThemeMode { light, dark, system }
+
+enum MdApproveMode { password, click, both }
+
+enum MdVerifyMethod { temporary, permanent, both }
+
+enum MdKeyboardMode { map, translate, legacy }
+
+class MdShortcut {
+  final String id;
+  final String label;
+  final List<String> keys;
+  final bool isDefault;
+
+  MdShortcut({
+    required this.id,
+    required this.label,
+    required Iterable<String> keys,
+    required this.isDefault,
+  }) : keys = List.unmodifiable(keys);
+}
+
+class MdSettings extends ChangeNotifier {
+  MdSettings._();
+
+  static final MdSettings instance = MdSettings._();
+
+  static const temporaryPasswordLengthKey = 'temporary-password-length';
+  static const proxyKey = 'proxy-url';
+  static const unlockPinKey = 'unlock-pin';
+  static const permanentPasswordKey = 'permanent-password';
+
+  static const _permissions = {
+    kOptionEnableFileTransfer,
+    kOptionEnableClipboard,
+    kOptionEnableAudio,
+    kOptionEnableKeyboard,
+  };
+  static const _serverKeys = {
+    ..._permissions,
+    kOptionAccessMode,
+    kOptionKeepAwakeDuringIncomingSessions,
+    kOptionStopService,
+    kOptionApproveMode,
+    kOptionVerificationMethod,
+    temporaryPasswordLengthKey,
+    kOptionDirectServer,
+    kOptionDirectAccessPort,
+  };
+  static const _securityKeys = {
+    ..._serverKeys,
+    permanentPasswordKey,
+    unlockPinKey,
+  };
+  static const _verificationValues = {
+    MdVerifyMethod.temporary: kUseTemporaryPassword,
+    MdVerifyMethod.permanent: kUsePermanentPassword,
+    MdVerifyMethod.both: kUseBothPasswords,
+  };
+  static const _keycaps = {
+    'Cmd': '⌘',
+    'Control': '⌃',
+    'Option': '⌥',
+    'Shift': '⇧',
+    'Enter': '↩',
+  };
+
+  Future<void> _pending = Future.value();
+  bool _securityUnlocked = false;
+  bool _networkUnlocked = false;
+  bool _dialogOpen = false;
+  bool _installed = false;
+  bool _supportsService = false;
+  bool _serviceInstalled = false;
+  bool _canManageService = false;
+  bool _canUseUnlockPin = false;
+  bool _hasUnlockPin = false;
+  bool _hasPermanentPassword = false;
+  bool _keepAwakeOutgoing = true;
+  Map<String, String> _options = const {};
+  String _lang = '';
+  List<MapEntry<String, String>> _langs = const [];
+  MdThemeMode _theme = MdThemeMode.system;
+  List<MdKeyboardMode> _keyboardModes = const [];
+  MdKeyboardMode _keyboardMode = MdKeyboardMode.map;
+  List<MdShortcut> _shortcuts = const [];
+  bool _shortcutsEnabled = false;
+  String _proxySummary = '';
+
+  bool get canManageService => _canManageService;
+  bool get serviceInstalled => _serviceInstalled;
+  bool get serviceRunning =>
+      _supportsService && !_boolOption(kOptionStopService);
+  bool get keepAwakeIncoming =>
+      _boolOption(kOptionKeepAwakeDuringIncomingSessions);
+  bool get keepAwakeOutgoing => _keepAwakeOutgoing;
+  String get lang => _lang;
+  List<MapEntry<String, String>> get langs => _langs;
+  MdThemeMode get theme => _theme;
+
+  bool get securityLocked => _installed && !_securityUnlocked;
+  bool get networkLocked => _installed && !_networkUnlocked;
+  bool get allowAssist => serviceRunning;
+  MdApproveMode get approveMode => switch (_options[kOptionApproveMode]) {
+        'password' => MdApproveMode.password,
+        'click' => MdApproveMode.click,
+        _ => MdApproveMode.both,
+      };
+  MdVerifyMethod get verifyMethod =>
+      switch (_options[kOptionVerificationMethod]) {
+        kUseTemporaryPassword => MdVerifyMethod.temporary,
+        kUsePermanentPassword => MdVerifyMethod.permanent,
+        _ => MdVerifyMethod.both,
+      };
+  int get tempPasswordLength {
+    final n = int.tryParse(_options[temporaryPasswordLengthKey] ?? '');
+    return tempPasswordLengths.contains(n) ? n! : tempPasswordLengths.first;
+  }
+
+  List<int> get tempPasswordLengths => const [6, 8, 10];
+  bool get hasPermanentPassword => _hasPermanentPassword;
+  bool get enableFileTransfer => _permission(kOptionEnableFileTransfer);
+  bool get enableClipboard => _permission(kOptionEnableClipboard);
+  bool get enableAudio => _permission(kOptionEnableAudio);
+  bool get enableKeyboard => _permission(kOptionEnableKeyboard);
+  bool get hasUnlockPin => _hasUnlockPin;
+  bool get canUseUnlockPin => _canUseUnlockPin;
+  bool get shortcutsEnabled => _shortcutsEnabled;
+  List<MdShortcut> get shortcuts => _shortcuts;
+  MdKeyboardMode get keyboardMode => _keyboardMode;
+  List<MdKeyboardMode> get keyboardModes => _keyboardModes;
+  String get proxySummary => _proxySummary;
+  bool get directAccess => _boolOption(kOptionDirectServer);
+  String get directPort => _options[kOptionDirectAccessPort] ?? '';
+
+  bool _boolOption(String key) => option2bool(key, _options[key] ?? '');
+
+  bool _permission(String key) => switch (_options[kOptionAccessMode]) {
+        'full' => true,
+        'view' => false,
+        _ => _boolOption(key),
+      };
+
+  static bool _hidden(String key) => bind.mainGetBuildinOption(key: key) == 'Y';
+
+  bool get _securitySettingsDisabled =>
+      bind.isDisableSettings() || _hidden(kOptionHideSecuritySetting);
+
+  bool get _canReadProxy =>
+      isDesktop &&
+      !bind.isDisableSettings() &&
+      !_hidden(kOptionHideNetworkSetting) &&
+      !_hidden(kOptionHideProxySetting);
+
+  bool isLocked(String key) {
+    if (isOptionFixed(key)) return true;
+    if (_securityKeys.contains(key)) {
+      if (isWeb || bind.isOutgoingOnly()) return true;
+      final installed = isDesktop && bind.mainIsInstalled();
+      if (key != kOptionStopService && _securitySettingsDisabled) {
+        return true;
+      }
+      if (installed && !_securityUnlocked) return true;
+      if (_permissions.contains(key)) {
+        final access = bind.mainGetOptionSync(key: kOptionAccessMode);
+        return access == 'full' || access == 'view';
+      }
+      if (key == kOptionStopService) {
+        return !isDesktop ||
+            (_hidden(kOptionHideStopService) &&
+                !mainGetBoolOptionSync(kOptionStopService));
+      }
+      if (key == permanentPasswordKey) {
+        return isChangePermanentPasswordDisabled();
+      }
+      if (key == unlockPinKey) return !installed || isUnlockPinDisabled();
+    }
+    if (key == proxyKey) {
+      return !_canReadProxy || (bind.mainIsInstalled() && !_networkUnlocked);
+    }
+    if (key == kShortcutLocalConfigKey) return bind.isIncomingOnly();
+    if (key == kOptionKeyboardMode) return _availableKeyboardModes().isEmpty;
+    if (key == kOptionKeepAwakeDuringOutgoingSessions) {
+      return bind.isIncomingOnly();
+    }
+    return false;
+  }
+
+  void _requireUnlocked(String key) {
+    if (isLocked(key)) throw StateError('Setting is locked: $key');
+  }
+
+  Future<void> _serialize(Future<void> Function() operation) {
+    final next = _pending.then((_) => operation());
+    // Return the failure to the caller and leave the queue ready for retries.
+    _pending = next.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return next;
+  }
+
+  Future<void> load() => _serialize(_reload);
+
+  Future<void> _reload() async {
+    final canReadSecurity = !isWeb && !bind.isOutgoingOnly();
+    final installed = isDesktop && bind.mainIsInstalled();
+    final canUseUnlockPin = installed &&
+        canReadSecurity &&
+        !_securitySettingsDisabled &&
+        !isUnlockPinDisabled();
+    final options = <String, String>{
+      if (canReadSecurity)
+        for (final key in _serverKeys) key: bind.mainGetOptionSync(key: key),
+    };
+    final (rawLanguages, socks, passwordSet) = await (
+      bind.mainGetLangs(),
+      _canReadProxy ? bind.mainGetSocks() : Future.value(const <String>[]),
+      canReadSecurity
+          ? bind.mainGetCommon(key: 'permanent-password-set')
+          : Future.value(''),
+    ).wait;
+    final languageOptions = <String, String>{
+      defaultOptionLang as String: translate('Follow System'),
+      for (final entry in jsonDecode(rawLanguages) as List)
+        entry[0] as String: entry[1] as String,
+    };
+    final modes = _availableKeyboardModes();
+    final storedMode = bind.mainGetUserDefaultOption(key: kOptionKeyboardMode);
+    final shortcutConfig = _readShortcutConfig();
+    final shortcuts = _readShortcuts(shortcutConfig);
+
+    if (_installed != installed) {
+      _securityUnlocked = false;
+      _networkUnlocked = false;
+    }
+    _installed = installed;
+    _options = options;
+    _supportsService = isDesktop && canReadSecurity;
+    _serviceInstalled = installed && bind.mainIsInstalledDaemon(prompt: false);
+    _canManageService = _supportsService &&
+        (!_hidden(kOptionHideStopService) || !serviceRunning);
+    _canUseUnlockPin = canUseUnlockPin;
+    _hasUnlockPin = canUseUnlockPin && bind.mainGetUnlockPin().isNotEmpty;
+    _hasPermanentPassword = passwordSet == 'true';
+    _keepAwakeOutgoing =
+        mainGetLocalBoolOptionSync(kOptionKeepAwakeDuringOutgoingSessions);
+    _langs = List.unmodifiable(languageOptions.entries);
+    final storedLanguage = bind.mainGetLocalOption(key: kCommConfKeyLang);
+    _lang = storedLanguage.isEmpty ? defaultOptionLang : storedLanguage;
+    _theme = MdThemeMode.values.byName(MyTheme.getThemeModePreference().name);
+    _keyboardModes = modes;
+    _keyboardMode = modes.firstWhere((mode) => mode.name == storedMode,
+        orElse: () => modes.isEmpty ? MdKeyboardMode.map : modes.first);
+    _shortcutsEnabled = shortcutConfig['enabled'] == true;
+    _shortcuts = shortcuts;
+    _proxySummary = _formatProxy(socks);
+    notifyListeners();
+  }
+
+  Future<void> _write(String key, Future<void> Function() write) =>
+      _serialize(() async {
+        _requireUnlocked(key);
+        try {
+          await write();
+        } finally {
+          await _reload();
+        }
+      });
+
+  Future<void> _setBool(String key, bool value) =>
+      _write(key, () async => await mainSetBoolOption(key, value));
+
+  Future<void> setServiceRunning(bool on) =>
+      _write(kOptionStopService, () async {
+        if (bind.mainIsInstalled() &&
+            isMacOS &&
+            !await callMainCheckSuperUserPermission()) {
+          return;
+        }
+        _requireUnlocked(kOptionStopService);
+        await mainSetBoolOption(kOptionStopService, !on);
+      });
+
+  Future<void> setAllowAssist(bool v) => setServiceRunning(v);
+
+  bool get canInstallService =>
+      canManageService &&
+      !serviceInstalled &&
+      !bind.isDisableInstallation() &&
+      (isWindows || (isMacOS && _installed));
+
+  Future<void> installService() => _serialize(() async {
+        if (!canInstallService) return;
+        _requireUnlocked(kOptionStopService);
+        if (isMacOS) {
+          bind.mainIsInstalledDaemon(prompt: true);
+        } else if (bind.mainIsInstalled()) {
+          await mainSetBoolOption(kOptionStopService, false);
+        } else {
+          await rustDeskWinManager.closeAllSubWindows();
+          bind.mainGotoInstall();
+        }
+        await _reload();
+      });
+
+  Future<void> setKeepAwakeIncoming(bool v) =>
+      _setBool(kOptionKeepAwakeDuringIncomingSessions, v);
+
+  Future<void> setKeepAwakeOutgoing(bool v) =>
+      _write(kOptionKeepAwakeDuringOutgoingSessions, () async {
+        await mainSetLocalBoolOption(kOptionKeepAwakeDuringOutgoingSessions, v);
+      });
+
+  Future<void> setLang(String code) => _write(kCommConfKeyLang, () async {
+        final String value = code.isEmpty ? defaultOptionLang : code;
+        await bind.mainSetLocalOption(key: kCommConfKeyLang, value: value);
+        final saved = bind.mainGetLocalOption(key: kCommConfKeyLang);
+        await bind.mainChangeLanguage(lang: saved);
+        if (isDesktop) await reloadAllWindows();
+      });
+
+  Future<void> setTheme(MdThemeMode m) => _write(kCommConfKeyTheme,
+      () => MyTheme.changeDarkMode(ThemeMode.values.byName(m.name)));
+
+  Future<void> setApproveMode(MdApproveMode m) =>
+      _write(kOptionApproveMode, () async {
+        final String value =
+            m == MdApproveMode.both ? defaultOptionApproveMode : m.name;
+        await gFFI.serverModel.setApproveMode(value);
+        await gFFI.serverModel.updatePasswordModel();
+      });
+
+  Future<void> setVerifyMethod(MdVerifyMethod m,
+      {BuildContext? context}) async {
+    _requireUnlocked(kOptionVerificationMethod);
+    if (m == MdVerifyMethod.permanent &&
+        !isChangePermanentPasswordDisabled() &&
+        await bind.mainGetCommon(key: 'permanent-password-set') != 'true') {
+      if (context == null) {
+        throw StateError(
+            'Set a permanent password before changing the verification method.');
+      }
+      if (!context.mounted) return;
+      await changePermanentPassword(context);
+      if (await bind.mainGetCommon(key: 'permanent-password-set') != 'true') {
+        return;
+      }
+    }
+    await _write(kOptionVerificationMethod, () async {
+      await gFFI.serverModel.setVerificationMethod(_verificationValues[m]!);
+      await gFFI.serverModel.updatePasswordModel();
+    });
+  }
+
+  Future<void> setTempPasswordLength(int n) async {
+    if (!tempPasswordLengths.contains(n)) {
+      throw ArgumentError.value(n, 'n', 'Expected 6, 8 or 10');
+    }
+    await _write(temporaryPasswordLengthKey, () async {
+      await gFFI.serverModel.setTemporaryPasswordLength(n.toString());
+      await gFFI.serverModel.updatePasswordModel();
+    });
+  }
+
+  Future<void> changePermanentPassword(BuildContext context) async {
+    _requireUnlocked(permanentPasswordKey);
+    await _runDialog(context, setPasswordDialog);
+    await load();
+  }
+
+  Future<void> setEnableFileTransfer(bool v) =>
+      _setBool(kOptionEnableFileTransfer, v);
+  Future<void> setEnableClipboard(bool v) =>
+      _setBool(kOptionEnableClipboard, v);
+  Future<void> setEnableAudio(bool v) => _setBool(kOptionEnableAudio, v);
+  Future<void> setEnableKeyboard(bool v) => _setBool(kOptionEnableKeyboard, v);
+
+  Future<void> editUnlockPin(BuildContext context) async {
+    if (!canUseUnlockPin) return;
+    _requireUnlocked(unlockPinKey);
+    await _runDialog(
+        context, () => changeUnlockPinDialog(bind.mainGetUnlockPin(), () {}));
+    await load();
+  }
+
+  Future<void> unlockSecurity(BuildContext context) =>
+      _unlock(context, network: false);
+  Future<void> unlockNetwork(BuildContext context) =>
+      _unlock(context, network: true);
+
+  Future<void> _unlock(BuildContext context, {required bool network}) async {
+    if (!isDesktop || !bind.mainIsInstalled() || !context.mounted) return;
+    if (network ? !_canReadProxy : bind.isOutgoingOnly()) return;
+    if (network ? !networkLocked : !securityLocked) return;
+    final pin = isUnlockPinDisabled() ? '' : bind.mainGetUnlockPin();
+    var accepted = false;
+    if (pin.isEmpty) {
+      accepted = await callMainCheckSuperUserPermission();
+    } else {
+      await _runDialog(context, () {
+        checkUnlockPinDialog(pin, () => accepted = true);
+      });
+    }
+    if (!accepted || !context.mounted) return;
+    if (network) {
+      _networkUnlocked = true;
+    } else {
+      _securityUnlocked = true;
+    }
+    notifyListeners();
+  }
+
+  /// Call when the settings view closes, to end its authorization.
+  void lock() {
+    _securityUnlocked = false;
+    _networkUnlocked = false;
+    notifyListeners();
+  }
+
+  List<MdKeyboardMode> _availableKeyboardModes() {
+    if (bind.isIncomingOnly()) return const [];
+    if (isWeb) {
+      return bind.mainGetInputSource() == 'Input source 1'
+          ? const [MdKeyboardMode.map, MdKeyboardMode.translate]
+          : const [MdKeyboardMode.map, MdKeyboardMode.legacy];
+    }
+    if (!isDesktop) return const [];
+    return shouldShowKeyboardModeSetting()
+        ? MdKeyboardMode.values
+        : const [MdKeyboardMode.map];
+  }
+
+  Future<void> setKeyboardMode(MdKeyboardMode m) async {
+    if (!_availableKeyboardModes().contains(m)) {
+      throw ArgumentError.value(m, 'm', 'Keyboard mode is unavailable');
+    }
+    await _write(
+        kOptionKeyboardMode,
+        () => bind.mainSetUserDefaultOption(
+            key: kOptionKeyboardMode, value: m.name));
+  }
+
+  List<KeyboardShortcutActionEntry> _shortcutActions() => allActionEntries(
+        filterKeyboardShortcutActionGroupsForPlatform(
+            ShortcutModel.currentPlatformCapabilities()),
+      ).toList();
+
+  Map<String, dynamic> _readShortcutConfig() {
+    final raw = bind.mainGetLocalOption(key: kShortcutLocalConfigKey);
+    if (raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) return decoded;
+      } on FormatException {
+        debugPrint('Invalid keyboard shortcut configuration');
+      }
+    }
+    return {};
+  }
+
+  List<Map<String, dynamic>> _defaultBindings() =>
+      filterDefaultBindingsForPlatform(
+          jsonDecode(bind.mainGetDefaultKeyboardShortcuts()) as List,
+          ShortcutModel.currentPlatformCapabilities());
+
+  List<MdShortcut> _readShortcuts(Map<String, dynamic> config) {
+    final bindings = shortcutBindingMapsFrom(config['bindings']);
+    final defaults = _defaultBindings();
+    final isApple = defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+    return List.unmodifiable(_shortcutActions().map((action) {
+      final current = bindings
+          .where((binding) => binding['action'] == action.id)
+          .firstOrNull;
+      final defaultBinding = defaults
+          .where((binding) => binding['action'] == action.id)
+          .firstOrNull;
+      final combo = ShortcutDisplay.formatFor(action.id, requireEnabled: false);
+      final keys = combo?.split('+') ?? const <String>[];
+      return MdShortcut(
+        id: action.id,
+        label: translate(action.labelKey),
+        keys: isApple ? keys.map((key) => _keycaps[key] ?? key) : keys,
+        isDefault: current?['key'] == defaultBinding?['key'] &&
+            setEquals(shortcutModSetFrom(current?['mods']),
+                shortcutModSetFrom(defaultBinding?['mods'])),
+      );
+    }));
+  }
+
+  Future<void> _saveShortcuts(
+    Map<String, dynamic> config,
+    List<Map<String, dynamic>> bindings,
+  ) async {
+    config['bindings'] = bindings;
+    await bind.mainSetLocalOption(
+        key: kShortcutLocalConfigKey, value: jsonEncode(config));
+    bind.mainReloadKeyboardShortcuts();
+  }
+
+  Future<void> editShortcut(BuildContext context, String id) async {
+    _requireUnlocked(kShortcutLocalConfigKey);
+    final actions = {
+      for (final action in _shortcutActions()) action.id: action.labelKey
+    };
+    final label = actions[id];
+    if (label == null) throw ArgumentError.value(id, 'id', 'Unknown shortcut');
+    if (!context.mounted || _dialogOpen) return;
+    _dialogOpen = true;
+    RecordingResult? result;
+    try {
+      result = await showRecordingDialog(
+        context: context,
+        actionId: id,
+        actionLabel: translate(label),
+        existingBindings:
+            shortcutBindingMapsFrom(_readShortcutConfig()['bindings']),
+        actionLabelLookup: (id) => translate(actions[id] ?? id),
+      );
+    } finally {
+      _dialogOpen = false;
+    }
+    final recorded = result;
+    if (recorded == null || !context.mounted) return;
+    await _write(kShortcutLocalConfigKey, () async {
+      final config = _readShortcutConfig();
+      final bindings = shortcutBindingMapsFrom(config['bindings'])
+        ..removeWhere((binding) =>
+            binding['action'] == id ||
+            binding['action'] == recorded.clearActionId)
+        ..add(recorded.binding);
+      await _saveShortcuts(config, bindings);
+    });
+  }
+
+  Future<void> resetShortcuts() => _write(kShortcutLocalConfigKey,
+      () => _saveShortcuts(_readShortcutConfig(), _defaultBindings()));
+
+  Future<void> setShortcutsEnabled(bool enabled) =>
+      _write(kShortcutLocalConfigKey, () => ShortcutModel.setEnabled(enabled));
+
+  String _formatProxy(List<String> socks) {
+    if (socks.isEmpty || socks.first.trim().isEmpty) return '';
+    final proxy = socks.first.trim();
+    final uri = Uri.tryParse(proxy.contains('://') ? proxy : 'socks5://$proxy');
+    if (uri == null || uri.host.isEmpty) return '';
+    final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+    return '${uri.scheme.toUpperCase()} $host${uri.hasPort ? ':${uri.port}' : ''}';
+  }
+
+  Future<void> editProxy(BuildContext context) async {
+    _requireUnlocked(proxyKey);
+    await _runDialog(context, changeSocks5Proxy);
+    await load();
+  }
+
+  Future<void> clearProxy() => _write(
+      proxyKey, () => bind.mainSetSocks(proxy: '', username: '', password: ''));
+
+  Future<void> setDirectAccess(bool v) => _setBool(kOptionDirectServer, v);
+
+  Future<void> setDirectPort(String port) async {
+    final number = int.tryParse(port);
+    if (port.isNotEmpty &&
+        (RegExp(r'[^0-9]').hasMatch(port) ||
+            number == null ||
+            number < 1 ||
+            number > 65535)) {
+      throw ArgumentError.value(
+          port, 'port', 'Expected 1–65535 or an empty string');
+    }
+    await _write(
+        kOptionDirectAccessPort,
+        () => bind.mainSetOption(
+            key: kOptionDirectAccessPort, value: number?.toString() ?? ''));
+  }
+
+  static final _dialogTag =
+      RegExp(r'^BackButtonInterceptor: (\d+),', multiLine: true);
+
+  Set<String> _openDialogTags() => _dialogTag
+      .allMatches(BackButtonInterceptor.describe())
+      .map((match) => match[1]!)
+      .where(gFFI.dialogManager.existing)
+      .toSet();
+
+  Future<void> _runDialog(BuildContext context, void Function() open) async {
+    if (!context.mounted || _dialogOpen) return;
+    _dialogOpen = true;
+    try {
+      // These upstream helpers discard the overlay's completion future.
+      // The dialog manager registers an interceptor with the same tag.
+      final before = _openDialogTags();
+      await Function.apply(open, const []);
+      final tag = _openDialogTags().difference(before).firstOrNull;
+      if (tag == null) return;
+      while (context.mounted && gFFI.dialogManager.existing(tag)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      if (!context.mounted && gFFI.dialogManager.existing(tag)) {
+        gFFI.dialogManager.dismissByTag(tag);
+      }
+    } finally {
+      _dialogOpen = false;
+    }
+  }
+}

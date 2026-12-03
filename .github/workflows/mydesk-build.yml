@@ -478,8 +478,21 @@ jobs:
             cd res/msi || exit 1
             python3 preprocess.py --arp -d "../../$WINDOWS_DIST" || exit 1
             nuget restore msi.sln || exit 1
-            msbuild msi.sln -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10
+            "$msbuild" msi.sln -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10
           )
+          # Git Bash does not always see the PATH entry setup-msbuild adds, so
+          # locate MSBuild.exe through vswhere and fall back to PATH.
+          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          msbuild=$(command -v msbuild || command -v MSBuild.exe || true)
+          if [[ -z "$msbuild" && -x "$vswhere" ]]; then
+            found=$("$vswhere" -latest -products '*' -requires Microsoft.Component.MSBuild \
+              -find 'MSBuild\**\Bin\amd64\MSBuild.exe' | head -n1 | tr -d '\r')
+            [[ -n "$found" ]] && msbuild=$(cygpath -u "$found")
+          fi
+          if [[ -z "$msbuild" ]]; then
+            echo "::error::MSBuild.exe not found."
+            exit 1
+          fi
           if [[ "$INJECTED" == 'true' ]]; then
             build_msi >/dev/null 2>&1 || { echo "::error::MSI packaging failed for the injected build."; exit 1; }
           else
@@ -556,6 +569,9 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update -y
+          # The runner image ships libunwind-14-dev, which blocks libunwind-dev
+          # (pulled in by libgstreamer1.0-dev).
+          sudo apt-get remove -y libunwind-14-dev || true
           sudo apt-get install -y \
             build-essential clang cmake curl libclang-dev llvm-dev meson nasm ninja-build \
             pkg-config unzip wget xz-utils libayatana-appindicator3-dev libasound2-dev \

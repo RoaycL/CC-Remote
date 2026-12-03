@@ -15,11 +15,13 @@ class MdTopBar extends StatelessWidget {
   final String title;
   final Peer? peer;
   final VoidCallback onAccount;
+  final VoidCallback onSettings;
   final VoidCallback? onPeerRemoved;
   const MdTopBar({
     Key? key,
     required this.title,
     required this.onAccount,
+    required this.onSettings,
     this.peer,
     this.onPeerRemoved,
   }) : super(key: key);
@@ -58,7 +60,7 @@ class MdTopBar extends StatelessWidget {
               ],
             ),
           ),
-          _ToolCluster(onAccount: onAccount),
+          _ToolCluster(onAccount: onAccount, onSettings: onSettings),
           const SizedBox(width: 16),
         ],
       ),
@@ -253,7 +255,8 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
 /// Rounded "capsule" holding the global actions, top-right.
 class _ToolCluster extends StatelessWidget {
   final VoidCallback onAccount;
-  const _ToolCluster({required this.onAccount});
+  final VoidCallback onSettings;
+  const _ToolCluster({required this.onAccount, required this.onSettings});
 
   @override
   Widget build(BuildContext context) {
@@ -274,7 +277,7 @@ class _ToolCluster extends StatelessWidget {
             onTap: () => MdDevices.instance.refresh(),
           ),
           _AccountButton(onAccount: onAccount),
-          const MdSettingsMenu(),
+          MdSettingsMenu(onSettings: onSettings),
         ],
       ),
     );
