@@ -8,6 +8,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 
 import 'theme.dart';
+import 'i18n/i18n.dart';
 
 const _publicServerOption = 'mydesk-use-public-server';
 const _configPath = '/api/mydesk/server-config';
@@ -103,13 +104,13 @@ class MdServerConfig {
 
   void validate() {
     if (idServer.isNotEmpty && _serverUri(idServer) == null) {
-      throw const MdServerConfigError('ID 服务器格式无效，请填写主机名或 IP，可附带端口。');
+      throw MdServerConfigError(tr('ID 服务器格式无效，请填写主机名或 IP，可附带端口。'));
     }
     if (relayServer.isNotEmpty && _serverUri(relayServer) == null) {
-      throw const MdServerConfigError('中继服务器格式无效，请填写主机名或 IP，可附带端口。');
+      throw MdServerConfigError(tr('中继服务器格式无效，请填写主机名或 IP，可附带端口。'));
     }
     if (apiServer.isNotEmpty && _apiUri(apiServer) == null) {
-      throw const MdServerConfigError('账号服务器格式无效，请填写 HTTP 或 HTTPS 地址。');
+      throw MdServerConfigError(tr('账号服务器格式无效，请填写 HTTP 或 HTTPS 地址。'));
     }
   }
 
@@ -158,10 +159,10 @@ class MdServerConfig {
     validate();
     final checks = <Future<String>>[
       if (apiServer.isNotEmpty) _testApi(apiServer),
-      if (idServer.isNotEmpty) _testTcp('ID 服务器', idServer, 21116),
-      if (relayServer.isNotEmpty) _testTcp('中继服务器', relayServer, 21117),
+      if (idServer.isNotEmpty) _testTcp(tr('ID 服务器'), idServer, 21116),
+      if (relayServer.isNotEmpty) _testTcp(tr('中继服务器'), relayServer, 21117),
     ];
-    if (checks.isEmpty) return '请先填写服务器地址。';
+    if (checks.isEmpty) return tr('请先填写服务器地址。');
     return (await Future.wait(checks)).join(' · ');
   }
 
@@ -171,30 +172,30 @@ class MdServerConfig {
         Uri.parse('$server$_configPath'),
         headers: {'Accept': 'application/json'},
       );
-      return '账号服务器 HTTP ${response.statusCode}';
+      return tr('账号服务器 HTTP {0}', [response.statusCode]);
     } catch (_) {
-      return '账号服务器无法连接';
+      return tr('账号服务器无法连接');
     }
   }
 
   static Future<String> _testTcp(String label, String server, int port) async {
     try {
       final uri = _serverUri(server);
-      if (uri == null) return '$label 格式无效';
+      if (uri == null) return tr('{0} 格式无效', [label]);
       final validation = await bind.mainTestIfValidServer(
         server: server,
         testWithProxy: true,
       );
-      if (validation.isNotEmpty) return '$label 地址无法解析';
+      if (validation.isNotEmpty) return tr('{0} 地址无法解析', [label]);
       final socket = await Socket.connect(
         uri.host,
         uri.hasPort ? uri.port : port,
         timeout: const Duration(seconds: 5),
       );
       socket.destroy();
-      return '$label TCP 可达';
+      return tr('{0} TCP 可达', [label]);
     } catch (_) {
-      return '$label TCP 无法连接';
+      return tr('{0} TCP 无法连接', [label]);
     }
   }
 }
@@ -226,10 +227,10 @@ class _AccountConfigApi {
 
   Future<MdServerConfig?> _request([MdServerConfig? config]) async {
     if (!await isActive()) {
-      throw const MdServerConfigError('登录状态已变更。');
+      throw MdServerConfigError(tr('登录状态已变更。'));
     }
     if (_apiUri(server) == null) {
-      throw const MdServerConfigError('请设置有效的账号服务器地址。');
+      throw MdServerConfigError(tr('请设置有效的账号服务器地址。'));
     }
     final url = Uri.parse('$server$_configPath');
     final headers = getHttpHeaders()..['Content-Type'] = 'application/json';
@@ -239,10 +240,10 @@ class _AccountConfigApi {
           ? await http.get(url, headers: headers)
           : await http.put(url, headers: headers, body: jsonEncode(config));
     } catch (_) {
-      throw const MdServerConfigError('无法连接账号服务器，请稍后重试。');
+      throw MdServerConfigError(tr('无法连接账号服务器，请稍后重试。'));
     }
     if (!await isActive()) {
-      throw const MdServerConfigError('登录状态已变更。');
+      throw MdServerConfigError(tr('登录状态已变更。'));
     }
     switch (response.statusCode) {
       case 200:
@@ -251,7 +252,7 @@ class _AccountConfigApi {
             jsonDecode(decode_http_response(response)),
           );
         } catch (_) {
-          throw const MdServerConfigError('账号服务器返回的设置格式无效。');
+          throw MdServerConfigError(tr('账号服务器返回的设置格式无效。'));
         }
       case 404:
         if (config == null) {
@@ -262,23 +263,23 @@ class _AccountConfigApi {
             // A generic 404 can also mean the endpoint isn't deployed.
           }
         }
-        throw const MdServerConfigError('账号服务器未提供服务器设置同步。');
+        throw MdServerConfigError(tr('账号服务器未提供服务器设置同步。'));
       case 401:
-        throw const MdServerConfigError('登录已过期，请重新登录后同步。');
+        throw MdServerConfigError(tr('登录已过期，请重新登录后同步。'));
       case 429:
-        throw const MdServerConfigError('同步请求过于频繁，请稍后重试。');
+        throw MdServerConfigError(tr('同步请求过于频繁，请稍后重试。'));
       case 400:
         String? field;
         try {
           switch (jsonDecode(decode_http_response(response))['field']) {
             case 'id_server':
-              field = 'ID 服务器';
+              field = tr('ID 服务器');
               break;
             case 'relay_server':
-              field = '中继服务器';
+              field = tr('中继服务器');
               break;
             case 'api_server':
-              field = '账号服务器';
+              field = tr('账号服务器');
               break;
             case 'key':
               field = 'Key';
@@ -287,9 +288,10 @@ class _AccountConfigApi {
         } catch (_) {
           // Report a generic validation failure without displaying the response.
         }
-        throw MdServerConfigError('账号服务器拒绝了${field ?? '服务器设置'}，请检查填写内容。');
+        throw MdServerConfigError(
+            tr('账号服务器拒绝了{0}，请检查填写内容。', [field ?? tr('服务器设置')]));
       default:
-        throw MdServerConfigError('同步失败（HTTP ${response.statusCode}）。');
+        throw MdServerConfigError(tr('同步失败（HTTP {0}）。', [response.statusCode]));
     }
   }
 }
@@ -344,10 +346,10 @@ class MdServerSettings extends ChangeNotifier {
       syncedAt = null;
       final current = local!;
       final api = _AccountConfigApi(current.apiServer, token);
-      if (token.isEmpty) throw const MdServerConfigError('请先登录账号。');
+      if (token.isEmpty) throw MdServerConfigError(tr('请先登录账号。'));
       final config = await api.fetch();
       if (config == null) {
-        message = '账号中还没有服务器设置。';
+        message = tr('账号中还没有服务器设置。');
         if (current.hasCustomServers && await _offerUpload(api)) {
           syncedAt = (await api.upload(current)).updatedAt;
           message = null;
@@ -368,11 +370,11 @@ class MdServerSettings extends ChangeNotifier {
         if (config.matches(local!)) {
           syncedAt = config.updatedAt;
         } else {
-          message = '账号服务器设置与本机设置仍有差异。';
+          message = tr('账号服务器设置与本机设置仍有差异。');
         }
       }
       if (!local!.matches(current) || local!.apiServer != current.apiServer) {
-        showToast('已从账号同步服务器设置');
+        showToast(tr('已从账号同步服务器设置'));
       }
     });
   }
@@ -404,18 +406,18 @@ class MdServerSettings extends ChangeNotifier {
         await config.apply(current, changeApi: changeApi);
         await _readLocal();
         if (!config.matches(local!)) {
-          throw const MdServerConfigError('本机服务器设置保存失败，请重试。');
+          throw MdServerConfigError(tr('本机服务器设置保存失败，请重试。'));
         }
         if (!changeApi && loggedIn && api.isCurrent) {
           try {
             final stored = await api.upload(local!);
             if (stored.matches(local!)) syncedAt = stored.updatedAt;
           } on MdServerConfigError catch (error) {
-            message = '已保存到本机。${error.message}';
+            message = tr('已保存到本机。{0}', [error.message]);
             return;
           }
         }
-        message = changeApi ? '已保存，请登录当前账号服务器。' : '已保存。';
+        message = changeApi ? tr('已保存，请登录当前账号服务器。') : tr('已保存。');
         if (uploadError != null) message = '$message$uploadError';
       });
 
@@ -425,9 +427,9 @@ class MdServerSettings extends ChangeNotifier {
         if (enabled &&
             (current.relayServer.isNotEmpty || current.key.isNotEmpty)) {
           final confirmed = await _confirm(
-            '使用公共服务器',
-            '使用公共服务器会清除本机的中继服务器和 Key。',
-            '使用公共服务器',
+            tr('使用公共服务器'),
+            tr('使用公共服务器会清除本机的中继服务器和 Key。'),
+            tr('使用公共服务器'),
           );
           if (!confirmed) return;
           await bind.mainSetOption(key: 'relay-server', value: '');
@@ -454,12 +456,12 @@ class MdServerSettings extends ChangeNotifier {
     } on MdServerConfigError catch (error) {
       message = error.message;
     } catch (_) {
-      message = '无法读取或保存本机服务器设置，请重试。';
+      message = tr('无法读取或保存本机服务器设置，请重试。');
     } finally {
       try {
         await _readLocal();
       } catch (_) {
-        message ??= '无法读取本机服务器设置，请重试。';
+        message ??= tr('无法读取本机服务器设置，请重试。');
       }
       busy = false;
       notifyListeners();
@@ -486,9 +488,9 @@ class MdServerSettings extends ChangeNotifier {
     }
     if (!loggedIn) return true;
     return _confirm(
-      '更换账号服务器',
-      '切换到 ${config.apiServer} 会退出当前账号，随后需要重新登录。',
-      '切换并退出',
+      tr('更换账号服务器'),
+      tr('切换到 {0} 会退出当前账号，随后需要重新登录。', [config.apiServer]),
+      tr('切换并退出'),
     );
   }
 
@@ -501,7 +503,8 @@ class MdServerSettings extends ChangeNotifier {
     if (bind.mainGetLocalOption(key: key) == 'Y') return false;
     await bind.mainSetLocalOption(key: key, value: 'Y');
     if (!api.isCurrent) return false;
-    return _confirm('是否把本机的服务器设置保存到账号？', '保存后，其他设备登录这个账号时可以同步这些设置。', '保存到账号');
+    return _confirm(
+        tr('是否把本机的服务器设置保存到账号？'), tr('保存后，其他设备登录这个账号时可以同步这些设置。'), tr('保存到账号'));
   }
 
   Future<bool> _confirm(String title, String detail, String label) async {
@@ -516,7 +519,7 @@ class MdServerSettings extends ChangeNotifier {
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
-                child: const Text('取消'),
+                child: Text(tr('取消')),
               ),
               TextButton(
                 onPressed: () => Navigator.pop(context, true),

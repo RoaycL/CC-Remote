@@ -16,11 +16,12 @@ import '../theme.dart';
 import '../widgets/popover.dart';
 import '../widgets/wake_setup_sheet.dart';
 import 'settings_model.dart';
+import '../i18n/i18n.dart';
 
 enum MdSettingsTab { general, security, keyboard, network }
 
 extension on MdSettingsTab {
-  String get label => const ['常规', '安全', '键盘', '网络'][index];
+  String get label => [tr('常规'), tr('安全'), tr('键盘'), tr('网络')][index];
   IconData get icon => const [
         Icons.settings_outlined,
         Icons.lock_outline_rounded,
@@ -40,7 +41,7 @@ Future<void> showMdSettings(BuildContext context,
   return showGeneralDialog(
     context: context,
     barrierDismissible: true,
-    barrierLabel: '关闭设置',
+    barrierLabel: tr('关闭设置'),
     barrierColor: Colors.black.mdAlpha(0.18),
     transitionDuration: const Duration(milliseconds: 160),
     pageBuilder: (_, __, ___) =>
@@ -127,7 +128,7 @@ class _MacToolbar extends StatelessWidget {
             child: Stack(
               alignment: Alignment.center,
               children: [
-                const Text('设置',
+                Text(tr('设置'),
                     style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
@@ -173,7 +174,7 @@ class _CloseButtonState extends State<_CloseButton> {
   @override
   Widget build(BuildContext context) {
     return Tooltip(
-      message: '关闭',
+      message: tr('关闭'),
       waitDuration: const Duration(milliseconds: 600),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
@@ -290,7 +291,7 @@ class _MdSettingsPageState extends State<MdSettingsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('设置',
+            Text(tr('设置'),
                 style: TextStyle(
                     fontSize: 26,
                     fontWeight: FontWeight.w700,
@@ -403,28 +404,28 @@ class _TabBody extends StatelessWidget {
         _Group(children: [
           _Row(
             icon: Icons.power_settings_new_rounded,
-            title: s.serviceInstalled ? '开机自动启动' : '安装后台服务',
+            title: s.serviceInstalled ? tr('开机自动启动') : tr('安装后台服务'),
             desc: s.serviceInstalled
-                ? '开机后自动运行，未登录桌面时也能被远程协助。'
-                : '安装后可开机自启，并在锁屏或未登录时接受远程协助。',
+                ? tr('开机后自动运行，未登录桌面时也能被远程协助。')
+                : tr('安装后可开机自启，并在锁屏或未登录时接受远程协助。'),
             trailing: s.serviceInstalled
                 ? _Toggle(
                     value: s.serviceRunning, onChanged: s.setServiceRunning)
-                : _Button(label: '安装', onTap: s.installService),
+                : _Button(label: tr('安装'), onTap: s.installService),
           ),
         ]),
       _Group(children: [
         _Row(
           icon: Icons.wb_sunny_outlined,
-          title: _mac ? '被控时保持这台 Mac 唤醒' : '被控时防止电脑休眠',
-          desc: '有人远程协助本机时，屏幕不会自动熄灭或进入睡眠。',
+          title: _mac ? tr('被控时保持这台 Mac 唤醒') : tr('被控时防止电脑休眠'),
+          desc: tr('有人远程协助本机时，屏幕不会自动熄灭或进入睡眠。'),
           trailing: _Toggle(
               value: s.keepAwakeIncoming, onChanged: s.setKeepAwakeIncoming),
         ),
         _Row(
           icon: Icons.desktop_windows_outlined,
-          title: '远控他人时保持唤醒',
-          desc: '远程控制其他设备期间，本机不会进入睡眠。',
+          title: tr('远控他人时保持唤醒'),
+          desc: tr('远程控制其他设备期间，本机不会进入睡眠。'),
           trailing: _Toggle(
               value: s.keepAwakeOutgoing, onChanged: s.setKeepAwakeOutgoing),
         ),
@@ -433,7 +434,7 @@ class _TabBody extends StatelessWidget {
       _Group(children: [
         _Row(
           icon: Icons.translate_rounded,
-          title: '语言',
+          title: tr('语言'),
           trailing: _Select<String>(
             value: s.lang,
             options: [for (final e in s.langs) _Opt(e.key, e.value)],
@@ -442,13 +443,13 @@ class _TabBody extends StatelessWidget {
         ),
         _Row(
           icon: Icons.contrast_rounded,
-          title: '外观',
+          title: tr('外观'),
           trailing: _Select<MdThemeMode>(
             value: s.theme,
-            options: const [
-              _Opt(MdThemeMode.system, '跟随系统'),
-              _Opt(MdThemeMode.light, '浅色'),
-              _Opt(MdThemeMode.dark, '深色'),
+            options: [
+              _Opt(MdThemeMode.system, tr('跟随系统')),
+              _Opt(MdThemeMode.light, tr('浅色')),
+              _Opt(MdThemeMode.dark, tr('深色')),
             ],
             onChanged: s.setTheme,
           ),
@@ -462,36 +463,41 @@ class _TabBody extends StatelessWidget {
     String two(int v) => v.toString().padLeft(2, '0');
     String? status;
     if (agent.enabled) {
-      if (agent.running) {
+      if (agent.running && agent.lastError == null) {
         final t = agent.lastWakeAt?.toLocal();
         status = t == null
-            ? '代理运行中，正在等待开机请求。'
-            : '代理运行中 · 上次代为开机 ${t.month}月${t.day}日 ${two(t.hour)}:${two(t.minute)}';
+            ? tr('代理运行中，正在等待开机请求。')
+            : tr('代理运行中 · 上次代为开机 {0}月{1}日 {2}:{3}',
+                [t.month, t.day, two(t.hour), two(t.minute)]);
       } else {
         status = switch (agent.lastError) {
-          'sync_unavailable' || 'poll_unavailable' => '暂时连不上服务器，稍后会自动重试。',
-          'preference_write_failed' => '设置保存失败，请重试。',
-          _ => '登录账号后开始工作。',
+          'sync_unavailable' || 'poll_unavailable' => tr('暂时连不上服务器，稍后会自动重试。'),
+          'preference_write_failed' => tr('设置保存失败，请重试。'),
+          'udp_send_failed' => tr('开机指令发送失败，请检查本机网络连接。'),
+          'local_network_denied' =>
+            tr('没有本地网络权限。请在「系统设置 → 隐私与安全性 → 本地网络」中允许 {0}。', [mdAppName]),
+          'unauthorized' => tr('登录已过期，请重新登录账号。'),
+          _ => tr('登录账号后开始工作。'),
         };
       }
     }
     return _Group(
-      header: '远程开机',
+      header: tr('远程开机'),
       footer: status ??
-          '开启后，同一局域网内、登录同一账号的其他设备关机或睡眠时，'
-              '可以通过这台设备发送开机指令。适合一直开机的电脑，如 Mac mini。',
+          tr('开启后，同一局域网内、登录同一账号的其他设备关机或睡眠时，可以通过这台设备发送开机指令。适合一直开机的电脑，如 Mac mini。'),
       children: [
         _Row(
           icon: Icons.settings_remote_outlined,
-          title: '作为唤醒代理',
-          desc: '需要保持 $kMdDisplayName 运行并登录账号。',
+          title: tr('作为唤醒代理'),
+          desc: tr('需要保持 {0} 运行并登录账号。', [mdAppName]),
           trailing: _Toggle(value: agent.enabled, onChanged: agent.setEnabled),
         ),
         _Row(
           icon: Icons.fact_check_outlined,
-          title: '远程开机准备',
-          desc: '检查这台电脑能否被远程开机，或能否为其他电脑开机，并一键修复。',
-          trailing: _Button(label: '检查', onTap: () => showMdWakeSetup(context)),
+          title: tr('远程开机准备'),
+          desc: tr('检查这台电脑能否被远程开机，或能否为其他电脑开机，并一键修复。'),
+          trailing:
+              _Button(label: tr('检查'), onTap: () => showMdWakeSetup(context)),
         ),
       ],
     );
@@ -502,21 +508,21 @@ class _TabBody extends StatelessWidget {
       _Group(children: [
         _Row(
           icon: Icons.screen_share_outlined,
-          title: '允许他人远程协助',
-          desc: '关闭后，任何人都无法连接这台设备。',
+          title: tr('允许他人远程协助'),
+          desc: tr('关闭后，任何人都无法连接这台设备。'),
           trailing: _Toggle(value: s.allowAssist, onChanged: s.setAllowAssist),
         ),
       ]),
       _Group(children: [
         _Row(
           icon: Icons.verified_user_outlined,
-          title: '连接本设备的确认方式',
+          title: tr('连接本设备的确认方式'),
           trailing: _Select<MdApproveMode>(
             value: s.approveMode,
-            options: const [
-              _Opt(MdApproveMode.both, '验证码或本机确认'),
-              _Opt(MdApproveMode.password, '仅验证码'),
-              _Opt(MdApproveMode.click, '仅本机点击确认'),
+            options: [
+              _Opt(MdApproveMode.both, tr('验证码或本机确认')),
+              _Opt(MdApproveMode.password, tr('仅验证码')),
+              _Opt(MdApproveMode.click, tr('仅本机点击确认')),
             ],
             onChanged: s.setApproveMode,
           ),
@@ -524,13 +530,13 @@ class _TabBody extends StatelessWidget {
         if (s.approveMode != MdApproveMode.click)
           _Row(
             icon: Icons.password_rounded,
-            title: '验证码类型',
+            title: tr('验证码类型'),
             trailing: _Select<MdVerifyMethod>(
               value: s.verifyMethod,
-              options: const [
-                _Opt(MdVerifyMethod.both, '同时使用两种验证码'),
-                _Opt(MdVerifyMethod.temporary, '仅一次性验证码'),
-                _Opt(MdVerifyMethod.permanent, '仅固定验证码'),
+              options: [
+                _Opt(MdVerifyMethod.both, tr('同时使用两种验证码')),
+                _Opt(MdVerifyMethod.temporary, tr('仅一次性验证码')),
+                _Opt(MdVerifyMethod.permanent, tr('仅固定验证码')),
               ],
               onChanged: s.setVerifyMethod,
             ),
@@ -539,10 +545,12 @@ class _TabBody extends StatelessWidget {
             s.verifyMethod != MdVerifyMethod.permanent)
           _Row(
             icon: Icons.pin_outlined,
-            title: '一次性验证码长度',
+            title: tr('一次性验证码长度'),
             trailing: _Select<int>(
               value: s.tempPasswordLength,
-              options: [for (final n in s.tempPasswordLengths) _Opt(n, '$n 位')],
+              options: [
+                for (final n in s.tempPasswordLengths) _Opt(n, tr('{0} 位', [n]))
+              ],
               onChanged: s.setTempPasswordLength,
             ),
           ),
@@ -550,34 +558,35 @@ class _TabBody extends StatelessWidget {
             s.verifyMethod != MdVerifyMethod.temporary)
           _Row(
             icon: Icons.key_rounded,
-            title: '固定验证码',
-            desc: '设置后可用它随时连接本机，请妥善保管。',
+            title: tr('固定验证码'),
+            desc: tr('设置后可用它随时连接本机，请妥善保管。'),
             trailing: _Button(
-                label: '修改', onTap: () => s.changePermanentPassword(context)),
+                label: tr('修改'),
+                onTap: () => s.changePermanentPassword(context)),
           ),
       ]),
-      _Group(header: '被远程协助时允许对方', children: [
+      _Group(header: tr('被远程协助时允许对方'), children: [
         _Row(
           icon: Icons.mouse_outlined,
-          title: '控制键盘和鼠标',
+          title: tr('控制键盘和鼠标'),
           trailing:
               _Toggle(value: s.enableKeyboard, onChanged: s.setEnableKeyboard),
         ),
         _Row(
           icon: Icons.content_paste_rounded,
-          title: '使用剪贴板',
+          title: tr('使用剪贴板'),
           trailing: _Toggle(
               value: s.enableClipboard, onChanged: s.setEnableClipboard),
         ),
         _Row(
           icon: Icons.folder_copy_outlined,
-          title: '传输文件',
+          title: tr('传输文件'),
           trailing: _Toggle(
               value: s.enableFileTransfer, onChanged: s.setEnableFileTransfer),
         ),
         _Row(
           icon: Icons.volume_up_outlined,
-          title: '听到本机声音',
+          title: tr('听到本机声音'),
           trailing: _Toggle(value: s.enableAudio, onChanged: s.setEnableAudio),
         ),
       ]),
@@ -585,10 +594,10 @@ class _TabBody extends StatelessWidget {
         _Group(children: [
           _Row(
             icon: Icons.lock_person_outlined,
-            title: '客户端锁定',
-            desc: '设置解锁 PIN，防止他人修改安全和网络设置。',
+            title: tr('客户端锁定'),
+            desc: tr('设置解锁 PIN，防止他人修改安全和网络设置。'),
             trailing: _Button(
-                label: s.hasUnlockPin ? '修改 PIN' : '设置 PIN',
+                label: s.hasUnlockPin ? tr('修改 PIN') : tr('设置 PIN'),
                 onTap: () => s.editUnlockPin(context)),
           ),
         ]),
@@ -598,9 +607,9 @@ class _TabBody extends StatelessWidget {
   Widget _keyboard(BuildContext context, MdSettings s) {
     return _Sections(children: [
       _Group(
-        header: '功能快捷键',
-        footer: '按下以下快捷键时，只在本机触发对应功能，不会发送到被控端。',
-        trailingAction: _LinkButton(label: '还原默认', onTap: s.resetShortcuts),
+        header: tr('功能快捷键'),
+        footer: tr('按下以下快捷键时，只在本机触发对应功能，不会发送到被控端。'),
+        trailingAction: _LinkButton(label: tr('还原默认'), onTap: s.resetShortcuts),
         children: [
           for (final k in s.shortcuts)
             _Row(
@@ -611,7 +620,8 @@ class _TabBody extends StatelessWidget {
                   for (final cap in k.keys) _Keycap(cap),
                   const SizedBox(width: 10),
                   _Button(
-                      label: '编辑', onTap: () => s.editShortcut(context, k.id)),
+                      label: tr('编辑'),
+                      onTap: () => s.editShortcut(context, k.id)),
                 ],
               ),
             ),
@@ -619,22 +629,22 @@ class _TabBody extends StatelessWidget {
       ),
       if (s.keyboardModes.length > 1)
         _Group(
-          header: '远控时的键盘输入',
+          header: tr('远控时的键盘输入'),
           children: [
             _Row(
               icon: Icons.keyboard_outlined,
-              title: '键盘模式',
-              desc: '映射模式按物理按键发送；翻译模式按输入的字符发送。',
+              title: tr('键盘模式'),
+              desc: tr('映射模式按物理按键发送；翻译模式按输入的字符发送。'),
               trailing: _Select<MdKeyboardMode>(
                 value: s.keyboardMode,
                 options: [
                   for (final m in s.keyboardModes)
                     _Opt(
                         m,
-                        const {
-                          MdKeyboardMode.map: '映射模式',
-                          MdKeyboardMode.translate: '翻译模式',
-                          MdKeyboardMode.legacy: '传统模式',
+                        {
+                          MdKeyboardMode.map: tr('映射模式'),
+                          MdKeyboardMode.translate: tr('翻译模式'),
+                          MdKeyboardMode.legacy: tr('传统模式'),
                         }[m]!),
                 ],
                 onChanged: s.setKeyboardMode,
@@ -706,34 +716,38 @@ class _NetworkTabState extends State<_NetworkTab> {
     final synced = _srv.syncedAt;
     return _Sections(children: [
       _Group(
-        header: '服务器',
+        header: tr('服务器'),
         footer: _srv.loggedIn
             ? (synced != null
-                ? '已与账号同步。保存后会自动同步到你登录的其他设备。'
-                : '保存后会同步到你的账号，在其他设备登录即可自动使用。')
-            : '登录账号后，服务器设置会随账号同步到你的其他设备。',
+                ? tr('已与账号同步。保存后会自动同步到你登录的其他设备。')
+                : tr('保存后会同步到你的账号，在其他设备登录即可自动使用。'))
+            : tr('登录账号后，服务器设置会随账号同步到你的其他设备。'),
         children: [
           _FieldRow(
-              label: 'ID 服务器', hint: 'host 或 host:21116', controller: _id),
+              label: tr('ID 服务器'),
+              hint: tr('host 或 host:21116'),
+              controller: _id),
           _FieldRow(
-              label: '中继服务器', hint: 'host 或 host:21117', controller: _relay),
+              label: tr('中继服务器'),
+              hint: tr('host 或 host:21117'),
+              controller: _relay),
           _FieldRow(
-              label: 'Key', hint: '服务器公钥', controller: _key, obscure: true),
-          _FieldRow(label: '账号服务器', hint: 'https://…', controller: _api),
+              label: 'Key', hint: tr('服务器公钥'), controller: _key, obscure: true),
+          _FieldRow(label: tr('账号服务器'), hint: 'https://…', controller: _api),
           _Row(
-            title: _srv.message ?? (busy ? '正在处理…' : ''),
+            title: _srv.message ?? (busy ? tr('正在处理…') : ''),
             muted: true,
             trailing: Row(mainAxisSize: MainAxisSize.min, children: [
               _Button(
-                  label: '测试连接',
+                  label: tr('测试连接'),
                   onTap: busy ? null : () => _srv.test(_draft())),
               const SizedBox(width: 8),
               if (_srv.loggedIn) ...[
-                _Button(label: '从账号同步', onTap: busy ? null : _srv.sync),
+                _Button(label: tr('从账号同步'), onTap: busy ? null : _srv.sync),
                 const SizedBox(width: 8),
               ],
               _Button(
-                  label: '保存',
+                  label: tr('保存'),
                   primary: true,
                   onTap: busy ? null : () => _srv.save(_draft())),
             ]),
@@ -746,20 +760,20 @@ class _NetworkTabState extends State<_NetworkTab> {
         child: _Group(children: [
           _Row(
             icon: Icons.public_rounded,
-            title: '代理设置',
-            desc: s.proxySummary.isEmpty ? '不使用代理' : s.proxySummary,
+            title: tr('代理设置'),
+            desc: s.proxySummary.isEmpty ? tr('不使用代理') : s.proxySummary,
             trailing: Row(mainAxisSize: MainAxisSize.min, children: [
               if (s.proxySummary.isNotEmpty) ...[
-                _Button(label: '清除', onTap: s.clearProxy),
+                _Button(label: tr('清除'), onTap: s.clearProxy),
                 const SizedBox(width: 8),
               ],
-              _Button(label: '设置', onTap: () => s.editProxy(context)),
+              _Button(label: tr('设置'), onTap: () => s.editProxy(context)),
             ]),
           ),
           _Row(
             icon: Icons.lan_outlined,
-            title: '允许局域网直接连接',
-            desc: '同一网络内的设备可直接通过 IP 连接，不经过服务器。',
+            title: tr('允许局域网直接连接'),
+            desc: tr('同一网络内的设备可直接通过 IP 连接，不经过服务器。'),
             trailing:
                 _Toggle(value: s.directAccess, onChanged: s.setDirectAccess),
           ),
@@ -797,11 +811,11 @@ class _Lockable extends StatelessWidget {
             const Icon(Icons.lock_outline_rounded,
                 size: 16, color: MdColors.accent),
             const SizedBox(width: 8),
-            const Expanded(
-              child: Text('这些设置已锁定，修改前需要验证身份。',
+            Expanded(
+              child: Text(tr('这些设置已锁定，修改前需要验证身份。'),
                   style: TextStyle(fontSize: 13, color: MdColors.textPrimary)),
             ),
-            _Button(label: '解锁', primary: true, onTap: onUnlock),
+            _Button(label: tr('解锁'), primary: true, onTap: onUnlock),
           ]),
         ),
         SizedBox(height: _mac ? 14 : 10),
@@ -1075,7 +1089,7 @@ class _Toggle extends StatelessWidget {
     );
     if (_mac) return sw;
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      Text(value ? '开' : '关',
+      Text(value ? tr('开') : tr('关'),
           style: const TextStyle(fontSize: 13, color: MdColors.textPrimary)),
       const SizedBox(width: 10),
       sw,

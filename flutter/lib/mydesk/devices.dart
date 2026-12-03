@@ -10,6 +10,7 @@ import 'package:flutter_hbb/common/hbbs/hbbs.dart' show RequestException;
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import 'account_devices.dart';
+import 'i18n/i18n.dart';
 export 'devices/device_groups.dart' show MdDeviceKind, mdKindOf;
 
 IconData mdPlatformIcon(Peer p) {
@@ -265,7 +266,7 @@ class MdDevices extends ChangeNotifier {
   Peer? selfPeer() {
     final id = selfId;
     if (id.isEmpty) return null;
-    String host = '本机';
+    String host = tr('本机');
     String platform = 'Windows';
     try {
       if (Platform.localHostname.isNotEmpty) {

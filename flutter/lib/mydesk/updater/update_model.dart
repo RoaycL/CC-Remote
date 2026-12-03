@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import '../i18n/i18n.dart';
 
 enum MdUpdatePhase {
   idle,
@@ -152,7 +153,7 @@ class MdUpdateModel extends ChangeNotifier {
         _show(previous, previousError);
       } else {
         _failedAction = _FailedAction.check;
-        _show(MdUpdatePhase.failed, '无法检查更新，请稍后重试。');
+        _show(MdUpdatePhase.failed, tr('无法检查更新，请稍后重试。'));
       }
       return false;
     }
@@ -222,7 +223,7 @@ class MdUpdateModel extends ChangeNotifier {
         _show(MdUpdatePhase.available);
       } else {
         _failedAction = _FailedAction.download;
-        _show(MdUpdatePhase.failed, '下载失败或安装包校验未通过，请重试。');
+        _show(MdUpdatePhase.failed, tr('下载失败或安装包校验未通过，请重试。'));
       }
     } finally {
       _cancelInFlight = null;
@@ -283,14 +284,14 @@ class MdUpdateModel extends ChangeNotifier {
   Future<void> installAndRestart({bool confirmActiveSessions = false}) async {
     if (!_supported || _busy || _downloadedPath == null) return;
     if (!_canInstallInPlace) {
-      _show(MdUpdatePhase.ready, '请手动安装已下载的更新。');
+      _show(MdUpdatePhase.ready, tr('请手动安装已下载的更新。'));
       return;
     }
     _show(MdUpdatePhase.installing);
     try {
       await _refreshSessions();
       if (_hasActiveSessions && !confirmActiveSessions) {
-        _show(MdUpdatePhase.ready, '有远程会话正在进行，或无法确认会话状态。');
+        _show(MdUpdatePhase.ready, tr('有远程会话正在进行，或无法确认会话状态。'));
         return;
       }
       final result = await _request(
@@ -300,14 +301,14 @@ class MdUpdateModel extends ChangeNotifier {
         _downloadedPath = null;
         _downloadedBytes = null;
         _failedAction = _FailedAction.download;
-        _show(MdUpdatePhase.failed, '安装包已丢失或校验未通过，请重新下载。');
+        _show(MdUpdatePhase.failed, tr('安装包已丢失或校验未通过，请重新下载。'));
       } else {
         _failedAction = null;
       }
     } catch (_) {
       await _refreshSessions();
       _failedAction = _FailedAction.install;
-      _show(MdUpdatePhase.failed, '无法安装更新，请确认会话状态后重试。');
+      _show(MdUpdatePhase.failed, tr('无法安装更新，请确认会话状态后重试。'));
     }
   }
 

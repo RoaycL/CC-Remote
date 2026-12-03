@@ -6,6 +6,7 @@ import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import 'session_state.dart';
+import '../i18n/i18n.dart';
 
 const _skipExitConfirm = 'mydesk-skip-exit-confirm';
 
@@ -64,16 +65,16 @@ class _ExitConfirmDialogState extends State<_ExitConfirmDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       icon: const Icon(Icons.info_rounded, color: Color(0xff2877f5), size: 38),
-      title: const Text('退出远程连接'),
+      title: Text(tr('退出远程连接')),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('确定要退出与「${widget.deviceName}」的远程连接吗？'),
+          Text(tr('确定要退出与「{0}」的远程连接吗？', [widget.deviceName])),
           CheckboxListTile(
             contentPadding: EdgeInsets.zero,
             controlAffinity: ListTileControlAffinity.leading,
-            title: const Text('不再提示'),
+            title: Text(tr('不再提示')),
             value: _skip,
             onChanged: (value) => setState(() => _skip = value ?? false),
           ),
@@ -83,13 +84,13 @@ class _ExitConfirmDialogState extends State<_ExitConfirmDialog> {
         TextButton(
           autofocus: true,
           onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           style:
               FilledButton.styleFrom(backgroundColor: const Color(0xff2877f5)),
           onPressed: () => Navigator.pop(context, _skip),
-          child: const Text('确定'),
+          child: Text(tr('确定')),
         ),
       ],
     );

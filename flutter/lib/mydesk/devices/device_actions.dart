@@ -11,6 +11,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../devices.dart';
 import 'device_groups.dart';
+import '../i18n/i18n.dart';
 
 enum MdTool {
   fileTransfer,
@@ -117,72 +118,72 @@ class MdDeviceActions extends ChangeNotifier {
     MdTool.portForward,
   ];
 
-  static const List<MdToolInfo> _allTools = [
-    MdToolInfo(
-      tool: MdTool.fileTransfer,
-      id: 'file_transfer',
-      label: '文件传输',
-      needsOnline: true,
-    ),
-    MdToolInfo(
-      tool: MdTool.viewOnly,
-      id: 'view_only',
-      label: '观看模式',
-      needsOnline: true,
-    ),
-    MdToolInfo(
-      tool: MdTool.terminal,
-      id: 'terminal',
-      label: '终端',
-      needsOnline: true,
-    ),
-    MdToolInfo(
-      tool: MdTool.portForward,
-      id: 'port_forward',
-      label: '端口映射',
-      needsOnline: true,
-    ),
-    MdToolInfo(
-      tool: MdTool.viewCamera,
-      id: 'view_camera',
-      label: '查看摄像头',
-      needsOnline: true,
-    ),
-    MdToolInfo(
-      tool: MdTool.terminalAdmin,
-      id: 'terminal_admin',
-      label: '管理员终端',
-      needsOnline: true,
-    ),
-    MdToolInfo(
-      tool: MdTool.rdp,
-      id: 'rdp',
-      label: 'RDP',
-      needsOnline: true,
-    ),
-    MdToolInfo(
-      tool: MdTool.requestApproval,
-      id: 'request_approval',
-      label: '请求授权连接',
-      needsOnline: true,
-    ),
-    MdToolInfo(
-      tool: MdTool.wakeOnLan,
-      id: 'wake_on_lan',
-      label: '远程开机',
-      needsOnline: false,
-    ),
-    MdToolInfo(
-      tool: MdTool.createShortcut,
-      id: 'create_shortcut',
-      label: '创建桌面快捷方式',
-      needsOnline: false,
-    ),
-  ];
+  static List<MdToolInfo> get _allTools => [
+        MdToolInfo(
+          tool: MdTool.fileTransfer,
+          id: 'file_transfer',
+          label: tr('文件传输'),
+          needsOnline: true,
+        ),
+        MdToolInfo(
+          tool: MdTool.viewOnly,
+          id: 'view_only',
+          label: tr('观看模式'),
+          needsOnline: true,
+        ),
+        MdToolInfo(
+          tool: MdTool.terminal,
+          id: 'terminal',
+          label: tr('终端'),
+          needsOnline: true,
+        ),
+        MdToolInfo(
+          tool: MdTool.portForward,
+          id: 'port_forward',
+          label: tr('端口映射'),
+          needsOnline: true,
+        ),
+        MdToolInfo(
+          tool: MdTool.viewCamera,
+          id: 'view_camera',
+          label: tr('查看摄像头'),
+          needsOnline: true,
+        ),
+        MdToolInfo(
+          tool: MdTool.terminalAdmin,
+          id: 'terminal_admin',
+          label: tr('管理员终端'),
+          needsOnline: true,
+        ),
+        MdToolInfo(
+          tool: MdTool.rdp,
+          id: 'rdp',
+          label: 'RDP',
+          needsOnline: true,
+        ),
+        MdToolInfo(
+          tool: MdTool.requestApproval,
+          id: 'request_approval',
+          label: tr('请求授权连接'),
+          needsOnline: true,
+        ),
+        MdToolInfo(
+          tool: MdTool.wakeOnLan,
+          id: 'wake_on_lan',
+          label: tr('远程开机'),
+          needsOnline: false,
+        ),
+        MdToolInfo(
+          tool: MdTool.createShortcut,
+          id: 'create_shortcut',
+          label: tr('创建桌面快捷方式'),
+          needsOnline: false,
+        ),
+      ];
 
-  static final Map<MdTool, MdToolInfo> _toolByEnum = {
-    for (final info in _allTools) info.tool: info,
-  };
+  static Map<MdTool, MdToolInfo> get _toolByEnum => {
+        for (final info in _allTools) info.tool: info,
+      };
 
   static final Map<String, MdTool> _toolById = {
     for (final info in _allTools) info.id: info.tool,

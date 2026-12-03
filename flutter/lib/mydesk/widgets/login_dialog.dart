@@ -4,6 +4,7 @@ import 'package:flutter_hbb/common.dart';
 import '../account.dart';
 import '../theme.dart';
 import '../brand.dart';
+import '../i18n/i18n.dart';
 
 class MdLoginDialog extends CustomAlertDialog {
   MdLoginDialog({
@@ -22,7 +23,7 @@ class MdLoginDialog extends CustomAlertDialog {
                 alignment: Alignment.centerLeft,
                 child: TextButton(
                   onPressed: () => openMdAccountCenter(register: true),
-                  child: const Text('没有账号？注册'),
+                  child: Text(tr('没有账号？注册')),
                 ),
               ),
             ],
@@ -31,8 +32,8 @@ class MdLoginDialog extends CustomAlertDialog {
           titlePadding: const EdgeInsets.fromLTRB(24, 16, 16, 0),
           title: Row(
             children: [
-              const Expanded(
-                child: Text('登录 $kMdDisplayName 账号', style: MdText.h2),
+              Expanded(
+                child: Text(tr('登录 {0} 账号', [mdAppName]), style: MdText.h2),
               ),
               IconButton(
                 tooltip: translate('Close'),

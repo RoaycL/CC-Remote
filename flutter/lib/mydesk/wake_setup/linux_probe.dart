@@ -4,21 +4,23 @@ import 'package:flutter/foundation.dart';
 
 import 'command_runner.dart';
 import 'wake_check.dart';
+import '../i18n/i18n.dart';
 
 const Duration linuxProbeTimeout = Duration(seconds: 10);
 const Duration linuxFixTimeout = Duration(seconds: 120);
 
-const List<String> linuxManualSteps = <String>[
-  '进入主板 BIOS/UEFI，开启 Wake-on-LAN（PCIe 设备唤醒）并关闭 ErP / EuP 深度节能。',
-  '通过 ethtool -s <网卡> wol g 开启的设置重启后会失效，如需持久化请在 NetworkManager（nmcli connection modify <连接名> 802-3-ethernet.wake-on-lan magic）或 systemd-networkd / udev 规则中配置。',
-  '请使用网线连接局域网，并确保同网段内有一台在线的唤醒代理设备。',
-];
+List<String> get linuxManualSteps => <String>[
+      tr('进入主板 BIOS/UEFI，开启 Wake-on-LAN（PCIe 设备唤醒）并关闭 ErP / EuP 深度节能。'),
+      tr('通过 ethtool -s <网卡> wol g 开启的设置重启后会失效，如需持久化请在 NetworkManager（nmcli connection modify <连接名> 802-3-ethernet.wake-on-lan magic）或 systemd-networkd / udev 规则中配置。'),
+      tr('请使用网线连接局域网，并确保同网段内有一台在线的唤醒代理设备。'),
+    ];
 
 const List<String> linuxIpLinkArgs = <String>['-o', 'link', 'show'];
 
 // Linux IFNAMSIZ is 16 bytes (including NUL). Disallow leading '-' and any
 // shell/path metacharacters so interface names are strictly safe as argv items.
-final RegExp _validLinuxIfaceRegex = RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{0,14}$');
+final RegExp _validLinuxIfaceRegex =
+    RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{0,14}$');
 final RegExp _physicalWiredLinuxIfaceRegex = RegExp(
   r'^(eth\d+|en[a-z0-9]+|em\d+|p\d+p\d+)$',
   caseSensitive: false,
@@ -27,8 +29,7 @@ final RegExp _physicalWiredLinuxIfaceRegex = RegExp(
 bool isValidLinuxIfaceName(String name) => _validLinuxIfaceRegex.hasMatch(name);
 
 bool isLikelyPhysicalWiredLinuxIface(String name) =>
-    isValidLinuxIfaceName(name) &&
-    _physicalWiredLinuxIfaceRegex.hasMatch(name);
+    isValidLinuxIfaceName(name) && _physicalWiredLinuxIfaceRegex.hasMatch(name);
 
 @immutable
 class MdLinuxInterface {
@@ -169,20 +170,20 @@ MdLinuxProbeEvaluation evaluateLinuxTargetChecks({
 }) {
   if (interfaces == null) {
     final reason = ipError == null || ipError.isEmpty
-        ? '无法通过 ip link 获取网卡列表。'
-        : '无法通过 ip link 获取网卡列表：$ipError';
+        ? tr('无法通过 ip link 获取网卡列表。')
+        : tr('无法通过 ip link 获取网卡列表：{0}', [ipError]);
     return MdLinuxProbeEvaluation(
       checks: <MdWakeCheck>[
         MdWakeCheck(
           id: MdWakeCheckId.wiredAdapter,
           status: MdCheckStatus.unknown,
-          title: '有线网卡已连接',
+          title: tr('有线网卡已连接'),
           detail: reason,
         ),
         MdWakeCheck(
           id: MdWakeCheckId.nicMagicPacket,
           status: MdCheckStatus.unknown,
-          title: '网卡魔术包唤醒（ethtool）',
+          title: tr('网卡魔术包唤醒（ethtool）'),
           detail: reason,
         ),
       ],
@@ -198,31 +199,32 @@ MdLinuxProbeEvaluation evaluateLinuxTargetChecks({
     wiredCheck = MdWakeCheck(
       id: MdWakeCheckId.wiredAdapter,
       status: MdCheckStatus.ok,
-      title: '有线网卡已连接',
-      detail: '检测到已连接的有线网卡：${upWired.map((e) => e.name).join('、')}。',
+      title: tr('有线网卡已连接'),
+      detail:
+          tr('检测到已连接的有线网卡：{0}。', [upWired.map((e) => e.name).join(tr('、'))]),
     );
   } else if (interfaces.isNotEmpty) {
     wiredCheck = MdWakeCheck(
       id: MdWakeCheckId.wiredAdapter,
       status: MdCheckStatus.problem,
-      title: '有线网卡已连接',
-      detail:
-          '检测到有线网卡（${interfaces.map((e) => e.name).join('、')}），但当前未连接网线。',
+      title: tr('有线网卡已连接'),
+      detail: tr('检测到有线网卡（{0}），但当前未连接网线。',
+          [interfaces.map((e) => e.name).join(tr('、'))]),
     );
   } else {
-    return const MdLinuxProbeEvaluation(
+    return MdLinuxProbeEvaluation(
       checks: <MdWakeCheck>[
         MdWakeCheck(
           id: MdWakeCheckId.wiredAdapter,
           status: MdCheckStatus.problem,
-          title: '有线网卡已连接',
-          detail: '未检测到物理有线网卡，局域网唤醒通常需要网线连接。',
+          title: tr('有线网卡已连接'),
+          detail: tr('未检测到物理有线网卡，局域网唤醒通常需要网线连接。'),
         ),
         MdWakeCheck(
           id: MdWakeCheckId.nicMagicPacket,
           status: MdCheckStatus.notApplicable,
-          title: '网卡魔术包唤醒（ethtool）',
-          detail: '未检测到物理有线网卡，不适用此项检测。',
+          title: tr('网卡魔术包唤醒（ethtool）'),
+          detail: tr('未检测到物理有线网卡，不适用此项检测。'),
         ),
       ],
       fixableInterfaces: <String>[],
@@ -241,18 +243,18 @@ MdLinuxProbeEvaluation evaluateLinuxTargetChecks({
   for (final iface in targetIfaces) {
     final info = infoByName[iface.name];
     if (info == null) {
-      unknownDetails.add('${iface.name}（未获取到 ethtool 输出）');
+      unknownDetails.add(tr('{0}（未获取到 ethtool 输出）', [iface.name]));
       continue;
     }
     if (info.toolMissing) {
       return MdLinuxProbeEvaluation(
         checks: <MdWakeCheck>[
           wiredCheck,
-          const MdWakeCheck(
+          MdWakeCheck(
             id: MdWakeCheckId.nicMagicPacket,
             status: MdCheckStatus.unknown,
-            title: '网卡魔术包唤醒（ethtool）',
-            detail: '未检测到 ethtool 命令，请先安装 ethtool 后再检测。',
+            title: tr('网卡魔术包唤醒（ethtool）'),
+            detail: tr('未检测到 ethtool 命令，请先安装 ethtool 后再检测。'),
           ),
         ],
         fixableInterfaces: const <String>[],
@@ -272,11 +274,11 @@ MdLinuxProbeEvaluation evaluateLinuxTargetChecks({
       continue;
     }
     if (info.permissionDenied) {
-      unknownDetails.add('${iface.name}（需要 root 权限读取 ethtool 唤醒状态）');
+      unknownDetails.add(tr('{0}（需要 root 权限读取 ethtool 唤醒状态）', [iface.name]));
     } else if (info.errorDetail != null && info.errorDetail!.isNotEmpty) {
       unknownDetails.add('${iface.name}（${info.errorDetail}）');
     } else {
-      unknownDetails.add('${iface.name}（ethtool 未返回 Wake-on 字段）');
+      unknownDetails.add(tr('{0}（ethtool 未返回 Wake-on 字段）', [iface.name]));
     }
   }
 
@@ -285,32 +287,33 @@ MdLinuxProbeEvaluation evaluateLinuxTargetChecks({
     wolCheck = MdWakeCheck(
       id: MdWakeCheckId.nicMagicPacket,
       status: MdCheckStatus.problem,
-      title: '网卡魔术包唤醒（ethtool）',
-      detail:
-          '有线网卡未开启魔术包唤醒（Wake-on 不含 g）：${fixableIfaces.join('、')}。一键修复将执行 pkexec ethtool -s <网卡> wol g（注意：该设置在系统重启后会失效，需另行持久化）。',
+      title: tr('网卡魔术包唤醒（ethtool）'),
+      detail: tr(
+          '有线网卡未开启魔术包唤醒（Wake-on 不含 g）：{0}。一键修复将执行 pkexec ethtool -s <网卡> wol g（注意：该设置在系统重启后会失效，需另行持久化）。',
+          [fixableIfaces.join(tr('、'))]),
       fixable: true,
     );
   } else if (unsupportedIfaces.isNotEmpty) {
     wolCheck = MdWakeCheck(
       id: MdWakeCheckId.nicMagicPacket,
       status: MdCheckStatus.problem,
-      title: '网卡魔术包唤醒（ethtool）',
-      detail: '网卡报告不支持魔术包唤醒：${unsupportedIfaces.join('、')}。',
+      title: tr('网卡魔术包唤醒（ethtool）'),
+      detail: tr('网卡报告不支持魔术包唤醒：{0}。', [unsupportedIfaces.join(tr('、'))]),
     );
   } else if (unknownDetails.isNotEmpty) {
     wolCheck = MdWakeCheck(
       id: MdWakeCheckId.nicMagicPacket,
       status: MdCheckStatus.unknown,
-      title: '网卡魔术包唤醒（ethtool）',
-      detail: '无法确定网卡魔术包唤醒状态：${unknownDetails.join('；')}。',
+      title: tr('网卡魔术包唤醒（ethtool）'),
+      detail: tr('无法确定网卡魔术包唤醒状态：{0}。', [unknownDetails.join('；')]),
     );
   } else {
     wolCheck = MdWakeCheck(
       id: MdWakeCheckId.nicMagicPacket,
       status: MdCheckStatus.ok,
-      title: '网卡魔术包唤醒（ethtool）',
-      detail:
-          '已开启魔术包唤醒：${enabledIfaces.join('、')}。注意：仅通过 ethtool 临时设置的规则在重启后会失效。',
+      title: tr('网卡魔术包唤醒（ethtool）'),
+      detail: tr('已开启魔术包唤醒：{0}。注意：仅通过 ethtool 临时设置的规则在重启后会失效。',
+          [enabledIfaces.join(tr('、'))]),
     );
   }
 
@@ -331,7 +334,7 @@ Future<MdLinuxProbeEvaluation> runLinuxProbe(MdCommandRunner runner) async {
       interfaces: null,
       ethtoolInfos: const <MdEthtoolWolInfo>[],
       ipError: ipRes.timedOut
-          ? 'ip link 执行超时'
+          ? tr('ip link 执行超时')
           : (ipRes.error ?? ipRes.stderr.trim()),
     );
   }
@@ -357,7 +360,7 @@ Future<MdLinuxProbeEvaluation> runLinuxProbe(MdCommandRunner runner) async {
         res.stdout,
         stderr: res.stderr,
         toolMissing: missing,
-        errorDetail: res.timedOut ? 'ethtool 执行超时' : res.error,
+        errorDetail: res.timedOut ? tr('ethtool 执行超时') : res.error,
       ),
     );
     if (missing) break;

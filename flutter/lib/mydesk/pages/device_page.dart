@@ -9,6 +9,7 @@ import '../devices.dart';
 import '../devices/device_actions.dart';
 import '../theme.dart';
 import '../widgets/device_sheets.dart';
+import '../i18n/i18n.dart';
 
 class DevicePage extends StatelessWidget {
   final Peer peer;
@@ -52,10 +53,13 @@ class _PreviewCard extends StatelessWidget {
           SizedBox(
             height: 52,
             child: AnimatedBuilder(
-              animation: actions,
+              animation: Listenable.merge([actions, MdWake.instance]),
               builder: (context, _) {
+                // Wake can also go through an agent on the peer's LAN, which
+                // the local support check doesn't know about.
                 final tools = actions.pinned
-                    .where((t) => actions.isSupported(peer, t))
+                    .where((t) =>
+                        t == MdTool.wakeOnLan || actions.isSupported(peer, t))
                     .toList();
                 return Row(children: [
                   for (var i = 0; i < tools.length; i++) ...[
@@ -63,7 +67,9 @@ class _PreviewCard extends StatelessWidget {
                     _Action(
                       icon: mdToolIcon(tools[i]),
                       label: mdToolLabel(tools[i]),
-                      enabled: actions.isEnabled(peer, tools[i]),
+                      enabled: tools[i] == MdTool.wakeOnLan
+                          ? mdCanWake(peer)
+                          : actions.isEnabled(peer, tools[i]),
                       onTap: () => tools[i] == MdTool.wakeOnLan
                           ? mdWakePeer(context, peer)
                           : actions.run(context, peer, tools[i]),
@@ -113,10 +119,10 @@ class _HeroState extends State<_Hero> {
         wakeState == MdWakeState.sent ||
         wakeState == MdWakeState.waitingOnline;
     final wakeCaption = switch (wakeState) {
-      MdWakeState.sending => '正在发送开机指令…',
-      MdWakeState.sent || MdWakeState.waitingOnline => '已发送开机指令，等待设备上线…',
+      MdWakeState.sending => tr('正在发送开机指令…'),
+      MdWakeState.sent || MdWakeState.waitingOnline => tr('已发送开机指令，等待设备上线…'),
       MdWakeState.failed => mdWakeFailureText(MdWake.instance.failureOf(p.id)),
-      _ => '远程开机',
+      _ => tr('远程开机'),
     };
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
@@ -182,10 +188,10 @@ class _HeroState extends State<_Hero> {
                 child: AnimatedSlide(
                   duration: const Duration(milliseconds: 150),
                   offset: Offset(_hover ? 0.03 : 0, 0),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('进入桌面',
+                      Text(tr('进入桌面'),
                           style: TextStyle(
                             color: Colors.white,
                             fontSize: 15,
@@ -226,9 +232,9 @@ class _HeroState extends State<_Hero> {
                 ),
               ),
             if (!online && !canWake)
-              const Align(
+              Align(
                 alignment: Alignment(0, 0.62),
-                child: Text('设备离线，开机后会自动显示为在线',
+                child: Text(tr('设备离线，开机后会自动显示为在线'),
                     style: TextStyle(fontSize: 12, color: MdColors.textMuted)),
               ),
             Positioned(
@@ -280,7 +286,7 @@ class _PowerButtonState extends State<_PowerButton> {
   @override
   Widget build(BuildContext context) {
     return Tooltip(
-      message: widget.busy ? '正在开机…' : '远程开机',
+      message: widget.busy ? tr('正在开机…') : tr('远程开机'),
       waitDuration: const Duration(milliseconds: 400),
       child: MouseRegion(
         cursor:
@@ -402,7 +408,7 @@ class _GridButtonState extends State<_GridButton> {
 
   @override
   Widget build(BuildContext context) => Tooltip(
-        message: '更多工具',
+        message: tr('更多工具'),
         waitDuration: const Duration(milliseconds: 400),
         child: MouseRegion(
           cursor: SystemMouseCursors.click,

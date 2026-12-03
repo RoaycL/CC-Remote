@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
+import '../i18n/i18n.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show BuildContext, ThemeMode;
 import 'package:flutter_hbb/common.dart';
@@ -239,10 +240,24 @@ class MdSettings extends ChangeNotifier {
           ? bind.mainGetCommon(key: 'permanent-password-set')
           : Future.value(''),
     ).wait;
-    final languageOptions = <String, String>{
-      defaultOptionLang as String: translate('Follow System'),
+    // The CC远程 UI is translated into these languages only; offering the
+    // other upstream languages would mix languages across the app.
+    const supported = {'zh-cn': '简体中文', 'zh-tw': '繁體中文', 'en': 'English'};
+    final upstream = <String, String>{
       for (final entry in jsonDecode(rawLanguages) as List)
         entry[0] as String: entry[1] as String,
+    };
+    final storedLang = bind.mainGetLocalOption(key: kCommConfKeyLang);
+    final languageOptions = <String, String>{
+      defaultOptionLang as String: tr('跟随系统'),
+      for (final e in supported.entries)
+        if (upstream.containsKey(e.key)) e.key: e.value,
+      // Keep a previously chosen other language selectable.
+      if (storedLang.isNotEmpty &&
+          storedLang != defaultOptionLang &&
+          !supported.containsKey(storedLang) &&
+          upstream.containsKey(storedLang))
+        storedLang: upstream[storedLang]!,
     };
     final modes = _availableKeyboardModes();
     final storedMode = bind.mainGetUserDefaultOption(key: kOptionKeyboardMode);
@@ -336,6 +351,7 @@ class MdSettings extends ChangeNotifier {
         await bind.mainSetLocalOption(key: kCommConfKeyLang, value: value);
         final saved = bind.mainGetLocalOption(key: kCommConfKeyLang);
         await bind.mainChangeLanguage(lang: saved);
+        MdI18n.reload();
         if (isDesktop) await reloadAllWindows();
       });
 

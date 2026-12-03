@@ -6,6 +6,7 @@ import 'package:window_manager/window_manager.dart';
 import '../brand.dart';
 import '../security/app_lock.dart';
 import '../theme.dart';
+import '../i18n/i18n.dart';
 
 class MdLockView extends StatefulWidget {
   const MdLockView({super.key});
@@ -57,13 +58,13 @@ class _MdLockViewState extends State<MdLockView> {
                         size: 30, color: MdColors.accent),
                   ),
                   const SizedBox(height: 18),
-                  const Text('已安全锁定', style: MdText.h2),
+                  Text(tr('已安全锁定'), style: MdText.h2),
                   const SizedBox(height: 8),
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 320),
                     child: Text(
-                      '$kMdDisplayName 已锁定，解锁前无法在本机操作。'
-                      '远程连接服务仍在运行，不影响他人连接本机。',
+                      tr('{0} 已锁定，解锁前无法在本机操作。远程连接服务仍在运行，不影响他人连接本机。',
+                          [mdAppName]),
                       textAlign: TextAlign.center,
                       style: MdText.caption.copyWith(height: 1.55),
                     ),
@@ -93,8 +94,8 @@ class _MdLockViewState extends State<MdLockView> {
                                 child: CircularProgressIndicator(
                                     strokeWidth: 2, color: Colors.white),
                               )
-                            : const Text(
-                                '解锁',
+                            : Text(
+                                tr('解锁'),
                                 style: TextStyle(
                                   color: Colors.white,
                                   fontSize: 14,
@@ -107,9 +108,9 @@ class _MdLockViewState extends State<MdLockView> {
                   SizedBox(
                     height: 30,
                     child: _failed
-                        ? const Padding(
+                        ? Padding(
                             padding: EdgeInsets.only(top: 12),
-                            child: Text('解锁未成功，请重试',
+                            child: Text(tr('解锁未成功，请重试'),
                                 style: TextStyle(
                                     fontSize: 12, color: Color(0xFFE5484D))),
                           )

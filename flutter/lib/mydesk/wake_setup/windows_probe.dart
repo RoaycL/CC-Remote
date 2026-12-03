@@ -4,16 +4,17 @@ import 'package:flutter/foundation.dart';
 
 import 'command_runner.dart';
 import 'wake_check.dart';
+import '../i18n/i18n.dart';
 
 const Duration windowsProbeTimeout = Duration(seconds: 15);
 const Duration windowsFixTimeout = Duration(seconds: 120);
 
-const List<String> windowsManualSteps = <String>[
-  '进入主板 BIOS/UEFI，开启 Wake-on-LAN（或「PCIe 设备唤醒 / Resume by PCI-E Device」）。',
-  '在 BIOS/UEFI 电源设置中关闭 ErP / EuP Ready 深度节能（否则关机后网卡可能彻底断电）。',
-  '请使用网线连接路由器或交换机（绝大多数主板不支持关机状态下的 Wi-Fi 唤醒）。',
-  '确保同一局域网内有一台保持开机的唤醒代理设备用于转发魔术包。',
-];
+List<String> get windowsManualSteps => <String>[
+      tr('进入主板 BIOS/UEFI，开启 Wake-on-LAN（或「PCIe 设备唤醒 / Resume by PCI-E Device」）。'),
+      tr('在 BIOS/UEFI 电源设置中关闭 ErP / EuP Ready 深度节能（否则关机后网卡可能彻底断电）。'),
+      tr('请使用网线连接路由器或交换机（绝大多数主板不支持关机状态下的 Wi-Fi 唤醒）。'),
+      tr('确保同一局域网内有一台保持开机的唤醒代理设备用于转发魔术包。'),
+    ];
 
 // Single-line, double-quote-free PowerShell script to avoid Windows argv quoting
 // issues. Runs powercfg before switching Console.OutputEncoding to UTF-8 so
@@ -232,7 +233,7 @@ class MdWindowsProbeData {
   final int? hiberbootEnabled;
 }
 
-const Set<String> _powerCfgEmptySentinels = <String>{'none', '无'};
+final Set<String> _powerCfgEmptySentinels = <String>{'none', '无'};
 
 List<String> parsePowerCfgDeviceList(String rawText) {
   final devices = <String>[];
@@ -264,7 +265,8 @@ List<String> _coerceDeviceStringList(Object? value) {
     for (final item in value) {
       if (item == null) continue;
       final line = item.toString().trim();
-      if (line.isEmpty || _powerCfgEmptySentinels.contains(line.toLowerCase())) {
+      if (line.isEmpty ||
+          _powerCfgEmptySentinels.contains(line.toLowerCase())) {
         continue;
       }
       result.add(line);
@@ -344,8 +346,7 @@ MdWindowsProbeData? parseWindowsProbeJson(String rawJson) {
           wakeOnMagicPacket: _coerceString(m['WakeOnMagicPacket']),
           allowComputerToTurnOffDevice:
               _coerceString(m['AllowComputerToTurnOffDevice']),
-          deviceSleepOnDisconnect:
-              _coerceString(m['DeviceSleepOnDisconnect']),
+          deviceSleepOnDisconnect: _coerceString(m['DeviceSleepOnDisconnect']),
         ),
       )
       .toList();
@@ -354,7 +355,8 @@ MdWindowsProbeData? parseWindowsProbeJson(String rawJson) {
     adapters: adapters,
     powerManagement: pm,
     wakeArmed: _coerceDeviceStringList(map['WakeArmed']),
-    wakeArmedOk: _coerceBool(map['WakeArmedOk'], fallback: map.containsKey('WakeArmed')),
+    wakeArmedOk:
+        _coerceBool(map['WakeArmedOk'], fallback: map.containsKey('WakeArmed')),
     wakeProgrammable: _coerceDeviceStringList(map['WakeProgrammable']),
     wakeProgrammableOk: _coerceBool(
       map['WakeProgrammableOk'],
@@ -371,8 +373,7 @@ MdWindowsPowerManagement? _findPowerManagement(
   final targetName = adapter.name.trim().toLowerCase();
   final targetDesc = adapter.interfaceDescription.trim().toLowerCase();
   for (final item in list) {
-    if (targetName.isNotEmpty &&
-        item.name.trim().toLowerCase() == targetName) {
+    if (targetName.isNotEmpty && item.name.trim().toLowerCase() == targetName) {
       return item;
     }
   }
@@ -391,64 +392,63 @@ List<MdWakeCheck> evaluateWindowsChecks(
 }) {
   if (data == null) {
     final reason = errorDetail == null || errorDetail.isEmpty
-        ? '无法通过 PowerShell 获取系统网络与电源状态。'
-        : '无法获取系统状态：$errorDetail';
+        ? tr('无法通过 PowerShell 获取系统网络与电源状态。')
+        : tr('无法获取系统状态：{0}', [errorDetail]);
     return <MdWakeCheck>[
       MdWakeCheck(
         id: MdWakeCheckId.wiredAdapter,
         status: MdCheckStatus.unknown,
-        title: '有线网卡已连接',
+        title: tr('有线网卡已连接'),
         detail: reason,
       ),
       MdWakeCheck(
         id: MdWakeCheckId.nicMagicPacket,
         status: MdCheckStatus.unknown,
-        title: '网卡魔术包唤醒',
+        title: tr('网卡魔术包唤醒'),
         detail: reason,
       ),
       MdWakeCheck(
         id: MdWakeCheckId.nicAllowWake,
         status: MdCheckStatus.unknown,
-        title: '允许网卡唤醒计算机',
+        title: tr('允许网卡唤醒计算机'),
         detail: reason,
       ),
       MdWakeCheck(
         id: MdWakeCheckId.fastStartupOff,
         status: MdCheckStatus.unknown,
-        title: '已关闭 Windows 快速启动',
+        title: tr('已关闭 Windows 快速启动'),
         detail: reason,
       ),
     ];
   }
 
-  final physicalWired =
-      data.adapters.where((a) => a.isPhysicalWired).toList();
+  final physicalWired = data.adapters.where((a) => a.isPhysicalWired).toList();
   final upWired = physicalWired.where((a) => a.isUp).toList();
   final targetAdapters = upWired.isNotEmpty ? upWired : physicalWired;
 
   final MdWakeCheck wiredCheck;
   if (upWired.isNotEmpty) {
-    final labels = upWired.map((a) => a.displayLabel).join('、');
+    final labels = upWired.map((a) => a.displayLabel).join(tr('、'));
     wiredCheck = MdWakeCheck(
       id: MdWakeCheckId.wiredAdapter,
       status: MdCheckStatus.ok,
-      title: '有线网卡已连接',
-      detail: '检测到已连接的物理有线网卡：$labels。',
+      title: tr('有线网卡已连接'),
+      detail: tr('检测到已连接的物理有线网卡：{0}。', [labels]),
     );
   } else if (physicalWired.isNotEmpty) {
-    final labels = physicalWired.map((a) => a.displayLabel).join('、');
+    final labels = physicalWired.map((a) => a.displayLabel).join(tr('、'));
     wiredCheck = MdWakeCheck(
       id: MdWakeCheckId.wiredAdapter,
       status: MdCheckStatus.problem,
-      title: '有线网卡已连接',
-      detail: '检测到物理有线网卡（$labels），但当前未连接网线（状态非 Up）。',
+      title: tr('有线网卡已连接'),
+      detail: tr('检测到物理有线网卡（{0}），但当前未连接网线（状态非 Up）。', [labels]),
     );
   } else {
-    wiredCheck = const MdWakeCheck(
+    wiredCheck = MdWakeCheck(
       id: MdWakeCheckId.wiredAdapter,
       status: MdCheckStatus.problem,
-      title: '有线网卡已连接',
-      detail: '未检测到物理有线网卡（802.3），关机状态下的局域网唤醒通常需要网线连接。',
+      title: tr('有线网卡已连接'),
+      detail: tr('未检测到物理有线网卡（802.3），关机状态下的局域网唤醒通常需要网线连接。'),
     );
   }
 
@@ -478,11 +478,11 @@ MdWakeCheck _evaluateWindowsMagicPacket(
   List<MdWindowsPowerManagement> powerManagement,
 ) {
   if (targetAdapters.isEmpty) {
-    return const MdWakeCheck(
+    return MdWakeCheck(
       id: MdWakeCheckId.nicMagicPacket,
       status: MdCheckStatus.notApplicable,
-      title: '网卡魔术包唤醒',
-      detail: '未检测到物理有线网卡，不适用此项检测（不会修改 Wi-Fi 设置）。',
+      title: tr('网卡魔术包唤醒'),
+      detail: tr('未检测到物理有线网卡，不适用此项检测（不会修改 Wi-Fi 设置）。'),
     );
   }
 
@@ -513,8 +513,9 @@ MdWakeCheck _evaluateWindowsMagicPacket(
     return MdWakeCheck(
       id: MdWakeCheckId.nicMagicPacket,
       status: MdCheckStatus.problem,
-      title: '网卡魔术包唤醒',
-      detail: '有线网卡未开启魔术包唤醒（WakeOnMagicPacket = Disabled）：${disabledNames.join('、')}。',
+      title: tr('网卡魔术包唤醒'),
+      detail: tr('有线网卡未开启魔术包唤醒（WakeOnMagicPacket = Disabled）：{0}。',
+          [disabledNames.join(tr('、'))]),
       fixable: true,
     );
   }
@@ -522,24 +523,25 @@ MdWakeCheck _evaluateWindowsMagicPacket(
     return MdWakeCheck(
       id: MdWakeCheckId.nicMagicPacket,
       status: MdCheckStatus.problem,
-      title: '网卡魔术包唤醒',
-      detail: '网卡驱动或硬件报告不支持魔术包唤醒（Unsupported）：${unsupportedNames.join('、')}。',
+      title: tr('网卡魔术包唤醒'),
+      detail: tr('网卡驱动或硬件报告不支持魔术包唤醒（Unsupported）：{0}。',
+          [unsupportedNames.join(tr('、'))]),
     );
   }
   if (unknownNames.isNotEmpty) {
     return MdWakeCheck(
       id: MdWakeCheckId.nicMagicPacket,
       status: MdCheckStatus.unknown,
-      title: '网卡魔术包唤醒',
-      detail: '无法读取有线网卡电源管理属性：${unknownNames.join('、')}。',
+      title: tr('网卡魔术包唤醒'),
+      detail: tr('无法读取有线网卡电源管理属性：{0}。', [unknownNames.join(tr('、'))]),
     );
   }
   return MdWakeCheck(
     id: MdWakeCheckId.nicMagicPacket,
     status: MdCheckStatus.ok,
-    title: '网卡魔术包唤醒',
-    detail:
-        '有线网卡已开启魔术包唤醒（WakeOnMagicPacket = Enabled）：${targetAdapters.map((a) => a.displayLabel).join('、')}。',
+    title: tr('网卡魔术包唤醒'),
+    detail: tr('有线网卡已开启魔术包唤醒（WakeOnMagicPacket = Enabled）：{0}。',
+        [targetAdapters.map((a) => a.displayLabel).join(tr('、'))]),
   );
 }
 
@@ -552,19 +554,19 @@ MdWakeCheck _evaluateWindowsAllowWake(
   bool wakeProgrammableOk,
 ) {
   if (targetAdapters.isEmpty) {
-    return const MdWakeCheck(
+    return MdWakeCheck(
       id: MdWakeCheckId.nicAllowWake,
       status: MdCheckStatus.notApplicable,
-      title: '允许网卡唤醒计算机',
-      detail: '未检测到物理有线网卡，不适用此项检测。',
+      title: tr('允许网卡唤醒计算机'),
+      detail: tr('未检测到物理有线网卡，不适用此项检测。'),
     );
   }
   if (!wakeArmedOk) {
-    return const MdWakeCheck(
+    return MdWakeCheck(
       id: MdWakeCheckId.nicAllowWake,
       status: MdCheckStatus.unknown,
-      title: '允许网卡唤醒计算机',
-      detail: '无法通过 powercfg /devicequery wake_armed 查询设备唤醒授权状态。',
+      title: tr('允许网卡唤醒计算机'),
+      detail: tr('无法通过 powercfg /devicequery wake_armed 查询设备唤醒授权状态。'),
     );
   }
 
@@ -601,14 +603,14 @@ MdWakeCheck _evaluateWindowsAllowWake(
 
   if (fixableNotArmed.isNotEmpty) {
     final extra = turnOffDisabledHint
-        ? '（检测到「允许计算机关闭此设备以节约电源」已关闭，一键修复将同时恢复以启用唤醒授权）'
+        ? tr('（检测到「允许计算机关闭此设备以节约电源」已关闭，一键修复将同时恢复以启用唤醒授权）')
         : '';
     return MdWakeCheck(
       id: MdWakeCheckId.nicAllowWake,
       status: MdCheckStatus.problem,
-      title: '允许网卡唤醒计算机',
-      detail:
-          '有线网卡尚未授权唤醒计算机（未出现在 powercfg wake_armed 中）：${fixableNotArmed.join('、')}$extra。',
+      title: tr('允许网卡唤醒计算机'),
+      detail: tr('有线网卡尚未授权唤醒计算机（未出现在 powercfg wake_armed 中）：{0}{1}。',
+          [fixableNotArmed.join(tr('、')), extra]),
       fixable: true,
     );
   }
@@ -616,44 +618,44 @@ MdWakeCheck _evaluateWindowsAllowWake(
     return MdWakeCheck(
       id: MdWakeCheckId.nicAllowWake,
       status: MdCheckStatus.problem,
-      title: '允许网卡唤醒计算机',
-      detail:
-          '有线网卡未出现在系统可唤醒设备列表（wake_programmable）中：${unfixableNotArmed.join('、')}，请检查网卡驱动或 BIOS 唤醒设置。',
+      title: tr('允许网卡唤醒计算机'),
+      detail: tr(
+          '有线网卡未出现在系统可唤醒设备列表（wake_programmable）中：{0}，请检查网卡驱动或 BIOS 唤醒设置。',
+          [unfixableNotArmed.join(tr('、'))]),
     );
   }
   return MdWakeCheck(
     id: MdWakeCheckId.nicAllowWake,
     status: MdCheckStatus.ok,
-    title: '允许网卡唤醒计算机',
-    detail:
-        '有线网卡已处于系统唤醒就绪状态（powercfg wake_armed）：${targetAdapters.map((a) => a.displayLabel).join('、')}。',
+    title: tr('允许网卡唤醒计算机'),
+    detail: tr('有线网卡已处于系统唤醒就绪状态（powercfg wake_armed）：{0}。',
+        [targetAdapters.map((a) => a.displayLabel).join(tr('、'))]),
   );
 }
 
 MdWakeCheck _evaluateWindowsFastStartup(int? hiberbootEnabled) {
   if (hiberbootEnabled == null) {
-    return const MdWakeCheck(
+    return MdWakeCheck(
       id: MdWakeCheckId.fastStartupOff,
       status: MdCheckStatus.unknown,
-      title: '已关闭 Windows 快速启动',
-      detail:
-          '未读取到注册表项 HiberbootEnabled（可能已关闭休眠或无权限读取）。',
+      title: tr('已关闭 Windows 快速启动'),
+      detail: tr('未读取到注册表项 HiberbootEnabled（可能已关闭休眠或无权限读取）。'),
     );
   }
   if (hiberbootEnabled == 0) {
-    return const MdWakeCheck(
+    return MdWakeCheck(
       id: MdWakeCheckId.fastStartupOff,
       status: MdCheckStatus.ok,
-      title: '已关闭 Windows 快速启动',
-      detail: 'Windows 快速启动已关闭（HiberbootEnabled = 0）。',
+      title: tr('已关闭 Windows 快速启动'),
+      detail: tr('Windows 快速启动已关闭（HiberbootEnabled = 0）。'),
     );
   }
   return MdWakeCheck(
     id: MdWakeCheckId.fastStartupOff,
     status: MdCheckStatus.problem,
-    title: '已关闭 Windows 快速启动',
-    detail:
-        'Windows 快速启动处于开启状态（HiberbootEnabled = $hiberbootEnabled），关机后可能导致网卡无法接收魔术包。',
+    title: tr('已关闭 Windows 快速启动'),
+    detail: tr('Windows 快速启动处于开启状态（HiberbootEnabled = {0}），关机后可能导致网卡无法接收魔术包。',
+        [hiberbootEnabled]),
     fixable: true,
   );
 }
@@ -665,7 +667,7 @@ Future<List<MdWakeCheck>> runWindowsProbe(MdCommandRunner runner) async {
     timeout: windowsProbeTimeout,
   );
   if (res.timedOut) {
-    return evaluateWindowsChecks(null, errorDetail: 'PowerShell 查询超时');
+    return evaluateWindowsChecks(null, errorDetail: tr('PowerShell 查询超时'));
   }
   if (res.error != null) {
     return evaluateWindowsChecks(null, errorDetail: res.error);
@@ -677,7 +679,7 @@ Future<List<MdWakeCheck>> runWindowsProbe(MdCommandRunner runner) async {
       null,
       errorDetail: stderrText.isNotEmpty
           ? stderrText
-          : 'PowerShell 输出解析失败（exitCode=${res.exitCode}）',
+          : tr('PowerShell 输出解析失败（exitCode={0}）', [res.exitCode]),
     );
   }
   return evaluateWindowsChecks(parsed);

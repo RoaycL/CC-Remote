@@ -7,6 +7,7 @@ import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
+import '../i18n/i18n.dart';
 
 class MyDeskSessionState extends ToolbarState {
   final connected = Rxn<FFI>();
@@ -55,7 +56,7 @@ String myDeskDeviceName(String id, FFI? ffi) {
 }
 
 String myDeskDisplayLabel(int index, Display display) =>
-    '显示屏${index + 1} (${display.width}×${display.height})';
+    tr('显示屏{0} ({1}×{2})', [index + 1, display.width, display.height]);
 
 bool myDeskCanSwitchDisplay(FFI ffi) {
   final privacy = PrivacyModeState.find(ffi.id).value;

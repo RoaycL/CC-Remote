@@ -4,15 +4,16 @@ import 'package:flutter/foundation.dart';
 
 import 'command_runner.dart';
 import 'wake_check.dart';
+import '../i18n/i18n.dart';
 
 const Duration macOsProbeTimeout = Duration(seconds: 10);
 const Duration macOsFixTimeout = Duration(seconds: 120);
 
-const List<String> macOsManualSteps = <String>[
-  '前往「系统设置 → 隐私与安全性 → 本地网络」，确认已允许本应用访问本地网络（macOS 无法通过命令查询此项权限）。',
-  '保持本机接入电源并与目标设备处于同一局域网网段，以便可靠发送唤醒魔术包。',
-  '在目标被唤醒设备的主板 BIOS/UEFI 中开启 Wake-on-LAN 并关闭 ErP 深度节能。',
-];
+List<String> get macOsManualSteps => <String>[
+      tr('前往「系统设置 → 隐私与安全性 → 本地网络」，确认已允许本应用访问本地网络（macOS 无法通过命令查询此项权限）。'),
+      tr('保持本机接入电源并与目标设备处于同一局域网网段，以便可靠发送唤醒魔术包。'),
+      tr('在目标被唤醒设备的主板 BIOS/UEFI 中开启 Wake-on-LAN 并关闭 ErP 深度节能。'),
+    ];
 
 const List<String> macOsPmsetCustomArgs = <String>['-g', 'custom'];
 const List<String> macOsPmsetCurrentArgs = <String>['-g'];
@@ -151,89 +152,87 @@ List<MdWakeCheck> evaluateMacOsAgentChecks(
 
   if (commandFailed) {
     final detail = errorDetail == null || errorDetail.isEmpty
-        ? '无法执行 pmset 查询电源管理设置。'
-        : '无法执行 pmset 查询电源管理设置：$errorDetail';
+        ? tr('无法执行 pmset 查询电源管理设置。')
+        : tr('无法执行 pmset 查询电源管理设置：{0}', [errorDetail]);
     noSleepCheck = MdWakeCheck(
       id: MdWakeCheckId.macAgentNoSleep,
       status: MdCheckStatus.unknown,
-      title: '接入电源时不自动休眠',
+      title: tr('接入电源时不自动休眠'),
       detail: detail,
     );
     wompCheck = MdWakeCheck(
       id: MdWakeCheckId.macWakeForNetwork,
       status: MdCheckStatus.unknown,
-      title: '网络访问唤醒（womp）',
+      title: tr('网络访问唤醒（womp）'),
       detail: detail,
     );
   } else {
     final effectiveSleep = data.acSleep ?? data.currentSleep;
     if (data.sleepDisabled == 1) {
-      noSleepCheck = const MdWakeCheck(
+      noSleepCheck = MdWakeCheck(
         id: MdWakeCheckId.macAgentNoSleep,
         status: MdCheckStatus.ok,
-        title: '接入电源时不自动休眠',
-        detail: '系统已禁用自动休眠（SleepDisabled = 1），接入电源时可保持在线担任唤醒代理。',
+        title: tr('接入电源时不自动休眠'),
+        detail: tr('系统已禁用自动休眠（SleepDisabled = 1），接入电源时可保持在线担任唤醒代理。'),
       );
     } else if (effectiveSleep == 0) {
       final sourceLabel = data.acSleep != null ? 'AC sleep = 0' : 'sleep = 0';
       noSleepCheck = MdWakeCheck(
         id: MdWakeCheckId.macAgentNoSleep,
         status: MdCheckStatus.ok,
-        title: '接入电源时不自动休眠',
-        detail:
-            '已开启「接入电源时不自动休眠」（$sourceLabel），可保持在线担任唤醒代理。',
+        title: tr('接入电源时不自动休眠'),
+        detail: tr('已开启「接入电源时不自动休眠」（{0}），可保持在线担任唤醒代理。', [sourceLabel]),
       );
     } else if (effectiveSleep != null && effectiveSleep > 0) {
       noSleepCheck = MdWakeCheck(
         id: MdWakeCheckId.macAgentNoSleep,
         status: MdCheckStatus.problem,
-        title: '接入电源时不自动休眠',
-        detail:
-            '当前接入电源后 $effectiveSleep 分钟将自动休眠（sleep = $effectiveSleep），休眠后无法作为唤醒代理发送魔术包。',
+        title: tr('接入电源时不自动休眠'),
+        detail: tr('当前接入电源后 {0} 分钟将自动休眠（sleep = {1}），休眠后无法作为唤醒代理发送魔术包。',
+            [effectiveSleep, effectiveSleep]),
         fixable: true,
       );
     } else {
-      noSleepCheck = const MdWakeCheck(
+      noSleepCheck = MdWakeCheck(
         id: MdWakeCheckId.macAgentNoSleep,
         status: MdCheckStatus.unknown,
-        title: '接入电源时不自动休眠',
-        detail:
-            '未能从 pmset 读取到接入电源休眠配置，请在「系统设置 → 电池 / 能源」中确认已阻止显示器关闭时自动休眠。',
+        title: tr('接入电源时不自动休眠'),
+        detail: tr('未能从 pmset 读取到接入电源休眠配置，请在「系统设置 → 电池 / 能源」中确认已阻止显示器关闭时自动休眠。'),
       );
     }
 
     final effectiveWomp = data.acWomp ?? data.currentWomp;
     if (effectiveWomp == 1) {
-      wompCheck = const MdWakeCheck(
+      wompCheck = MdWakeCheck(
         id: MdWakeCheckId.macWakeForNetwork,
         status: MdCheckStatus.ok,
-        title: '网络访问唤醒（womp）',
-        detail: '已开启接入电源时的网络访问唤醒（womp = 1）。',
+        title: tr('网络访问唤醒（womp）'),
+        detail: tr('已开启接入电源时的网络访问唤醒（womp = 1）。'),
       );
     } else if (effectiveWomp == 0) {
-      wompCheck = const MdWakeCheck(
+      wompCheck = MdWakeCheck(
         id: MdWakeCheckId.macWakeForNetwork,
         status: MdCheckStatus.problem,
-        title: '网络访问唤醒（womp）',
-        detail: '当前未开启接入电源时的网络访问唤醒（womp = 0），建议一键开启以提升局域网可达性。',
+        title: tr('网络访问唤醒（womp）'),
+        detail: tr('当前未开启接入电源时的网络访问唤醒（womp = 0），建议一键开启以提升局域网可达性。'),
         fixable: true,
       );
     } else {
-      wompCheck = const MdWakeCheck(
+      wompCheck = MdWakeCheck(
         id: MdWakeCheckId.macWakeForNetwork,
         status: MdCheckStatus.unknown,
-        title: '网络访问唤醒（womp）',
-        detail: '未能从 pmset 读取到 womp 配置（部分机型或受限环境中可能不显示该项）。',
+        title: tr('网络访问唤醒（womp）'),
+        detail: tr('未能从 pmset 读取到 womp 配置（部分机型或受限环境中可能不显示该项）。'),
       );
     }
   }
 
-  const localNetworkCheck = MdWakeCheck(
+  final localNetworkCheck = MdWakeCheck(
     id: MdWakeCheckId.macLocalNetwork,
     status: MdCheckStatus.unknown,
-    title: '本地网络访问权限',
-    detail:
-        'macOS 无法通过命令行直接查询「本地网络」权限状态；若局域网唤醒失败，请前往「系统设置 → 隐私与安全性 → 本地网络」确认已允许本应用。',
+    title: tr('本地网络访问权限'),
+    detail: tr(
+        'macOS 无法通过命令行直接查询「本地网络」权限状态；若局域网唤醒失败，请前往「系统设置 → 隐私与安全性 → 本地网络」确认已允许本应用。'),
   );
 
   return <MdWakeCheck>[
@@ -257,7 +256,7 @@ Future<List<MdWakeCheck>> runMacOsProbe(MdCommandRunner runner) async {
 
   if (!customRes.ok && !currentRes.ok) {
     final err = customRes.timedOut || currentRes.timedOut
-        ? 'pmset 执行超时'
+        ? tr('pmset 执行超时')
         : (customRes.error ??
             currentRes.error ??
             (customRes.stderr.trim().isNotEmpty

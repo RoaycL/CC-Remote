@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../theme.dart';
+import '../i18n/i18n.dart';
 
 const _warnAccent = Color(0xFFD97706);
 const _warnBg = Color(0xFFFEF3C7);
@@ -103,9 +104,9 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
     if (!hideHelpCards &&
         !(isOutgoingOnly || bind.mainIsCanScreenRecording(prompt: false))) {
       cards.add(_SetupCard(
-        title: '屏幕录制权限',
-        description: '授予「屏幕录制」权限后，他人才能查看此电脑画面',
-        actionLabel: '前往设置',
+        title: tr('屏幕录制权限'),
+        description: tr('授予「屏幕录制」权限后，他人才能查看此电脑画面'),
+        actionLabel: tr('前往设置'),
         onAction: () {
           bind.mainIsCanScreenRecording(prompt: true);
           // macOS shows the request prompt only once per app, so later
@@ -120,9 +121,9 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
         !isOutgoingOnly &&
         !bind.mainIsProcessTrusted(prompt: false)) {
       cards.add(_SetupCard(
-        title: '辅助功能权限',
-        description: '授予「辅助功能」权限后，他人才能远程控制鼠键',
-        actionLabel: '前往设置',
+        title: tr('辅助功能权限'),
+        description: tr('授予「辅助功能」权限后，他人才能远程控制鼠键'),
+        actionLabel: tr('前往设置'),
         onAction: () {
           bind.mainIsProcessTrusted(prompt: true);
           _watchProcessTrusted = true;
@@ -131,9 +132,9 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
     }
     if (!hideHelpCards && !bind.mainIsCanInputMonitoring(prompt: false)) {
       cards.add(_SetupCard(
-        title: '输入监控权限',
-        description: '授予「输入监控」权限后，才能通过键盘控制远程桌面',
-        actionLabel: '前往设置',
+        title: tr('输入监控权限'),
+        description: tr('授予「输入监控」权限后，才能通过键盘控制远程桌面'),
+        actionLabel: tr('前往设置'),
         onAction: () {
           bind.mainIsCanInputMonitoring(prompt: true);
           _watchInputMonitoring = true;
@@ -145,9 +146,9 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
         bind.mainIsInstalled() &&
         !bind.mainIsInstalledDaemon(prompt: false)) {
       cards.add(_SetupCard(
-        title: '安装后台服务',
-        description: '安装系统服务以支持开机自启和无人值守访问',
-        actionLabel: '安装',
+        title: tr('安装后台服务'),
+        description: tr('安装系统服务以支持开机自启和无人值守访问'),
+        actionLabel: tr('安装'),
         onAction: () {
           bind.mainIsInstalledDaemon(prompt: true);
           _watchInstalledDaemon = true;

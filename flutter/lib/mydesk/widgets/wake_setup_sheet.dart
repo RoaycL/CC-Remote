@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common.dart';
 import '../theme.dart';
 import '../wake_setup/wake_setup.dart';
 import 'md_dialog.dart';
+import '../i18n/i18n.dart';
 
 Future<void> showMdWakeSetup(BuildContext context) {
   final r = MdWakeReadiness.instance;
@@ -28,7 +29,7 @@ class _WakeSetupSheet extends StatelessWidget {
 
   Future<void> _fix() async {
     final ok = await readiness.fixAll();
-    showToast(ok ? '已完成可自动修复的项目' : '修复未完成，可能是授权被取消',
+    showToast(ok ? tr('已完成可自动修复的项目') : tr('修复未完成，可能是授权被取消'),
         timeout: const Duration(seconds: 4));
   }
 
@@ -39,7 +40,7 @@ class _WakeSetupSheet extends StatelessWidget {
     final agent = _visible(r.agentChecks);
     final steps = r.manualSteps;
     return MdDialogFrame(
-      title: '远程开机准备',
+      title: tr('远程开机准备'),
       width: 460,
       titleTrailing: r.checking
           ? const SizedBox(
@@ -50,7 +51,7 @@ class _WakeSetupSheet extends StatelessWidget {
             )
           : null,
       leadingAction: MdButton(
-        label: '重新检查',
+        label: tr('重新检查'),
         icon: Icons.refresh_rounded,
         kind: MdButtonKind.plain,
         onTap: r.checking ? null : r.refresh,
@@ -58,12 +59,12 @@ class _WakeSetupSheet extends StatelessWidget {
       actions: [
         if (r.hasFixable)
           MdButton(
-            label: '一键修复',
+            label: tr('一键修复'),
             kind: MdButtonKind.primary,
             onTap: r.checking ? null : _fix,
           ),
         MdButton(
-          label: '完成',
+          label: tr('完成'),
           kind: r.hasFixable ? MdButtonKind.normal : MdButtonKind.primary,
           onTap: () => Navigator.of(context).pop(),
         ),
@@ -77,13 +78,13 @@ class _WakeSetupSheet extends StatelessWidget {
               if (target.isEmpty && agent.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 24),
-                  child: Text(r.checking ? '正在检查…' : '这台设备没有需要检查的项目。',
+                  child: Text(r.checking ? tr('正在检查…') : tr('这台设备没有需要检查的项目。'),
                       textAlign: TextAlign.center, style: MdText.caption),
                 ),
               if (target.isNotEmpty)
-                _Section(title: '让这台电脑可以被远程开机', checks: target),
+                _Section(title: tr('让这台电脑可以被远程开机'), checks: target),
               if (agent.isNotEmpty)
-                _Section(title: '让这台设备为其他电脑开机（唤醒代理）', checks: agent),
+                _Section(title: tr('让这台设备为其他电脑开机（唤醒代理）'), checks: agent),
               if (steps.isNotEmpty) _ManualSteps(steps: steps),
             ],
           ),
@@ -177,7 +178,7 @@ class _CheckRow extends StatelessWidget {
                         color: MdColors.accentSoft,
                         borderRadius: BorderRadius.circular(4),
                       ),
-                      child: const Text('可自动修复',
+                      child: Text(tr('可自动修复'),
                           style: TextStyle(
                               fontSize: 10.5, color: MdColors.accent)),
                     ),
@@ -209,9 +210,9 @@ class _ManualSteps extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(left: 2, bottom: 6),
-          child: Text('还需要手动完成',
+          child: Text(tr('还需要手动完成'),
               style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,

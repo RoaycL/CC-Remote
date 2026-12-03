@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../theme.dart';
 import 'popover.dart';
+import '../i18n/i18n.dart';
 
 /// Opens [builder] as a centered modal with the shared barrier and a short
 /// fade/scale transition.
@@ -19,7 +20,7 @@ Future<T?> showMdDialog<T>(
   return showGeneralDialog<T>(
     context: context,
     barrierDismissible: barrierDismissible,
-    barrierLabel: '关闭',
+    barrierLabel: tr('关闭'),
     barrierColor: Colors.black.mdAlpha(0.18),
     transitionDuration: const Duration(milliseconds: 150),
     pageBuilder: (ctx, _, __) => builder(ctx),
@@ -159,7 +160,7 @@ Future<bool> showMdConfirm(
   BuildContext context, {
   required String title,
   required String message,
-  String confirmLabel = '确定',
+  String? confirmLabel,
   bool destructive = false,
 }) async {
   final ok = await showMdDialog<bool>(
@@ -168,9 +169,9 @@ Future<bool> showMdConfirm(
       title: title,
       width: 360,
       actions: [
-        MdButton(label: '取消', onTap: () => Navigator.of(ctx).pop(false)),
+        MdButton(label: tr('取消'), onTap: () => Navigator.of(ctx).pop(false)),
         MdButton(
-          label: confirmLabel,
+          label: confirmLabel ?? tr('确定'),
           kind: destructive ? MdButtonKind.danger : MdButtonKind.primary,
           onTap: () => Navigator.of(ctx).pop(true),
         ),
@@ -190,12 +191,12 @@ Future<String?> showMdTextInput(
   String initial = '',
   String hint = '',
   String? helper,
-  String confirmLabel = '保存',
+  String? confirmLabel,
 }) {
   return showMdDialog<String>(
     context,
-    builder: (ctx) =>
-        _TextInputDialog(title, initial, hint, helper, confirmLabel),
+    builder: (ctx) => _TextInputDialog(
+        title, initial, hint, helper, confirmLabel ?? tr('保存')),
   );
 }
 
@@ -233,7 +234,7 @@ class _TextInputDialogState extends State<_TextInputDialog> {
         title: widget.title,
         width: 360,
         actions: [
-          MdButton(label: '取消', onTap: () => Navigator.of(context).pop()),
+          MdButton(label: tr('取消'), onTap: () => Navigator.of(context).pop()),
           MdButton(
               label: widget.confirmLabel,
               kind: MdButtonKind.primary,

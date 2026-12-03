@@ -10,6 +10,7 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 
 import 'session_state.dart';
+import '../i18n/i18n.dart';
 
 const _menuStyle = MenuStyle(
   backgroundColor: WidgetStatePropertyAll(Color(0xeef7f8fa)),
@@ -117,7 +118,7 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
         ..._sessionItems,
         if (_sessionItems.isNotEmpty) const Divider(height: 8),
         _item(
-          fullscreen ? '退出全屏' : (isMacOS ? '进入全屏幕' : '全屏'),
+          fullscreen ? tr('退出全屏') : (isMacOS ? tr('进入全屏幕') : tr('全屏')),
           icon: fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
           hint: widget.session.connected.value == null
               ? null
@@ -125,7 +126,7 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
           onPressed: () => stateGlobal.setFullscreen(!fullscreen),
         ),
         _item(
-          '退出远控',
+          tr('退出远控'),
           icon: Icons.logout,
           color: const Color(0xffbd353d),
           onPressed: widget.onExit,
@@ -155,7 +156,7 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
                   _open(controller);
                 }
               },
-        child: const Text('控制中心'),
+        child: Text(tr('控制中心')),
       ),
     );
   }
@@ -239,21 +240,22 @@ class _SessionMenu {
 
     final window = <Widget>[
       for (final menu in views)
-        if (menu.value == kRemoteViewStyleAdaptive) _radio('自适应', menu),
+        if (menu.value == kRemoteViewStyleAdaptive) _radio(tr('自适应'), menu),
       for (final menu in views)
-        if (menu.value == kRemoteViewStyleOriginal) _radio('实际大小 1:1', menu),
+        if (menu.value == kRemoteViewStyleOriginal)
+          _radio(tr('实际大小 1:1'), menu),
     ];
     final display = pi.tryGetDisplayIfNotAllDisplay();
     final displayIndex = pi.currentDisplay;
-    final sound = _displayToggle(toggles, kShortcutActionToggleMute, '静音');
+    final sound = _displayToggle(toggles, kShortcutActionToggleMute, tr('静音'));
     final lockAfter = _displayToggle(
-        toggles, kShortcutActionToggleLockAfterSessionEnd, '结束后锁屏');
-    final network =
-        _displayToggle(toggles, kShortcutActionToggleQualityMonitor, '显示网络状态');
+        toggles, kShortcutActionToggleLockAfterSessionEnd, tr('结束后锁屏'));
+    final network = _displayToggle(
+        toggles, kShortcutActionToggleQualityMonitor, tr('显示网络状态'));
     final lock = _control(controls, kShortcutActionInsertLock);
     final sas = _control(controls, kShortcutActionSendCtrlAltDel);
     final security = <Widget>[
-      if (lock != null) _item('锁定被控端', onPressed: lock),
+      if (lock != null) _item(tr('锁定被控端'), onPressed: lock),
       if (lockAfter != null) lockAfter,
       ..._privacy(),
     ];
@@ -268,52 +270,53 @@ class _SessionMenu {
 
     return [
       _submenu(
-        display == null ? '显示屏' : myDeskDisplayLabel(displayIndex, display),
+        display == null ? tr('显示屏') : myDeskDisplayLabel(displayIndex, display),
         Icons.monitor_outlined,
         [
           if (display != null) ..._resolutions(displayIndex, display),
-          _submenu('缩放', Icons.zoom_in, _scale(views, window, scale)),
+          _submenu(tr('缩放'), Icons.zoom_in, _scale(views, window, scale)),
         ],
       ),
       if (pi.displays.length > 1 && myDeskCanSwitchDisplay(ffi))
         _item(
-          '切换下一个屏幕',
+          tr('切换下一个屏幕'),
           icon: Icons.skip_next,
           hint: _shortcutHint(kShortcutActionSwitchDisplayNext),
           onPressed: () =>
               ffi.shortcutModel.onTriggered(kShortcutActionSwitchDisplayNext),
         ),
       _submenu(
-        '画质',
+        tr('画质'),
         Icons.image_outlined,
         _quality(quality, toggles, fps, publicServer, direct),
       ),
-      _submenu('窗口', Icons.crop_square, window),
-      if (sound != null) _submenu('声音', Icons.volume_up_outlined, [sound]),
-      if (security.isNotEmpty) _submenu('安全', Icons.shield_outlined, security),
+      _submenu(tr('窗口'), Icons.crop_square, window),
+      if (sound != null) _submenu(tr('声音'), Icons.volume_up_outlined, [sound]),
+      if (security.isNotEmpty)
+        _submenu(tr('安全'), Icons.shield_outlined, security),
       if (peripherals.isNotEmpty)
-        _submenu('外设', Icons.keyboard_outlined, peripherals),
-      _submenu('工具', Icons.build_outlined, [
-        if (transfer != null) _item('文件传输', onPressed: transfer),
+        _submenu(tr('外设'), Icons.keyboard_outlined, peripherals),
+      _submenu(tr('工具'), Icons.build_outlined, [
+        if (transfer != null) _item(tr('文件传输'), onPressed: transfer),
         if (model.keyboard &&
             versionCmp(pi.version, '1.2.0') >= 0 &&
             bind.mainGetBuildinOption(
                     key: kOptionHideToolbarKeyboardSettings) !=
                 'Y')
           _item(
-            '观看模式',
+            tr('观看模式'),
             checked: model.viewOnly,
             onPressed: () =>
                 ffi.shortcutModel.onTriggered(kShortcutActionToggleViewOnly),
           ),
         _item(
-          '显示原工具栏',
+          tr('显示原工具栏'),
           checked: !session.hide.value,
           hint: _shortcutHint(kShortcutActionToggleToolbar),
           onPressed: () => session.switchHide(sid),
         ),
       ]),
-      if (network != null) _submenu('更多', Icons.more_horiz, [network]),
+      if (network != null) _submenu(tr('更多'), Icons.more_horiz, [network]),
     ];
   }
 
@@ -348,13 +351,14 @@ class _SessionMenu {
     return [
       if (original)
         _item(
-          '跟随被控端 (${display.originalWidth}×${display.originalHeight})',
+          tr('跟随被控端 ({0}×{1})',
+              [display.originalWidth, display.originalHeight]),
           checked: display.isOriginalResolution,
           onPressed: () =>
               change(display.originalWidth, display.originalHeight),
         ),
       if (pi.resolutions.isNotEmpty)
-        _submenu('其他分辨率', Icons.monitor_outlined, [
+        _submenu(tr('其他分辨率'), Icons.monitor_outlined, [
           for (final size in pi.resolutions)
             _item(
               '${size.width}×${size.height}',
@@ -377,7 +381,7 @@ class _SessionMenu {
       ..sort();
     return [
       ...window,
-      _submenu('自定义缩放', Icons.zoom_in, [
+      _submenu(tr('自定义缩放'), Icons.zoom_in, [
         for (final percent in percents)
           _item(
             '$percent%',
@@ -411,12 +415,12 @@ class _SessionMenu {
             .firstOrNull ??
         quality.firstWhere((menu) => menu.value == kRemoteImageQualityBalanced);
     final trueColor =
-        _displayToggle(toggles, kShortcutActionToggleTrueColor, '真彩 4:4:4');
-    const labels = {
-      kRemoteImageQualityBest: '画质优先',
-      kRemoteImageQualityBalanced: '均衡',
-      kRemoteImageQualityLow: '速度优先',
-      kRemoteImageQualityCustom: '自定义…',
+        _displayToggle(toggles, kShortcutActionToggleTrueColor, tr('真彩 4:4:4'));
+    final labels = {
+      kRemoteImageQualityBest: tr('画质优先'),
+      kRemoteImageQualityBalanced: tr('均衡'),
+      kRemoteImageQualityLow: tr('速度优先'),
+      kRemoteImageQualityCustom: tr('自定义…'),
     };
 
     final fpsItems = [
@@ -425,7 +429,7 @@ class _SessionMenu {
           versionCmp(pi.version, '1.2.0') >= 0)
         for (final value in [120, 90, 60, 30])
           _item(
-            '$value 帧',
+            tr('{0} 帧', [value]),
             checked: value == fps,
             onPressed: () =>
                 bind.sessionSetCustomFps(sessionId: sid, fps: value),
@@ -433,14 +437,14 @@ class _SessionMenu {
     ];
     return [
       _item(
-        isMacOS ? '自动（使用默认画质）' : '自动（高清）',
+        isMacOS ? tr('自动（使用默认画质）') : tr('自动（高清）'),
         onPressed: () => auto.onChanged?.call(auto.value),
       ),
       for (final menu in quality)
         _radio(labels[menu.value] ?? _menuLabel(menu.child, menu.value), menu),
       if (fpsItems.isNotEmpty)
         if (isMacOS)
-          _submenu('帧率', Icons.speed, fpsItems)
+          _submenu(tr('帧率'), Icons.speed, fpsItems)
         else ...[
           const Divider(height: 8),
           ...fpsItems,
@@ -448,7 +452,7 @@ class _SessionMenu {
       if (trueColor != null) trueColor,
       if (isMacOS && direct)
         _item(
-          '使用中转连接（重连并保存偏好）',
+          tr('使用中转连接（重连并保存偏好）'),
           onPressed: () => model.reconnect(ffi.dialogManager, sid, true),
         ),
     ];
@@ -463,11 +467,11 @@ class _SessionMenu {
     final options = toolbarPrivacyMode(privacy, context, id, ffi);
     return switch (options.length) {
       0 => [],
-      1 => [_toggle('隐私模式', options.single)],
+      1 => [_toggle(tr('隐私模式'), options.single)],
       _ => [
-          _submenu('隐私模式', Icons.visibility_off_outlined, [
+          _submenu(tr('隐私模式'), Icons.visibility_off_outlined, [
             for (final menu in options)
-              _toggle(_menuLabel(menu.child, '隐私模式'), menu),
+              _toggle(_menuLabel(menu.child, tr('隐私模式')), menu),
           ]),
         ],
     };
@@ -475,10 +479,10 @@ class _SessionMenu {
 
   List<Widget> _peripherals(String? keyboard, VoidCallback? sas) {
     final enabled = model.keyboard && !model.viewOnly;
-    const modeLabels = {
-      kKeyMapMode: '映射模式',
-      kKeyTranslateMode: '翻译模式',
-      kKeyLegacyMode: '兼容模式',
+    final modeLabels = {
+      kKeyMapMode: tr('映射模式'),
+      kKeyTranslateMode: tr('翻译模式'),
+      kKeyLegacyMode: tr('兼容模式'),
     };
     final modes = modeLabels.keys
         .where((mode) =>
@@ -493,7 +497,7 @@ class _SessionMenu {
     final mouse = toolbarKeyboardToggles(ffi);
     return [
       if (model.keyboard && modes.isNotEmpty)
-        _submenu('键盘模式', Icons.keyboard_outlined, [
+        _submenu(tr('键盘模式'), Icons.keyboard_outlined, [
           for (final mode in modes)
             _item(
               modeLabels[mode]!,
@@ -509,8 +513,9 @@ class _SessionMenu {
                   : null,
             ),
         ]),
-      if (sas != null) _item('发送 Ctrl+Alt+Del', onPressed: sas),
-      for (final menu in mouse) _toggle(_menuLabel(menu.child, '鼠标选项'), menu),
+      if (sas != null) _item(tr('发送 Ctrl+Alt+Del'), onPressed: sas),
+      for (final menu in mouse)
+        _toggle(_menuLabel(menu.child, tr('鼠标选项')), menu),
     ];
   }
 }

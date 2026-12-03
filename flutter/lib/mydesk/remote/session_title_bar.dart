@@ -13,6 +13,7 @@ import 'package:get/get.dart';
 
 import 'control_center_menu.dart';
 import 'session_state.dart';
+import '../i18n/i18n.dart';
 
 const myDeskSessionBarColor = Color(0xffe9ecf1);
 const _titleColor = Color(0xff28313d);
@@ -94,12 +95,12 @@ class _SecurityShield extends StatelessWidget {
       final encrypted = connection.secure.value == ConnectionType.strSecure;
       final direct = connection.direct.value == ConnectionType.strDirect;
       final fingerprint = FingerprintState.find(id).value;
-      final security = encrypted ? '加密连接' : '未加密连接';
-      final transport = direct ? '直连' : '中继';
+      final security = encrypted ? tr('加密连接') : tr('未加密连接');
+      final transport = direct ? tr('直连') : tr('中继');
       return Tooltip(
         message: [
-          if (valid) '$security / $transport' else '正在连接',
-          if (valid && fingerprint.isNotEmpty) '指纹 $fingerprint',
+          if (valid) '$security / $transport' else tr('正在连接'),
+          if (valid && fingerprint.isNotEmpty) tr('指纹 {0}', [fingerprint]),
         ].join('\n'),
         child: Icon(
           encrypted ? Icons.verified_user_outlined : Icons.shield_outlined,
@@ -163,7 +164,7 @@ class _MonitorTabsState extends State<_MonitorTabs> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 if (active == kAllDisplayValue && displays.isNotEmpty)
-                  _monitor('全部显示屏', selected: true),
+                  _monitor(tr('全部显示屏'), selected: true),
                 for (var i = 0; i < displays.length; i++)
                   _monitor(
                     myDeskDisplayLabel(i, displays[i]),
@@ -360,9 +361,9 @@ class _SignalBars extends StatelessWidget {
       _ => const Color(0xff388462),
     };
     return Tooltip(
-      message: bars == 0 ? '等待延迟数据' : '延迟 $delay ms',
+      message: bars == 0 ? tr('等待延迟数据') : tr('延迟 {0} ms', [delay]),
       child: Semantics(
-        label: '连接信号 $bars/4',
+        label: tr('连接信号 {0}/4', [bars]),
         child: SizedBox(
           height: 13,
           child: Row(

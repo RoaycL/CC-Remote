@@ -6,6 +6,7 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import '../devices.dart';
 import '../home.dart';
 import '../theme.dart';
+import '../i18n/i18n.dart';
 
 class MdSidebar extends StatefulWidget {
   final MdNavState state;
@@ -31,7 +32,7 @@ class _MdSidebarState extends State<MdSidebar> {
       children: [
         _SectionHeader(
           icon: Icons.devices_other_outlined,
-          label: '我的设备',
+          label: tr('我的设备'),
           open: _devicesOpen,
           onTap: () => setState(() => _devicesOpen = !_devicesOpen),
         ),
@@ -48,7 +49,7 @@ class _MdSidebarState extends State<MdSidebar> {
           _NavItem(
             leading:
                 const _TileIcon(icon: Icons.grid_view_rounded, multi: true),
-            label: '全部设备',
+            label: tr('全部设备'),
             selected: s.nav == MdNav.allDevices,
             onTap: () => widget.onNavigate(const MdNavState(MdNav.allDevices)),
           ),
@@ -56,20 +57,20 @@ class _MdSidebarState extends State<MdSidebar> {
         const SizedBox(height: 12),
         _SectionHeader(
           icon: Icons.handshake_outlined,
-          label: '远程协助',
+          label: tr('远程协助'),
           open: _assistOpen,
           onTap: () => setState(() => _assistOpen = !_assistOpen),
         ),
         if (_assistOpen) ...[
           _NavItem(
             leading: const _TileIcon(icon: Icons.connect_without_contact),
-            label: '开始协助',
+            label: tr('开始协助'),
             selected: s.nav == MdNav.assist,
             onTap: () => widget.onNavigate(const MdNavState(MdNav.assist)),
           ),
           _NavItem(
             leading: const _TileIcon(icon: Icons.bookmark_rounded),
-            label: '收藏设备',
+            label: tr('收藏设备'),
             selected: s.nav == MdNav.favorites,
             onTap: () => widget.onNavigate(const MdNavState(MdNav.favorites)),
           ),
@@ -89,7 +90,7 @@ class _MdSidebarState extends State<MdSidebar> {
           child: _NavItem(
             leading: const Icon(Icons.settings_outlined,
                 size: 18, color: MdColors.textSecondary),
-            label: '设置',
+            label: tr('设置'),
             selected: s.nav == MdNav.settings,
             onTap: () => widget.onNavigate(const MdNavState(MdNav.settings)),
           ),

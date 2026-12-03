@@ -4,6 +4,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
+import 'i18n/i18n.dart';
 
 Future<void> openMdAccountCenter({bool register = false}) async {
   try {
@@ -13,7 +14,7 @@ Future<void> openMdAccountCenter({bool register = false}) async {
         (server.scheme != 'https' && server.scheme != 'http') ||
         server.host.isEmpty ||
         server.host == 'admin.rustdesk.com') {
-      showToast('请先在设置中配置账号 API 服务器');
+      showToast(tr('请先在设置中配置账号 API 服务器'));
       return;
     }
     final base = server.replace(
@@ -27,7 +28,7 @@ Future<void> openMdAccountCenter({bool register = false}) async {
   } catch (_) {
     // The platform error can contain the configured URL.
   }
-  showToast('无法打开网页账号中心');
+  showToast(tr('无法打开网页账号中心'));
 }
 
 Future<String> fetchMdAccountEmail(String username) async {

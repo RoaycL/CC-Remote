@@ -297,7 +297,7 @@ def patch_macos_build(overlay, brand):
     overlay.literal(menu, "customModule", 'customModule="RustDesk"', f'customModule="{module}"', 2)
     for title, count in (("", 3), ("About ", 1), ("Hide ", 1), ("Quit ", 1)):
         overlay.literal(menu, f"{title}APP_NAME title", f'title="{title}APP_NAME"',
-                        f'title="{title}{name}"', count)
+                        f'title="{title}{display}"', count)
     for path, count in (("build.py", 13), ("res/osx-dist.sh", 4)):
         overlay.literal(path, "macOS app paths and packaging references", "RustDesk.app", f"{name}.app", count)
     overlay.literal("build.py", "Flutter DMG volume name", "RustDesk Installer", f"{name} Installer")

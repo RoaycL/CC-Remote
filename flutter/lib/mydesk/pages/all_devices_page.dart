@@ -9,18 +9,19 @@ import '../widgets/device_sheets.dart';
 import '../devices.dart';
 import '../theme.dart';
 import '../brand.dart';
+import '../i18n/i18n.dart';
 
 class AllDevicesPage extends StatefulWidget {
   final List<Peer> peers;
   final ValueChanged<Peer> onOpen;
   final bool grouped;
-  final String emptyHint;
+  final String? emptyHint;
   const AllDevicesPage({
     Key? key,
     required this.peers,
     required this.onOpen,
     this.grouped = true,
-    this.emptyHint = '还没有设备。连接过的设备、收藏和地址簿里的设备会显示在这里。',
+    this.emptyHint,
   }) : super(key: key);
 
   @override
@@ -66,8 +67,8 @@ class _AllDevicesPageState extends State<AllDevicesPage> {
     final peers = _peersWithSelf();
     final children = <Widget>[];
     if (widget.grouped && !_prefs.addDeviceBannerDismissed) {
-      children.add(
-          _Tip(onClose: () => _prefs.setAddDeviceBannerDismissed(true)));
+      children
+          .add(_Tip(onClose: () => _prefs.setAddDeviceBannerDismissed(true)));
       children.add(const SizedBox(height: 18));
     }
     if (peers.isEmpty) {
@@ -75,8 +76,8 @@ class _AllDevicesPageState extends State<AllDevicesPage> {
         icon: widget.grouped
             ? Icons.devices_other_outlined
             : Icons.bookmark_border_rounded,
-        title: widget.grouped ? '暂无设备' : '暂无收藏设备',
-        hint: widget.emptyHint,
+        title: widget.grouped ? tr('暂无设备') : tr('暂无收藏设备'),
+        hint: widget.emptyHint ?? tr('还没有设备。连接过的设备、收藏和地址簿里的设备会显示在这里。'),
       ));
     } else if (!widget.grouped) {
       children.addAll(peers.map(_row));
@@ -86,7 +87,7 @@ class _AllDevicesPageState extends State<AllDevicesPage> {
         if (list.isEmpty) continue;
         final open = !_prefs.isGroupCollapsed(kind);
         children.add(_GroupHeader(
-          label: kind == MdDeviceKind.computer ? '电脑' : '手机/平板',
+          label: kind == MdDeviceKind.computer ? tr('电脑') : tr('手机/平板'),
           count: list.length,
           open: open,
           onTap: () => _prefs.toggleGroupCollapsed(kind),
@@ -185,8 +186,8 @@ class _TipState extends State<_Tip> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  '添加你的其他设备',
+                Text(
+                  tr('添加你的其他设备'),
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
@@ -195,7 +196,8 @@ class _TipState extends State<_Tip> {
                 ),
                 const SizedBox(height: 5),
                 Text(
-                  '在其他设备上安装 $kMdDisplayName 并登录同一账号，或将常用设备加入收藏，即可快速进行远程控制和文件传输。',
+                  tr('在其他设备上安装 {0} 并登录同一账号，或将常用设备加入收藏，即可快速进行远程控制和文件传输。',
+                      [mdAppName]),
                   style: MdText.caption.copyWith(fontSize: 12.5, height: 1.5),
                 ),
               ],
@@ -363,8 +365,8 @@ class _DeviceRowState extends State<_DeviceRow> {
                           color: MdColors.accentSoft,
                           borderRadius: BorderRadius.circular(4),
                         ),
-                        child: const Text(
-                          '本机',
+                        child: Text(
+                          tr('本机'),
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w500,
@@ -377,8 +379,12 @@ class _DeviceRowState extends State<_DeviceRow> {
                 ),
               ),
               _InfoIconButton(
-                tooltip:
-                    'ID ${formatID(p.id)}${isSelf ? ' · 本机' : (p.online ? ' · 在线' : ' · 离线')}',
+                tooltip: tr('ID {0}{1}', [
+                  formatID(p.id),
+                  isSelf
+                      ? ' · ${tr('本机')}'
+                      : (p.online ? ' · ${tr('在线')}' : ' · ${tr('离线')}')
+                ]),
                 onTap: () => _showInfo(p, isSelf),
               ),
               const SizedBox(width: 8),

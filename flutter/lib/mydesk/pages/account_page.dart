@@ -6,6 +6,7 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import '../account.dart';
 import '../devices.dart';
 import '../theme.dart';
+import '../i18n/i18n.dart';
 
 class MdAccountPage extends StatefulWidget {
   final String username;
@@ -35,37 +36,37 @@ class _MdAccountPageState extends State<MdAccountPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _AccountCard(
-                title: '账号信息',
+                title: tr('账号信息'),
                 children: [
                   _AccountRow(
-                    label: '用户名',
+                    label: tr('用户名'),
                     trailing:
                         SelectableText(widget.username, style: MdText.body),
                   ),
                   _AccountRow(
-                    label: '邮箱',
+                    label: tr('邮箱'),
                     trailing: FutureBuilder<String>(
                       future: _email,
                       builder: (context, snapshot) {
                         if (snapshot.connectionState != ConnectionState.done) {
-                          return const Text('加载中…', style: MdText.caption);
+                          return Text(tr('加载中…'), style: MdText.caption);
                         }
                         if (snapshot.hasError) {
                           return TextButton(
                             style: _accountButtonStyle,
                             onPressed: () => setState(() =>
                                 _email = fetchMdAccountEmail(widget.username)),
-                            child: const Text('邮箱加载失败，重试'),
+                            child: Text(tr('邮箱加载失败，重试')),
                           );
                         }
                         final email = snapshot.data ?? '';
-                        return SelectableText(email.isEmpty ? '未设置' : email,
+                        return SelectableText(email.isEmpty ? tr('未设置') : email,
                             style: MdText.body);
                       },
                     ),
                   ),
                   _AccountRow(
-                    label: '修改密码',
+                    label: tr('修改密码'),
                     trailing: const _WebAccountButton(),
                   ),
                   Align(
@@ -73,18 +74,18 @@ class _MdAccountPageState extends State<MdAccountPage> {
                     child: TextButton(
                       style: _accountButtonStyle,
                       onPressed: logOutConfirmDialog,
-                      child: const Text('退出登录'),
+                      child: Text(tr('退出登录')),
                     ),
                   ),
                 ],
               ),
               _AccountCard(
-                title: '我的设备',
+                title: tr('我的设备'),
                 children: [
                   if (widget.devices.isEmpty)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.symmetric(vertical: 10),
-                      child: Text('暂无账号设备', style: MdText.caption),
+                      child: Text(tr('暂无账号设备'), style: MdText.caption),
                     ),
                   for (final peer in widget.devices)
                     _AccountRow(
@@ -101,24 +102,24 @@ class _MdAccountPageState extends State<MdAccountPage> {
                                 : MdColors.offline,
                           ),
                           const SizedBox(width: 6),
-                          Text(peer.online ? '在线' : '离线',
+                          Text(peer.online ? tr('在线') : tr('离线'),
                               style: MdText.caption),
                         ],
                       ),
                     ),
                 ],
               ),
-              const _AccountCard(
-                title: '账号管理',
+              _AccountCard(
+                title: tr('账号管理'),
                 children: [
                   _AccountRow(
-                    label: '登录中的设备',
-                    detail: '查看登录会话和强制下线需要管理员权限',
+                    label: tr('登录中的设备'),
+                    detail: tr('查看登录会话和强制下线需要管理员权限'),
                     trailing: _WebAccountButton(),
                   ),
                   _AccountRow(
-                    label: '远控记录',
-                    detail: '查看远控记录需要管理员权限',
+                    label: tr('远控记录'),
+                    detail: tr('查看远控记录需要管理员权限'),
                     trailing: _WebAccountButton(),
                   ),
                 ],
@@ -207,7 +208,7 @@ class _WebAccountButton extends StatelessWidget {
       onPressed: openMdAccountCenter,
       style: _accountButtonStyle,
       icon: const Icon(Icons.open_in_new, size: 15),
-      label: const Text('在网页账号中心管理'),
+      label: Text(tr('在网页账号中心管理')),
     );
   }
 }

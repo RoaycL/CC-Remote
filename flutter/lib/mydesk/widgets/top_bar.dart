@@ -11,6 +11,7 @@ import '../theme.dart';
 import 'popover.dart';
 import 'device_sheets.dart';
 import '../devices/device_actions.dart';
+import '../i18n/i18n.dart';
 
 class MdTopBar extends StatelessWidget {
   final String title;
@@ -90,7 +91,7 @@ class _StatusPill extends StatelessWidget {
             const SizedBox(width: 5),
           ],
           Text(
-            online ? '在线' : '离线',
+            online ? tr('在线') : tr('离线'),
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w500,
@@ -130,28 +131,28 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
         return MdMenuSurface(children: [
           MdMenuItem(
               icon: Icons.refresh_rounded,
-              label: '刷新',
+              label: tr('刷新'),
               onTap: () => pick('refresh')),
           MdMenuItem(
               icon: Icons.edit_outlined,
-              label: '重命名',
+              label: tr('重命名'),
               onTap: () => pick('rename')),
           MdMenuItem(
               icon: Icons.info_outline_rounded,
-              label: '设备信息',
+              label: tr('设备信息'),
               onTap: () => pick('info')),
           MdMenuItem(
               icon: isFav ? Icons.star_rounded : Icons.star_outline_rounded,
-              label: isFav ? '取消收藏' : '收藏设备',
+              label: isFav ? tr('取消收藏') : tr('收藏设备'),
               onTap: () => pick('fav')),
           MdMenuItem(
               icon: Icons.copy_rounded,
-              label: '复制设备 ID',
+              label: tr('复制设备 ID'),
               onTap: () => pick('copy')),
           const MdMenuDivider(),
           MdMenuItem(
               icon: Icons.delete_outline_rounded,
-              label: '删除设备',
+              label: tr('删除设备'),
               color: const Color(0xFFE5484D),
               onTap: () => pick('delete')),
         ]);
@@ -162,7 +163,7 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
     switch (action) {
       case 'refresh':
         await MdDeviceActions.instance.refresh(p);
-        showToast('已刷新');
+        showToast(tr('已刷新'));
         break;
       case 'rename':
         await mdRenamePeer(context, p);
@@ -172,7 +173,7 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
         break;
       case 'fav':
         final added = await MdDevices.instance.toggleFavorite(p.id);
-        showToast(added ? '已加入收藏' : '已取消收藏');
+        showToast(added ? tr('已加入收藏') : tr('已取消收藏'));
         break;
       case 'copy':
         await mdCopyPeerId(p);
@@ -188,7 +189,7 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
     final active = _hover || _open;
     return Builder(
       builder: (anchor) => Tooltip(
-        message: '更多操作',
+        message: tr('更多操作'),
         waitDuration: const Duration(milliseconds: 500),
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
@@ -237,7 +238,7 @@ class _ToolCluster extends StatelessWidget {
         children: [
           _ToolButton(
             icon: Icons.refresh_rounded,
-            tooltip: '刷新设备',
+            tooltip: tr('刷新设备'),
             onTap: () => MdDevices.instance.refresh(),
           ),
           _AccountButton(onAccount: onAccount),
@@ -263,7 +264,7 @@ class _AccountButton extends StatelessWidget {
       if (username.isEmpty) {
         return _ToolButton(
           icon: Icons.account_circle_outlined,
-          tooltip: '登录',
+          tooltip: tr('登录'),
           onTap: () async {
             await loginDialog();
             await MdDevices.instance.refreshAccount();
@@ -296,15 +297,15 @@ class _AccountButton extends StatelessWidget {
             child: Text(accountLabel, style: MdText.title),
           ),
           const PopupMenuDivider(height: 8),
-          const PopupMenuItem<_AccountAction>(
+          PopupMenuItem<_AccountAction>(
             value: _AccountAction.account,
             height: 36,
-            child: Text('个人中心', style: MdText.body),
+            child: Text(tr('个人中心'), style: MdText.body),
           ),
-          const PopupMenuItem<_AccountAction>(
+          PopupMenuItem<_AccountAction>(
             value: _AccountAction.logout,
             height: 36,
-            child: Text('退出登录', style: MdText.body),
+            child: Text(tr('退出登录'), style: MdText.body),
           ),
         ],
         child: SizedBox(

@@ -12,6 +12,7 @@ import '../theme.dart';
 import '../update.dart';
 import '../widgets/popover.dart';
 import '../brand.dart';
+import '../i18n/i18n.dart';
 
 void showMdServerSettings(BuildContext context) {
   Navigator.of(
@@ -39,12 +40,12 @@ class MdSettingsMenu extends StatelessWidget {
             return MdMenuSurface(children: [
               MdMenuItem(
                 icon: Icons.settings_outlined,
-                label: '设置',
+                label: tr('设置'),
                 onTap: () => run(onSettings),
               ),
               MdMenuItem(
                 icon: Icons.dns_outlined,
-                label: '服务器设置',
+                label: tr('服务器设置'),
                 onTap: () => run(() => Platform.isMacOS
                     ? showMdSettings(context, tab: MdSettingsTab.network)
                     : showMdServerSettings(context)),
@@ -52,19 +53,19 @@ class MdSettingsMenu extends StatelessWidget {
               if (MdAppLock.instance.available)
                 MdMenuItem(
                   icon: Icons.lock_outline_rounded,
-                  label: '安全锁定',
+                  label: tr('安全锁定'),
                   onTap: () => run(MdAppLock.instance.lock),
                 ),
               const MdMenuDivider(),
               MdMenuItem(
                 icon: Icons.system_update_alt_rounded,
-                label: '检查更新',
+                label: tr('检查更新'),
                 trailing: const MdUpdateDot(),
                 onTap: () => run(() => showMdCheckUpdate(context)),
               ),
               MdMenuItem(
                 icon: Icons.info_outline_rounded,
-                label: '关于 $kMdDisplayName',
+                label: tr('关于 {0}', [mdAppName]),
                 onTap: () => run(() => showMdAbout(context)),
               ),
             ]);
@@ -95,7 +96,7 @@ class _MenuIconButtonState extends State<_MenuIconButton> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: Tooltip(
-          message: '菜单',
+          message: tr('菜单'),
           waitDuration: const Duration(milliseconds: 600),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 100),
@@ -148,17 +149,17 @@ Future<void> showMdAbout(BuildContext context) async {
                         color: MdColors.accent)),
               ),
               const SizedBox(height: 12),
-              const Text(kMdDisplayName,
+              Text(mdAppName,
                   style: TextStyle(
                       fontSize: 17,
                       fontWeight: FontWeight.w700,
                       color: MdColors.textPrimary)),
               const SizedBox(height: 4),
-              Text('版本 $version',
+              Text(tr('版本 {0}', [version]),
                   style: const TextStyle(
                       fontSize: 12, color: MdColors.textSecondary)),
               const SizedBox(height: 10),
-              const Text('基于 RustDesk 开源项目（AGPL-3.0）',
+              Text(tr('基于 RustDesk 开源项目（AGPL-3.0）'),
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 11.5, color: MdColors.textMuted)),
               const SizedBox(height: 18),
@@ -173,7 +174,7 @@ Future<void> showMdAbout(BuildContext context) async {
                         borderRadius: BorderRadius.circular(7)),
                   ),
                   onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('好的', style: TextStyle(fontSize: 13)),
+                  child: Text(tr('好的'), style: TextStyle(fontSize: 13)),
                 ),
               ),
             ]),
@@ -209,7 +210,7 @@ class MdServerSetupGate extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('尚未配置服务器 · 登录账号自动同步 / 手动设置', style: MdText.h2),
+                  Text(tr('尚未配置服务器 · 登录账号自动同步 / 手动设置'), style: MdText.h2),
                   const SizedBox(height: 12),
                   TextButtonTheme(
                     data: TextButtonThemeData(
@@ -226,17 +227,17 @@ class MdServerSetupGate extends StatelessWidget {
                           TextButton(
                             onPressed:
                                 settings.busy ? null : () => loginDialog(),
-                            child: const Text('登录账号'),
+                            child: Text(tr('登录账号')),
                           ),
                         TextButton(
                           onPressed: () => showMdServerSettings(context),
-                          child: const Text('手动设置'),
+                          child: Text(tr('手动设置')),
                         ),
                         TextButton(
                           onPressed: settings.busy
                               ? null
                               : () => settings.setPublicServer(true),
-                          child: const Text('使用公共服务器'),
+                          child: Text(tr('使用公共服务器')),
                         ),
                       ],
                     ),
@@ -322,12 +323,14 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
   }
 
   String _status(BuildContext context) {
-    if (!_settings.loggedIn) return '未登录';
+    if (!_settings.loggedIn) return tr('未登录');
     final time = _settings.syncedAt;
-    if (time == null) return '仅本机';
+    if (time == null) return tr('仅本机');
     final formats = MaterialLocalizations.of(context);
-    return '已同步 · ${formats.formatCompactDate(time)} '
-        '${formats.formatTimeOfDay(TimeOfDay.fromDateTime(time))}';
+    return tr('已同步 · {0} {1}', [
+      formats.formatCompactDate(time),
+      formats.formatTimeOfDay(TimeOfDay.fromDateTime(time))
+    ]);
   }
 
   @override
@@ -344,7 +347,7 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
           backgroundColor: MdColors.contentBg,
           foregroundColor: MdColors.textPrimary,
           elevation: 0,
-          title: const Text('服务器设置', style: MdText.h2),
+          title: Text(tr('服务器设置'), style: MdText.h2),
         ),
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
@@ -356,9 +359,10 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _field('账号服务器', _account, enabled, hint: 'https://…'),
-                  _field('ID 服务器', _id, enabled, hint: 'hbbs 主机名或 IP'),
-                  _field('中继服务器', _relay, enabled, hint: 'hbbr 主机名或 IP'),
+                  _field(tr('账号服务器'), _account, enabled, hint: 'https://…'),
+                  _field(tr('ID 服务器'), _id, enabled, hint: tr('hbbs 主机名或 IP')),
+                  _field(tr('中继服务器'), _relay, enabled,
+                      hint: tr('hbbr 主机名或 IP')),
                   _field('Key', _key, enabled, secret: true),
                   Wrap(
                     spacing: 8,
@@ -367,23 +371,23 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
                       FilledButton(
                         onPressed:
                             enabled ? () => _settings.save(_draft()) : null,
-                        child: const Text('保存'),
+                        child: Text(tr('保存')),
                       ),
                       OutlinedButton(
                         onPressed: enabled && _settings.loggedIn ? _sync : null,
-                        child: const Text('从账号同步'),
+                        child: Text(tr('从账号同步')),
                       ),
                       OutlinedButton(
                         onPressed:
                             enabled ? () => _settings.test(_draft()) : null,
-                        child: const Text('测试连接'),
+                        child: Text(tr('测试连接')),
                       ),
                       if (_settings.usePublicServer)
                         TextButton(
                           onPressed: enabled
                               ? () => _settings.setPublicServer(false)
                               : null,
-                          child: const Text('停用公共服务器'),
+                          child: Text(tr('停用公共服务器')),
                         ),
                     ],
                   ),
@@ -430,7 +434,7 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
           border: const OutlineInputBorder(),
           suffixIcon: secret
               ? IconButton(
-                  tooltip: _showKey ? '隐藏 Key' : '显示 Key',
+                  tooltip: _showKey ? tr('隐藏 Key') : tr('显示 Key'),
                   icon: Icon(
                     _showKey ? Icons.visibility_off : Icons.visibility,
                   ),

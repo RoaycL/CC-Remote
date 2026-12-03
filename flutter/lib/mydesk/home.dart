@@ -25,6 +25,7 @@ import 'widgets/sidebar.dart';
 import 'widgets/top_bar.dart';
 import 'update.dart';
 import 'updater/update_model.dart';
+import 'i18n/i18n.dart';
 
 Future<void> ensureMyDeskMinSize() async {
   const minSize = Size(900, 640);
@@ -174,16 +175,16 @@ class _MyDeskHomeState extends State<MyDeskHome> {
         title = peer == null ? '' : mdDisplayName(peer);
         break;
       case MdNav.allDevices:
-        title = '全部设备';
+        title = tr('全部设备');
         break;
       case MdNav.assist:
-        title = '远程协助';
+        title = tr('远程协助');
         break;
       case MdNav.favorites:
-        title = '收藏设备';
+        title = tr('收藏设备');
         break;
       case MdNav.account:
-        title = '我的';
+        title = tr('我的');
         break;
       case MdNav.settings:
         title = '';
@@ -193,7 +194,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
     switch (page) {
       case MdNav.device:
         body = peer == null
-            ? const Center(child: Text('设备不存在', style: MdText.itemDim))
+            ? Center(child: Text(tr('设备不存在'), style: MdText.itemDim))
             : DevicePage(peer: peer);
         break;
       case MdNav.allDevices:
@@ -205,7 +206,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
       case MdNav.favorites:
         body = AllDevicesPage(
           peers: devices.favorites,
-          emptyHint: '还没有收藏的设备',
+          emptyHint: tr('还没有收藏的设备'),
           grouped: false,
           onOpen: (p) => _go(MdNavState(MdNav.device, p.id)),
         );

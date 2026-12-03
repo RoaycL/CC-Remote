@@ -11,6 +11,7 @@ import 'brand.dart';
 import 'theme.dart';
 import 'updater/update_model.dart';
 import 'widgets/popover.dart';
+import 'i18n/i18n.dart';
 
 const _kReleasesPage = 'https://github.com/RoaycL/CC-Remote/releases';
 const _kGreen = Color(0xFF34C759);
@@ -109,25 +110,25 @@ class _UpdateDialog extends StatelessWidget {
     switch (m.phase) {
       case MdUpdatePhase.idle:
       case MdUpdatePhase.checking:
-        return const _Centered(leading: _Spinner(), title: '正在检查更新…');
+        return _Centered(leading: _Spinner(), title: tr('正在检查更新…'));
       case MdUpdatePhase.upToDate:
         return _Centered(
           leading:
               const Icon(Icons.check_circle_rounded, size: 44, color: _kGreen),
-          title: '已是最新版本',
-          desc: '$kMdDisplayName ${m.currentVersion}',
-          actions: [_Btn(label: '好的', primary: true, onTap: close)],
+          title: tr('已是最新版本'),
+          desc: '$mdAppName ${m.currentVersion}',
+          actions: [_Btn(label: tr('好的'), primary: true, onTap: close)],
         );
       case MdUpdatePhase.failed:
         return _Centered(
           leading: const Icon(Icons.error_outline_rounded,
               size: 44, color: _kOrange),
-          title: '更新失败',
-          desc: m.error ?? '请检查网络连接后重试。',
+          title: tr('更新失败'),
+          desc: m.error ?? tr('请检查网络连接后重试。'),
           actions: [
-            _Btn(label: '关闭', onTap: close),
+            _Btn(label: tr('关闭'), onTap: close),
             _Btn(
-                label: '重试',
+                label: tr('重试'),
                 primary: true,
                 onTap: () => unawaited(
                     m.latestVersion == null ? m.check() : m.download())),
@@ -153,8 +154,9 @@ class _NewVersion extends StatelessWidget {
         m.phase == MdUpdatePhase.ready || m.phase == MdUpdatePhase.installing;
     final date = m.publishedAt;
     final sub = [
-      '当前 ${m.currentVersion}',
-      if (date != null) '发布于 ${date.year}-${_2(date.month)}-${_2(date.day)}',
+      tr('当前 {0}', [m.currentVersion]),
+      if (date != null)
+        tr('发布于 {0}-{1}-{2}', [date.year, _2(date.month), _2(date.day)]),
     ].join(' · ');
 
     return Column(
@@ -179,8 +181,8 @@ class _NewVersion extends StatelessWidget {
               children: [
                 Text(
                   ready
-                      ? '新版本 ${m.latestVersion ?? ''} 已准备好'
-                      : '发现新版本 ${m.latestVersion ?? ''}',
+                      ? tr('新版本 {0} 已准备好', [m.latestVersion ?? ''])
+                      : tr('发现新版本 {0}', [m.latestVersion ?? '']),
                   style: const TextStyle(
                       fontSize: 15.5,
                       fontWeight: FontWeight.w700,
@@ -195,7 +197,7 @@ class _NewVersion extends StatelessWidget {
           ),
         ]),
         const SizedBox(height: 14),
-        const Text('更新日志',
+        Text(tr('更新日志'),
             style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
@@ -215,8 +217,8 @@ class _NewVersion extends StatelessWidget {
         final total = m.totalBytes;
         final done = m.downloadedBytes;
         final label = total != null && done != null
-            ? '正在下载 ${_mb(done)} / ${_mb(total)}'
-            : '正在下载…';
+            ? tr('正在下载 {0} / {1}', [_mb(done), _mb(total)])
+            : tr('正在下载…');
         return Padding(
           padding: const EdgeInsets.only(bottom: 14),
           child:
@@ -243,14 +245,14 @@ class _NewVersion extends StatelessWidget {
               : Icons.restart_alt_rounded,
           color: m.hasActiveSessions ? _kOrange : MdColors.accent,
           text: m.hasActiveSessions
-              ? '当前有远程会话，更新时连接会短暂中断，完成后远程服务会自动恢复。'
-              : '更新包已下载完成。是否立即更新？$kMdDisplayName 会自动重启，远程服务随之恢复。',
+              ? tr('当前有远程会话，更新时连接会短暂中断，完成后远程服务会自动恢复。')
+              : tr('更新包已下载完成。是否立即更新？{0} 会自动重启，远程服务随之恢复。', [mdAppName]),
         );
       case MdUpdatePhase.installing:
-        return const _Note(
+        return _Note(
           icon: Icons.downloading_rounded,
           color: MdColors.accent,
-          text: '正在安装更新，完成后会自动重启…',
+          text: tr('正在安装更新，完成后会自动重启…'),
           spinner: true,
         );
       default:
@@ -263,9 +265,9 @@ class _NewVersion extends StatelessWidget {
       case MdUpdatePhase.available:
         if (!m.canInstallInPlace) {
           return _ActionRow([
-            _Btn(label: '稍后', onTap: onClose),
+            _Btn(label: tr('稍后'), onTap: onClose),
             _Btn(
-              label: '前往下载',
+              label: tr('前往下载'),
               primary: true,
               onTap: () {
                 onClose();
@@ -276,22 +278,22 @@ class _NewVersion extends StatelessWidget {
           ]);
         }
         return _ActionRow([
-          _Btn(label: '稍后', onTap: onClose),
+          _Btn(label: tr('稍后'), onTap: onClose),
           _Btn(
-              label: '下载更新',
+              label: tr('下载更新'),
               primary: true,
               onTap: () => unawaited(m.download())),
         ]);
       case MdUpdatePhase.downloading:
         return _ActionRow([
-          _Btn(label: '取消下载', onTap: m.cancelDownload),
-          _Btn(label: '后台下载', onTap: onClose),
+          _Btn(label: tr('取消下载'), onTap: m.cancelDownload),
+          _Btn(label: tr('后台下载'), onTap: onClose),
         ]);
       case MdUpdatePhase.ready:
         return _ActionRow([
-          _Btn(label: '稍后', onTap: onClose),
+          _Btn(label: tr('稍后'), onTap: onClose),
           _Btn(
-              label: '更新并重启',
+              label: tr('更新并重启'),
               primary: true,
               onTap: () => unawaited(m.installAndRestart(
                   confirmActiveSessions: m.hasActiveSessions))),
@@ -360,7 +362,7 @@ class _Changelog extends StatelessWidget {
       ));
     }
     if (children.isEmpty) {
-      children.add(const Text('本次更新包含问题修复和体验改进。', style: _body));
+      children.add(Text(tr('本次更新包含问题修复和体验改进。'), style: _body));
     }
     return Container(
       constraints: const BoxConstraints(maxHeight: 220),

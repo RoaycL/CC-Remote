@@ -9,6 +9,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
+import '../i18n/i18n.dart';
 
 bool get mdGlassPlatform => Platform.isMacOS;
 
@@ -127,7 +128,7 @@ class _MdPopoverRoute<T> extends PopupRoute<T> {
   @override
   bool get barrierDismissible => true;
   @override
-  String? get barrierLabel => '关闭';
+  String? get barrierLabel => tr('关闭');
   @override
   Duration get transitionDuration => const Duration(milliseconds: 140);
   @override

@@ -11,6 +11,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../theme.dart';
+import '../i18n/i18n.dart';
 
 class _IncomingSession {
   const _IncomingSession(this.id, this.peerId, this.name, this.type);
@@ -158,7 +159,7 @@ class MdIncomingState extends ChangeNotifier {
         _disconnecting = null;
         if (n > 0) {
           _disconnectError = (
-            message: '未能确认远控已断开，请重试或使用连接管理窗口',
+            message: tr('未能确认远控已断开，请重试或使用连接管理窗口'),
             ids: pending.ids,
           );
         }
@@ -211,7 +212,7 @@ class MdIncomingState extends ChangeNotifier {
       if (_disconnecting != pending) return;
       _disconnecting = null;
       _disconnectError = (
-        message: '无法发送断开请求，请重试或使用连接管理窗口',
+        message: tr('无法发送断开请求，请重试或使用连接管理窗口'),
         ids: pending.ids,
       );
       notifyListeners();
@@ -294,8 +295,8 @@ class _IncomingBannerState extends State<IncomingBanner> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            '本机被控中',
+                          Text(
+                            tr('本机被控中'),
                             style: TextStyle(
                               color: Colors.white,
                               fontSize: 15.5,
@@ -304,7 +305,7 @@ class _IncomingBannerState extends State<IncomingBanner> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '当前有 ${incoming.count} 台设备正在控制此电脑',
+                            tr('当前有 {0} 台设备正在控制此电脑', [incoming.count]),
                             style: TextStyle(
                               color: Colors.white.mdAlpha(0.92),
                               fontSize: 11.5,
@@ -317,7 +318,7 @@ class _IncomingBannerState extends State<IncomingBanner> {
                       top: 8,
                       right: 8,
                       child: Tooltip(
-                        message: '展开详情',
+                        message: tr('展开详情'),
                         waitDuration: const Duration(milliseconds: 500),
                         child: Container(
                           width: 24,
@@ -414,8 +415,8 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                           crossAxisAlignment: CrossAxisAlignment.baseline,
                           textBaseline: TextBaseline.alphabetic,
                           children: [
-                            const Text(
-                              '本机被控中',
+                            Text(
+                              tr('本机被控中'),
                               style: TextStyle(
                                 color: Colors.white,
                                 fontSize: 24,
@@ -439,7 +440,7 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          '当前有 ${incoming.count} 台设备正在控制此电脑',
+                          tr('当前有 {0} 台设备正在控制此电脑', [incoming.count]),
                           style: TextStyle(
                             color: Colors.white.mdAlpha(0.92),
                             fontSize: 13.5,
@@ -452,7 +453,7 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                     top: 12,
                     right: 14,
                     child: Tooltip(
-                      message: '收起',
+                      message: tr('收起'),
                       waitDuration: const Duration(milliseconds: 400),
                       child: MouseRegion(
                         cursor: SystemMouseCursors.click,
@@ -491,8 +492,8 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          '当前远控连接',
+                        Text(
+                          tr('当前远控连接'),
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
@@ -501,7 +502,7 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                         ),
                         if (sessions != null && sessions.isNotEmpty)
                           _disconnectButton(
-                            '断开所有远控',
+                            tr('断开所有远控'),
                             disconnecting ? null : () => incoming._disconnect(),
                           ),
                       ],
@@ -513,9 +514,9 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                         child: Text(error, style: MdText.caption),
                       )
                     else if (disconnecting)
-                      const Padding(
+                      Padding(
                         padding: EdgeInsets.only(bottom: 12),
-                        child: Text('正在断开远控…', style: MdText.caption),
+                        child: Text(tr('正在断开远控…'), style: MdText.caption),
                       ),
                     if (sessions != null)
                       for (final session in sessions)
@@ -534,13 +535,18 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                               style: MdText.title,
                             ),
                             subtitle: Text(
-                              '${session.peerId}  ·  ${session.type == 'remote' ? '远程控制' : session.type}',
+                              tr('{0}  ·  {1}', [
+                                session.peerId,
+                                session.type == 'remote'
+                                    ? tr('远程控制')
+                                    : session.type
+                              ]),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: MdText.caption,
                             ),
                             trailing: _disconnectButton(
-                              '断开远控',
+                              tr('断开远控'),
                               disconnecting
                                   ? null
                                   : () => incoming._disconnect(session.id),
@@ -574,7 +580,7 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    '${incoming.count} 台远程设备正在控制此电脑',
+                                    tr('{0} 台远程设备正在控制此电脑', [incoming.count]),
                                     style: const TextStyle(
                                       fontSize: 14,
                                       fontWeight: FontWeight.w500,
@@ -584,7 +590,7 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                                   const SizedBox(height: 4),
                                   Row(
                                     children: [
-                                      const Text('远程控制', style: MdText.caption),
+                                      Text(tr('远程控制'), style: MdText.caption),
                                       Container(
                                         width: 1,
                                         height: 11,
@@ -595,7 +601,10 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                                       ValueListenableBuilder<Duration>(
                                         valueListenable: incoming._elapsed,
                                         builder: (_, elapsed, __) => Text(
-                                          '连接时长 ${MdIncomingState._formatDuration(elapsed)}',
+                                          tr('连接时长 {0}', [
+                                            MdIncomingState._formatDuration(
+                                                elapsed)
+                                          ]),
                                           style: MdText.caption.copyWith(
                                             fontFeatures: const [
                                               FontFeature.tabularFigures()
@@ -609,8 +618,8 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                               ),
                             ),
                             const SizedBox(width: 12),
-                            const Text(
-                              '请在连接管理窗口中管理连接',
+                            Text(
+                              tr('请在连接管理窗口中管理连接'),
                               style: TextStyle(
                                 fontSize: 12,
                                 color: MdColors.textTertiary,

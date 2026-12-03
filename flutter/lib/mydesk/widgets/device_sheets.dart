@@ -12,6 +12,7 @@ import '../devices/device_groups.dart';
 import '../theme.dart';
 import '../wake/wake_model.dart';
 import 'md_dialog.dart';
+import '../i18n/i18n.dart';
 
 MdDeviceActions get _actions => MdDeviceActions.instance;
 
@@ -39,35 +40,36 @@ Future<void> mdRenamePeer(BuildContext context, Peer p) async {
   final fallback = p.hostname.isNotEmpty ? p.hostname : formatID(p.id);
   final res = await showMdTextInput(
     context,
-    title: '重命名',
+    title: tr('重命名'),
     initial: current,
     hint: fallback,
-    helper: '留空则显示设备原名称「$fallback」',
+    helper: tr('留空则显示设备原名称「{0}」', [fallback]),
   );
   if (res == null || res == current) return;
   await _actions.setAlias(p, res);
-  showToast(res.isEmpty ? '已恢复原名称' : '已重命名');
+  showToast(res.isEmpty ? tr('已恢复原名称') : tr('已重命名'));
 }
 
 /// Returns true when the device was removed.
 Future<bool> mdDeletePeer(BuildContext context, Peer p) async {
   if (isThisDevice(p)) {
-    showToast('不能删除本机');
+    showToast(tr('不能删除本机'));
     return false;
   }
   final ok = await showMdConfirm(
     context,
-    title: '删除设备',
-    message: '将「${mdDisplayName(p)}」从设备列表、收藏和地址簿中移除。\n之后仍可通过设备 ID 重新连接。',
-    confirmLabel: '删除',
+    title: tr('删除设备'),
+    message:
+        tr('将「{0}」从设备列表、收藏和地址簿中移除。\n之后仍可通过设备 ID 重新连接。', [mdDisplayName(p)]),
+    confirmLabel: tr('删除'),
     destructive: true,
   );
   if (!ok) return false;
   final removed = await _actions.delete(p);
   if (!removed) {
-    showToast('这台设备来自你的账号设备列表，需在账号后台移除');
+    showToast(tr('这台设备来自你的账号设备列表，需在账号后台移除'));
   } else {
-    showToast('已删除');
+    showToast(tr('已删除'));
   }
   return removed;
 }
@@ -79,26 +81,26 @@ bool mdCanWake(Peer p) =>
 
 String mdWakeFailureText(MdWakeFailure? f) => switch (f) {
       MdWakeFailure.noAgent =>
-        '这台设备所在的局域网里没有可用的唤醒代理。请在同一局域网内一台常开的设备上打开「作为唤醒代理」',
-      MdWakeFailure.noNetworkInfo => '还没有这台设备的网卡信息。请先让它开机并登录同一账号一次',
-      MdWakeFailure.agentOffline => '唤醒代理设备当前不在线',
-      MdWakeFailure.timeout => '已发送开机指令，但设备没有上线。请检查它的 BIOS 网络唤醒设置',
-      MdWakeFailure.notLoggedIn => '登录账号后才能通过唤醒代理远程开机',
-      _ => '网络异常，开机指令未能送达，请稍后重试',
+        tr('这台设备所在的局域网里没有可用的唤醒代理。请在同一局域网内一台常开的设备上打开「作为唤醒代理」'),
+      MdWakeFailure.noNetworkInfo => tr('还没有这台设备的网卡信息。请先让它开机并登录同一账号一次'),
+      MdWakeFailure.agentOffline => tr('唤醒代理设备当前不在线'),
+      MdWakeFailure.timeout => tr('已发送开机指令，但设备没有上线。请检查它的 BIOS 网络唤醒设置'),
+      MdWakeFailure.notLoggedIn => tr('登录账号后才能通过唤醒代理远程开机'),
+      _ => tr('网络异常，开机指令未能送达，请稍后重试'),
     };
 
 Future<void> mdWakePeer(BuildContext context, Peer p) async {
   if (!mdCanWake(p)) {
-    showToast(p.online ? '设备已在线' : '需要同一局域网，或在设备所在局域网开启唤醒代理');
+    showToast(p.online ? tr('设备已在线') : tr('需要同一局域网，或在设备所在局域网开启唤醒代理'));
     return;
   }
   final wake = MdWake.instance;
-  showToast('正在发送开机指令…');
+  showToast(tr('正在发送开机指令…'));
   await wake.wake(p.id);
   switch (wake.stateOf(p.id)) {
     case MdWakeState.online:
       _actions.refresh(p);
-      showToast('${mdDisplayName(p)} 已开机');
+      showToast(tr('{0} 已开机', [mdDisplayName(p)]));
       break;
     case MdWakeState.failed:
       showToast(mdWakeFailureText(wake.failureOf(p.id)),
@@ -111,7 +113,7 @@ Future<void> mdWakePeer(BuildContext context, Peer p) async {
 
 Future<void> mdCopyPeerId(Peer p) async {
   await Clipboard.setData(ClipboardData(text: formatID(p.id)));
-  showToast('已复制设备 ID');
+  showToast(tr('已复制设备 ID'));
 }
 
 // ------------------------------------------------------------ 设备信息
@@ -125,23 +127,23 @@ Future<void> showMdDeviceInfo(BuildContext context, Peer p) {
         final peer = MdDevices.instance.byId(p.id) ?? p;
         final info = _actions.info(peer);
         final rows = <(String, String)>[
-          ('设备 ID', formatID(info.id)),
-          if (info.hostname != null) ('主机名', info.hostname!),
-          if (info.username != null) ('用户名', info.username!),
-          if (info.platform != null) ('系统', info.platform!),
-          if (info.version != null) ('客户端版本', info.version!),
-          if (info.loginName != null) ('登录账号', info.loginName!),
-          if (info.deviceGroupName != null) ('设备分组', info.deviceGroupName!),
-          if (info.tags.isNotEmpty) ('标签', info.tags.join('、')),
-          if (info.forceAlwaysRelay) ('连接方式', '始终通过中继'),
-          if (info.note != null) ('备注', info.note!),
+          (tr('设备 ID'), formatID(info.id)),
+          if (info.hostname != null) (tr('主机名'), info.hostname!),
+          if (info.username != null) (tr('用户名'), info.username!),
+          if (info.platform != null) (tr('系统'), info.platform!),
+          if (info.version != null) (tr('客户端版本'), info.version!),
+          if (info.loginName != null) (tr('登录账号'), info.loginName!),
+          if (info.deviceGroupName != null) (tr('设备分组'), info.deviceGroupName!),
+          if (info.tags.isNotEmpty) (tr('标签'), info.tags.join(tr('、'))),
+          if (info.forceAlwaysRelay) (tr('连接方式'), tr('始终通过中继')),
+          if (info.note != null) (tr('备注'), info.note!),
         ];
         return MdDialogFrame(
-          title: '设备信息',
+          title: tr('设备信息'),
           width: 400,
           actions: [
             MdButton(
-                label: '完成',
+                label: tr('完成'),
                 kind: MdButtonKind.primary,
                 onTap: () => Navigator.of(ctx).pop()),
           ],
@@ -152,12 +154,12 @@ Future<void> showMdDeviceInfo(BuildContext context, Peer p) {
               children: [
                 _InfoCard(children: [
                   _InfoRow(
-                    label: '名称',
+                    label: tr('名称'),
                     value: mdDisplayName(peer),
                     trailing: info.isSelf
-                        ? const _Tag('本机')
+                        ? _Tag(tr('本机'))
                         : MdButton(
-                            label: '重命名',
+                            label: tr('重命名'),
                             kind: MdButtonKind.plain,
                             onTap: () => mdRenamePeer(ctx, peer)),
                   ),
@@ -165,18 +167,18 @@ Future<void> showMdDeviceInfo(BuildContext context, Peer p) {
                 const SizedBox(height: 10),
                 _InfoCard(children: [
                   _InfoRow(
-                    label: '状态',
-                    value: info.online ? '在线' : '离线',
+                    label: tr('状态'),
+                    value: info.online ? tr('在线') : tr('离线'),
                     valueColor: info.online ? MdColors.online : null,
                   ),
                   for (final (k, v) in rows)
                     _InfoRow(
                       label: k,
                       value: v,
-                      trailing: k == '设备 ID'
+                      trailing: k == tr('设备 ID')
                           ? _IconBtn(
                               icon: Icons.copy_rounded,
-                              tooltip: '复制',
+                              tooltip: tr('复制'),
                               onTap: () => mdCopyPeerId(peer))
                           : null,
                     ),
@@ -347,17 +349,22 @@ class _MoreToolsState extends State<_MoreTools> {
   @override
   Widget build(BuildContext context) {
     return MdDialogFrame(
-      title: _editing ? '调整顺序' : '更多工具',
+      title: _editing ? tr('调整顺序') : tr('更多工具'),
       width: 380,
       leadingAction:
-          _editing ? null : MdButton(label: '调整顺序', onTap: _startEdit),
+          _editing ? null : MdButton(label: tr('调整顺序'), onTap: _startEdit),
       actions: _editing
           ? [
               MdButton(
-                  label: '取消', onTap: () => setState(() => _editing = false)),
-              MdButton(label: '完成', kind: MdButtonKind.primary, onTap: _save),
+                  label: tr('取消'),
+                  onTap: () => setState(() => _editing = false)),
+              MdButton(
+                  label: tr('完成'), kind: MdButtonKind.primary, onTap: _save),
             ]
-          : [MdButton(label: '关闭', onTap: () => Navigator.of(context).pop())],
+          : [
+              MdButton(
+                  label: tr('关闭'), onTap: () => Navigator.of(context).pop())
+            ],
       child: AnimatedSize(
         duration: const Duration(milliseconds: 160),
         alignment: Alignment.topCenter,
@@ -378,8 +385,8 @@ class _MoreToolsState extends State<_MoreTools> {
             enabled:
                 t == MdTool.wakeOnLan ? mdCanWake(p) : _actions.isEnabled(p, t),
             disabledHint: t == MdTool.wakeOnLan
-                ? (p.online ? '设备已在线' : '无可用唤醒方式')
-                : '设备离线',
+                ? (p.online ? tr('设备已在线') : tr('无可用唤醒方式'))
+                : tr('设备离线'),
             onTap: () {
               Navigator.of(context).pop();
               if (t == MdTool.wakeOnLan) {
@@ -401,7 +408,9 @@ class _MoreToolsState extends State<_MoreTools> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('勾选的工具（最多 ${MdDeviceActions.maxPinnedTools} 个）会显示在设备页的工具栏，拖动调整顺序。',
+        Text(
+            tr('勾选的工具（最多 {0} 个）会显示在设备页的工具栏，拖动调整顺序。',
+                [MdDeviceActions.maxPinnedTools]),
             style: const TextStyle(
                 fontSize: 12, height: 1.4, color: MdColors.textSecondary)),
         const SizedBox(height: 10),

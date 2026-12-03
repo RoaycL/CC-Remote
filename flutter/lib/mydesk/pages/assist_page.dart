@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import '../connect.dart';
 import '../theme.dart';
 import '../widgets/setup_cards.dart';
+import '../i18n/i18n.dart';
 
 class AssistPage extends StatelessWidget {
   const AssistPage({Key? key}) : super(key: key);
@@ -81,9 +82,9 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
         children: [
           Row(
             children: [
-              const Text('本设备', style: MdText.h2),
+              Text(tr('本设备'), style: MdText.h2),
               const Spacer(),
-              const Text('允许他人远程协助', style: MdText.caption),
+              Text(tr('允许他人远程协助'), style: MdText.caption),
               const SizedBox(width: 8),
               Transform.scale(
                 scale: 0.75,
@@ -105,7 +106,7 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('本设备 ID', style: MdText.caption),
+                    Text(tr('本设备 ID'), style: MdText.caption),
                     const SizedBox(height: 6),
                     FittedBox(
                       fit: BoxFit.scaleDown,
@@ -120,7 +121,7 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('一次性验证码', style: MdText.caption),
+                    Text(tr('一次性验证码'), style: MdText.caption),
                     const SizedBox(height: 6),
                     Row(
                       children: [
@@ -130,27 +131,27 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
                           icon: _showCode
                               ? Icons.visibility_outlined
                               : Icons.visibility_off_outlined,
-                          tooltip: _showCode ? '隐藏' : '显示',
+                          tooltip: _showCode ? tr('隐藏') : tr('显示'),
                           onTap: () => setState(() => _showCode = !_showCode),
                         ),
                         _IconBtn(
                           icon: Icons.refresh_rounded,
-                          tooltip: '刷新验证码',
+                          tooltip: tr('刷新验证码'),
                           onTap: () => bind.mainUpdateTemporaryPassword(),
                         ),
                         const SizedBox(width: 4),
                         _SmallButton(
-                          label: '复制并分享',
+                          label: tr('复制并分享'),
                           onTap: () {
-                            Clipboard.setData(
-                                ClipboardData(text: '设备 ID：$id\n验证码：$code'));
-                            showToast('已复制');
+                            Clipboard.setData(ClipboardData(
+                                text: tr('设备 ID：{0}\n验证码：{1}', [id, code])));
+                            showToast(tr('已复制'));
                           },
                         ),
                       ],
                     ),
                     const SizedBox(height: 4),
-                    const Text('每次远控结束后自动刷新', style: MdText.caption),
+                    Text(tr('每次远控结束后自动刷新'), style: MdText.caption),
                   ],
                 ),
               ),
@@ -199,11 +200,11 @@ class _PartnerCardState extends State<_PartnerCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('远控伙伴设备', style: MdText.h2),
+          Text(tr('远控伙伴设备'), style: MdText.h2),
           const SizedBox(height: 4),
-          const Text('输入对方的设备 ID，连接时再输入对方的验证码', style: MdText.caption),
+          Text(tr('输入对方的设备 ID，连接时再输入对方的验证码'), style: MdText.caption),
           const Divider(height: 24, color: MdColors.cardBorder),
-          const Text('伙伴的设备 ID', style: MdText.caption),
+          Text(tr('伙伴的设备 ID'), style: MdText.caption),
           const SizedBox(height: 8),
           Row(
             children: [
@@ -215,7 +216,7 @@ class _PartnerCardState extends State<_PartnerCard> {
                   onSubmitted: (_) => _connect(),
                   style: MdText.body,
                   decoration: InputDecoration(
-                    hintText: '请输入设备 ID',
+                    hintText: tr('请输入设备 ID'),
                     hintStyle: MdText.itemDim.copyWith(fontSize: 13),
                     isDense: true,
                     filled: true,
@@ -237,13 +238,14 @@ class _PartnerCardState extends State<_PartnerCard> {
                 ),
               ),
               const SizedBox(width: 12),
-              SizedBox(
-                height: 34,
-                width: 96,
+              ConstrainedBox(
+                constraints: const BoxConstraints(
+                    minWidth: 96, minHeight: 34, maxHeight: 34),
                 child: ElevatedButton(
                   onPressed: can ? _connect : null,
                   style: ElevatedButton.styleFrom(
                     elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     backgroundColor: MdColors.accent,
                     disabledBackgroundColor: MdColors.pillGrey,
                     foregroundColor: Colors.white,
@@ -251,7 +253,7 @@ class _PartnerCardState extends State<_PartnerCard> {
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(6)),
                   ),
-                  child: const Text('连接'),
+                  child: Text(tr('连接')),
                 ),
               ),
             ],
