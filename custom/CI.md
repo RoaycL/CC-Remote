@@ -6,18 +6,38 @@
 
 在仓库 **Settings → Actions → General → Workflow permissions** 启用 **Allow GitHub Actions to create and approve pull requests**。同步使用 GitHub 自动提供的 `GITHUB_TOKEN`。如果仓库规则限制向 `master` 或 `sync/upstream-*` 推送，需允许同步作业执行对应的普通推送。参见 [GitHub Actions 仓库设置](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)。
 
-## 构建 Secrets
+## 服务器变量
 
-安装包不内置 ID 服务器、中继服务器和 Key。用户首次打开时在「≡ → 服务器设置」填写自建 hbbs/hbbr，登录后配置随账号同步到其他设备（服务端为 `mydesk-server` 的 `sync` 服务，`/api/mydesk/server-config`）。
+内置服务器由仓库的 Actions **变量**（不是 Secrets）决定，位置是 **Settings → Secrets and variables → Actions → Variables**。这些值会写进安装包，本身不保密。fork 后改成自己的部署即可，不需要改代码。
+
+| 变量 | 示例 | 说明 |
+| --- | --- | --- |
+| `MYDESK_RENDEZVOUS_SERVER` | `hbbs.example.com` | 内置 ID 服务器（hbbs），可带端口，默认 21116 |
+| `MYDESK_RS_PUB_KEY` | `AbC…=` | hbbs 的公钥（服务器上的 `id_ed25519.pub`），必须和上一项一起设置 |
+| `MYDESK_API_SERVER` | `https://api.example.com` | 账号与同步服务（`mydesk-server`） |
+
+- 三项都不设：安装包不内置任何服务器，用户首次打开时在「服务器设置」里自己填写，也不会回落到 RustDesk 公共服务器。
+- 只设 ID 服务器或只设公钥：构建直接报错，防止连接到被冒充的服务器。
+- 中继服务器不内置，由用户自行部署并在设置中填写，登录后随账号同步到其他设备。
+- 本机构建读取 `docs/server.env`（不在仓库内），变量名与上表相同。
+
+可以用 GitHub CLI 设置：
+
+```bash
+gh variable set MYDESK_RENDEZVOUS_SERVER --body hbbs.example.com
+gh variable set MYDESK_RS_PUB_KEY --body 'AbC…='
+gh variable set MYDESK_API_SERVER --body https://api.example.com
+```
+
+## 构建 Secrets
 
 | 名称 | 示例格式 | 必填？ |
 | --- | --- | --- |
-| `MYDESK_API_SERVER` | `https://api.example.invalid` | 可选，覆盖默认账号服务器 `https://remote.roayc.com` |
 | `MACOS_SIGN_P12_BASE64` | 包含签名证书及其私钥的 `.p12`，以 Base64 编码 | 启用 macOS 固定签名时必填 |
 | `MACOS_SIGN_P12_PASSWORD` | 导出 `.p12` 时设置的密码 | 启用 macOS 固定签名时必填 |
 | `MACOS_SIGN_IDENTITY` | `CC-Remote Signing` | 可选，默认为 `CC-Remote Signing` |
 
-旧的 `MYDESK_RENDEZVOUS_SERVER`、`MYDESK_RELAY_SERVER`、`MYDESK_RS_PUB_KEY` 和 `MYDESK_ARTIFACT_PASSWORD` 已不再使用，`custom/apply.py` 在 MyDesk 界面下会忽略前三个环境变量。
+旧的 `MYDESK_RELAY_SERVER` 和 `MYDESK_ARTIFACT_PASSWORD` 已不再使用。
 
 ### 一次性配置 macOS 签名
 

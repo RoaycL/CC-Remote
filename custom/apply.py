@@ -466,11 +466,11 @@ def patch_servers(overlay, brand):
         ("RS_PUB_KEY", lambda value: bool(re.fullmatch(r"[A-Za-z0-9+/=_-]+", value))),
     ):
         variable = f"MYDESK_{option}"
-        value = os.environ.get(variable)
-        if mydesk_ui:
-            if option != "API_SERVER":
-                continue
-            value = value or "https://remote.roayc.com"
+        # Unset GitHub Actions variables expand to "", so treat empty as unset.
+        value = os.environ.get(variable) or None
+        if mydesk_ui and option == "RELAY_SERVER":
+            # The relay is user-set and synced per account, never built in.
+            continue
         if value is None:
             if overlay.check:
                 print(f"{variable}: skipped (unset)")
@@ -478,6 +478,10 @@ def patch_servers(overlay, brand):
         if not validate(value):
             raise PatchError(f"{variable}: invalid value")
         values[option] = value
+
+    if ("RENDEZVOUS_SERVER" in values) != ("RS_PUB_KEY" in values):
+        # A built-in ID server without its key would accept an impostor server.
+        raise PatchError("MYDESK_RENDEZVOUS_SERVER and MYDESK_RS_PUB_KEY must be set together")
 
     if "RENDEZVOUS_SERVER" in values:
         overlay.server_line(
@@ -852,6 +856,10 @@ def patch_windows(overlay, brand):
     language = "res/msi/Package/Language/Package.en-us.wxl"
     overlay.literal(language, "MSI Unicode database codepage",
                     'Culture="en-us" Codepage="1252"', 'Culture="en-us" Codepage="65001"')
+    # The summary stream carries the package title (the Chinese display name).
+    overlay.literal(language, "MSI Unicode summary codepage",
+                    '<String Id="SummaryCodepage" Value="1252" />',
+                    '<String Id="SummaryCodepage" Value="65001" />')
     for key, old, new in (
         ("SC_Client", "RustDesk", display),
         ("SC_Uninstall", "Uninstall RustDesk", f"Uninstall {display}"),
@@ -1253,7 +1261,13 @@ def patch_server_settings_ui(overlay):
         }
 """
     desktop = '        #[cfg(not(any(target_os = "android", target_os = "ios")))]\n'
-    allowed = 'Self::get_option("mydesk-use-public-server") != "Y"'
+    # Without built-in servers, never fall back to RustDesk's public servers unless
+    # the user opts in. With built-in servers (MYDESK_RENDEZVOUS_SERVER) they are
+    # the default and only an explicit "N" turns them off.
+    if os.environ.get("MYDESK_RENDEZVOUS_SERVER"):
+        allowed = 'Self::get_option("mydesk-use-public-server") == "N"'
+    else:
+        allowed = 'Self::get_option("mydesk-use-public-server") != "Y"'
     overlay.literal(
         CONFIG, "MyDesk opt-in for default rendezvous address", single,
         single + desktop
@@ -1335,7 +1349,13 @@ def patch_ui(overlay, brand):
     imp = "import 'package:flutter_hbb/desktop/pages/connection_page.dart';\n"
     overlay.literal(
         HOME_PAGE, "MyDesk UI import", imp,
-        imp + "import 'package:flutter_hbb/mydesk/home.dart'; // MYDESK_UI\n",
+        imp + "import 'package:flutter_hbb/mydesk/home.dart'; // MYDESK_UI\n"
+        "import 'package:flutter_hbb/mydesk/widgets/relay_guide.dart'; // MYDESK_UI\n",
+    )
+    handler = "      if (call.method == kWindowMainWindowOnTop) {\n"
+    overlay.literal(
+        HOME_PAGE, "MyDesk window calls from session windows", handler,
+        "      if (mdHandleMainWindowCall(call.method)) return null; // MYDESK_UI\n" + handler,
     )
     login = "flutter/lib/common/widgets/login.dart"
     overlay.literal(

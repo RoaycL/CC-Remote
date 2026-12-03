@@ -612,4 +612,48 @@ const Map<String, String> mdEn = {
       'Enable shortcuts',
   '开启后可在远控时用快捷键操作本机功能。':
       'When on, shortcuts trigger local actions during remote sessions.',
+  '无法连接你的中继服务器':
+      'Can\'t reach your relay server',
+  '这次连接需要中继服务器':
+      'This connection needs a relay server',
+  '检查网络设置':
+      'Check network settings',
+  '查看部署方法':
+      'How to deploy',
+  '直连和打洞都没有成功，转而使用你设置的中继服务器时也连接失败。请确认中继服务器正在运行、端口已放行，并且地址填写正确。':
+      'A direct connection and NAT traversal both failed, and connecting through your relay server failed too. Make sure the relay is running, its port is open and the address is correct.',
+  '两台设备之间无法直接建立连接（常见于运营商网络或公司网络），需要通过中继服务器转发。{0} 不提供公共中继，你可以在自己的服务器上部署一个，只需几分钟。':
+      'These two devices can\'t connect directly (common on carrier or corporate networks), so traffic has to go through a relay server. {0} doesn\'t provide a public relay; you can deploy one on your own server in a few minutes.',
+  '部署自己的中继服务器':
+      'Deploy your own relay server',
+  '填写中继地址':
+      'Enter relay address',
+  '中继只在两台设备无法直连时转发画面，流量走你自己的服务器。需要一台有公网 IP 的 Linux 服务器，并已安装 Docker。':
+      'A relay only forwards traffic when two devices can\'t connect directly, and that traffic goes through your own server. You need a Linux server with a public IP and Docker installed.',
+  '创建配置文件':
+      'Create the config file',
+  '在服务器上新建一个目录，保存为 docker-compose.yml：':
+      'Create a folder on the server and save this as docker-compose.yml:',
+  '启动中继':
+      'Start the relay',
+  '在该目录下运行：':
+      'In that folder, run:',
+  '放行端口':
+      'Open the port',
+  '在服务器防火墙和云服务商安全组中放行 TCP 21117 端口。':
+      'Allow TCP port 21117 in the server firewall and your cloud provider\'s security group.',
+  '填写到 {0}':
+      'Add it to {0}',
+  '在发起控制和被控制的两台设备上，都打开「设置 → 网络」，在「中继服务器」中填写同一个公网 IP 或域名并保存。只填一端不会生效。':
+      'On BOTH devices (the one connecting and the one being controlled), open Settings → Network, enter the same public IP or domain under Relay server, and save. Setting it on only one side won\'t work.',
+  '暂时无法验证账号':
+      'Can\'t verify your account right now',
+  '登录后才能连接':
+      'Sign in to connect',
+  '去登录':
+      'Sign in',
+  'ID 服务器无法确认你的账号状态，可能是网络波动或服务正在维护。请稍后重新连接。':
+      'The ID server couldn\'t confirm your account. The network may be unstable or the service may be under maintenance. Try connecting again later.',
+  '{0} 的连接服务仅对已登录用户开放。登录后重新发起连接即可，你的画面和数据仍然在设备之间直接传输。':
+      '{0}\'s connection service is available to signed-in users only. Sign in and connect again. Your screen and data still travel directly between your devices.',
 };

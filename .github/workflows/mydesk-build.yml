@@ -28,6 +28,12 @@ env:
   FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   APP_PATH: flutter/build/macos/Build/Products/Release/MyDesk.app
+  # Built-in servers come from repository variables (Settings → Secrets and
+  # variables → Actions → Variables) so forks can point builds at their own
+  # deployment. Leave them unset to ship without built-in servers.
+  MYDESK_RENDEZVOUS_SERVER: ${{ vars.MYDESK_RENDEZVOUS_SERVER }}
+  MYDESK_RS_PUB_KEY: ${{ vars.MYDESK_RS_PUB_KEY }}
+  MYDESK_API_SERVER: ${{ vars.MYDESK_API_SERVER }}
 
 jobs:
   macos-arm64:
