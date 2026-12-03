@@ -53,12 +53,14 @@ class _MyDeskHomeState extends State<MyDeskHome> {
   void initState() {
     super.initState();
     devices.start();
+    MdIncomingState.instance.start();
   }
 
   void _go(MdNavState s) => nav.value = s;
 
   @override
   Widget build(BuildContext context) {
+    final incoming = MdIncomingState.instance;
     return Theme(
       data: Theme.of(context).copyWith(
         scaffoldBackgroundColor: MdColors.contentBg,
@@ -66,37 +68,46 @@ class _MyDeskHomeState extends State<MyDeskHome> {
       ),
       child: Container(
         color: MdColors.contentBg,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              width: MdSizes.sidebarWidth,
-              child: Container(
-                color: MdColors.sidebarBg,
-                child: Column(
-                  children: [
-                    // Room for the macOS traffic lights; also a drag handle
-                    // now that the tab strip is hidden.
-                    const DragToMoveArea(child: SizedBox(height: 32)),
-                    const IncomingBanner(),
-                    Expanded(
-                      child: AnimatedBuilder(
-                        animation: devices,
-                        builder: (_, __) =>
-                            Obx(() => MdSidebar(state: nav.value, onNavigate: _go)),
-                      ),
+        child: AnimatedBuilder(
+          animation: incoming,
+          builder: (_, __) {
+            if (incoming.expanded && incoming.count > 0) {
+              return const BeingControlledView();
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: MdSizes.sidebarWidth,
+                  child: Container(
+                    color: MdColors.sidebarBg,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Room for the macOS traffic lights; aligns banner top
+                        // with the top bar divider.
+                        const DragToMoveArea(child: SizedBox(height: 44)),
+                        const IncomingBanner(),
+                        Expanded(
+                          child: AnimatedBuilder(
+                            animation: devices,
+                            builder: (_, __) => Obx(() => MdSidebar(
+                                state: nav.value, onNavigate: _go)),
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-            Expanded(
-              child: AnimatedBuilder(
-                animation: devices,
-                builder: (_, __) => Obx(() => _content(nav.value)),
-              ),
-            ),
-          ],
+                Expanded(
+                  child: AnimatedBuilder(
+                    animation: devices,
+                    builder: (_, __) => Obx(() => _content(nav.value)),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -148,7 +159,13 @@ class _MyDeskHomeState extends State<MyDeskHome> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        DragToMoveArea(child: MdTopBar(title: title, peer: peer)),
+        DragToMoveArea(
+          child: MdTopBar(
+            title: title,
+            peer: peer,
+            onPeerRemoved: () => _go(const MdNavState(MdNav.allDevices)),
+          ),
+        ),
         const Divider(height: 1, thickness: 1, color: MdColors.divider),
         Expanded(child: body),
       ],

@@ -1038,6 +1038,238 @@ def patch_ui(overlay, brand):
         + "    }\n",
     )
 
+    desktop = ('#[cfg(all(feature = "flutter", '
+               'any(target_os = "linux", target_os = "macos", target_os = "windows")))]')
+    anchor = "    VideoConnCount(Option<usize>),\n"
+    overlay.literal(
+        "src/ipc.rs", "MyDesk incoming IPC messages", anchor,
+        anchor
+        + f"    {desktop} // MYDESK_UI\n"
+        + "    MyDeskIncomingRequest(Option<(String, Option<i32>)>),\n"
+        + f"    {desktop}\n"
+        + "    MyDeskIncomingSessions(crate::server::mydesk_incoming::Snapshot),\n"
+        + f"    {desktop}\n"
+        + "    #[serde(skip)]\n"
+        + "    MyDeskCloseIncoming,\n",
+    )
+    anchor = "                                    handle(data, &mut stream).await;\n"
+    context = "                                        continue;\n                                    }\n"
+    overlay.literal(
+        "src/ipc.rs", "MyDesk incoming main IPC dispatch", context + anchor,
+        context
+        + f"                                    {desktop} // MYDESK_UI\n"
+        + "                                    if let Data::MyDeskIncomingRequest(target) = &data {\n"
+        + "                                        if postfix.is_empty() {\n"
+        + "                                            if let Some((instance, id)) = target {\n"
+        + "                                                crate::server::mydesk_incoming::disconnect(instance, *id);\n"
+        + "                                            } else {\n"
+        + "                                                let snapshot = crate::server::mydesk_incoming::snapshot();\n"
+        + "                                                if let Err(err) = stream.send(&Data::MyDeskIncomingSessions(snapshot)).await {\n"
+        + '                                                    log::trace!("Could not send MyDesk incoming sessions: {err}");\n'
+        + "                                                }\n"
+        + "                                            }\n"
+        + "                                        }\n"
+        + "                                        continue;\n"
+        + "                                    }\n"
+        + anchor,
+    )
+    anchor = "mod raii {\n"
+    overlay.literal(
+        "src/server/connection.rs", "MyDesk incoming authorized sessions", anchor,
+        desktop + """ // MYDESK_UI
+pub mod mydesk_incoming {
+    use super::{AuthConnType, AuthedConn, Data, AUTHED_CONNS};
+    use serde_derive::{Deserialize, Serialize};
+    use std::sync::OnceLock;
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct Session {
+        id: i32,
+        peer_id: String,
+        name: String,
+        connection_type: String,
+    }
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct Snapshot {
+        instance: String,
+        sessions: Vec<Session>,
+    }
+
+    fn instance() -> &'static str {
+        static INSTANCE: OnceLock<String> = OnceLock::new();
+        INSTANCE.get_or_init(|| uuid::Uuid::new_v4().to_string())
+    }
+
+    pub fn snapshot() -> Snapshot {
+        let sessions = AUTHED_CONNS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|conn| conn.conn_type == AuthConnType::Remote)
+            .map(|conn| Session {
+                id: conn.conn_id,
+                peer_id: conn.session_key.peer_id.clone(),
+                name: conn.session_key.name.clone(),
+                connection_type: conn.conn_type.as_str().to_owned(),
+            })
+            .collect();
+        Snapshot {
+            instance: instance().to_owned(),
+            sessions,
+        }
+    }
+
+    pub fn disconnect(expected_instance: &str, id: Option<i32>) {
+        // The numeric connection ID can be reused after a server restart.
+        if expected_instance != instance() {
+            return;
+        }
+        disconnect_remote(&AUTHED_CONNS.lock().unwrap(), id);
+    }
+
+    fn disconnect_remote(conns: &[AuthedConn], id: Option<i32>) {
+        for conn in conns.iter().filter(|conn| {
+            conn.conn_type == AuthConnType::Remote && id.map_or(true, |id| conn.conn_id == id)
+        }) {
+            if let Err(err) = conn.sender.send(Data::MyDeskCloseIncoming) {
+                hbb_common::log::trace!("Incoming session {} already closed: {err}", conn.conn_id);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn disconnect_targets_only_the_requested_remote_sessions() {
+            use super::super::SessionKey;
+            use hbb_common::tokio::sync::mpsc;
+
+            let make_conn = |conn_id, conn_type| {
+                let (sender, receiver) = mpsc::unbounded_channel();
+                let conn = AuthedConn {
+                    conn_id,
+                    conn_type,
+                    session_key: SessionKey {
+                        peer_id: String::new(),
+                        name: String::new(),
+                        session_id: 0,
+                    },
+                    sender,
+                    printer: false,
+                };
+                (conn, receiver)
+            };
+            let (first, mut first_rx) = make_conn(1, AuthConnType::Remote);
+            let (second, mut second_rx) = make_conn(2, AuthConnType::Remote);
+            let (file, mut file_rx) = make_conn(3, AuthConnType::FileTransfer);
+            let conns = [first, second, file];
+
+            disconnect_remote(&conns, Some(2));
+            assert!(matches!(second_rx.try_recv(), Ok(Data::MyDeskCloseIncoming)));
+            assert!(first_rx.try_recv().is_err());
+            disconnect_remote(&conns, None);
+            assert!(matches!(first_rx.try_recv(), Ok(Data::MyDeskCloseIncoming)));
+            assert!(matches!(second_rx.try_recv(), Ok(Data::MyDeskCloseIncoming)));
+            assert!(file_rx.try_recv().is_err());
+        }
+    }
+}
+
+""" + anchor,
+    )
+    anchor = "                Some(data) = rx_from_authed.recv() => {\n                    match data {\n"
+    overlay.literal(
+        "src/server/connection.rs", "MyDesk incoming manual close", anchor,
+        anchor
+        + f"                        {desktop} // MYDESK_UI\n"
+        + """                        ipc::Data::MyDeskCloseIncoming => {
+                            conn.chat_unanswered = false;
+                            conn.file_transferred = false;
+                            conn.send_close_reason_no_retry("").await;
+                            conn.on_close("connection manager", true).await;
+                            break;
+                        }
+""",
+    )
+    status_file = "src/ui_interface.rs"
+    anchor = "    pub video_conn_count: usize,\n"
+    overlay.literal(
+        status_file, "MyDesk incoming UI status field", anchor,
+        anchor
+        + f"    {desktop} // MYDESK_UI\n"
+        + '    #[serde(skip_serializing_if = "Option::is_none")]\n'
+        + "    pub mydesk_incoming: Option<crate::server::mydesk_incoming::Snapshot>,\n",
+    )
+    for indent, label in ((8, "initial"), (12, "offline"), (36, "online")):
+        pad = " " * indent
+        anchor = pad + ("video_conn_count: 0,\n" if indent == 8 else "video_conn_count,\n")
+        if indent == 12:
+            anchor = '            id: id.clone(),\n            #[cfg(feature = "flutter")]\n' + anchor
+        value = "mydesk_incoming.clone()" if indent == 36 else "None"
+        if indent == 36:
+            anchor = " " * 36 + 'id: id.clone(),\n' + " " * 36 + '#[cfg(feature = "flutter")]\n' + anchor
+        overlay.literal(
+            status_file, f"MyDesk incoming {label} UI status", anchor,
+            anchor + f"{pad}{desktop} // MYDESK_UI\n{pad}mydesk_incoming: {value},\n",
+        )
+    anchor = "        *UI_STATUS.lock().unwrap() = UiStatus {\n            status_num: -1,\n"
+    overlay.literal(
+        status_file, "MyDesk incoming reset offline video count", anchor,
+        f"        {desktop} // MYDESK_UI\n"
+        + "        {\n            video_conn_count = 0;\n        }\n"
+        + anchor,
+    )
+    anchor = '        if let Ok(mut c) = ipc::connect(1000, "").await {\n'
+    overlay.literal(
+        status_file, "MyDesk incoming per-IPC snapshot", anchor,
+        anchor + f"            {desktop} // MYDESK_UI\n            let mut mydesk_incoming = None;\n",
+    )
+    anchor = "                            Ok(Some(ipc::Data::VideoConnCount(Some(n)))) => {\n                                video_conn_count = n;\n                            }\n"
+    overlay.literal(
+        status_file, "MyDesk incoming snapshot response", anchor,
+        anchor
+        + f"                            {desktop} // MYDESK_UI\n"
+        + """                            Ok(Some(ipc::Data::MyDeskIncomingSessions(snapshot))) => {
+                                mydesk_incoming = Some(snapshot);
+                                UI_STATUS.lock().unwrap().mydesk_incoming = mydesk_incoming.clone();
+                            }
+""",
+    )
+    anchor = "                        c.send(&ipc::Data::VideoConnCount(None)).await.ok();\n"
+    overlay.literal(
+        status_file, "MyDesk incoming snapshot request", anchor,
+        anchor
+        + f"                        {desktop} // MYDESK_UI\n"
+        + """                        if !is_cm {
+                            if let Err(err) = c.send(&ipc::Data::MyDeskIncomingRequest(None)).await {
+                                log::trace!("Could not request MyDesk incoming sessions: {err}");
+                            }
+                        }
+""",
+    )
+    anchor = "pub fn main_set_common(_key: String, _value: String) {\n"
+    overlay.literal(
+        "src/flutter_ffi.rs", "MyDesk incoming disconnect bridge dispatch", anchor,
+        anchor
+        + f"    {desktop} // MYDESK_UI\n"
+        + """    if _key == "mydesk-disconnect-incoming" {
+        match serde_json::from_str::<(String, Option<i32>)>(&_value) {
+            Ok(target) => {
+                let sender = ui_interface::SENDER.lock().unwrap();
+                if let Err(err) = sender.send(crate::ipc::Data::MyDeskIncomingRequest(Some(target))) {
+                    log::trace!("Could not queue MyDesk incoming disconnect: {err}");
+                }
+            }
+            Err(err) => log::trace!("Invalid MyDesk incoming disconnect target: {err}"),
+        }
+        return;
+    }
+""",
+    )
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

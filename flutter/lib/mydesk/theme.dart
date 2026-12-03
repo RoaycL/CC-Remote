@@ -3,37 +3,47 @@
 import 'package:flutter/material.dart';
 
 class MdColors {
-  static const accent = Color(0xFF4D86F0);
-  static const accentLight = Color(0xFF6A9BF5);
-  static const sidebarBg = Color(0xFFF6F7F9);
-  static const sidebarSelected = Color(0xFFE5E7EB);
-  static const sidebarHover = Color(0xFFEDEEF1);
+  static const accent = Color(0xFF2F7CF6);
+  static const accentLight = Color(0xFF5698FF);
+  static const accentSoft = Color(0xFFE6F0FF);
+  static const bannerStart = Color(0xFF2678F6);
+  static const bannerEnd = Color(0xFF5397FF);
+  static const sidebarBg = Color(0xFFF6F7F8);
+  static const sidebarSelected = Color(0xFFE3E5E8);
+  static const sidebarHover = Color(0xFFECEDEF);
   static const contentBg = Colors.white;
-  static const cardBg = Color(0xFFF9FAFB);
-  static const cardBorder = Color(0xFFE8EAED);
+  static const cardBg = Color(0xFFFAFAFB);
+  static const cardHover = Color(0xFFF2F3F5);
+  static const cardBorder = Color(0xFFE9EBEE);
   static const divider = Color(0xFFEEEFF2);
   static const textPrimary = Color(0xFF1F2329);
   static const textSecondary = Color(0xFF646A73);
+  static const textMuted = Color(0xFF7B818B);
   static const textTertiary = Color(0xFF9AA0A8);
+  static const actionDisabled = Color(0xFFB8BCC4);
   static const online = Color(0xFF34C759);
   static const offline = Color(0xFFC9CDD4);
+  static const offlineTile = Color(0xFFA9AEB7);
   static const pillDark = Color(0xFF1F2329);
-  static const pillGrey = Color(0xFFE5E7EB);
+  static const pillGrey = Color(0xFFE9EBEE);
 }
 
 class MdSizes {
   static const sidebarWidth = 240.0;
   static const topBarHeight = 52.0;
-  static const contentMaxWidth = 600.0;
-  static const radius = 8.0;
+  static const contentMaxWidth = 620.0;
+  static const radius = 10.0;
   static const itemHeight = 36.0;
 }
 
 class MdText {
   static const section = TextStyle(
       fontSize: 13, fontWeight: FontWeight.w500, color: MdColors.textPrimary);
-  static const item = TextStyle(fontSize: 14, color: MdColors.textPrimary);
-  static const itemDim = TextStyle(fontSize: 14, color: MdColors.textTertiary);
+  static const item = TextStyle(
+      fontSize: 13.5, fontWeight: FontWeight.w500, color: MdColors.textPrimary);
+  static const itemOffline = TextStyle(
+      fontSize: 13.5, fontWeight: FontWeight.w400, color: MdColors.textMuted);
+  static const itemDim = TextStyle(fontSize: 13.5, color: MdColors.textTertiary);
   static const title = TextStyle(
       fontSize: 15, fontWeight: FontWeight.w600, color: MdColors.textPrimary);
   static const h2 = TextStyle(
@@ -47,8 +57,10 @@ class MdText {
       letterSpacing: 0.5);
 }
 
-BoxDecoration mdCard({Color? color}) => BoxDecoration(
+BoxDecoration mdCard({Color? color, List<BoxShadow>? boxShadow}) =>
+    BoxDecoration(
       color: color ?? MdColors.cardBg,
       borderRadius: BorderRadius.circular(MdSizes.radius),
       border: Border.all(color: MdColors.cardBorder),
+      boxShadow: boxShadow,
     );

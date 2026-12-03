@@ -25,7 +25,7 @@ class _MdSidebarState extends State<MdSidebar> {
     final devices = MdDevices.instance.sidebar;
     final s = widget.state;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 16),
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 16),
       children: [
         _SectionHeader(
           icon: Icons.devices_other_outlined,
@@ -39,18 +39,19 @@ class _MdSidebarState extends State<MdSidebar> {
               leading: _DeviceIcon(peer: p),
               dot: p.online,
               label: mdDisplayName(p),
-              dim: !p.online,
+              offline: !p.online,
               selected: s.nav == MdNav.device && s.deviceId == p.id,
               onTap: () => widget.onNavigate(MdNavState(MdNav.device, p.id)),
             ),
           _NavItem(
-            leading: const _TileIcon(icon: Icons.apps_rounded, multi: true),
+            leading:
+                const _TileIcon(icon: Icons.grid_view_rounded, multi: true),
             label: '全部设备',
             selected: s.nav == MdNav.allDevices,
             onTap: () => widget.onNavigate(const MdNavState(MdNav.allDevices)),
           ),
         ],
-        const SizedBox(height: 6),
+        const SizedBox(height: 12),
         _SectionHeader(
           icon: Icons.handshake_outlined,
           label: '远程协助',
@@ -76,7 +77,7 @@ class _MdSidebarState extends State<MdSidebar> {
   }
 }
 
-class _SectionHeader extends StatelessWidget {
+class _SectionHeader extends StatefulWidget {
   final IconData icon;
   final String label;
   final bool open;
@@ -88,22 +89,43 @@ class _SectionHeader extends StatelessWidget {
       required this.onTap});
 
   @override
+  State<_SectionHeader> createState() => _SectionHeaderState();
+}
+
+class _SectionHeaderState extends State<_SectionHeader> {
+  bool _hover = false;
+
+  @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(6),
-      onTap: onTap,
-      child: SizedBox(
-        height: 34,
-        child: Row(
-          children: [
-            const SizedBox(width: 8),
-            Icon(icon, size: 16, color: MdColors.textPrimary),
-            const SizedBox(width: 8),
-            Expanded(child: Text(label, style: MdText.section)),
-            Icon(open ? Icons.expand_less : Icons.expand_more,
-                size: 18, color: MdColors.textSecondary),
-            const SizedBox(width: 6),
-          ],
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Container(
+          height: 34,
+          margin: const EdgeInsets.only(bottom: 2),
+          decoration: BoxDecoration(
+            color: _hover ? MdColors.sidebarHover : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            children: [
+              const SizedBox(width: 8),
+              Icon(widget.icon, size: 16, color: MdColors.textPrimary),
+              const SizedBox(width: 8),
+              Expanded(child: Text(widget.label, style: MdText.section)),
+              Icon(
+                widget.open
+                    ? Icons.keyboard_arrow_up_rounded
+                    : Icons.keyboard_arrow_down_rounded,
+                size: 16,
+                color: MdColors.textSecondary,
+              ),
+              const SizedBox(width: 6),
+            ],
+          ),
         ),
       ),
     );
@@ -114,7 +136,7 @@ class _NavItem extends StatefulWidget {
   final Widget leading;
   final String label;
   final bool selected;
-  final bool dim;
+  final bool offline;
   final bool? dot;
   final VoidCallback onTap;
   const _NavItem({
@@ -122,7 +144,7 @@ class _NavItem extends StatefulWidget {
     required this.label,
     required this.selected,
     required this.onTap,
-    this.dim = false,
+    this.offline = false,
     this.dot,
   });
 
@@ -146,17 +168,18 @@ class _NavItemState extends State<_NavItem> {
         onTap: widget.onTap,
         child: Container(
           height: MdSizes.itemHeight,
-          margin: const EdgeInsets.symmetric(vertical: 1),
+          margin: const EdgeInsets.symmetric(vertical: 1.5),
+          padding: const EdgeInsets.only(right: 8),
           decoration:
-              BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
+              BoxDecoration(color: bg, borderRadius: BorderRadius.circular(8)),
           child: Row(
             children: [
               SizedBox(
-                width: 22,
+                width: 20,
                 child: widget.dot == true
                     ? const Center(
                         child: CircleAvatar(
-                            radius: 3, backgroundColor: MdColors.online))
+                            radius: 2.5, backgroundColor: MdColors.online))
                     : null,
               ),
               widget.leading,
@@ -164,7 +187,7 @@ class _NavItemState extends State<_NavItem> {
               Expanded(
                 child: Text(widget.label,
                     overflow: TextOverflow.ellipsis,
-                    style: widget.dim ? MdText.itemDim : MdText.item),
+                    style: widget.offline ? MdText.itemOffline : MdText.item),
               ),
             ],
           ),
@@ -178,21 +201,19 @@ class _NavItemState extends State<_NavItem> {
 class _TileIcon extends StatelessWidget {
   final IconData icon;
   final bool multi;
-  final Color color;
-  const _TileIcon({required this.icon, this.multi = false})
-      : color = MdColors.accent;
+  const _TileIcon({required this.icon, this.multi = false});
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 20,
-      height: 20,
+      width: 22,
+      height: 22,
       decoration: BoxDecoration(
-        color: multi ? null : color,
-        borderRadius: BorderRadius.circular(5),
+        color: multi ? null : MdColors.accent,
+        borderRadius: BorderRadius.circular(6),
       ),
-      child: Icon(icon, size: multi ? 20 : 14,
-          color: multi ? color : Colors.white),
+      child: Icon(icon,
+          size: multi ? 21 : 14, color: multi ? MdColors.accent : Colors.white),
     );
   }
 }
@@ -203,17 +224,14 @@ class _DeviceIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Opacity(
-      opacity: peer.online ? 1 : 0.45,
-      child: Container(
-        width: 20,
-        height: 20,
-        decoration: BoxDecoration(
-          color: peer.online ? MdColors.accent : MdColors.textTertiary,
-          borderRadius: BorderRadius.circular(5),
-        ),
-        child: Icon(mdPlatformIcon(peer), size: 13, color: Colors.white),
+    return Container(
+      width: 22,
+      height: 22,
+      decoration: BoxDecoration(
+        color: peer.online ? MdColors.accent : MdColors.offlineTile,
+        borderRadius: BorderRadius.circular(6),
       ),
+      child: Icon(mdPlatformIcon(peer), size: 14, color: Colors.white),
     );
   }
 }

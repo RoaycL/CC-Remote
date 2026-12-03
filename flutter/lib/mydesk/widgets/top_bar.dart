@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
-import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:get/get.dart';
 
@@ -11,15 +13,22 @@ import '../theme.dart';
 class MdTopBar extends StatelessWidget {
   final String title;
   final Peer? peer;
-  const MdTopBar({Key? key, required this.title, this.peer}) : super(key: key);
+  final VoidCallback? onPeerRemoved;
+  const MdTopBar({
+    Key? key,
+    required this.title,
+    this.peer,
+    this.onPeerRemoved,
+  }) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
+    final offline = peer != null && !peer!.online;
     return SizedBox(
       height: MdSizes.topBarHeight,
       child: Row(
         children: [
-          const SizedBox(width: 28),
+          const SizedBox(width: 36),
           if (peer != null) ...[
             _StatusPill(online: peer!.online),
             const SizedBox(width: 10),
@@ -28,19 +37,26 @@ class MdTopBar extends StatelessWidget {
             child: Row(
               children: [
                 Flexible(
-                  child: Text(title,
-                      overflow: TextOverflow.ellipsis, style: MdText.title),
+                  child: Text(
+                    title,
+                    overflow: TextOverflow.ellipsis,
+                    style: offline
+                        ? MdText.title.copyWith(color: MdColors.textSecondary)
+                        : MdText.title,
+                  ),
                 ),
                 if (peer != null) ...[
-                  const SizedBox(width: 6),
-                  const Icon(Icons.more_vert,
-                      size: 18, color: MdColors.textSecondary),
+                  const SizedBox(width: 4),
+                  _PeerMoreButton(
+                    peer: peer!,
+                    onRemoved: onPeerRemoved,
+                  ),
                 ],
               ],
             ),
           ),
           const _ToolCluster(),
-          const SizedBox(width: 12),
+          const SizedBox(width: 16),
         ],
       ),
     );
@@ -54,24 +70,178 @@ class _StatusPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      height: 24,
+      padding: EdgeInsets.symmetric(horizontal: online ? 9 : 10),
       decoration: BoxDecoration(
         color: online ? MdColors.pillDark : MdColors.pillGrey,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (online) ...[
             const CircleAvatar(radius: 3, backgroundColor: MdColors.online),
-            const SizedBox(width: 4),
+            const SizedBox(width: 5),
           ],
-          Text(online ? '在线' : '离线',
-              style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: online ? Colors.white : MdColors.textSecondary)),
+          Text(
+            online ? '在线' : '离线',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: online ? Colors.white : MdColors.textMuted,
+            ),
+          ),
         ],
+      ),
+    );
+  }
+}
+
+class _PeerMoreButton extends StatefulWidget {
+  final Peer peer;
+  final VoidCallback? onRemoved;
+  const _PeerMoreButton({required this.peer, this.onRemoved});
+
+  @override
+  State<_PeerMoreButton> createState() => _PeerMoreButtonState();
+}
+
+class _PeerMoreButtonState extends State<_PeerMoreButton> {
+  bool _hover = false;
+
+  Future<void> _onSelected(String action) async {
+    final p = widget.peer;
+    switch (action) {
+      case 'copy':
+        await Clipboard.setData(ClipboardData(text: formatID(p.id)));
+        showToast('已复制设备 ID');
+        break;
+      case 'fav':
+        final added = await MdDevices.instance.toggleFavorite(p.id);
+        showToast(added ? '已加入收藏' : '已取消收藏');
+        break;
+      case 'rename':
+        await _showRenameDialog(p);
+        break;
+      case 'remove':
+        await _showRemoveDialog(p);
+        break;
+    }
+  }
+
+  Future<void> _showRenameDialog(Peer p) async {
+    final ctrl = TextEditingController(text: p.alias);
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('修改备注名', style: MdText.h2),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          style: MdText.body,
+          decoration: const InputDecoration(
+            hintText: '留空则显示设备默认名称',
+            isDense: true,
+          ),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (res != null) {
+      await MdDevices.instance.renamePeer(p.id, res);
+    }
+  }
+
+  Future<void> _showRemoveDialog(Peer p) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('移除设备', style: MdText.h2),
+        content: Text('确定从列表中移除「${mdDisplayName(p)}」吗？', style: MdText.body),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+            child: const Text('移除'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await MdDevices.instance.removePeer(p.id);
+      widget.onRemoved?.call();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isFav = MdDevices.instance.isFavorite(widget.peer.id);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: PopupMenuButton<String>(
+        tooltip: '更多操作',
+        offset: const Offset(0, 32),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: const BorderSide(color: MdColors.cardBorder),
+        ),
+        onSelected: _onSelected,
+        itemBuilder: (_) => [
+          const PopupMenuItem(
+            value: 'copy',
+            height: 36,
+            child: Text('复制设备 ID', style: MdText.body),
+          ),
+          PopupMenuItem(
+            value: 'fav',
+            height: 36,
+            child: Text(isFav ? '取消收藏' : '收藏设备', style: MdText.body),
+          ),
+          const PopupMenuItem(
+            value: 'rename',
+            height: 36,
+            child: Text('修改备注名', style: MdText.body),
+          ),
+          const PopupMenuDivider(height: 8),
+          PopupMenuItem(
+            value: 'remove',
+            height: 36,
+            child: Text(
+              '移除设备',
+              style: MdText.body.copyWith(color: Colors.redAccent),
+            ),
+          ),
+        ],
+        child: Container(
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            color: _hover ? MdColors.sidebarHover : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: const Icon(
+            Icons.more_vert,
+            size: 18,
+            color: MdColors.textSecondary,
+          ),
+        ),
       ),
     );
   }
@@ -85,9 +255,9 @@ class _ToolCluster extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       height: 36,
-      padding: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 5),
       decoration: BoxDecoration(
-        color: MdColors.sidebarBg,
+        color: MdColors.cardHover,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: MdColors.cardBorder),
       ),
@@ -102,10 +272,9 @@ class _ToolCluster extends StatelessWidget {
           Obx(() {
             final logged = gFFI.userModel.isLogin;
             return _ToolButton(
-              icon: logged
-                  ? Icons.account_circle
-                  : Icons.account_circle_outlined,
+              icon: Icons.account_circle_outlined,
               tooltip: logged ? gFFI.userModel.userName.value : '登录',
+              badge: logged,
               onTap: () => logged ? logOutConfirmDialog() : loginDialog(),
             );
           }),
@@ -123,9 +292,14 @@ class _ToolCluster extends StatelessWidget {
 class _ToolButton extends StatefulWidget {
   final IconData icon;
   final String tooltip;
+  final bool badge;
   final VoidCallback onTap;
-  const _ToolButton(
-      {required this.icon, required this.tooltip, required this.onTap});
+  const _ToolButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.badge = false,
+  });
 
   @override
   State<_ToolButton> createState() => _ToolButtonState();
@@ -146,13 +320,37 @@ class _ToolButtonState extends State<_ToolButton> {
         child: GestureDetector(
           onTap: widget.onTap,
           child: Container(
-            width: 34,
+            width: 36,
             height: 28,
             decoration: BoxDecoration(
               color: _hover ? MdColors.sidebarSelected : Colors.transparent,
               borderRadius: BorderRadius.circular(14),
             ),
-            child: Icon(widget.icon, size: 18, color: MdColors.textSecondary),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Icon(widget.icon, size: 18, color: MdColors.textSecondary),
+                if (widget.badge)
+                  Positioned(
+                    right: 7,
+                    bottom: 4,
+                    child: Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: MdColors.online,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: _hover
+                              ? MdColors.sidebarSelected
+                              : MdColors.cardHover,
+                          width: 1.2,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),

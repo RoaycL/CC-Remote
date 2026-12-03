@@ -1,6 +1,7 @@
 // Aggregates peers from address book (when logged in), favorites and recents
 // into one de-duplicated "my devices" list, and keeps online state fresh.
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
@@ -37,10 +38,13 @@ class MdDevices extends ChangeNotifier {
   bool _started = false;
   Timer? _onlineTimer;
   StreamSubscription? _abSub;
+  String _lastSelfId = '';
 
   void start() {
     if (_started) return;
     _started = true;
+    _lastSelfId = selfId;
+    gFFI.serverModel.addListener(_onServerChanged);
     gFFI.recentPeersModel.addListener(_changed);
     gFFI.favoritePeersModel.addListener(_changed);
     _abSub = gFFI.abModel.currentAbPeers.listen((_) => _changed());
@@ -49,6 +53,14 @@ class MdDevices extends ChangeNotifier {
     _queryOnlines();
     _onlineTimer =
         Timer.periodic(const Duration(seconds: 20), (_) => _queryOnlines());
+  }
+
+  void _onServerChanged() {
+    final cur = selfId;
+    if (cur != _lastSelfId) {
+      _lastSelfId = cur;
+      notifyListeners();
+    }
   }
 
   void refresh() {
@@ -93,6 +105,82 @@ class MdDevices extends ChangeNotifier {
 
   List<Peer> get favorites => gFFI.favoritePeersModel.peers.toList();
 
+  bool isFavorite(String id) =>
+      gFFI.favoritePeersModel.peers.any((p) => p.id == id);
+
+  Future<bool> toggleFavorite(String id) async {
+    final favs = (await bind.mainGetFav()).toList();
+    final added = !favs.contains(id);
+    if (added) {
+      favs.add(id);
+    } else {
+      favs.remove(id);
+    }
+    await bind.mainStoreFav(favs: favs);
+    await bind.mainLoadFavPeers();
+    notifyListeners();
+    return added;
+  }
+
+  Future<void> renamePeer(String id, String alias) async {
+    await bind.mainSetPeerAlias(id: id, alias: alias);
+    refresh();
+  }
+
+  Future<void> removePeer(String id) async {
+    await bind.mainRemovePeer(id: id);
+    final favs = (await bind.mainGetFav()).toList();
+    if (favs.remove(id)) {
+      await bind.mainStoreFav(favs: favs);
+    }
+    refresh();
+  }
+
+  String get selfId {
+    try {
+      return gFFI.serverModel.serverId.text.replaceAll(' ', '');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Peer? selfPeer() {
+    final id = selfId;
+    if (id.isEmpty) return null;
+    String host = '本机';
+    String platform = 'Windows';
+    try {
+      if (Platform.localHostname.isNotEmpty) {
+        host = Platform.localHostname.replaceAll(RegExp(r'\.local$'), '');
+      }
+      if (Platform.isMacOS) {
+        platform = 'Mac OS';
+      } else if (Platform.isLinux) {
+        platform = 'Linux';
+      } else if (Platform.isWindows) {
+        platform = 'Windows';
+      }
+    } catch (_) {}
+    final p = Peer(
+      id: id,
+      hash: '',
+      password: '',
+      username: '',
+      hostname: host,
+      platform: platform,
+      alias: '',
+      tags: const [],
+      forceAlwaysRelay: false,
+      rdpPort: '',
+      rdpUsername: '',
+      loginName: '',
+      device_group_name: '',
+      note: '',
+    );
+    p.online = true;
+    return p;
+  }
+
   Peer? byId(String id) {
     for (final p in all) {
       if (p.id == id) return p;
@@ -104,6 +192,7 @@ class MdDevices extends ChangeNotifier {
   void dispose() {
     _onlineTimer?.cancel();
     _abSub?.cancel();
+    gFFI.serverModel.removeListener(_onServerChanged);
     gFFI.recentPeersModel.removeListener(_changed);
     gFFI.favoritePeersModel.removeListener(_changed);
     super.dispose();
