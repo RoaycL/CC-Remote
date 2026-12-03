@@ -1,0 +1,72 @@
+# MyDesk 构建定制层
+
+`brand.toml` 定义应用名、macOS 组织名、Bundle ID 和文档入口。
+`apply.py` 在构建前修改当前脚本所在的 checkout，覆盖共享 Rust 品牌默认值、macOS 应用包、菜单、URL Scheme、launchd 服务和图标。
+应用名派生出 `mydesk://` 和 macOS 偏好目录 `~/Library/Preferences/com.mydesk.mydesk/`。
+配置文件名仍按显示名生成，例如 `MyDesk.toml` 和 `MyDesk2.toml`。
+launchd 标签按 `<org>.<app_name>_server`、`<org>.<app_name>_service` 生成，保留应用名大小写。plist 的 `AssociatedBundleIdentifiers` 使用应用的 Bundle ID。
+目前两个文档链接都指向 `docs_url`。应用名须以大写 ASCII 字母开头，其余字符可用 ASCII 字母、数字和连字符。
+
+## 本地构建与 CI
+
+在独立的构建 checkout 中使用 macOS、Python 3.11 或更新版本，以及系统的 `sips`、`iconutil`：
+
+```sh
+git submodule update --init --recursive
+python3 custom/apply.py --brand custom/brand.toml --check
+python3 custom/apply.py --brand custom/brand.toml --dry-run
+python3 custom/apply.py --brand custom/brand.toml
+python3 build.py --flutter
+```
+
+`--check` 列出锚点状态，`--dry-run` 输出 unified diff 和二进制文件变更摘要，两者都只在临时目录生成检查用的 ICNS。
+脚本在校验全部锚点后才写入 checkout。用相同配置重跑时，脚本跳过内容相同的文件。
+需要更换品牌参数或源图标时，从干净的构建 checkout 重新应用。
+重新生成占位 PNG 可运行 `swift custom/icons/make_placeholder.swift`，替换图案时也更新 `custom/icons/icon.svg`。
+应用定制层时，`sips` 生成图标尺寸，`iconutil` 将图标集转换为 ICNS。如果系统拒绝编码，脚本直接封装这些 PNG，并用 `iconutil` 逐尺寸解包验证。
+
+在 macOS CI 作业中，使用已初始化子模块的 checkout，把上述 apply 步骤放在 Cargo 和 Flutter 编译前。
+签名、版本探测和打包步骤使用 `flutter/build/macos/Build/Products/Release/MyDesk.app`，
+GUI 可执行文件为 `Contents/MacOS/MyDesk`，服务可执行文件为 `Contents/MacOS/service`。
+上游 GitHub Actions 仍引用 `RustDesk.app`，使用此层的 CI 作业需要接入自己的 apply 步骤和对应产物路径。
+Cargo 包名、原生可执行文件名 `rustdesk`、Flutter 链接的 `liblibrustdesk.dylib` 和最终 DMG 文件名沿用现有构建约定。
+`build.py --flutter` 产出应用包，DMG 由后续打包步骤生成。旧 Sciter 包仍使用 Cargo bundle 的上游图标资源。
+
+上游把 MyDesk 识别为定制客户端，跳过 RustDesk 官方自动更新。
+若分发带签名元数据的离线更新，客户端按自己的 Bundle ID 校验包标识。
+
+## 服务器默认值
+
+在 apply 步骤的环境中按需设置变量。示例格式中的域名和密钥均为占位值。
+
+| 变量 | 写入位置和优先级 | 示例 |
+| --- | --- | --- |
+| `MYDESK_RENDEZVOUS_SERVER` | `RENDEZVOUS_SERVERS` 内置列表，保留客户端已有的优先级 | `rendezvous.example.invalid:21116` |
+| `MYDESK_RELAY_SERVER` | `relay-server` 默认选项，优先使用客户端显式配置 | `relay.example.invalid:21117` |
+| `MYDESK_API_SERVER` | API 最终回退，先使用显式 API 地址或由自定义 rendezvous 地址推导的 API 地址 | `https://api.example.invalid` |
+| `MYDESK_RS_PUB_KEY` | `RS_PUB_KEY` 内置公钥，先使用客户端显式设置的公钥 | `FAKE_KEY_FOR_TEST` |
+
+未设置的变量跳过，空字符串会报错。若同一 checkout 已经注入过值，取消变量后会保留该值。恢复默认值请从干净的 checkout 开始。
+IPv6 地址使用方括号，例如 `[2001:db8::1]:21116`。
+公钥及服务器默认值会进入构建产物，预览和日志会隐藏这些值。
+
+## 上游合并与还原
+
+合并上游后，先在独立 checkout 更新子模块并跑 `--check`。失败消息会标出文件和锚点。
+对照新版源码检查配置读取、打包路径和 launchd 安装、卸载、更新流程，再修改 `custom/apply.py` 中对应的原文、匹配次数或资源指纹。
+然后重新检查 diff 和两次 apply 的结果。发布前，在测试机验证签名、安装、重启、更新、卸载、权限提示和 URL Scheme。
+
+以下命令会丢弃父仓库和子模块的 tracked 改动。请先保留个人修改，并在专用构建 checkout 中执行：
+
+```sh
+git checkout -- . && git submodule foreach git checkout -- .
+```
+
+若 `flutter/assets/icon.png` 是定制层从无到有生成的，另行删除这个 untracked 文件。若该文件原本就有内容，请先确认其来源。
+
+## 其他平台 TODO
+
+- Windows：产品资源、安装包、服务标识、URL 协议和签名。
+- Linux：可执行文件及包名、desktop 文件、图标、服务和 URL 协议。
+- Android：应用名、application ID、资源、Intent Filter 和签名。
+- iOS：应用名、Bundle ID、资源、URL Scheme、entitlements 和签名。

@@ -1,0 +1,7 @@
+app_name = "MyDesk"
+org = "com.mydesk"
+bundle_id_macos = "com.mydesk.mydesk"
+docs_url = "https://github.com/RoaycL/mydesk"
+
+# desktop UI: "mydesk" (flutter/lib/mydesk) or "upstream"
+ui = "mydesk"
