@@ -1,0 +1,252 @@
+// macOS setup/permission warning cards shown at the top of AssistPage.
+// Reuses upstream DesktopHomePage.buildHelpCards() conditions, order, actions,
+// and 1s watch polling (plus window focus refresh).
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:get/get.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:window_manager/window_manager.dart';
+
+import '../theme.dart';
+
+const _warnAccent = Color(0xFFD97706);
+const _warnBg = Color(0xFFFEF3C7);
+
+class SetupCards extends StatefulWidget {
+  const SetupCards({Key? key}) : super(key: key);
+
+  @override
+  State<SetupCards> createState() => _SetupCardsState();
+}
+
+class _SetupCardsState extends State<SetupCards> with WindowListener {
+  Timer? _timer;
+  RxBool? _svcStopped;
+  Worker? _svcWorker;
+  bool _watchScreenRecording = false;
+  bool _watchProcessTrusted = false;
+  bool _watchInputMonitoring = false;
+  bool _watchInstalledDaemon = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!isMacOS) return;
+    if (Get.isRegistered<RxBool>(tag: 'stop-service')) {
+      _svcStopped = Get.find<RxBool>(tag: 'stop-service');
+      _svcWorker = ever(_svcStopped!, (_) {
+        if (mounted) setState(() {});
+      });
+    }
+    windowManager.addListener(this);
+    _timer = periodic_immediate(const Duration(seconds: 1), _poll);
+  }
+
+  @override
+  void dispose() {
+    if (isMacOS) {
+      _timer?.cancel();
+      _svcWorker?.dispose();
+      windowManager.removeListener(this);
+    }
+    super.dispose();
+  }
+
+  bool _clearGrantedWatches() {
+    var changed = false;
+    if (_watchScreenRecording &&
+        bind.mainIsCanScreenRecording(prompt: false)) {
+      _watchScreenRecording = false;
+      changed = true;
+    }
+    if (_watchProcessTrusted && bind.mainIsProcessTrusted(prompt: false)) {
+      _watchProcessTrusted = false;
+      changed = true;
+    }
+    if (_watchInputMonitoring &&
+        bind.mainIsCanInputMonitoring(prompt: false)) {
+      _watchInputMonitoring = false;
+      changed = true;
+    }
+    if (_watchInstalledDaemon && bind.mainIsInstalledDaemon(prompt: false)) {
+      _watchInstalledDaemon = false;
+      changed = true;
+    }
+    return changed;
+  }
+
+  Future<void> _poll() async {
+    if (!mounted) return;
+    if (_clearGrantedWatches() && mounted) setState(() {});
+  }
+
+  @override
+  void onWindowFocus() {
+    if (!mounted) return;
+    _clearGrantedWatches();
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!isMacOS) return const SizedBox.shrink();
+
+    final isOutgoingOnly = bind.isOutgoingOnly();
+    final hideHelpCards =
+        bind.mainGetBuildinOption(key: kOptionHideHelpCards) == 'Y';
+    final svcStopped =
+        _svcStopped?.value ?? mainGetBoolOptionSync(kOptionStopService);
+
+    final cards = <Widget>[];
+    if (!hideHelpCards &&
+        !(isOutgoingOnly || bind.mainIsCanScreenRecording(prompt: false))) {
+      cards.add(_SetupCard(
+        title: '屏幕录制权限',
+        description: '授予「屏幕录制」权限后，他人才能查看此电脑画面',
+        actionLabel: '前往设置',
+        onAction: () {
+          bind.mainIsCanScreenRecording(prompt: true);
+          // macOS shows the request prompt only once per app, so later
+          // presses would do nothing without opening the settings pane.
+          launchUrl(Uri.parse(
+              'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'));
+          _watchScreenRecording = true;
+        },
+      ));
+    }
+    if (!hideHelpCards &&
+        !isOutgoingOnly &&
+        !bind.mainIsProcessTrusted(prompt: false)) {
+      cards.add(_SetupCard(
+        title: '辅助功能权限',
+        description: '授予「辅助功能」权限后，他人才能远程控制鼠键',
+        actionLabel: '前往设置',
+        onAction: () {
+          bind.mainIsProcessTrusted(prompt: true);
+          _watchProcessTrusted = true;
+        },
+      ));
+    }
+    if (!hideHelpCards && !bind.mainIsCanInputMonitoring(prompt: false)) {
+      cards.add(_SetupCard(
+        title: '输入监控权限',
+        description: '授予「输入监控」权限后，才能通过键盘控制远程桌面',
+        actionLabel: '前往设置',
+        onAction: () {
+          bind.mainIsCanInputMonitoring(prompt: true);
+          _watchInputMonitoring = true;
+        },
+      ));
+    }
+    if (!isOutgoingOnly &&
+        !svcStopped &&
+        bind.mainIsInstalled() &&
+        !bind.mainIsInstalledDaemon(prompt: false)) {
+      cards.add(_SetupCard(
+        title: '安装后台服务',
+        description: '安装系统服务以支持开机自启和无人值守访问',
+        actionLabel: '安装',
+        onAction: () {
+          bind.mainIsInstalledDaemon(prompt: true);
+          _watchInstalledDaemon = true;
+        },
+      ));
+    }
+
+    if (cards.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < cards.length; i++) ...[
+            if (i > 0) const SizedBox(height: 10),
+            cards[i],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _SetupCard extends StatelessWidget {
+  final String title;
+  final String description;
+  final String actionLabel;
+  final VoidCallback onAction;
+
+  const _SetupCard({
+    required this.title,
+    required this.description,
+    required this.actionLabel,
+    required this.onAction,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: mdCard(),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Row(
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: _warnBg,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: const Icon(
+              Icons.warning_amber_rounded,
+              size: 17,
+              color: _warnAccent,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(title, style: MdText.section),
+                const SizedBox(height: 2),
+                Text(
+                  description,
+                  style: MdText.caption,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          SizedBox(
+            height: 30,
+            child: ElevatedButton(
+              onPressed: onAction,
+              style: ElevatedButton.styleFrom(
+                elevation: 0,
+                backgroundColor: MdColors.accent,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(6)),
+              ),
+              child: Text(
+                actionLabel,
+                style:
+                    const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

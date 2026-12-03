@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 
 import '../connect.dart';
 import '../theme.dart';
+import '../widgets/setup_cards.dart';
 
 class AssistPage extends StatelessWidget {
   const AssistPage({Key? key}) : super(key: key);
@@ -23,6 +24,7 @@ class AssistPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              const SetupCards(),
               ChangeNotifierProvider.value(
                 value: gFFI.serverModel,
                 child: const _ThisDeviceCard(),
