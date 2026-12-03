@@ -13,14 +13,28 @@
 | 名称 | 示例格式 | 必填？ |
 | --- | --- | --- |
 | `MYDESK_API_SERVER` | `https://api.example.invalid` | 可选，覆盖默认账号服务器 `https://remote.roayc.com` |
+| `MACOS_SIGN_P12_BASE64` | 包含签名证书及其私钥的 `.p12`，以 Base64 编码 | 启用 macOS 固定签名时必填 |
+| `MACOS_SIGN_P12_PASSWORD` | 导出 `.p12` 时设置的密码 | 启用 macOS 固定签名时必填 |
+| `MACOS_SIGN_IDENTITY` | `CC-Remote Signing` | 可选，默认为 `CC-Remote Signing` |
 
 旧的 `MYDESK_RENDEZVOUS_SERVER`、`MYDESK_RELAY_SERVER`、`MYDESK_RS_PUB_KEY` 和 `MYDESK_ARTIFACT_PASSWORD` 已不再使用，`custom/apply.py` 在 MyDesk 界面下会忽略前三个环境变量。
+
+### 一次性配置 macOS 签名
+
+1. 在 macOS 钥匙串访问的证书助理中创建名为 `CC-Remote Signing` 的自签名根证书，证书类型选 **代码签名**。将证书和私钥一起导出为带密码的 `.p12`，保留安全备份。后续版本须复用同一张证书，重新签发同名证书也会改变指纹。参见 [Apple 代码签名指南](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html)。
+2. 在仓库 **Settings → Secrets and variables → Actions** 中设置上述两个必填 secrets。可在 macOS 用 `base64 -i signing.p12 | pbcopy` 复制编码后的内容。若使用不同的证书名称，另设 `MACOS_SIGN_IDENTITY`。
+3. 运行一次 **MyDesk build**，在 macOS 签名步骤确认日志中的 designated requirement 包含 `certificate leaf = H"…"`，之后的版本应显示相同指纹。缺少任一必填 secret 时，CI 会警告并使用 ad-hoc 签名。
+4. 本机需要固定签名时，导入同一份 `.p12`，将钥匙串加入搜索列表并解锁，然后设定 `MYDESK_SIGN_IDENTITY="CC-Remote Signing"` 后运行 `build-macos-local.sh`。若 macOS 拒绝使用自签名证书，在钥匙串访问中为该证书设置代码签名信任。未设定名称或找不到对应身份时，本机使用 ad-hoc 签名。
+
+从 ad-hoc 版切换到固定签名版时，macOS 可能要求重新授予屏幕录制、辅助功能与输入监控权限。安装固定签名版后，应用内更新要求相同的签名证书。自签名构建仍受 Gatekeeper 的分发限制。
 
 ## 构建与下载
 
 - 手动构建时，打开 **Actions → MyDesk build → Run workflow**，选择 `mydesk`。勾选 **Publish a GitHub Release** 时，同时发布三个平台的安装包、SHA-256 校验文件和 `latest.json`。
-- 推送 `v*` 标签也会触发构建和发布。Release 标签由构建生成，例如 `v1.5.3+12`，其中 `1.5.3` 来自 `Cargo.toml`，`12` 是该工作流的运行编号。文件名用连字符表示运行编号，例如 `1.5.3-12`。
-- 打开成功运行的页面，在 **Artifacts** 下载对应平台的产物，解开外层 ZIP 即得安装包。产物保留 **7 天**。macOS 应用包使用临时签名（ad-hoc），Windows MSI 未签名，Linux `.deb` 在 Ubuntu 22.04 上原生构建。
+- Release 标签使用 `v<版本>-b<构建号>`，例如 `v1.5.3-b12`。推送这种标签时，版本必须与 `Cargo.toml` 相符，三个平台和发版作业统一使用标签中的构建号。手动触发时使用工作流运行编号。应用与 `latest.json` 的版本仍为 `1.5.3+12`，文件名使用 `1.5.3-12`，下载链接使用新标签。
+- 平台作业全部成功后，发版作业在草稿中上传三份安装包和校验文件，最后上传 `latest.json`，核对资产大小后再公开。重跑时复用同一标签并覆盖资产。已发布的同标签版本会先转为草稿，较旧的构建不会取代较新的 Latest。此流程要求仓库允许编辑发布资产。
+- 仍使用旧版标签校验的客户端需手动安装一次支持新格式的版本。
+- 打开成功运行的页面，在 **Artifacts** 下载对应平台的产物，解开外层 ZIP 即得安装包。产物保留 **7 天**。macOS 应用包按上述配置签名，Windows MSI 未签名，Linux `.deb` 在 Ubuntu 22.04 上原生构建。
 
 | 平台 | 文件名 |
 | --- | --- |

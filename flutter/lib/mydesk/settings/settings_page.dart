@@ -14,6 +14,7 @@ import '../server_config.dart';
 import '../wake/wake_model.dart';
 import '../theme.dart';
 import '../widgets/popover.dart';
+import '../widgets/wake_setup_sheet.dart';
 import 'settings_model.dart';
 
 enum MdSettingsTab { general, security, keyboard, network }
@@ -428,7 +429,7 @@ class _TabBody extends StatelessWidget {
               value: s.keepAwakeOutgoing, onChanged: s.setKeepAwakeOutgoing),
         ),
       ]),
-      if (!Platform.isAndroid && !Platform.isIOS) _wakeAgentGroup(),
+      if (!Platform.isAndroid && !Platform.isIOS) _wakeAgentGroup(context),
       _Group(children: [
         _Row(
           icon: Icons.translate_rounded,
@@ -456,7 +457,7 @@ class _TabBody extends StatelessWidget {
     ]);
   }
 
-  Widget _wakeAgentGroup() {
+  Widget _wakeAgentGroup(BuildContext context) {
     final agent = MdWakeAgent.instance;
     String two(int v) => v.toString().padLeft(2, '0');
     String? status;
@@ -485,6 +486,12 @@ class _TabBody extends StatelessWidget {
           title: '作为唤醒代理',
           desc: '需要保持 $kMdDisplayName 运行并登录账号。',
           trailing: _Toggle(value: agent.enabled, onChanged: agent.setEnabled),
+        ),
+        _Row(
+          icon: Icons.fact_check_outlined,
+          title: '远程开机准备',
+          desc: '检查这台电脑能否被远程开机，或能否为其他电脑开机，并一键修复。',
+          trailing: _Button(label: '检查', onTap: () => showMdWakeSetup(context)),
         ),
       ],
     );
