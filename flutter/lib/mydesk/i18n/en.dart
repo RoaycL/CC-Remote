@@ -361,6 +361,7 @@ const Map<String, String> mdEn = {
   '已发送开机指令，等待设备上线…':
       'Power-on command sent, waiting for the device to come online…',
   '进入桌面': 'Open desktop',
+  '这是本机，不能远程控制自己': "This is this device. It can't control itself.",
   '设备离线，开机后会自动显示为在线':
       'Device is offline. It will show as online once it starts up',
   '正在开机…': 'Powering on…',

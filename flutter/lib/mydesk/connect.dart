@@ -3,6 +3,9 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
+import 'devices.dart';
+import 'i18n/i18n.dart';
+
 Future<void> mdConnect(BuildContext context, String id,
     {bool viewOnly = false,
     bool isFileTransfer = false,
@@ -10,6 +13,14 @@ Future<void> mdConnect(BuildContext context, String id,
     bool isTcpTunneling = false}) async {
   id = id.replaceAll(' ', '');
   if (id.isEmpty) return;
+  // 不能远程控制本机（侧栏、设备页、手动输入都会走到这里）
+  final rawId = id.split('@').first;
+  final selfId = MdDevices.instance.selfId;
+  final myId = selfId.isNotEmpty ? selfId : await bind.mainGetMyId();
+  if (myId.isNotEmpty && rawId == myId) {
+    showToast(tr('这是本机，不能远程控制自己'));
+    return;
+  }
 
   if (!isFileTransfer && !isTerminal && !isTcpTunneling) {
     // Use the PeerConfig ID that the native login handler will load.

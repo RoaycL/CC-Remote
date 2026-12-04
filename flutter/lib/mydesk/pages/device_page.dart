@@ -112,8 +112,11 @@ class _HeroState extends State<_Hero> {
     );
   }
 
-  Widget _build(BuildContext context, Peer p, bool online) {
-    final canWake = mdCanWake(p);
+  Widget _build(BuildContext context, Peer p, bool deviceOnline) {
+    // 本机只展示信息，不能远程控制自己
+    final isSelf = p.id == MdDevices.instance.selfId;
+    final online = deviceOnline && !isSelf;
+    final canWake = !isSelf && mdCanWake(p);
     final wakeState = MdWake.instance.stateOf(p.id);
     final waking = wakeState == MdWakeState.sending ||
         wakeState == MdWakeState.sent ||
@@ -231,7 +234,13 @@ class _HeroState extends State<_Hero> {
                   ),
                 ),
               ),
-            if (!online && !canWake)
+            if (isSelf)
+              Align(
+                alignment: Alignment(0, 0.62),
+                child: Text(tr('这是本机，不能远程控制自己'),
+                    style: TextStyle(fontSize: 12, color: MdColors.textMuted)),
+              ),
+            if (!online && !canWake && !isSelf)
               Align(
                 alignment: Alignment(0, 0.62),
                 child: Text(tr('设备离线，开机后会自动显示为在线'),
