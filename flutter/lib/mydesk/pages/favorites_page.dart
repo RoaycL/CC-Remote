@@ -253,7 +253,6 @@ class _GreyButtonState extends State<_GreyButton> {
           height: widget.height,
           constraints: const BoxConstraints(minWidth: 72),
           padding: const EdgeInsets.symmetric(horizontal: 14),
-          alignment: Alignment.center,
           decoration: BoxDecoration(
             color: !enabled
                 ? const Color(0xFFF1F2F4)
@@ -262,12 +261,17 @@ class _GreyButtonState extends State<_GreyButton> {
                     : const Color(0xFFE9EBEE),
             borderRadius: BorderRadius.circular(4),
           ),
-          child: Text(widget.label,
-              style: TextStyle(
-                  fontSize: 13,
-                  color: enabled
-                      ? MdColors.textPrimary
-                      : MdColors.actionDisabled)),
+          // Size to the label: a centring alignment here would stretch the
+          // button across the whole row.
+          child: Center(
+            widthFactor: 1,
+            child: Text(widget.label,
+                style: TextStyle(
+                    fontSize: 13,
+                    color: enabled
+                        ? MdColors.textPrimary
+                        : MdColors.actionDisabled)),
+          ),
         ),
       ),
     );
