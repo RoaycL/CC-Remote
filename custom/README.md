@@ -27,7 +27,7 @@ macOS 使用 `sips` 从同一张 PNG 生成各平台所需尺寸。脚本封装 
 Windows 和 Linux 会报告跳过 ICNS 生成与校验，并用 Python 标准库生成 Windows ICO 和 Linux PNG。供三个平台共用的 `icon-1024.png` 请使用非交错的 1024 × 1024、每通道 8 位 RGB 或 RGBA PNG。
 
 在 macOS CI 作业中，使用已初始化子模块的 checkout，把上述 apply 步骤放在 Cargo 和 Flutter 编译前。
-签名、版本探测和打包步骤使用 `flutter/build/macos/Build/Products/Release/MyDesk.app`，
+签名、版本探测和打包步骤使用 `flutter/build/macos/Build/Products/Release/CC-Remote.app`，
 GUI 可执行文件为 `Contents/MacOS/MyDesk`，服务可执行文件为 `Contents/MacOS/service`。
 上游 GitHub Actions 仍引用 `RustDesk.app`，使用此层的 CI 作业需要接入自己的 apply 步骤和对应产物路径。
 Cargo 包名、原生可执行文件名 `rustdesk` 和 Flutter 链接的 `liblibrustdesk.dylib` 沿用现有构建约定。
@@ -43,7 +43,7 @@ macOS 更新使用小写应用名派生暂存路径、挂载路径、更新锁�
 ## Windows
 
 在 Windows 的独立构建 checkout 中运行上述 apply 命令。
-`python3 build.py --flutter` 生成 `MyDesk.exe`，便携打包产物为 `mydesk-<version>-install.exe`。
+`python3 build.py --flutter` 生成 `CC-Remote.exe`，便携打包产物为 `cc-remote-<version>-install.exe`。
 使用 `--skip-portable-pack` 可保留 Flutter 构建目录供 MSI 打包使用。
 Runner、原生资源及托盘的 ICO 从 `custom/icons/icon-1024.png` 生成。`windows_company` 默认使用 `app_name`，并写入版本资源和 MSI 制造商字段；`artifact_name` 默认使用 `app_name`，并写入版本资源 `FileDescription` 与 CI 发布产物文件名。
 
@@ -63,8 +63,8 @@ EXE 安装器由运行时 `APP_NAME` 派生服务、安装目录、卸载注册�
 Rust URL 转发在独立的 `com.mydesk.mydesk.ipc` D-Bus 名称上运行。
 原生安装继续使用 `mydesk.desktop` 和 `mydesk-link.desktop`，与 Rust 运行时查找的桌面文件名一致。
 
-Debian、RPM 和 Arch 打包将程序及私有库分别放在相应的 `/usr/share/mydesk` 和 `/usr/lib/mydesk` 路径，
-并使用 `/usr/bin/mydesk` 启动。构建脚本与 DRM 加载器共用 `/usr/lib/mydesk/libdrmtap.so.0` 约定。
+Debian、RPM 和 Arch 打包将程序及私有库分别放在相应的 `/usr/share/cc-remote` 和 `/usr/lib/cc-remote` 路径，
+并使用 `/usr/bin/cc-remote` 启动。构建脚本与 DRM 加载器共用 `/usr/lib/cc-remote/libdrmtap.so.0` 约定。
 打包模板保留 `res/rustdesk*.desktop`、`res/rustdesk.service` 等源文件名，安装时写入品牌化的 launcher、协议处理器和单元。
 Linux 包使用定制 SVG 和 256 px PNG。Cargo bundle 的公共 PNG 仍供旧 macOS 打包使用。
 

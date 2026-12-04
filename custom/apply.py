@@ -237,6 +237,11 @@ def load_brand(path):
             raise PatchError(f"{path}: invalid {key} (expected {pattern})")
     if len(brand["linux_app_id"] + ".ipc") > 255:
         raise PatchError(f"{path}: linux_app_id is too long for the D-Bus endpoint")
+    if "legacy_app_name" in brand:
+        legacy = brand["legacy_app_name"]
+        if (not isinstance(legacy, str) or not re.fullmatch(rules["app_name"], legacy)
+                or legacy.lower() in ("rustdesk", brand["app_name"].lower())):
+            raise PatchError(f"{path}: invalid legacy_app_name")
     return brand
 
 
@@ -299,7 +304,10 @@ def patch_macos_build(overlay, brand):
                     f"\t<key>CFBundleName</key>\n\t<string>{name}</string>\n"
                     "\t<key>LSHasLocalizedDisplayName</key>\n\t<true/>")
     overlay.literal(info, "CFBundleURLName", f"<string>{PUBLIC_ID}</string>", f"<string>{bundle}</string>")
-    overlay.literal(info, "CFBundleURLSchemes", "<string>rustdesk</string>", f"<string>{name.lower()}</string>")
+    schemes = f"<string>{name.lower()}</string>"
+    if legacy := brand.get("legacy_app_name"):
+        schemes += f"\n\t\t\t\t<string>{legacy.lower()}</string>"
+    overlay.literal(info, "CFBundleURLSchemes", "<string>rustdesk</string>", schemes)
     menu = f"{MACOS}/Runner/Base.lproj/MainMenu.xib"
     module = name.replace("-", "_")
     overlay.literal(menu, "customModule", 'customModule="RustDesk"', f'customModule="{module}"', 2)
@@ -321,7 +329,12 @@ def patch_macos_build(overlay, brand):
         f"\n            f.write({json.dumps(strings, ensure_ascii=False)})"))
     artifact = brand["artifact_name"]
     overlay.literal("build.py", "Flutter DMG volume name", "RustDesk Installer", f"{artifact} Installer")
+    overlay.literal("build.py", "local Flutter DMG staging name", "rustdesk.dmg", f"{name.lower()}.dmg", 2)
+    overlay.literal("build.py", "local Flutter DMG filename",
+                    'f"../rustdesk-{version}.dmg"', f'f"../{name.lower()}-{{version}}.dmg"')
     overlay.literal("build.py", "cargo-bundle DMG staging name", "RustDesk %s.dmg", f"{name} %s.dmg", 2)
+    overlay.literal("build.py", "cargo-bundle DMG filename", "rustdesk-%s.dmg", f"{name.lower()}-%s.dmg")
+    overlay.literal("build.py", "cargo-bundle DMG signing path", "rustdesk-{1}.dmg", f"{name.lower()}-{{1}}.dmg", 3)
     overlay.literal("res/osx-dist.sh", "DMG filename",
                     "rustdesk-$VERSION.dmg", f"{name.lower()}-$VERSION.dmg", 4)
     overlay.literal("res/osx-dist.sh", "notarization comment",
@@ -332,18 +345,39 @@ def patch_macos_services(overlay, brand):
     name, org, bundle = (brand[key] for key in ("app_name", "org", "bundle_id_macos"))
     scheme = name.lower()
     overlay.literal(
-        CONFIG, "macOS ProjectDirs application component",
-        '            if let Some(project) =\n'
-        '                directories_next::ProjectDirs::from("", &org, &APP_NAME.read().unwrap())',
-        '            #[cfg(target_os = "macos")]\n'
-        '            let project = directories_next::ProjectDirs::from(\n'
-        '                "",\n'
-        '                &org,\n'
-        '                &APP_NAME.read().unwrap().to_lowercase(),\n'
-        '            );\n'
-        '            #[cfg(not(target_os = "macos"))]\n'
-        '            let project = directories_next::ProjectDirs::from("", &org, &APP_NAME.read().unwrap());\n'
-        '            if let Some(project) = project',
+        CONFIG, "resolve current and legacy profiles through ProjectDirs",
+        '''            #[cfg(not(target_os = "macos"))]
+            let org = "".to_owned();
+            #[cfg(target_os = "macos")]
+            let org = ORG.read().unwrap().clone();
+            // /var/root for root
+            if let Some(project) =
+                directories_next::ProjectDirs::from("", &org, &APP_NAME.read().unwrap())
+            {
+                let mut path = patch(project.config_dir().to_path_buf());
+                path.push(p);
+                return path;
+            }
+            "".into()
+        }
+    }''',
+        '''            Self::desktop_config_dir(&APP_NAME.read().unwrap())
+                .map(|dir| dir.join(p))
+                .unwrap_or_default()
+        }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn desktop_config_dir(app_name: &str) -> Option<PathBuf> {
+        #[cfg(not(target_os = "macos"))]
+        let org = "";
+        #[cfg(target_os = "macos")]
+        let org = &*ORG.read().unwrap();
+        #[cfg(target_os = "macos")]
+        let app_name = &app_name.to_lowercase();
+        directories_next::ProjectDirs::from("", org, app_name)
+            .map(|project| patch(project.config_dir().to_path_buf()))
+    }''',
     )
     path = "src/platform/macos.rs"
     overlay.literal(
@@ -413,11 +447,17 @@ def patch_macos_services(overlay, brand):
     overlay.literal(f"{scripts}/daemon.plist", "service log basenames",
                     "/var/log/rustdesk_service", f"/var/log/{scheme}_service", 2)
     install = f"{scripts}/install.scpt"
-    overlay.literal(install, "user and root Preferences directories",
-                    f"Library/Preferences/{PUBLIC_ORG}.RustDesk/",
-                    f"Library/Preferences/{org}.{scheme}/", 3)
+    prefs = '  set prefs_dir to "/Users/" & user & "/Library/Preferences/'
+    overlay.literal(install, "user Preferences directory",
+                    f'{prefs}{PUBLIC_ORG}.RustDesk/"', f'{prefs}{org}.{scheme}/"')
     for suffix in (".toml", "2.toml"):
         overlay.literal(install, f"preferences filename {suffix}", f'"RustDesk{suffix}"', f'"{name}{suffix}"')
+    if legacy := brand.get("legacy_app_name"):
+        patch_macos_legacy_install(overlay, install, brand, legacy)
+    else:
+        overlay.literal(install, "root Preferences directory",
+                        f"/var/root/Library/Preferences/{PUBLIC_ORG}.RustDesk/",
+                        f"/var/root/Library/Preferences/{org}.{scheme}/", 2)
     update = f"{scripts}/update.scpt"
     for anchor, old, new, count in (
         ("bundle paths", "RustDesk.app", f"{name}.app", 3),
@@ -458,6 +498,45 @@ def patch_macos_services(overlay, brand):
     overlay.literal("src/whiteboard/macos.rs", "whiteboard window title",
                     '.with_title("RustDesk whiteboard")',
                     f'.with_title({json.dumps(f"{display} whiteboard", ensure_ascii=False)})')
+
+
+def patch_macos_legacy_install(overlay, install, brand, legacy):
+    name, org, bundle = (brand[key] for key in ("app_name", "org", "bundle_id_macos"))
+    new_root = f"/var/root/Library/Preferences/{org}.{name.lower()}"
+    old_root = f"/var/root/Library/Preferences/{org}.{legacy.lower()}"
+    daemon = f"{org}.{legacy}_service"
+    agent = f"{org}.{legacy}_server"
+    daemon_plist = f"/Library/LaunchDaemons/{daemon}.plist"
+    agent_plist = f"/Library/LaunchAgents/{agent}.plist"
+    old_app = f"/Applications/{legacy}.app"
+    cleanup = [
+        f"test -x /Applications/{name}.app/Contents/MacOS/service || exit 1",
+        f"/bin/launchctl bootout system/{daemon} 2>/dev/null || true",
+        f"/bin/launchctl bootout gui/$uid/{agent} 2>/dev/null || true",
+        f"/bin/rm -f {daemon_plist} {agent_plist} || exit 1",
+        f"if [ -d {old_app} ] && [ ! -L {old_app} ] && "
+        f'[ "$(/usr/libexec/PlistBuddy -c \'Print :CFBundleIdentifier\' '
+        f'{old_app}/Contents/Info.plist 2>/dev/null)" = "{bundle}" ]; then '
+        f"/bin/rm -rf {old_app} || exit 1; fi",
+    ]
+    upstream_root = f"/var/root/Library/Preferences/{PUBLIC_ORG}.RustDesk"
+    sh3 = f'  set sh3 to "cp -rf " & prefs_toml & " {upstream_root}/;"'
+    sh4 = f'  set sh4 to "cp -rf " & prefs2_toml & " {upstream_root}/;"'
+    # The launchd service migrates an existing root profile itself. Seed a fresh root
+    # profile from the GUI only when neither installation has a root identity.
+    seed = (f'  set sh3 to "if [ ! -e {new_root}/{name}.toml ] && '
+            f'[ ! -e {old_root}/{legacy}.toml ] && [ -f " & prefs_toml & " ]; then '
+            f'umask 077; /bin/mkdir -p {new_root} || exit 1; '
+            f'if [ -f " & prefs2_toml & " ]; then /bin/cp " & prefs2_toml & " '
+            f'{new_root}/ || exit 1; fi; '
+            f'/bin/cp " & prefs_toml & " {new_root}/ || exit 1; fi;"')
+    overlay.literal(install, "keep the root service identity", sh3 + "\n\n" + sh4, seed)
+    old = "  set sh to sh1 & sh2 & sh3 & sh4 & sh5"
+    overlay.literal(install, "retire the matching legacy launchd installation", old,
+                    '  set cleanup to "uid=$(/usr/bin/id -u " & quoted form of user & '
+                    '" 2>/dev/null); " & '
+                    + json.dumps("; ".join(cleanup) + ";") + "\n"
+                    + "  set sh to cleanup & sh1 & sh2 & sh3 & sh5")
 
 
 def valid_server(value):
@@ -759,6 +838,90 @@ def build_ico(images):
     return b"".join(directory + list(images.values()))
 
 
+def patch_legacy_config(overlay, brand, legacy):
+    name = brand["app_name"]
+    desktop = 'any(target_os = "windows", target_os = "macos", target_os = "linux")'
+    module = f'''#[cfg({desktop})]
+pub mod config_migration {{
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/config_migration.rs"));
+
+    pub fn migrate_current_profile() -> io::Result<()> {{
+        use hbb_common::config::Config;
+
+        let (Some(old), Some(new)) = (
+            Config::desktop_config_dir("{legacy}"),
+            Config::desktop_config_dir("{name}"),
+        ) else {{
+            return Ok(());
+        }};
+        migrate(&old, &new, "{legacy}", "{name}")
+    }}
+}}
+'''
+    overlay.literal("src/lib.rs", "legacy profile migration module",
+                    "mod custom_server;", module + "\nmod custom_server;")
+    main = "pub fn core_main() -> Option<CoreMainAction> {"
+    overlay.literal("src/core_main.rs", "migrate before desktop startup", main, main + f'''
+    #[cfg({desktop})]
+    if let Err(err) = crate::config_migration::migrate_current_profile() {{
+        return Some(CoreMainAction::ExitFailure(
+            hbb_common::anyhow::anyhow!("Could not migrate {legacy} settings: {{err}}"),
+        ));
+    }}''')
+    service = '    hbb_common::init_log(false, "service");'
+    overlay.literal("src/service.rs", "migrate the launchd service profile", service, f'''    if let Err(err) = librustdesk::config_migration::migrate_current_profile() {{
+        eprintln!("Could not migrate {legacy} service settings: {{err}}");
+        std::process::exit(1);
+    }}
+''' + service)
+
+
+def patch_legacy_uris(overlay, brand, legacy):
+    slug = brand["app_name"].lower()
+    old_prefix = legacy.lower() + "://"
+    overlay.literal("src/common.rs", "recognize both desktop URI schemes",
+                    '''#[inline]
+pub fn is_empty_uni_link(arg: &str) -> bool {
+    let prefix = crate::get_uri_prefix();
+    if !arg.starts_with(&prefix) {
+        return false;
+    }
+    arg[prefix.len()..].chars().all(|c| c == '/')
+}''', f'''pub(crate) fn strip_app_uri_prefix(arg: &str) -> Option<&str> {{
+    let prefix = crate::get_uri_prefix();
+    arg.strip_prefix(prefix.as_str()).or_else(|| {{
+        if prefix == "{slug}://" {{
+            arg.strip_prefix("{old_prefix}")
+        }} else {{
+            None
+        }}
+    }})
+}}
+
+#[inline]
+pub fn is_empty_uni_link(arg: &str) -> bool {{
+    strip_app_uri_prefix(arg).is_some_and(|rest| rest.chars().all(|c| c == '/'))
+}}''')
+    overlay.literal("src/core_main.rs", "forward either URI scheme over D-Bus",
+                    "args[0].starts_with(&crate::get_uri_prefix())",
+                    "crate::common::strip_app_uri_prefix(&args[0]).is_some()")
+    dart = "bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {"
+    overlay.literal("flutter/lib/common.dart", "recognize both desktop URI schemes",
+                    "// uri link handler\n" + dart, f'''bool isAppUriLink(String url) {{
+  final prefix = bind.mainUriPrefixSync();
+  return url.startsWith(prefix) ||
+      (isDesktop && prefix == '{slug}://' && url.startsWith('{old_prefix}'));
+}}
+
+// uri link handler
+''' + dart)
+    overlay.literal("flutter/lib/common.dart", "parse legacy URI command-line arguments",
+                    "args[0].startsWith(bind.mainUriPrefixSync())", "isAppUriLink(args[0])")
+    overlay.literal("flutter/lib/models/model.dart", "parse legacy URIs from running-instance IPC",
+                    "if (url.startsWith(bind.mainUriPrefixSync()) &&\n        handleUriLink(uriString: url))",
+                    "if (isAppUriLink(url) && handleUriLink(uriString: url))")
+
+
 def patch_windows(overlay, brand):
     name = brand["app_name"]
     slug = name.lower()
@@ -889,6 +1052,8 @@ def patch_windows(overlay, brand):
     overlay.literal(language, "MSI summary codepage for the Chinese title",
                     '<String Id="SummaryCodepage" Value="1252" />',
                     '<String Id="SummaryCodepage" Value="936" />')
+    if legacy := brand.get("legacy_app_name"):
+        patch_windows_legacy_install(overlay, slug, legacy)
     # Keep SC_Client_Tray matching `{app_name} Tray` so windows.rs and RustDesk.wxs
     # TryDeleteStartupShortcut remove the startup shortcut cleanly without leftovers.
     for key, old, new in (
@@ -952,6 +1117,93 @@ def patch_windows(overlay, brand):
         overlay.literal("build.py", anchor, old, new, count)
 
 
+def patch_windows_legacy_install(overlay, slug, legacy):
+    legacy_slug = legacy.lower()
+    package = "res/msi/Package/Package.wxs"
+    regs = "res/msi/Package/Components/Regs.wxs"
+    existing = '\t\t\t<Component Id="Product.Registry.InstallState"'
+    overlay.literal(regs, "register the legacy URI protocol", existing, f'''\t\t\t<Component Id="Product.Registry.LegacyURLProtocol" Guid="*">
+\t\t\t\t<RegistryKey Root="HKCR" Key="{legacy_slug}">
+\t\t\t\t\t<RegistryValue Type="string" Name="URL Protocol" Value="" KeyPath="yes" />
+\t\t\t\t</RegistryKey>
+\t\t\t\t<RegistryKey Root="HKCR" Key="{legacy_slug}\\shell\\open\\command">
+\t\t\t\t\t<RegistryValue Type="string" Value='"[INSTALLFOLDER_INNER]$(var.Product).exe" "%1"' />
+\t\t\t\t</RegistryKey>
+\t\t\t</Component>
+
+''' + existing)
+    existing = '\t\t\t<ComponentRef Id="Product.Registry.Command" />'
+    overlay.literal(package, "install the legacy URI protocol", existing,
+                    existing + '\n\t\t\t<ComponentRef Id="Product.Registry.LegacyURLProtocol" />')
+
+    actions = "res/msi/Package/Fragments/CustomActions.wxs"
+    components = "res/msi/Package/Components/RustDesk.wxs"
+    declarations, params, sequence = [], [], []
+    for action, entry, value, execute, impersonate, before in (
+        ("StopDeleteLegacyService", "TryStopDeleteService", legacy, "deferred", "no", "RemoveLegacyFirewallRules.SetParam"),
+        ("RemoveLegacyFirewallRules", "AddFirewallRules", f"0{legacy}.exe", "deferred", "no", "InstallFiles"),
+        ("DeleteLegacyStartupShortcut", "TryDeleteStartupShortcut", f"{legacy} Tray", "immediate", "yes", "InstallFiles"),
+    ):
+        declarations.append(f'\t\t<CustomAction Id="{action}" DllEntry="{entry}" Impersonate="{impersonate}" '
+                            f'Execute="{execute}" Return="ignore" BinaryRef="Custom_Actions_Dll"/>')
+        prop = action if execute == "deferred" else "ShortcutName"
+        params.append(f'\t\t<CustomAction Id="{action}.SetParam" Property="{prop}" Value="{value}" />')
+        sequence.extend((
+            f'\t\t\t<Custom Action="{action}.SetParam" Before="{action}" Condition="NOT Installed" />',
+            f'\t\t\t<Custom Action="{action}" Before="{before}" Condition="NOT Installed" />',
+        ))
+    for path, anchor, prefix, lines in (
+        (actions, "legacy cleanup action definitions", '\t\t<CustomAction Id="AddRegSoftwareSASGeneration"', declarations),
+        (components, "legacy cleanup action arguments", '\t\t<CustomAction Id="SetPropertyIsServiceRunning.SetParam.AppName"', params),
+        (components, "retire the legacy service and startup artifacts", '\t\t\t<!-- Do not call CreateStartService if is uninstalling. -->', sequence),
+    ):
+        overlay.literal(path, anchor, prefix, "\n".join(lines) + "\n" + prefix)
+
+    setting = '\t\t<CustomAction Id="SetPropertyServiceStop.SetParam.ConfigFile"'
+    overlay.literal(components, "locate the legacy service preference", setting,
+                    f'\t\t<CustomAction Id="SetLegacyServiceConfig" Property="LegacyConfigFile" '
+                    f'Value="[AppDataFolder]{legacy}\\config\\{legacy}2.toml" />\n' + setting)
+    setting = '\t\t\t<Custom Action="SetPropertyServiceStop.SetParam.ConfigFile"'
+    overlay.literal(components, "set the legacy service preference path before reading", setting,
+                    '\t\t\t<Custom Action="SetLegacyServiceConfig" '
+                    'Before="SetPropertyServiceStop" Condition="NOT Installed" />\n' + setting)
+    read = "    configValue = ReadConfig(szConfigFile, szConfigKey);"
+    overlay.literal("res/msi/CustomActions/CustomActions.cpp",
+                    "read the legacy service preference before the first app launch", read, read + '''
+    if (configValue.empty() && GetFileAttributesW(szConfigFile) == INVALID_FILE_ATTRIBUTES) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+            const auto has_identity = [](const wchar_t* options_file) {
+                std::wstring identity(options_file);
+                const auto suffix = identity.rfind(L"2.toml");
+                if (suffix == std::wstring::npos || suffix + 6 != identity.size()) {
+                    return false;
+                }
+                identity.erase(suffix, 1);
+                return GetFileAttributesW(identity.c_str()) != INVALID_FILE_ATTRIBUTES;
+            };
+            DWORD length = _countof(szConfigFile);
+            if (!has_identity(szConfigFile)
+                    && MsiGetPropertyW(hInstall, L"LegacyConfigFile", szConfigFile, &length) == ERROR_SUCCESS
+                    && has_identity(szConfigFile)) {
+                configValue = ReadConfig(szConfigFile, szConfigKey);
+            }
+        }
+    }''')
+
+    windows = "src/platform/windows.rs"
+    register = r'    reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f /ve /t REG_SZ /d \"\\\"{nested_exe}\\\" \\\"%%1\\\"\"'
+    protocol = r'    reg add HKEY_CLASSES_ROOT\\{ext} /f /v \"URL Protocol\" /t REG_SZ /d \"\"'
+    overlay.literal(windows, "register the legacy URI protocol for EXE installs", register,
+                    register + f'\n    if \\"{{ext}}\\"==\\"{slug}\\" (\n'
+                    + protocol.replace("{ext}", legacy_slug) + "\n"
+                    + register.replace("{ext}", legacy_slug) + "\n    )")
+    unregister = r"    reg delete HKEY_CLASSES_ROOT\\{ext} /f"
+    overlay.literal(windows, "unregister the EXE install's legacy URI protocol", unregister,
+                    unregister + f'\n    if \\"{{ext}}\\"==\\"{slug}\\" '
+                    + rf"reg delete HKEY_CLASSES_ROOT\\{legacy_slug} /f")
+
+
 def patch_linux(overlay, brand):
     name, app_id, docs = (brand[key] for key in ("app_name", "linux_app_id", "docs_url"))
     slug = name.lower()
@@ -977,8 +1229,11 @@ def patch_linux(overlay, brand):
             # The leading newline distinguishes Exec from TryExec.
             overlay.literal(path, key, f"\n{key}={old}\n", f"\n{key}={new}\n", count)
     link = "res/rustdesk-link.desktop"
-    overlay.literal(link, "scheme handler", "MimeType=x-scheme-handler/rustdesk;",
-                    f"MimeType=x-scheme-handler/{slug};")
+    legacy = brand.get("legacy_app_name")
+    schemes = f"x-scheme-handler/{slug};"
+    if legacy:
+        schemes += f"x-scheme-handler/{legacy.lower()};"
+    overlay.literal(link, "scheme handler", "MimeType=x-scheme-handler/rustdesk;", f"MimeType={schemes}")
     overlay.literal(link, "TryExec", "TryExec=rustdesk\n", f"TryExec={slug}\n")
 
     service = "res/rustdesk.service"
@@ -1010,7 +1265,16 @@ def patch_linux(overlay, brand):
     # The original PNGs are also used by cargo-bundle on macOS.
     overlay.asset("res/linux-icon.png", resize_brand_pngs((256,))[256])
     patch_linux_packages(overlay, name, slug, docs)
-    patch_linux_build(overlay, name, slug, docs)
+    patch_linux_build(overlay, name, slug, docs, legacy)
+    if legacy:
+        for script, line in (
+            ("preinst", f"\t\t\tservice {slug} stop || true"),
+            ("postinst", f"\t\tsystemctl enable {slug}"),
+        ):
+            indent = line[:len(line) - len(line.lstrip())]
+            overlay.literal(f"res/DEBIAN/{script}", "retire the legacy systemd unit", line,
+                            f"{indent}systemctl stop {legacy.lower()}.service 2>/dev/null || true\n"
+                            f"{indent}systemctl disable {legacy.lower()}.service 2>/dev/null || true\n" + line)
 
 
 def patch_linux_packages(overlay, name, slug, docs):
@@ -1175,8 +1439,15 @@ def patch_linux_packages(overlay, name, slug, docs):
                                 prefix + new + "\n", count)
 
 
-def patch_linux_build(overlay, name, slug, docs):
+def patch_linux_build(overlay, name, slug, docs, legacy):
     path = "build.py"
+    legacy_package = ""
+    if legacy:
+        legacy = legacy.lower()
+        legacy_package = f"Conflicts: {legacy}\nReplaces: {legacy}\nProvides: {legacy}\n"
+    overlay.literal(path, "deb control file can target the cargo-bundle staging directory",
+                    'def generate_control_file(version):\n    control_file_path = "../res/DEBIAN/control"',
+                    'def generate_control_file(version, control_file_path="../res/DEBIAN/control"):')
     # The bundle executable, packaging paths, and in-binary DRM probe must agree.
     for anchor, old, new, count in (
         ("deb package name", '"""Package: rustdesk\n', f'"""Package: {slug}\n', 1),
@@ -1184,7 +1455,7 @@ def patch_linux_build(overlay, name, slug, docs):
         ("deb homepage", "Homepage: https://rustdesk.com\n", f'Homepage: {docs.replace("%", "%%")}\n', 1),
         ("deb upstream package conflict",
          "Conflicts: rustdesk-unattended-wayland\nReplaces: rustdesk-unattended-wayland\nDescription:",
-         "Description:", 1),
+         legacy_package + "Description:", 1),
         ("private DRM library staging and probe", "/usr/lib/rustdesk", f"/usr/lib/{slug}", 6),
         ("deb payload directory", "tmpdeb/usr/share/rustdesk", f"tmpdeb/usr/share/{slug}", 24),
         ("deb bundle executable probes", f"glob.glob('tmpdeb/usr/share/{slug}/rustdesk'",
@@ -1206,12 +1477,18 @@ def patch_linux_build(overlay, name, slug, docs):
         ("deb packaged file rename source", "os.rename('rustdesk.deb',", f"os.rename('{slug}.deb',", 3),
         ("legacy deb cargo-bundle handoff", "mv target/release/bundle/deb/rustdesk*.deb ./rustdesk.deb')\n"
          "                system2('dpkg-deb -R rustdesk.deb tmpdeb')",
-         f"mv target/release/bundle/deb/rustdesk*.deb ./{slug}.deb')\n"
+         f"mv target/release/bundle/deb/*.deb ./{slug}.deb')\n"
          f"                system2('dpkg-deb -R {slug}.deb tmpdeb')\n"
          '                system2("rm -f tmpdeb/usr/share/applications/rustdesk.desktop '
          'tmpdeb/usr/share/icons/hicolor/*/apps/rustdesk.png tmpdeb/DEBIAN/md5sums")', 1),
         ("legacy deb maintainer scripts", "cp -a DEBIAN/* tmpdeb/DEBIAN/",
          "cp -a res/DEBIAN/* tmpdeb/DEBIAN/", 1),
+        ("legacy deb package metadata",
+         "                os.system('cp -a res/DEBIAN/* tmpdeb/DEBIAN/')\n"
+         "                system2('strip tmpdeb/usr/bin/rustdesk')",
+         "                os.system('cp -a res/DEBIAN/* tmpdeb/DEBIAN/')\n"
+         "                generate_control_file(version, 'tmpdeb/DEBIAN/control')\n"
+         "                system2('strip tmpdeb/usr/bin/rustdesk')", 1),
         ("Arch artifact filename", "mv rustdesk-%s-0-x86_64.pkg.tar.zst rustdesk-%s-manjaro-arch.pkg.tar.zst",
          f"mv {slug}-%s-0-x86_64.pkg.tar.zst {slug}-%s-manjaro-arch.pkg.tar.zst", 1),
         ("RPM artifact names", "rustdesk-%s-0.x86_64.rpm ./rustdesk-%s-",
@@ -3541,6 +3818,9 @@ def main():
         brand = load_brand(args.brand)
         overlay = Overlay(args.check)
         patch_shared(overlay, brand)
+        if legacy := brand.get("legacy_app_name"):
+            patch_legacy_config(overlay, brand, legacy)
+            patch_legacy_uris(overlay, brand, legacy)
         patch_macos_build(overlay, brand)
         patch_macos_services(overlay, brand)
         patch_servers(overlay, brand)
