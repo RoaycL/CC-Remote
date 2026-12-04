@@ -252,10 +252,13 @@ jobs:
 
       - name: Sign the bundle and create the DMG
         id: dmg
+        timeout-minutes: 20
         env:
           INJECTED: ${{ steps.overlay.outputs.injected }}
         run: |
           stem="CC-Remote-${CC_REMOTE_VERSION/+/-}-aarch64"
+          echo "Signing $APP_PATH as ${MYDESK_SIGN_IDENTITY:-ad-hoc}"
+          security find-identity -p codesigning ${MYDESK_SIGN_KEYCHAIN:+"$MYDESK_SIGN_KEYCHAIN"} | sed -E 's/[0-9A-F]{40}/<fingerprint>/' || true
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${CC_REMOTE_VERSION##*+}" "$APP_PATH/Contents/Info.plist"
           bash custom/sign-macos-app.sh "$APP_PATH" flutter/macos/Runner/Release.entitlements
           create_dmg=$(readlink -f "$(command -v create-dmg)")
@@ -273,6 +276,7 @@ jobs:
 
       - name: Remove the temporary signing keychain
         if: always()
+        timeout-minutes: 3
         run: |
           signing_dir="$RUNNER_TEMP/mydesk-signing"
           status=0
