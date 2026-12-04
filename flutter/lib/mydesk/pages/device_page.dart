@@ -64,13 +64,10 @@ class _PreviewCard extends StatelessWidget {
           SizedBox(
             height: 52,
             child: AnimatedBuilder(
-              animation: Listenable.merge([actions, MdWake.instance]),
+              animation: mdToolStateListenable,
               builder: (context, _) {
-                // Wake can also go through an agent on the peer's LAN, which
-                // the local support check doesn't know about.
                 final tools = actions.pinned
-                    .where((t) =>
-                        t == MdTool.wakeOnLan || actions.isSupported(peer, t))
+                    .where((t) => mdToolVisible(peer, t))
                     .toList();
                 return Row(children: [
                   for (var i = 0; i < tools.length; i++) ...[
@@ -78,12 +75,8 @@ class _PreviewCard extends StatelessWidget {
                     _Action(
                       icon: mdToolIcon(tools[i]),
                       label: mdToolLabel(tools[i]),
-                      enabled: tools[i] == MdTool.wakeOnLan
-                          ? mdCanWake(peer)
-                          : actions.isEnabled(peer, tools[i]),
-                      onTap: () => tools[i] == MdTool.wakeOnLan
-                          ? mdWakePeer(context, peer)
-                          : actions.run(context, peer, tools[i]),
+                      enabled: mdToolEnabled(peer, tools[i]),
+                      onTap: () => mdRunTool(context, peer, tools[i]),
                     ),
                   ],
                   if (tools.isEmpty) const Spacer(),

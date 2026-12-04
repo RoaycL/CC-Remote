@@ -26,8 +26,10 @@ IconData mdToolIcon(MdTool t) => switch (t) {
       MdTool.terminalAdmin => Icons.admin_panel_settings_outlined,
       MdTool.rdp => Icons.desktop_windows_outlined,
       MdTool.requestApproval => Icons.how_to_reg_outlined,
-      MdTool.wakeOnLan => Icons.power_settings_new_rounded,
+      MdTool.wakeOnLan => Icons.settings_power_rounded,
       MdTool.createShortcut => Icons.add_to_home_screen_outlined,
+      MdTool.restart => Icons.restart_alt_rounded,
+      MdTool.shutdown => Icons.power_settings_new_rounded,
     };
 
 String mdToolLabel(MdTool t) =>
@@ -77,8 +79,113 @@ Future<bool> mdDeletePeer(BuildContext context, Peer p) async {
 
 /// Remote power-on is possible directly (same LAN, MAC known) or through a
 /// wake agent on the target's LAN (server knows the target's network).
+/// Only Windows/Linux peers (UU hides it for Mac and phones).
 bool mdCanWake(Peer p) =>
-    !p.online && (_actions.canWake(p) || MdWake.instance.hasNetworkInfo(p.id));
+    !isThisDevice(p) &&
+    (mdWakeAvailable(p) ||
+        (_actions.isSupported(p, MdTool.wakeOnLan) &&
+            !mdPeerOnline(p) &&
+            MdWake.instance.hasNetworkInfo(p.id)));
+
+/// Listen to this to keep tool enabled/disabled states current.
+Listenable get mdToolStateListenable => Listenable.merge([
+      _actions,
+      MdDevices.instance,
+      MdWake.instance,
+      MdIncomingState.instance,
+    ]);
+
+/// Whether [t] is shown at all for [p] (unsupported tools are hidden, like UU).
+bool mdToolVisible(Peer p, MdTool t) => _actions.isSupported(p, t);
+
+bool mdToolEnabled(Peer p, MdTool t) => switch (t) {
+      MdTool.wakeOnLan => mdCanWake(p),
+      MdTool.restart ||
+      MdTool.shutdown =>
+        !isThisDevice(p) && _actions.isEnabled(p, t),
+      _ => _actions.isEnabled(p, t),
+    };
+
+/// Short reason shown next to a disabled tool.
+String mdToolDisabledHint(Peer p, MdTool t) {
+  final online = mdPeerOnline(p);
+  switch (t) {
+    case MdTool.wakeOnLan:
+      return online ? tr('设备已在线') : tr('未设置远程开机');
+    case MdTool.restart:
+    case MdTool.shutdown:
+      if (isThisDevice(p)) return tr('本机');
+      return online ? tr('暂不可用') : tr('设备离线');
+    default:
+      return online ? tr('暂不可用') : tr('设备离线');
+  }
+}
+
+/// Runs a tool from the device page or 更多工具, with the confirmations and
+/// feedback each one needs.
+Future<void> mdRunTool(BuildContext context, Peer p, MdTool t) async {
+  if (!mdToolEnabled(p, t)) {
+    showToast(mdToolDisabledHint(p, t));
+    return;
+  }
+  switch (t) {
+    case MdTool.wakeOnLan:
+      await mdWakePeer(context, p);
+    case MdTool.restart:
+      await mdPowerPeer(context, p, MdPowerAction.restart);
+    case MdTool.shutdown:
+      await mdPowerPeer(context, p, MdPowerAction.shutdown);
+    default:
+      await _actions.run(context, p, t);
+  }
+}
+
+final Set<String> _powerPending = {};
+
+Future<void> mdPowerPeer(
+    BuildContext context, Peer p, MdPowerAction action) async {
+  final restart = action == MdPowerAction.restart;
+  final name = mdDisplayName(p);
+  if (_powerPending.contains(p.id)) {
+    showToast(tr('正在处理上一条指令…'));
+    return;
+  }
+  final ok = await showMdConfirm(
+    context,
+    title: restart ? tr('重启「{0}」？', [name]) : tr('关闭「{0}」？', [name]),
+    message: restart
+        ? tr('设备会立即重启，正在进行的远程连接会断开，未保存的内容可能丢失。')
+        : tr('设备会立即关机，未保存的内容可能丢失。之后需要在本地开机或通过远程开机才能再次连接。'),
+    confirmLabel: restart ? tr('重启') : tr('关机'),
+    destructive: true,
+  );
+  if (!ok) return;
+  _powerPending.add(p.id);
+  showToast(restart ? tr('正在发送重启指令…') : tr('正在发送关机指令…'));
+  try {
+    final r = await mdPowerAction(p, action);
+    showToast(
+      switch (r.status) {
+        MdPowerStatus.sent => restart ? tr('设备正在重启') : tr('设备正在关机'),
+        MdPowerStatus.queued => restart ? tr('已发送重启指令') : tr('已发送关机指令'),
+        MdPowerStatus.deviceOffline => tr('设备离线'),
+        MdPowerStatus.notAllowed => tr('对方关闭了「允许同账号设备远程重启/关机」'),
+        MdPowerStatus.unsupportedPlatform => tr('这台设备不支持此操作'),
+        MdPowerStatus.notLoggedIn => tr('登录已失效，请重新登录'),
+        MdPowerStatus.rateLimited => tr('操作太频繁了，请稍等片刻再试'),
+        MdPowerStatus.busy => tr('上一条指令还在执行，请稍候'),
+        MdPowerStatus.expired ||
+        MdPowerStatus.unconfirmed =>
+          tr('设备没有响应，请稍后重试'),
+        MdPowerStatus.executionFailed => tr('设备执行失败'),
+        _ => tr('发送失败，请稍后重试'),
+      },
+      timeout: const Duration(seconds: 4),
+    );
+  } finally {
+    _powerPending.remove(p.id);
+  }
+}
 
 String mdWakeFailureText(MdWakeFailure? f) => switch (f) {
       MdWakeFailure.noAgent =>
@@ -96,7 +203,7 @@ String mdWakeFailureText(MdWakeFailure? f) => switch (f) {
 
 Future<void> mdWakePeer(BuildContext context, Peer p) async {
   if (!mdCanWake(p)) {
-    showToast(p.online ? tr('设备已在线') : tr('需要同一局域网，或在设备所在局域网开启唤醒代理'));
+    showToast(mdPeerOnline(p) ? tr('设备已在线') : tr('需要同一局域网，或在设备所在局域网开启唤醒代理'));
     return;
   }
   final wake = MdWake.instance;
@@ -332,9 +439,7 @@ class _MoreToolsState extends State<_MoreTools> {
 
   List<MdTool> get _supported => [
         for (final i in _actions.allTools)
-          if (_actions.isSupported(widget.peer, i.tool) ||
-              i.tool == MdTool.wakeOnLan)
-            i.tool
+          if (mdToolVisible(widget.peer, i.tool)) i.tool
       ];
 
   void _startEdit() {
@@ -380,31 +485,34 @@ class _MoreToolsState extends State<_MoreTools> {
   }
 
   Widget _toolList() {
-    final p = MdDevices.instance.byId(widget.peer.id) ?? widget.peer;
-    final pinned = _actions.pinned;
-    return SingleChildScrollView(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        for (final t in _supported) ...[
-          _ToolRow(
-            tool: t,
-            pinned: pinned.contains(t),
-            enabled:
-                t == MdTool.wakeOnLan ? mdCanWake(p) : _actions.isEnabled(p, t),
-            disabledHint: t == MdTool.wakeOnLan
-                ? (p.online ? tr('设备已在线') : tr('无可用唤醒方式'))
-                : tr('设备离线'),
-            onTap: () {
-              Navigator.of(context).pop();
-              if (t == MdTool.wakeOnLan) {
-                mdWakePeer(context, p);
-              } else {
-                _actions.run(context, p, t);
-              }
-            },
-          ),
-          const SizedBox(height: 6),
-        ],
-      ]),
+    return AnimatedBuilder(
+      animation: mdToolStateListenable,
+      builder: (context, _) {
+        final p = MdDevices.instance.byId(widget.peer.id) ?? widget.peer;
+        final pinned = _actions.pinned;
+        // Same order as the device page: pinned first, then the rest.
+        final tools = [
+          ...pinned.where(_supported.contains),
+          ..._supported.where((t) => !pinned.contains(t)),
+        ];
+        return SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            for (final t in tools) ...[
+              _ToolRow(
+                tool: t,
+                pinned: pinned.contains(t),
+                enabled: mdToolEnabled(p, t),
+                disabledHint: mdToolDisabledHint(p, t),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  mdRunTool(context, p, t);
+                },
+              ),
+              const SizedBox(height: 6),
+            ],
+          ]),
+        );
+      },
     );
   }
 

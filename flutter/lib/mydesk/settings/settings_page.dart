@@ -529,6 +529,13 @@ class _TabBody extends StatelessWidget {
           trailing: _Toggle(
               value: s.allowSameAccount, onChanged: s.setAllowSameAccount),
         ),
+        _Row(
+          icon: Icons.power_settings_new_rounded,
+          title: tr('允许同账号设备远程重启/关机'),
+          desc: tr('登录同一账号的设备可以在「更多工具」中让本机重启或关机。'),
+          trailing: _Toggle(
+              value: s.allowRemotePower, onChanged: s.setAllowRemotePower),
+        ),
         AnimatedBuilder(
           animation: MdWallpapers.instance,
           builder: (_, __) => _Row(

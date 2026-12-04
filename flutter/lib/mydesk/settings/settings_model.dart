@@ -55,6 +55,7 @@ class MdSettings extends ChangeNotifier {
   static const unlockPinKey = 'unlock-pin';
   static const permanentPasswordKey = 'permanent-password';
   static const sameAccountKey = 'mydesk-allow-same-account';
+  static const remotePowerKey = 'mydesk-allow-remote-power';
 
   static const _permissions = {
     kOptionEnableFileTransfer,
@@ -73,6 +74,7 @@ class MdSettings extends ChangeNotifier {
     kOptionDirectServer,
     kOptionDirectAccessPort,
     sameAccountKey,
+    remotePowerKey,
   };
   static const _securityKeys = {
     ..._serverKeys,
@@ -165,6 +167,7 @@ class MdSettings extends ChangeNotifier {
 
   /// 同账号设备免验证码、免确认直接连接；未设置时默认开启。
   bool get allowSameAccount => _options[sameAccountKey] != 'N';
+  bool get allowRemotePower => _options[remotePowerKey] != 'N';
   bool get directAccess => _boolOption(kOptionDirectServer);
   String get directPort => _options[kOptionDirectAccessPort] ?? '';
 
@@ -443,6 +446,10 @@ class MdSettings extends ChangeNotifier {
       sameAccountKey,
       () async =>
           await bind.mainSetOption(key: sameAccountKey, value: v ? 'Y' : 'N'));
+  Future<void> setAllowRemotePower(bool v) => _write(
+      remotePowerKey,
+      () async =>
+          await bind.mainSetOption(key: remotePowerKey, value: v ? 'Y' : 'N'));
   Future<void> setEnableAudio(bool v) => _setBool(kOptionEnableAudio, v);
   Future<void> setEnableKeyboard(bool v) => _setBool(kOptionEnableKeyboard, v);
 
