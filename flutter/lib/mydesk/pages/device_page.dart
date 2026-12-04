@@ -9,6 +9,7 @@ import '../devices/device_actions.dart';
 import '../theme.dart';
 import '../widgets/device_sheets.dart';
 import '../i18n/i18n.dart';
+import '../wallpaper/wallpaper_service.dart';
 
 class DevicePage extends StatelessWidget {
   final Peer peer;
@@ -133,93 +134,110 @@ class _HeroState extends State<_Hero> {
       cursor: online ? SystemMouseCursors.click : SystemMouseCursors.basic,
       child: GestureDetector(
         onTap: online ? () => mdConnect(context, p.id) : null,
-        child: Container(
-          decoration: BoxDecoration(gradient: _heroGradient(p)),
-          child: Stack(children: [
-            // 离线 / 本机：整张图蒙一层白，和 UU 的离线样式一致
-            if (!online)
-              Positioned.fill(
-                  child: ColoredBox(color: Colors.white.mdAlpha(0.55))),
-            if (!canWake)
-              Center(
-                child: Icon(
-                  mdPlatformIcon(p),
-                  size: 64,
-                  color: Colors.white.mdAlpha(0.45),
-                ),
+        child: AnimatedBuilder(
+          animation: MdWallpapers.instance,
+          builder: (context, _) {
+            // 有壁纸就用设备自己的壁纸（和 UU 一样），没有就用系统配色占位
+            final wallpaper = MdWallpapers.instance.imageFor(p.id);
+            return Container(
+              decoration: BoxDecoration(
+                gradient: _heroGradient(p),
+                image: wallpaper == null
+                    ? null
+                    : DecorationImage(image: wallpaper, fit: BoxFit.cover),
               ),
-            if (online)
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
-                color: _hover ? Colors.black.mdAlpha(0.10) : Colors.transparent,
-              ),
-            if (online)
-              Align(
-                alignment: const Alignment(0, 0.0),
-                // 和 UU 一样：平时只显示画面，悬停才出现「进入桌面」
-                child: AnimatedOpacity(
-                  duration: const Duration(milliseconds: 150),
-                  opacity: _hover ? 1 : 0,
-                  child: AnimatedSlide(
+              child: Stack(children: [
+                // 离线 / 本机：整张图蒙一层白，和 UU 的离线样式一致
+                if (!online)
+                  Positioned.fill(
+                      child: ColoredBox(color: Colors.white.mdAlpha(0.55))),
+                if (!canWake && wallpaper == null)
+                  Center(
+                    child: Icon(
+                      mdPlatformIcon(p),
+                      size: 64,
+                      color: Colors.white.mdAlpha(0.45),
+                    ),
+                  ),
+                if (online)
+                  AnimatedContainer(
                     duration: const Duration(milliseconds: 150),
-                    offset: Offset(_hover ? 0.03 : 0, 0),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(tr('进入桌面'),
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              shadows: [
-                                Shadow(color: Color(0x33000000), blurRadius: 6)
-                              ],
-                            )),
-                        SizedBox(width: 8),
-                        Icon(Icons.arrow_forward_rounded,
-                            size: 18, color: Colors.white),
-                      ],
+                    color: _hover
+                        ? Colors.black.mdAlpha(0.10)
+                        : Colors.transparent,
+                  ),
+                if (online)
+                  Align(
+                    alignment: const Alignment(0, 0.0),
+                    // 和 UU 一样：平时只显示画面，悬停才出现「进入桌面」
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 150),
+                      opacity: _hover ? 1 : 0,
+                      child: AnimatedSlide(
+                        duration: const Duration(milliseconds: 150),
+                        offset: Offset(_hover ? 0.03 : 0, 0),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(tr('进入桌面'),
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  shadows: [
+                                    Shadow(
+                                        color: Color(0x33000000), blurRadius: 6)
+                                  ],
+                                )),
+                            SizedBox(width: 8),
+                            Icon(Icons.arrow_forward_rounded,
+                                size: 18, color: Colors.white),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
-            if (canWake)
-              Center(
-                child: _PowerButton(
-                  busy: waking,
-                  onTap: () => mdWakePeer(context, p),
-                ),
-              ),
-            if (canWake)
-              Align(
-                alignment: const Alignment(0, 0.78),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 32),
-                  child: Text(
-                    wakeCaption,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: wakeState == MdWakeState.failed
-                          ? const Color(0xFFB4232A)
-                          : MdColors.textSecondary,
+                if (canWake)
+                  Center(
+                    child: _PowerButton(
+                      busy: waking,
+                      onTap: () => mdWakePeer(context, p),
                     ),
                   ),
-                ),
-              ),
-            if (isSelf)
-              Align(
-                alignment: Alignment(0, 0.62),
-                child: Text(tr('这是本机，不能远程控制自己'),
-                    style: TextStyle(fontSize: 12, color: MdColors.textMuted)),
-              ),
-            if (!online && !canWake && !isSelf)
-              Align(
-                alignment: Alignment(0, 0.62),
-                child: Text(tr('设备离线，开机后会自动显示为在线'),
-                    style: TextStyle(fontSize: 12, color: MdColors.textMuted)),
-              ),
-          ]),
+                if (canWake)
+                  Align(
+                    alignment: const Alignment(0, 0.78),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 32),
+                      child: Text(
+                        wakeCaption,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: wakeState == MdWakeState.failed
+                              ? const Color(0xFFB4232A)
+                              : MdColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                if (isSelf)
+                  Align(
+                    alignment: Alignment(0, 0.62),
+                    child: Text(tr('这是本机，不能远程控制自己'),
+                        style:
+                            TextStyle(fontSize: 12, color: MdColors.textMuted)),
+                  ),
+                if (!online && !canWake && !isSelf)
+                  Align(
+                    alignment: Alignment(0, 0.62),
+                    child: Text(tr('设备离线，开机后会自动显示为在线'),
+                        style:
+                            TextStyle(fontSize: 12, color: MdColors.textMuted)),
+                  ),
+              ]),
+            );
+          },
         ),
       ),
     );

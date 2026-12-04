@@ -91,6 +91,8 @@ const Map<String, String> mdEn = {
   '备注名称（可选）': "Note (optional)",
   '设备 ID 不正确': "Invalid device ID",
   '添加': "Add",
+  '向同账号设备展示本机壁纸': "Show this device's wallpaper to my devices",
+  '在「我的设备」中用本机壁纸作为设备图片，仅同账号可见。': "Uses this device's wallpaper as its picture in My Devices. Only visible to your account.",
   '已是最新版本': 'You\'re up to date',
   '好的': 'OK',
   '更新失败': 'Update failed',

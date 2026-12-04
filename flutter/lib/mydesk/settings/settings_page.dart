@@ -18,6 +18,7 @@ import '../widgets/popover.dart';
 import '../widgets/wake_setup_sheet.dart';
 import 'settings_model.dart';
 import '../i18n/i18n.dart';
+import '../wallpaper/wallpaper_service.dart';
 
 enum MdSettingsTab { general, security, keyboard, network }
 
@@ -527,6 +528,17 @@ class _TabBody extends StatelessWidget {
           desc: tr('登录同一账号的设备连接本机时，无需验证码，也无需本机确认。'),
           trailing: _Toggle(
               value: s.allowSameAccount, onChanged: s.setAllowSameAccount),
+        ),
+        AnimatedBuilder(
+          animation: MdWallpapers.instance,
+          builder: (_, __) => _Row(
+            icon: Icons.wallpaper_rounded,
+            title: tr('向同账号设备展示本机壁纸'),
+            desc: tr('在「我的设备」中用本机壁纸作为设备图片，仅同账号可见。'),
+            trailing: _Toggle(
+                value: MdWallpapers.instance.shareEnabled,
+                onChanged: MdWallpapers.instance.setShareEnabled),
+          ),
         ),
       ]),
       _Group(children: [
