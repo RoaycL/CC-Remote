@@ -57,6 +57,9 @@ class MdSizes {
   static const sidebarWidth = 240.0;
   static const topBarHeight = 52.0;
   static const contentMaxWidth = 620.0;
+  // 设备列表随窗口铺开（UU 同款），只在超宽窗口时封顶
+  static const listMaxWidth = 1080.0;
+  static const pagePadding = 40.0;
   static const radius = 10.0;
   static const itemHeight = 36.0;
 }

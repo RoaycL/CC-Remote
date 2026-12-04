@@ -100,10 +100,12 @@ class _AllDevicesPageState extends State<AllDevicesPage> {
       }
     }
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(36, 24, 36, 28),
-      child: Center(
+      padding: const EdgeInsets.fromLTRB(
+          MdSizes.pagePadding, 24, MdSizes.pagePadding, 28),
+      child: Align(
+        alignment: Alignment.topLeft,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: MdSizes.contentMaxWidth),
+          constraints: const BoxConstraints(maxWidth: MdSizes.listMaxWidth),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: children,
@@ -326,20 +328,20 @@ class _DeviceRowState extends State<_DeviceRow> {
         onDoubleTap:
             !isSelf && p.online ? () => mdConnect(context, p.id) : null,
         child: Container(
-          height: 60,
+          height: 56,
           margin: const EdgeInsets.only(bottom: 10),
           padding: const EdgeInsets.symmetric(horizontal: 16),
           decoration: mdCard(color: _hover ? MdColors.cardHover : null),
           child: Row(
             children: [
               Container(
-                width: 34,
-                height: 34,
+                width: 32,
+                height: 32,
                 decoration: BoxDecoration(
                   color: MdColors.accent,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(7),
                 ),
-                child: Icon(mdPlatformIcon(p), size: 19, color: Colors.white),
+                child: Icon(mdPlatformIcon(p), size: 18, color: Colors.white),
               ),
               const SizedBox(width: 12),
               Expanded(
