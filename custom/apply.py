@@ -4117,6 +4117,397 @@ def patch_same_account(overlay):
         );""")
 
 
+def patch_auto_unlock(overlay):
+    proto = "libs/base/protos/message.proto"
+    anchor = "message Misc {"
+    overlay.literal(proto, "Define the controlled desktop lock states", anchor, """enum ScreenLockState {
+  Unknown = 0;
+  Unlocked = 1;
+  Locked = 2;
+}
+
+""" + anchor)
+    anchor = "    uint64 request_cursor_data = 39;"
+    overlay.literal(proto, "Report desktop lock state on the peer stream", anchor,
+                    anchor + """
+    // Reporting this state advertises locally guarded OsLogin on the peer stream.
+    ScreenLockState screen_lock_state = 40;""")
+
+    anchor = "mod trusted_devices;"
+    overlay.literal("src/lib.rs", "Include the MyDesk auto-unlock state machine", anchor,
+                    anchor + """
+mod md_auto_unlock {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/auto_unlock.rs"));
+}""")
+    anchor = "    RejectInsecureConnection,"
+    overlay.literal("src/client.rs", "Queue a guarded manual unlock", anchor,
+                    anchor + "\n    MdAutoUnlock(Option<String>),")
+
+    session = "src/ui_session_interface.rs"
+    anchor = "    pub audit_guid: Arc<Mutex<String>>,"
+    overlay.literal(session, "Keep unlock state with the shared session", anchor,
+                    anchor + "\n    pub(crate) md_auto_unlock: Arc<Mutex<crate::md_auto_unlock::Session>>,")
+    anchor = "pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {"
+    overlay.literal(session, "Expose credential-free unlock state to the UI", anchor,
+                    anchor + "\n    fn md_auto_unlock_changed(&self, _state: &str) {}")
+    overlay.literal(session, "Replace unconditional legacy auto-login with lock-state negotiation",
+                    """                self.try_change_init_resolution(pi.current_display);
+                let p = self.lc.read().unwrap().should_auto_login();
+                if !p.is_empty() {
+                    crate::client::auto_login(p, &pi, self.clone());
+                }""", "                self.try_change_init_resolution(pi.current_display);")
+    overlay.literal(session, "Keep the existing OS-password action on the guarded path",
+                    """    pub fn input_os_password(&self, pass: String, activate: bool) {
+        input_os_password(pass, activate, self.clone());
+    }""", """    pub fn input_os_password(&self, pass: String, _activate: bool) {
+        self.send(Data::MdAutoUnlock((!pass.is_empty()).then_some(pass)));
+    }""")
+    overlay.literal(session, "Drop the raw-key password import",
+                    "    input_os_password, send_mouse,", "    send_mouse,")
+
+    client = "src/client/io_loop.rs"
+    anchor = "    peer_info: ParsedPeerInfo,"
+    overlay.literal(client, "Track verified peer identity on the current connection round", anchor,
+                    anchor + "\n    md_unlock_verified_peer: bool,")
+    anchor = "            peer_info: Default::default(),"
+    overlay.literal(client, "Start each round without a verified peer identity", anchor,
+                    anchor + "\n            md_unlock_verified_peer: false,")
+    anchor = "                let is_secured = peer.is_secured();"
+    overlay.literal(client, "Require peer identity and encryption before sending a password", anchor,
+                    anchor + "\n                self.md_unlock_verified_peer = is_secured && pk.is_some();")
+    anchor = "impl<T: InvokeUiSession> Remote<T> {"
+    overlay.literal(client, "Include the controller-side lock report handler", anchor,
+                    '''mod md_auto_unlock_client {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/auto_unlock_client.rs"));
+}
+
+''' + anchor)
+    anchor = "                        _ = status_timer.tick() => {"
+    overlay.literal(client, "Expire unlock attempts from the session timer", anchor,
+                    anchor + """
+                            self.handler.md_auto_unlock.lock().unwrap().expire(Instant::now());
+                            self.md_publish_unlock_state(self.md_can_unlock(&peer));""")
+    anchor = "            .set_disconnected(round);"
+    overlay.literal(client, "Reset peer lock state when the current connection ends", anchor,
+                    anchor + """
+
+        if _set_disconnected_ok {
+            self.handler.md_auto_unlock.lock().unwrap().disconnect();
+            self.md_publish_unlock_state(false);
+        }""")
+    anchor = "            Data::Login((os_username, os_password, password, remember)) => {"
+    overlay.literal(client, "Dispatch a manual unlock on the live session stream", anchor,
+                    """            Data::MdAutoUnlock(password) => self.md_attempt_unlock(peer, password).await,
+""" + anchor)
+    anchor = "                    Some(misc::Union::AudioFormat(f)) => {"
+    overlay.literal(client, "Handle lock-state notifications after peer authentication", anchor,
+                    """                    Some(misc::Union::ScreenLockState(screen)) => {
+                        self.md_handle_screen_lock(peer, screen.enum_value_or_default()).await;
+                    }
+""" + anchor)
+
+    connection = "src/server/connection.rs"
+    anchor = "    disable_keyboard: bool,"
+    overlay.literal(connection, "Remember the last lock report per connection", anchor,
+                    anchor + """
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    md_last_lock_report: Option<ScreenLockState>,""")
+    anchor = "            disable_keyboard: false,"
+    overlay.literal(connection, "Send the first lock report even if the state is unknown", anchor,
+                    anchor + """
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            md_last_lock_report: None,""")
+    anchor = "                _ = second_timer.tick() => {"
+    overlay.literal(connection, "Report lock changes from the existing second timer", anchor,
+                    anchor + """
+                    #[cfg(any(target_os = "windows", target_os = "macos"))]
+                    conn.md_report_screen_lock().await;""")
+    anchor = "        true\n    }\n\n    fn try_sub_camera_displays(&mut self) {"
+    overlay.literal(connection, "Report the initial lock state after sending peer info and permissions", anchor,
+                    '''        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        self.md_report_screen_lock().await;
+''' + anchor)
+    anchor = "    async fn send_login_error<T: std::string::ToString>"
+    overlay.literal(connection, "Report lock status only to authorized encrypted desktop sessions", anchor,
+                    """    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    async fn md_report_screen_lock(&mut self) {
+        if !self.stream.is_secured() || !self.is_authed_remote_conn() {
+            return;
+        }
+        let screen = match tokio::task::spawn_blocking(crate::platform::screen_lock_status).await {
+            Ok(Some(true)) => ScreenLockState::Locked,
+            Ok(Some(false)) => ScreenLockState::Unlocked,
+            _ => ScreenLockState::Unknown,
+        };
+        if self.md_last_lock_report != Some(screen) {
+            let mut misc = Misc::new();
+            misc.set_screen_lock_state(screen);
+            let mut msg = Message::new();
+            msg.set_misc(misc);
+            if self.stream.send(&msg).await.is_ok() {
+                self.md_last_lock_report = Some(screen);
+            }
+        }
+    }
+
+""" + anchor)
+    overlay.literal(connection, "Submit OsLogin inside the native lock UI without forwarding keys",
+                    """    // Auto Login: the password and Return the client would otherwise type itself, typed only if a
+    // check right before finds the logon or lock screen.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    async fn type_auto_login_password(&self, password: String) {
+        // A peer can send this at any rate, hence the throttled logs.
+        let at_logon_screen = tokio::task::spawn_blocking(crate::platform::is_logon_screen)
+            .await
+            .unwrap_or_else(|e| {
+                hbb_common::throttled_log!(
+                    Duration::from_secs(60),
+                    error,
+                    "Failed to check the logon screen: {}",
+                    e
+                );
+                false
+            });
+        if !at_logon_screen {
+            hbb_common::throttled_log!(
+                Duration::from_secs(60),
+                info,
+                "Auto login dropped, not at the logon or lock screen"
+            );
+            return;
+        }
+        let mut key_event = KeyEvent::new();
+        key_event.mode = KeyboardMode::Legacy.into();
+        key_event.press = true;
+        key_event.set_seq(password);
+        self.input_key(key_event.clone(), false);
+        key_event.set_control_key(ControlKey::Return);
+        CLICK_TIME.store(get_time(), Ordering::SeqCst);
+        MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
+        self.input_key(key_event, true);
+    }""", """    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    async fn type_auto_login_password(&self, password: String) {
+        if !self.stream.is_secured() || !self.is_authed_remote_conn()
+            || !self.peer_keyboard_enabled() || password.is_empty()
+            || password.chars().any(char::is_control) || password.len() > 1024
+        {
+            return;
+        }
+        if crate::md_auto_unlock::submit_password(password).await {
+            CLICK_TIME.store(get_time(), Ordering::SeqCst);
+            MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
+        }
+    }""")
+
+    overlay.literal("Cargo.toml", "Enable process-targeted Core Graphics events",
+                    'core-graphics = "0.22"',
+                    'core-graphics = { version = "0.22", features = ["elcapitan"] }')
+    mac = "src/platform/macos.rs"
+    overlay.literal(mac, "Reuse macOS lock detection and distinguish missing status",
+                    """pub fn is_locked() -> bool {
+    match std::process::Command::new("ioreg")""",
+                    """pub fn is_locked() -> bool {
+    screen_lock_status() == Some(true)
+}
+
+pub(crate) fn screen_lock_status() -> Option<bool> {
+    match std::process::Command::new("/usr/sbin/ioreg")""")
+    anchor = """            output_str.contains("\\\"CGSSessionScreenIsLocked\\\"=Yes")
+                || output_str.contains("\\\"CGSSessionScreenIsLocked\\\"=true")"""
+    overlay.literal(mac, "Treat a failed lock-state query as unknown", anchor,
+                    """            output.status.success().then(|| {
+                output_str.contains("\\\"CGSSessionScreenIsLocked\\\"=Yes")
+                    || output_str.contains("\\\"CGSSessionScreenIsLocked\\\"=true")
+            })""")
+    overlay.literal(mac, "Keep errors separate from an unlocked desktop",
+                    """            log::error!("Failed to query ioreg for the lock state: {}", e);
+            false""",
+                    """            hbb_common::throttled_log!(
+                std::time::Duration::from_secs(60),
+                error,
+                "Failed to query ioreg for the lock state: {}",
+                e
+            );
+            None""")
+    anchor = "pub fn is_logon_screen() -> bool {"
+    overlay.literal(mac, "Attach targeted loginwindow input", anchor,
+                    """mod md_auto_unlock {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/auto_unlock_macos.rs"));
+}
+pub(crate) use md_auto_unlock::type_lock_screen_password;
+
+""" + anchor)
+    windows = "src/platform/windows.rs"
+    overlay.literal(windows, "Attach Winlogon desktop input and the WTS lock check", anchor,
+                    """mod md_auto_unlock {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/auto_unlock_windows.rs"));
+}
+pub(crate) use md_auto_unlock::{screen_lock_status, type_lock_screen_password};
+
+""" + anchor)
+    overlay.literal("src/server/input_service.rs", "Reuse the installed Windows SAS service",
+                    "async fn send_sas() -> ResultType<()> {",
+                    "pub(crate) async fn send_sas() -> ResultType<()> {")
+
+    patch_auto_unlock_storage(overlay)
+    patch_auto_unlock_flutter(overlay)
+
+
+def patch_auto_unlock_storage(overlay):
+    anchor = "    pub fn get_trusted_device_v2(id: &str) -> crate::ResultType<String> {"
+    overlay.literal(CONFIG, "Expose a strict OS-password accessor and atomic option update", anchor,
+                    """    pub fn mydesk_os_password(id: &str) -> crate::ResultType<String> {
+        let config: Self = try_load_path(Self::path(id))?;
+        let Some(value) = config.options.get("os-password") else {
+            return Ok(String::new());
+        };
+        let (password, encrypted, _) = decrypt_str_or_original(value, PASSWORD_ENC_VERSION);
+        if encrypted || value.is_empty() {
+            Ok(password)
+        } else {
+            Err(anyhow!("Could not decrypt the OS password"))
+        }
+    }
+
+    pub fn set_mydesk_os_password(id: &str, password: &str) -> crate::ResultType<()> {
+        if id.is_empty() || password.chars().any(char::is_control) || password.len() > 1024 {
+            return Err(anyhow!("Invalid OS password or peer ID"));
+        }
+        let encrypted = if password.is_empty() {
+            None
+        } else {
+            let bytes = crate::password_security::symmetric_crypt(password.as_bytes(), true)
+                .map_err(|_| anyhow!("Could not encrypt the OS password"))?;
+            Some(PASSWORD_ENC_VERSION.to_owned() + &base64::encode(bytes, base64::Variant::Original))
+        };
+        let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
+        let mut config: Self = try_load_path(Self::path(id))?;
+        if let Some(value) = encrypted {
+            config.options.insert("os-password".to_owned(), value);
+        } else {
+            config.options.remove("os-password");
+        }
+        store_path(Self::path(id), config)?;
+        NEW_STORED_PEER_CONFIG.lock().unwrap().insert(id.to_owned());
+        Ok(())
+    }
+
+""" + anchor)
+    overlay.literal(CONFIG, "Leave the stored OS password in charge of concurrent config writes",
+                    """        config.trusted_device_v2 = match try_load_path_for_store::<Self>(Self::path(id)) {
+            Ok(stored) => stored.trusted_device_v2,""",
+                    """        config.trusted_device_v2 = match try_load_path_for_store::<Self>(Self::path(id)) {
+            Ok(mut stored) => {
+                if let Some(password) = stored.options.remove("os-password") {
+                    config.options.insert("os-password".to_owned(), password);
+                } else {
+                    config.options.remove("os-password");
+                }
+                stored.trusted_device_v2
+            }""")
+    overlay.literal(CONFIG, "Avoid running the general settings encryption over the saved OS password",
+                    '        for opt in ["rdp_password", "os-username", "os-password"] {\n            if let Some(v)',
+                    '        for opt in ["rdp_password", "os-username"] {\n            if let Some(v)')
+    anchor = "    pub fn get_option(&self, k: String) -> String {"
+    overlay.literal("src/ui_session_interface.rs", "Read the current OS password in the legacy toolbar", anchor,
+                    anchor + """
+        if k == crate::md_auto_unlock::PASSWORD {
+            return PeerConfig::mydesk_os_password(&self.get_id()).unwrap_or_default();
+        }""")
+    overlay.literal("src/client.rs", "Keep legacy session password edits on the atomic write path",
+                    "    pub fn set_option(&mut self, k: String, v: String) {",
+                    """    pub fn set_option(&mut self, k: String, v: String) {
+        if k == crate::md_auto_unlock::PASSWORD {
+            if PeerConfig::set_mydesk_os_password(&self.id, &v).is_err() {
+                log::warn!("Could not update the saved OS password");
+            }
+            return;
+        }""")
+    anchor = """    if name == "view_only" { // MYDESK_UI
+        c.view_only.v = value == "Y";
+    }
+"""
+    overlay.literal("src/ui_interface.rs", "Keep legacy peer password edits on the atomic write path",
+                    anchor, anchor + """    if name == crate::md_auto_unlock::PASSWORD {
+        if PeerConfig::set_mydesk_os_password(&id, &value).is_err() {
+            log::warn!("Could not update the saved OS password");
+        }
+        return;
+    }""")
+
+
+def patch_auto_unlock_flutter(overlay):
+    anchor = "impl InvokeUiSession for FlutterHandler {"
+    overlay.literal("src/flutter.rs", "Emit state updates to all Flutter windows for the session", anchor,
+                    anchor + """
+    fn md_auto_unlock_changed(&self, state: &str) {
+        self.push_event(crate::md_auto_unlock::EVENT, &[("state", state)], &[]);
+    }
+""")
+    anchor = "        let is_first_ui_session = session.session_handlers.read().unwrap().len() == 1;"
+    overlay.literal("src/flutter.rs", "Replay the lock state once a session window subscribes", anchor,
+                    """        if session.is_default() {
+            let unlock = session.md_auto_unlock.lock().unwrap();
+            session.push_event_to(
+                crate::md_auto_unlock::EVENT,
+                &[("state", unlock.published.as_str())],
+                &[session_id],
+            );
+        }
+""" + anchor)
+    ffi = "src/flutter_ffi.rs"
+    anchor = "        session.save_flutter_option(k, v);"
+    overlay.literal(ffi, "Route an explicit Flutter unlock to the existing session", anchor,
+                    """        if k == crate::md_auto_unlock::EVENT {
+            if v == "unlock" {
+                session.input_os_password(String::new(), true);
+            }
+            return;
+        }
+""" + anchor)
+    anchor = "    SyncReturn(get_peer_option(id, key))"
+    overlay.literal(ffi, "Read only a presence flag for the saved OS password", anchor,
+                    """    if key == crate::md_auto_unlock::SAVED {
+        let has_password = hbb_common::config::PeerConfig::mydesk_os_password(&crate::md_auto_unlock::peer_config_id(&id))
+            .is_ok_and(|password| !password.is_empty());
+        return SyncReturn(if has_password { "Y" } else { "" }.to_owned());
+    }
+""" + anchor)
+    anchor = "    set_peer_option(id, key, value);\n    SyncReturn(true)"
+    overlay.literal(ffi, "Return whether the local credential was actually stored", anchor,
+                    """    if key == crate::md_auto_unlock::PASSWORD {
+        let id = crate::md_auto_unlock::peer_config_id(&id);
+        return SyncReturn(hbb_common::config::PeerConfig::set_mydesk_os_password(&id, &value).is_ok());
+    }
+""" + anchor)
+
+    model = "flutter/lib/models/model.dart"
+    anchor = "import 'platform_model.dart';"
+    overlay.literal(model, "Import the MyDesk auto-unlock model", anchor,
+                    anchor + "\nimport '../mydesk/remote/auto_unlock.dart';")
+    anchor = "      } else if (name == 'peer_info') {"
+    overlay.literal(model, "Route an unlock state event to the session notifier", anchor,
+                    """      } else if (name == mdAutoUnlockEvent) {
+        parent.target?.autoUnlock?.acceptNativeState(evt['state'] as String?);
+""" + anchor)
+    anchor = "class FFI {"
+    overlay.literal(model, "Expose the auto-unlock model on the session FFI", anchor,
+                    anchor + """
+  MdAutoUnlock? _autoUnlock;
+  MdAutoUnlock? get autoUnlock => _autoUnlock;
+""")
+    anchor = "    final cb = ffiModel.startEventListener(sessionId, id);"
+    overlay.literal(model, "Attach the notifier before consuming native session events", anchor,
+                    """    if (connType == ConnType.defaultConn) {
+      _autoUnlock?.dispose();
+      _autoUnlock = MdAutoUnlock(sessionId: sessionId, peerId: id);
+    }
+""" + anchor)
+    anchor = "  Future<void> close({bool closeSession = true}) async {\n    closed = true;"
+    overlay.literal(model, "Dispose the auto-unlock notifier when its window closes", anchor,
+                    anchor + "\n    _autoUnlock?.dispose();\n    _autoUnlock = null;")
+
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -4154,6 +4545,7 @@ def main():
             patch_relay_handoff(overlay)
             patch_lan(overlay)
             patch_same_account(overlay)
+            patch_auto_unlock(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)
