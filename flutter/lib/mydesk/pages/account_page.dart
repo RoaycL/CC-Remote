@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
+import 'package:flutter_hbb/common.dart' show gFFI;
 import 'package:flutter_hbb/common/widgets/login.dart';
+import 'package:get/get.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../account.dart';
+import '../account/profile_ui.dart';
 import '../devices.dart';
 import '../devices/device_actions.dart' show mdPeerOnline;
 import '../devices/device_groups.dart' show isThisDevice;
@@ -102,7 +105,7 @@ class _MdAccountPageState extends State<MdAccountPage> {
 
 // ------------------------------------------------------------ header
 
-class _ProfileHeader extends StatelessWidget {
+class _ProfileHeader extends StatefulWidget {
   final String username;
   final Future<String> email;
   final VoidCallback onRetryEmail;
@@ -114,32 +117,36 @@ class _ProfileHeader extends StatelessWidget {
   });
 
   @override
+  State<_ProfileHeader> createState() => _ProfileHeaderState();
+}
+
+class _ProfileHeaderState extends State<_ProfileHeader> {
+  bool _uploading = false;
+
+  @override
   Widget build(BuildContext context) {
-    final initial =
-        username.isEmpty ? '?' : username.characters.first.toUpperCase();
     return Container(
       margin: const EdgeInsets.only(bottom: 22),
       padding: const EdgeInsets.fromLTRB(18, 16, 16, 16),
       decoration: mdCard(),
       child: Row(
         children: [
-          Container(
-            width: 48,
-            height: 48,
-            alignment: Alignment.center,
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [MdColors.bannerEnd, MdColors.bannerStart],
+          Builder(
+            builder: (anchor) => Tooltip(
+              message: tr('更换头像'),
+              waitDuration: const Duration(milliseconds: 500),
+              child: MdAccountAvatar(
+                size: 56,
+                busy: _uploading,
+                onTap: () => mdChangeAvatar(
+                  context,
+                  anchor: anchor,
+                  onBusy: (v) {
+                    if (mounted) setState(() => _uploading = v);
+                  },
+                ),
               ),
             ),
-            child: Text(initial,
-                style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white)),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -147,26 +154,31 @@ class _ProfileHeader extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                SelectableText(username,
-                    maxLines: 1,
-                    style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: MdColors.textPrimary)),
+                Obx(() => _NicknameLine(
+                      name: gFFI.userModel.displayNameOrUserName,
+                      onEdit: () => showMdNicknameDialog(context),
+                    )),
                 const SizedBox(height: 3),
                 FutureBuilder<String>(
-                  future: email,
+                  future: widget.email,
                   builder: (context, snapshot) {
+                    final handle = '@${widget.username}';
                     if (snapshot.connectionState != ConnectionState.done) {
-                      return Text(tr('加载中…'), style: MdText.caption);
+                      return Text('$handle · ${tr('加载中…')}',
+                          style: MdText.caption);
                     }
                     if (snapshot.hasError) {
-                      return _InlineLink(
-                          label: tr('邮箱加载失败，重试'), onTap: onRetryEmail);
+                      return Row(mainAxisSize: MainAxisSize.min, children: [
+                        Text('$handle · ', style: MdText.caption),
+                        _InlineLink(
+                            label: tr('邮箱加载失败，重试'), onTap: widget.onRetryEmail),
+                      ]);
                     }
                     final value = snapshot.data ?? '';
-                    return SelectableText(value.isEmpty ? tr('未设置') : value,
-                        maxLines: 1, style: MdText.caption);
+                    return SelectableText(
+                        '$handle · ${value.isEmpty ? tr('未设置邮箱') : value}',
+                        maxLines: 1,
+                        style: MdText.caption);
                   },
                 ),
               ],
@@ -175,6 +187,55 @@ class _ProfileHeader extends StatelessWidget {
           const SizedBox(width: 12),
           const _SignOutButton(),
         ],
+      ),
+    );
+  }
+}
+
+/// Nickname with a pencil that appears on hover (always visible on touch).
+class _NicknameLine extends StatefulWidget {
+  final String name;
+  final VoidCallback onEdit;
+  const _NicknameLine({required this.name, required this.onEdit});
+
+  @override
+  State<_NicknameLine> createState() => _NicknameLineState();
+}
+
+class _NicknameLineState extends State<_NicknameLine> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onEdit,
+        child: Tooltip(
+          message: tr('修改昵称'),
+          waitDuration: const Duration(milliseconds: 500),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Flexible(
+              child: Text(widget.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: MdColors.textPrimary)),
+            ),
+            const SizedBox(width: 6),
+            AnimatedOpacity(
+              duration: const Duration(milliseconds: 120),
+              opacity: _hover ? 1 : 0.45,
+              child: Icon(Icons.edit_outlined,
+                  size: 14,
+                  color: _hover ? MdColors.accent : MdColors.textTertiary),
+            ),
+          ]),
+        ),
       ),
     );
   }

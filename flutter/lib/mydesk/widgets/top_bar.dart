@@ -8,6 +8,7 @@ import 'package:get/get.dart';
 import '../devices.dart';
 import '../pages/server_settings_page.dart';
 import '../theme.dart';
+import '../account/profile_ui.dart' show MdAccountAvatar;
 import 'popover.dart';
 import 'device_sheets.dart';
 import '../devices/device_actions.dart';
@@ -152,9 +153,8 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
             if (!isThisDevice(p) && mdOsPasswordSupported(p.platform))
               MdMenuItem(
                 icon: Icons.password_rounded,
-                label: mdHasSavedOsPassword(p.id)
-                    ? tr('锁屏密码（已保存）')
-                    : tr('锁屏密码…'),
+                label:
+                    mdHasSavedOsPassword(p.id) ? tr('锁屏密码（已保存）') : tr('锁屏密码…'),
                 onTap: () => pick('os-password'),
               ),
             MdMenuItem(
@@ -336,21 +336,7 @@ class _AccountButton extends StatelessWidget {
           width: 36,
           height: 28,
           child: Center(
-            child: CircleAvatar(
-              radius: 11,
-              backgroundColor: MdColors.accentSoft,
-              child: Text(
-                user.displayNameOrUserName
-                    .trim()
-                    .characters
-                    .first
-                    .toUpperCase(),
-                style: MdText.caption.copyWith(
-                  color: MdColors.accent,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
+            child: MdAccountAvatar(size: 22),
           ),
         ),
       );
