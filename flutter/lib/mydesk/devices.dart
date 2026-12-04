@@ -214,8 +214,10 @@ class MdDevices extends ChangeNotifier {
   }
 
   /// Online devices first, then the rest; stable within each group.
+  /// 侧栏「我的设备」不列本机（能看不能控，放这里没意义），本机只在「全部设备」里出现。
   List<Peer> get sidebar {
-    final list = all;
+    final me = selfId;
+    final list = all.where((p) => me.isEmpty || p.id != me).toList();
     return [
       ...list.where((p) => p.online),
       ...list.where((p) => !p.online),

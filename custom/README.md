@@ -84,7 +84,7 @@ Windows MSI 沿用 MyDesk 的 UpgradeCode，并清理旧服务、防火墙规则
 当 `ui = "mydesk"` 时，`patch_ui` 启用 MyDesk 首页、单标签时隐藏标签栏，并应用以下两处行为：
 
 - `src/ui_interface.rs` 的 `set_peer_option` 在写入 `view_only` 时同步更新 `PeerConfig.view_only`。MyDesk 首页发起远控前写入观看模式或普通模式，会话登录从这个字段读取初始状态。已打开的远控会话仍由上游逻辑聚焦，当前模式由会话工具栏切换。
-- `flutter/lib/main.dart` 导入 `ensureMyDeskMinSize`，并在恢复主窗口位置和尺寸后、显示窗口前调用。MyDesk 主窗口最小为 900 × 640，恢复的宽高按各自下限补足。仅被控的上游首页保留原有窗口尺寸逻辑。
+- `flutter/lib/main.dart` 导入 `ensureMyDeskMinSize`，并在恢复主窗口位置和尺寸后、显示窗口前调用。MyDesk 主窗口固定为 920 × 680（与 UU 一致，不可拉伸）。仅被控的上游首页保留原有窗口尺寸逻辑。
 
 ## 服务器默认值
 

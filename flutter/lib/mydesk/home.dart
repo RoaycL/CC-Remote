@@ -27,16 +27,17 @@ import 'update.dart';
 import 'updater/update_model.dart';
 import 'i18n/i18n.dart';
 
+/// 主窗口固定 920×680（与 UU 一致，不可拉伸）。名字沿用旧的以免改动上游 main.dart 的调用。
+const mdMainWindowSize = Size(920, 680);
+
 Future<void> ensureMyDeskMinSize() async {
-  const minSize = Size(900, 640);
   try {
-    await windowManager.setMinimumSize(minSize);
-    final size = await windowManager.getSize();
-    if (size.width < minSize.width || size.height < minSize.height) {
-      await windowManager.setSize(Size(
-          size.width < minSize.width ? minSize.width : size.width,
-          size.height < minSize.height ? minSize.height : size.height));
+    await windowManager.setMinimumSize(mdMainWindowSize);
+    await windowManager.setMaximumSize(mdMainWindowSize);
+    if (await windowManager.getSize() != mdMainWindowSize) {
+      await windowManager.setSize(mdMainWindowSize);
     }
+    await windowManager.setMaximizable(false);
   } catch (error) {
     debugPrint('Unable to set MyDesk main window size: $error');
   }

@@ -1,7 +1,6 @@
 // Device detail: preview card (进入桌面 / 远程开机) with the pinned tool strip.
 import '../wake/wake_model.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../connect.dart';
@@ -18,10 +17,11 @@ class DevicePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(36, 24, 36, 28),
+      padding: const EdgeInsets.fromLTRB(
+          MdSizes.pagePadding, 30, MdSizes.pagePadding, 28),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: MdSizes.contentMaxWidth),
+          constraints: const BoxConstraints(maxWidth: 600),
           child: _PreviewCard(peer: peer),
         ),
       ),
@@ -48,7 +48,7 @@ class _PreviewCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          AspectRatio(aspectRatio: 16 / 8.2, child: _Hero(peer: peer)),
+          AspectRatio(aspectRatio: 2.5, child: _Hero(peer: peer)),
           const Divider(height: 1, thickness: 1, color: MdColors.cardBorder),
           SizedBox(
             height: 52,
@@ -134,50 +134,18 @@ class _HeroState extends State<_Hero> {
       child: GestureDetector(
         onTap: online ? () => mdConnect(context, p.id) : null,
         child: Container(
-          decoration: BoxDecoration(
-            gradient: online
-                ? const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    stops: [0.0, 0.55, 1.0],
-                    colors: [
-                      Color(0xFFDCEAFE),
-                      Color(0xFFB5D2FC),
-                      Color(0xFF8AB5F7)
-                    ],
-                  )
-                : const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    stops: [0.0, 0.5, 1.0],
-                    colors: [
-                      Color(0xFFF3F4F6),
-                      Color(0xFFE6E8EC),
-                      Color(0xFFC9CCD2)
-                    ],
-                  ),
-          ),
+          decoration: BoxDecoration(gradient: _heroGradient(p)),
           child: Stack(children: [
-            if (online) ...[
-              Positioned(
-                right: -40,
-                top: -50,
-                child: _Blob(240, Colors.white.mdAlpha(0.22)),
-              ),
-              Positioned(
-                left: -30,
-                bottom: -60,
-                child: _Blob(220, MdColors.accent.mdAlpha(0.14)),
-              ),
-            ],
+            // 离线 / 本机：整张图蒙一层白，和 UU 的离线样式一致
+            if (!online)
+              Positioned.fill(
+                  child: ColoredBox(color: Colors.white.mdAlpha(0.55))),
             if (!canWake)
               Center(
                 child: Icon(
                   mdPlatformIcon(p),
-                  size: 68,
-                  color: online
-                      ? Colors.white.mdAlpha(0.55)
-                      : Colors.black.mdAlpha(0.06),
+                  size: 64,
+                  color: Colors.white.mdAlpha(0.45),
                 ),
               ),
             if (online)
@@ -187,26 +155,31 @@ class _HeroState extends State<_Hero> {
               ),
             if (online)
               Align(
-                alignment: const Alignment(0, 0.55),
-                child: AnimatedSlide(
+                alignment: const Alignment(0, 0.0),
+                // 和 UU 一样：平时只显示画面，悬停才出现「进入桌面」
+                child: AnimatedOpacity(
                   duration: const Duration(milliseconds: 150),
-                  offset: Offset(_hover ? 0.03 : 0, 0),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(tr('进入桌面'),
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                            shadows: [
-                              Shadow(color: Color(0x33000000), blurRadius: 6)
-                            ],
-                          )),
-                      SizedBox(width: 8),
-                      Icon(Icons.arrow_forward_rounded,
-                          size: 18, color: Colors.white),
-                    ],
+                  opacity: _hover ? 1 : 0,
+                  child: AnimatedSlide(
+                    duration: const Duration(milliseconds: 150),
+                    offset: Offset(_hover ? 0.03 : 0, 0),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(tr('进入桌面'),
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              shadows: [
+                                Shadow(color: Color(0x33000000), blurRadius: 6)
+                              ],
+                            )),
+                        SizedBox(width: 8),
+                        Icon(Icons.arrow_forward_rounded,
+                            size: 18, color: Colors.white),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -246,19 +219,6 @@ class _HeroState extends State<_Hero> {
                 child: Text(tr('设备离线，开机后会自动显示为在线'),
                     style: TextStyle(fontSize: 12, color: MdColors.textMuted)),
               ),
-            Positioned(
-              left: 14,
-              bottom: 10,
-              child: Text(
-                'ID ${formatID(p.id)}',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: online
-                      ? MdColors.textPrimary.mdAlpha(0.6)
-                      : MdColors.textMuted.mdAlpha(0.75),
-                ),
-              ),
-            ),
           ]),
         ),
       ),
@@ -266,17 +226,48 @@ class _HeroState extends State<_Hero> {
   }
 }
 
-class _Blob extends StatelessWidget {
-  final double size;
-  final Color color;
-  const _Blob(this.size, this.color);
-
-  @override
-  Widget build(BuildContext context) => Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(shape: BoxShape.circle, color: color),
-      );
+/// 没有对方桌面截图，按系统给一张接近其默认壁纸色调的渐变。
+Gradient _heroGradient(Peer p) {
+  final s = p.platform.toLowerCase();
+  if (s.contains('mac')) {
+    return const LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      stops: [0.0, 0.35, 0.62, 0.8, 1.0],
+      colors: [
+        Color(0xFF2B5DD9),
+        Color(0xFF5F8BF0),
+        Color(0xFFF2A65A),
+        Color(0xFFF7C98C),
+        Color(0xFF3A66D8)
+      ],
+    );
+  }
+  if (s.contains('android') || s.contains('ios')) {
+    return const LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [Color(0xFFCFE0FA), Color(0xFFA9C4F0)],
+    );
+  }
+  if (s.contains('linux')) {
+    return const LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: [Color(0xFF12343B), Color(0xFF1F6F78), Color(0xFF4FB3A9)],
+    );
+  }
+  return const RadialGradient(
+    center: Alignment(0.35, -0.1),
+    radius: 1.1,
+    stops: [0.0, 0.35, 0.75, 1.0],
+    colors: [
+      Color(0xFF3D7BFF),
+      Color(0xFF1C3FBF),
+      Color(0xFF0B1640),
+      Color(0xFF070B1E)
+    ],
+  );
 }
 
 class _PowerButton extends StatefulWidget {
