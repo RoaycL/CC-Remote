@@ -556,107 +556,166 @@ const Map<String, String> mdEn = {
   '没有本地网络权限。请在「系统设置 → 隐私与安全性 → 本地网络」中允许 {0}。':
       'No local network permission. Allow {0} in System Settings → Privacy & Security → Local Network.',
   '登录已过期，请重新登录账号。': 'Your sign-in has expired. Sign in again.',
-  'CC远程': 'CC Remote',
-  '不支持按键 {0}': 'Key {0} is not supported',
-  '需要包含至少一个修饰键（{0}）': 'Include at least one modifier ({0})',
-  '已被「{0}」使用，保存将替换': 'Used by "{0}"; saving will replace it',
-  '可以使用': 'Available',
-  '按 Esc 取消': 'Press Esc to cancel',
-  '设置快捷键': 'Set Shortcut',
-  '替换': 'Replace',
-  '为「{0}」按下新的组合键': 'Press a new key combination for "{0}"',
-  '请按下组合键…': 'Press a key combination…',
-  '还没有账号？': 'No account?',
-  '注册': 'Sign up',
-  '密码': 'Password',
-  '正在登录…': 'Signing in…',
-  '正在获取登录方式…': 'Loading sign-in options…',
-  '无法获取其他登录方式': 'Couldn\'t load other sign-in options',
+  'CC远程':
+      'CC Remote',
+  '不支持按键 {0}':
+      'Key {0} is not supported',
+  '需要包含至少一个修饰键（{0}）':
+      'Include at least one modifier ({0})',
+  '已被「{0}」使用，保存将替换':
+      'Used by "{0}"; saving will replace it',
+  '可以使用':
+      'Available',
+  '按 Esc 取消':
+      'Press Esc to cancel',
+  '设置快捷键':
+      'Set Shortcut',
+  '替换':
+      'Replace',
+  '为「{0}」按下新的组合键':
+      'Press a new key combination for "{0}"',
+  '请按下组合键…':
+      'Press a key combination…',
+  '还没有账号？':
+      'No account?',
+  '注册':
+      'Sign up',
+  '密码':
+      'Password',
+  '正在登录…':
+      'Signing in…',
+  '正在获取登录方式…':
+      'Loading sign-in options…',
+  '无法获取其他登录方式':
+      'Couldn\'t load other sign-in options',
   '账号密码登录已关闭，且没有可用的其他登录方式':
       'Password sign-in is disabled and no other sign-in option is available',
-  '或': 'or',
-  '显示密码': 'Show password',
-  '隐藏密码': 'Hide password',
-  '仅使用临时验证码': 'One-time code only',
-  '仅使用自定义验证码': 'Custom code only',
-  '修改失败：{0}': 'Couldn\'t change: {0}',
-  '立即刷新': 'Refresh now',
-  '验证方式：': 'Verification: ',
-  '验证码设置': 'Code settings',
-  '复制 ID': 'Copy ID',
-  '使用你设置的自定义验证码连接本机': 'Peers connect with the custom code you set',
-  '启用功能快捷键': 'Enable shortcuts',
+  '或':
+      'or',
+  '显示密码':
+      'Show password',
+  '隐藏密码':
+      'Hide password',
+  '仅使用临时验证码':
+      'One-time code only',
+  '仅使用自定义验证码':
+      'Custom code only',
+  '修改失败：{0}':
+      'Couldn\'t change: {0}',
+  '立即刷新':
+      'Refresh now',
+  '验证方式：':
+      'Verification: ',
+  '验证码设置':
+      'Code settings',
+  '复制 ID':
+      'Copy ID',
+  '使用你设置的自定义验证码连接本机':
+      'Peers connect with the custom code you set',
+  '启用功能快捷键':
+      'Enable shortcuts',
   '开启后可在远控时用快捷键操作本机功能。':
       'When on, shortcuts trigger local actions during remote sessions.',
-  '无法连接你的中继服务器': 'Can\'t reach your relay server',
-  '这次连接需要中继服务器': 'This connection needs a relay server',
-  '检查网络设置': 'Check network settings',
-  '查看部署方法': 'How to deploy',
+  '无法连接你的中继服务器':
+      'Can\'t reach your relay server',
+  '这次连接需要中继服务器':
+      'This connection needs a relay server',
+  '检查网络设置':
+      'Check network settings',
+  '查看部署方法':
+      'How to deploy',
   '直连和打洞都没有成功，转而使用你设置的中继服务器时也连接失败。请确认中继服务器正在运行、端口已放行，并且地址填写正确。':
       'A direct connection and NAT traversal both failed, and connecting through your relay server failed too. Make sure the relay is running, its port is open and the address is correct.',
   '两台设备之间无法直接建立连接（常见于运营商网络或公司网络），需要通过中继服务器转发。{0} 不提供公共中继，你可以在自己的服务器上部署一个，只需几分钟。':
       'These two devices can\'t connect directly (common on carrier or corporate networks), so traffic has to go through a relay server. {0} doesn\'t provide a public relay; you can deploy one on your own server in a few minutes.',
-  '部署自己的中继服务器': 'Deploy your own relay server',
-  '填写中继地址': 'Enter relay address',
+  '部署自己的中继服务器':
+      'Deploy your own relay server',
+  '填写中继地址':
+      'Enter relay address',
   '中继只在两台设备无法直连时转发画面，流量走你自己的服务器。需要一台有公网 IP 的 Linux 服务器，并已安装 Docker。':
       'A relay only forwards traffic when two devices can\'t connect directly, and that traffic goes through your own server. You need a Linux server with a public IP and Docker installed.',
-  '创建配置文件': 'Create the config file',
+  '创建配置文件':
+      'Create the config file',
   '在服务器上新建一个目录，保存为 docker-compose.yml：':
       'Create a folder on the server and save this as docker-compose.yml:',
-  '启动中继': 'Start the relay',
-  '在该目录下运行：': 'In that folder, run:',
-  '放行端口': 'Open the port',
+  '启动中继':
+      'Start the relay',
+  '在该目录下运行：':
+      'In that folder, run:',
+  '放行端口':
+      'Open the port',
   '在服务器防火墙和云服务商安全组中放行 TCP 21117 端口。':
       'Allow TCP port 21117 in the server firewall and your cloud provider\'s security group.',
-  '填写到 {0}': 'Add it to {0}',
+  '填写到 {0}':
+      'Add it to {0}',
   '在发起控制和被控制的两台设备上，都打开「设置 → 网络」，在「中继服务器」中填写同一个公网 IP 或域名并保存。只填一端不会生效。':
       'On BOTH devices (the one connecting and the one being controlled), open Settings → Network, enter the same public IP or domain under Relay server, and save. Setting it on only one side won\'t work.',
-  '暂时无法验证账号': 'Can\'t verify your account right now',
-  '登录后才能连接': 'Sign in to connect',
-  '去登录': 'Sign in',
+  '暂时无法验证账号':
+      'Can\'t verify your account right now',
+  '登录后才能连接':
+      'Sign in to connect',
+  '去登录':
+      'Sign in',
   'ID 服务器无法确认你的账号状态，可能是网络波动或服务正在维护。请稍后重新连接。':
       'The ID server couldn\'t confirm your account. The network may be unstable or the service may be under maintenance. Try connecting again later.',
   '{0} 的连接服务仅对已登录用户开放。登录后重新发起连接即可，你的画面和数据仍然在设备之间直接传输。':
       '{0}\'s connection service is available to signed-in users only. Sign in and connect again. Your screen and data still travel directly between your devices.',
-  '登录后才能被远程': 'Sign in to be reachable',
+  '登录后才能被远程':
+      'Sign in to be reachable',
   '登录 {0} 账号后，其他人才能通过设备 ID 连接这台电脑':
       'Others can connect to this computer by its ID after you sign in to your {0} account',
-  '如何部署': 'How to set up',
+  '如何部署':
+      'How to set up',
   '中继设置会自动同步到你登录的其他设备。由你发起连接时，对方也会使用你的中继。':
       'Relay settings sync automatically to your other signed-in devices. When you start a connection, the other device uses your relay too.',
   '只在设备之间无法直连时使用。登录账号后，中继设置会自动同步到你的其他设备。':
       'Used only when devices can\'t connect directly. Sign in to sync relay settings to your other devices automatically.',
-  '中继地址': 'Relay address',
-  '中继密钥': 'Relay key',
-  '中继服务器的公钥，可留空': 'Relay server public key (optional)',
+  '中继地址':
+      'Relay address',
+  '中继密钥':
+      'Relay key',
+  '中继服务器的公钥，可留空':
+      'Relay server public key (optional)',
   '当前使用内置 ID 服务器。如需使用自建服务器，填写地址和公钥后保存。':
       'Using the built-in ID server. To use your own, enter its address and public key, then save.',
-  '留空使用内置服务器': 'Leave blank to use the built-in server',
-  '允许通过 IP 地址连接': 'Allow connections by IP address',
+  '留空使用内置服务器':
+      'Leave blank to use the built-in server',
+  '允许通过 IP 地址连接':
+      'Allow connections by IP address',
   '其他设备可输入本机 IP 地址直接连接。同一局域网内按 ID 连接时会自动直连，无需开启。':
       'Other devices can connect by entering this computer\'s IP address. Connections by ID on the same local network go direct automatically, so you don\'t need this for them.',
-  '使用内置服务器': 'Use built-in server',
-  '停用内置服务器': 'Stop using built-in server',
+  '使用内置服务器':
+      'Use built-in server',
+  '停用内置服务器':
+      'Stop using built-in server',
   '中继只在两台设备无法直连时转发画面，流量走你自己的服务器。需要一台有公网 IPv4 或 IPv6 地址的服务器（Linux，已安装 Docker）。':
       'A relay forwards the session only when two devices can\'t connect directly, and the traffic goes through your own server. You need a Linux server with a public IPv4 or IPv6 address and Docker installed.',
-  '查看中继密钥': 'Get the relay key',
+  '查看中继密钥':
+      'Get the relay key',
   '密钥用于阻止其他人使用你的中继，运行以下命令后复制输出内容：':
       'The key keeps others from using your relay. Run this command and copy the output:',
   '在服务器防火墙和云服务商安全组中放行 TCP 21117 端口。如果改用其他端口，端口号需不小于 1024。':
       'Open TCP port 21117 in the server firewall and your cloud provider\'s security group. If you use another port, it must be 1024 or higher.',
   '打开「设置 → 网络」，填写中继地址和密钥。登录后会自动同步到你的其他设备；由你发起连接时，对方也会使用你的中继，无需在对方设备上设置。':
       'Open Settings → Network and enter the relay address and key. Once you sign in, they sync to your other devices. When you start a connection, the other device uses your relay too, with no setup on its side.',
-  '无法确认对方身份': 'Can\'t verify this device',
-  '取消连接': 'Cancel',
-  '仍然连接': 'Connect anyway',
+  '无法确认对方身份':
+      'Can\'t verify this device',
+  '取消连接':
+      'Cancel',
+  '仍然连接':
+      'Connect anyway',
   '在局域网中找到了设备 {0}，但现在无法通过服务器核实它的身份，也没有与它连接过的记录。':
       'Device {0} answered on your local network, but its identity can\'t be checked with the server right now, and you haven\'t connected to it before.',
   '同一网络里的其他设备可能冒充它。确认这就是你要连接的电脑后再继续；继续之前不会发送密码。':
       'Another device on the same network could be pretending to be it. Continue only if you\'re sure this is the right computer. Your password isn\'t sent until you continue.',
-  '对方身份未经核实': 'Device not verified',
-  '局域网直连': 'Direct over local network',
-  '局域网': 'LAN',
-  '正在启动唤醒代理…': 'Starting the wake agent…',
+  '对方身份未经核实':
+      'Device not verified',
+  '局域网直连':
+      'Direct over local network',
+  '局域网':
+      'LAN',
+  '正在启动唤醒代理…':
+      'Starting the wake agent…',
   '这台设备的唤醒代理正由另一次登录使用，请稍后再试或在那边关闭。':
       'This device\'s wake agent is in use by another sign-in. Try again later or turn it off there.',
   '这个账号的唤醒代理数量已达上限，请先在其他设备上关闭「作为唤醒代理」。':
@@ -667,31 +726,52 @@ const Map<String, String> mdEn = {
       'Too many requests. Paused for a moment; it will resume automatically.',
   '这个账号登记的局域网数量已达上限，请在不再使用的设备上关闭远程开机后重试':
       'This account has reached its limit of registered networks. Turn off remote power-on on devices you no longer use, then try again.',
-  '操作太频繁了，请稍等片刻再试': 'Too many attempts. Wait a moment and try again.',
-  '用户名需为 2–32 个字符': 'Username must be 2–32 characters',
-  '请填写正确的邮箱': 'Enter a valid email address',
-  '邮箱格式不正确，不填也可以': 'This email address isn\'t valid (you can leave it empty)',
-  '密码需为 {0}–32 位': 'Password must be {0}–32 characters',
-  '两次输入的密码不一致': 'The passwords don\'t match',
-  '请输入图中的验证码': 'Enter the code shown in the image',
-  '注册成功，请登录': 'Account created. Please sign in',
-  '填写的信息有误，请检查后重试': 'Some details are incorrect. Check them and try again',
-  '验证码不正确或已过期，已换一张': 'The code was wrong or expired. Here\'s a new one',
+  '操作太频繁了，请稍等片刻再试':
+      'Too many attempts. Wait a moment and try again.',
+  '用户名需为 2–32 个字符':
+      'Username must be 2–32 characters',
+  '请填写正确的邮箱':
+      'Enter a valid email address',
+  '邮箱格式不正确，不填也可以':
+      'This email address isn\'t valid (you can leave it empty)',
+  '密码需为 {0}–32 位':
+      'Password must be {0}–32 characters',
+  '两次输入的密码不一致':
+      'The passwords don\'t match',
+  '请输入图中的验证码':
+      'Enter the code shown in the image',
+  '注册成功，请登录':
+      'Account created. Please sign in',
+  '填写的信息有误，请检查后重试':
+      'Some details are incorrect. Check them and try again',
+  '验证码不正确或已过期，已换一张':
+      'The code was wrong or expired. Here\'s a new one',
   '服务器暂未开放注册，请联系管理员':
       'Sign-up is turned off on this server. Contact your administrator',
-  '操作太频繁了，请 {0} 分钟后再试': 'Too many attempts. Try again in {0} min',
+  '操作太频繁了，请 {0} 分钟后再试':
+      'Too many attempts. Try again in {0} min',
   '暂时连不上账号服务器，请检查网络后重试':
       'Can\'t reach the account server. Check your network and try again',
   '注册没有成功，用户名可能已被占用，换一个试试':
       'Sign-up failed. The username may be taken; try another one',
-  '当前服务器不支持在客户端内注册': 'This server doesn\'t support signing up from the app',
-  '注册 {0} 账号': 'Create a {0} account',
-  '邮箱（选填）': 'Email (optional)',
-  '密码（{0}–32 位）': 'Password ({0}–32 characters)',
-  '确认密码': 'Confirm password',
-  '验证码': 'Code',
-  '正在注册…': 'Creating account…',
-  '已有账号？': 'Already have an account?',
-  '点击重试': 'Tap to retry',
-  '看不清？换一张': 'Can\'t read it? Get a new one',
+  '当前服务器不支持在客户端内注册':
+      'This server doesn\'t support signing up from the app',
+  '注册 {0} 账号':
+      'Create a {0} account',
+  '邮箱（选填）':
+      'Email (optional)',
+  '密码（{0}–32 位）':
+      'Password ({0}–32 characters)',
+  '确认密码':
+      'Confirm password',
+  '验证码':
+      'Code',
+  '正在注册…':
+      'Creating account…',
+  '已有账号？':
+      'Already have an account?',
+  '点击重试':
+      'Tap to retry',
+  '看不清？换一张':
+      'Can\'t read it? Get a new one',
 };

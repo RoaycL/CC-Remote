@@ -134,10 +134,10 @@ class MdSettings extends ChangeNotifier {
   bool get networkLocked => _installed && !_networkUnlocked;
   bool get allowAssist => serviceRunning;
   MdApproveMode get approveMode => switch (_options[kOptionApproveMode]) {
-    'password' => MdApproveMode.password,
-    'click' => MdApproveMode.click,
-    _ => MdApproveMode.both,
-  };
+        'password' => MdApproveMode.password,
+        'click' => MdApproveMode.click,
+        _ => MdApproveMode.both,
+      };
   MdVerifyMethod get verifyMethod =>
       switch (_options[kOptionVerificationMethod]) {
         kUseTemporaryPassword => MdVerifyMethod.temporary,
@@ -171,10 +171,10 @@ class MdSettings extends ChangeNotifier {
   bool _boolOption(String key) => option2bool(key, _options[key] ?? '');
 
   bool _permission(String key) => switch (_options[kOptionAccessMode]) {
-    'full' => true,
-    'view' => false,
-    _ => _boolOption(key),
-  };
+        'full' => true,
+        'view' => false,
+        _ => _boolOption(key),
+      };
 
   static bool _hidden(String key) => bind.mainGetBuildinOption(key: key) == 'Y';
 
@@ -233,12 +233,12 @@ class MdSettings extends ChangeNotifier {
   }
 
   Future<void> load() => _serialize(() async {
-    if (!_watchingVerificationMethod && !isWeb && !bind.isOutgoingOnly()) {
-      gFFI.serverModel.addListener(_onServerModelChanged);
-      _watchingVerificationMethod = true;
-    }
-    await _reload();
-  });
+        if (!_watchingVerificationMethod && !isWeb && !bind.isOutgoingOnly()) {
+          gFFI.serverModel.addListener(_onServerModelChanged);
+          _watchingVerificationMethod = true;
+        }
+        await _reload();
+      });
 
   void _onServerModelChanged() {
     final method = bind.mainGetOptionSync(key: kOptionVerificationMethod);
@@ -250,8 +250,7 @@ class MdSettings extends ChangeNotifier {
   Future<void> _reload() async {
     final canReadSecurity = !isWeb && !bind.isOutgoingOnly();
     final installed = isDesktop && bind.mainIsInstalled();
-    final canUseUnlockPin =
-        installed &&
+    final canUseUnlockPin = installed &&
         canReadSecurity &&
         !_securitySettingsDisabled &&
         !isUnlockPinDisabled();
@@ -298,31 +297,26 @@ class MdSettings extends ChangeNotifier {
     }
     _installed = installed;
     if (canReadSecurity) {
-      options[kOptionVerificationMethod] = bind.mainGetOptionSync(
-        key: kOptionVerificationMethod,
-      );
+      options[kOptionVerificationMethod] =
+          bind.mainGetOptionSync(key: kOptionVerificationMethod);
     }
     _options = options;
     _supportsService = isDesktop && canReadSecurity;
     _serviceInstalled = installed && bind.mainIsInstalledDaemon(prompt: false);
-    _canManageService =
-        _supportsService &&
+    _canManageService = _supportsService &&
         (!_hidden(kOptionHideStopService) || !serviceRunning);
     _canUseUnlockPin = canUseUnlockPin;
     _hasUnlockPin = canUseUnlockPin && bind.mainGetUnlockPin().isNotEmpty;
     _hasPermanentPassword = passwordSet == 'true';
-    _keepAwakeOutgoing = mainGetLocalBoolOptionSync(
-      kOptionKeepAwakeDuringOutgoingSessions,
-    );
+    _keepAwakeOutgoing =
+        mainGetLocalBoolOptionSync(kOptionKeepAwakeDuringOutgoingSessions);
     _langs = List.unmodifiable(languageOptions.entries);
     final storedLanguage = bind.mainGetLocalOption(key: kCommConfKeyLang);
     _lang = storedLanguage.isEmpty ? defaultOptionLang : storedLanguage;
     _theme = MdThemeMode.values.byName(MyTheme.getThemeModePreference().name);
     _keyboardModes = modes;
-    _keyboardMode = modes.firstWhere(
-      (mode) => mode.name == storedMode,
-      orElse: () => modes.isEmpty ? MdKeyboardMode.map : modes.first,
-    );
+    _keyboardMode = modes.firstWhere((mode) => mode.name == storedMode,
+        orElse: () => modes.isEmpty ? MdKeyboardMode.map : modes.first);
     _shortcutsEnabled = shortcutConfig['enabled'] == true;
     _shortcuts = shortcuts;
     _proxySummary = _formatProxy(socks);
@@ -362,18 +356,18 @@ class MdSettings extends ChangeNotifier {
       (isWindows || (isMacOS && _installed));
 
   Future<void> installService() => _serialize(() async {
-    if (!canInstallService) return;
-    _requireUnlocked(kOptionStopService);
-    if (isMacOS) {
-      bind.mainIsInstalledDaemon(prompt: true);
-    } else if (bind.mainIsInstalled()) {
-      await mainSetBoolOption(kOptionStopService, false);
-    } else {
-      await rustDeskWinManager.closeAllSubWindows();
-      bind.mainGotoInstall();
-    }
-    await _reload();
-  });
+        if (!canInstallService) return;
+        _requireUnlocked(kOptionStopService);
+        if (isMacOS) {
+          bind.mainIsInstalledDaemon(prompt: true);
+        } else if (bind.mainIsInstalled()) {
+          await mainSetBoolOption(kOptionStopService, false);
+        } else {
+          await rustDeskWinManager.closeAllSubWindows();
+          bind.mainGotoInstall();
+        }
+        await _reload();
+      });
 
   Future<void> setKeepAwakeIncoming(bool v) =>
       _setBool(kOptionKeepAwakeDuringIncomingSessions, v);
@@ -384,39 +378,33 @@ class MdSettings extends ChangeNotifier {
       });
 
   Future<void> setLang(String code) => _write(kCommConfKeyLang, () async {
-    final String value = code.isEmpty ? defaultOptionLang : code;
-    await bind.mainSetLocalOption(key: kCommConfKeyLang, value: value);
-    final saved = bind.mainGetLocalOption(key: kCommConfKeyLang);
-    await bind.mainChangeLanguage(lang: saved);
-    MdI18n.reload();
-    if (isDesktop) await reloadAllWindows();
-  });
+        final String value = code.isEmpty ? defaultOptionLang : code;
+        await bind.mainSetLocalOption(key: kCommConfKeyLang, value: value);
+        final saved = bind.mainGetLocalOption(key: kCommConfKeyLang);
+        await bind.mainChangeLanguage(lang: saved);
+        MdI18n.reload();
+        if (isDesktop) await reloadAllWindows();
+      });
 
-  Future<void> setTheme(MdThemeMode m) => _write(
-    kCommConfKeyTheme,
-    () => MyTheme.changeDarkMode(ThemeMode.values.byName(m.name)),
-  );
+  Future<void> setTheme(MdThemeMode m) => _write(kCommConfKeyTheme,
+      () => MyTheme.changeDarkMode(ThemeMode.values.byName(m.name)));
 
   Future<void> setApproveMode(MdApproveMode m) =>
       _write(kOptionApproveMode, () async {
-        final String value = m == MdApproveMode.both
-            ? defaultOptionApproveMode
-            : m.name;
+        final String value =
+            m == MdApproveMode.both ? defaultOptionApproveMode : m.name;
         await gFFI.serverModel.setApproveMode(value);
         await gFFI.serverModel.updatePasswordModel();
       });
 
-  Future<void> setVerifyMethod(
-    MdVerifyMethod m, {
-    BuildContext? context,
-  }) async {
+  Future<void> setVerifyMethod(MdVerifyMethod m,
+      {BuildContext? context}) async {
     _requireUnlocked(kOptionVerificationMethod);
     if (m == MdVerifyMethod.permanent &&
         await bind.mainGetCommon(key: 'permanent-password-set') != 'true') {
       if (context == null || isLocked(permanentPasswordKey)) {
         throw StateError(
-          'Set a permanent password before changing the verification method.',
-        );
+            'Set a permanent password before changing the verification method.');
       }
       if (!context.mounted) return;
       await changePermanentPassword(context);
@@ -452,10 +440,9 @@ class MdSettings extends ChangeNotifier {
   Future<void> setEnableClipboard(bool v) =>
       _setBool(kOptionEnableClipboard, v);
   Future<void> setAllowSameAccount(bool v) => _write(
-    sameAccountKey,
-    () async =>
-        await bind.mainSetOption(key: sameAccountKey, value: v ? 'Y' : 'N'),
-  );
+      sameAccountKey,
+      () async =>
+          await bind.mainSetOption(key: sameAccountKey, value: v ? 'Y' : 'N'));
   Future<void> setEnableAudio(bool v) => _setBool(kOptionEnableAudio, v);
   Future<void> setEnableKeyboard(bool v) => _setBool(kOptionEnableKeyboard, v);
 
@@ -463,9 +450,7 @@ class MdSettings extends ChangeNotifier {
     if (!canUseUnlockPin) return;
     _requireUnlocked(unlockPinKey);
     await _runDialog(
-      context,
-      () => changeUnlockPinDialog(bind.mainGetUnlockPin(), () {}),
-    );
+        context, () => changeUnlockPinDialog(bind.mainGetUnlockPin(), () {}));
     await load();
   }
 
@@ -521,19 +506,15 @@ class MdSettings extends ChangeNotifier {
       throw ArgumentError.value(m, 'm', 'Keyboard mode is unavailable');
     }
     await _write(
-      kOptionKeyboardMode,
-      () => bind.mainSetUserDefaultOption(
-        key: kOptionKeyboardMode,
-        value: m.name,
-      ),
-    );
+        kOptionKeyboardMode,
+        () => bind.mainSetUserDefaultOption(
+            key: kOptionKeyboardMode, value: m.name));
   }
 
   List<KeyboardShortcutActionEntry> _shortcutActions() => allActionEntries(
-    filterKeyboardShortcutActionGroupsForPlatform(
-      ShortcutModel.currentPlatformCapabilities(),
-    ),
-  ).toList();
+        filterKeyboardShortcutActionGroupsForPlatform(
+            ShortcutModel.currentPlatformCapabilities()),
+      ).toList();
 
   Map<String, dynamic> _readShortcutConfig() {
     final raw = bind.mainGetLocalOption(key: kShortcutLocalConfigKey);
@@ -550,42 +531,32 @@ class MdSettings extends ChangeNotifier {
 
   List<Map<String, dynamic>> _defaultBindings() =>
       filterDefaultBindingsForPlatform(
-        jsonDecode(bind.mainGetDefaultKeyboardShortcuts()) as List,
-        ShortcutModel.currentPlatformCapabilities(),
-      );
+          jsonDecode(bind.mainGetDefaultKeyboardShortcuts()) as List,
+          ShortcutModel.currentPlatformCapabilities());
 
   List<MdShortcut> _readShortcuts(Map<String, dynamic> config) {
     final bindings = shortcutBindingMapsFrom(config['bindings']);
     final defaults = _defaultBindings();
-    final isApple =
-        defaultTargetPlatform == TargetPlatform.macOS ||
+    final isApple = defaultTargetPlatform == TargetPlatform.macOS ||
         defaultTargetPlatform == TargetPlatform.iOS;
-    return List.unmodifiable(
-      _shortcutActions().map((action) {
-        final current = bindings
-            .where((binding) => binding['action'] == action.id)
-            .firstOrNull;
-        final defaultBinding = defaults
-            .where((binding) => binding['action'] == action.id)
-            .firstOrNull;
-        final combo = ShortcutDisplay.formatFor(
-          action.id,
-          requireEnabled: false,
-        );
-        final keys = combo?.split('+') ?? const <String>[];
-        return MdShortcut(
-          id: action.id,
-          label: translate(action.labelKey),
-          keys: isApple ? keys.map((key) => _keycaps[key] ?? key) : keys,
-          isDefault:
-              current?['key'] == defaultBinding?['key'] &&
-              setEquals(
-                shortcutModSetFrom(current?['mods']),
-                shortcutModSetFrom(defaultBinding?['mods']),
-              ),
-        );
-      }),
-    );
+    return List.unmodifiable(_shortcutActions().map((action) {
+      final current = bindings
+          .where((binding) => binding['action'] == action.id)
+          .firstOrNull;
+      final defaultBinding = defaults
+          .where((binding) => binding['action'] == action.id)
+          .firstOrNull;
+      final combo = ShortcutDisplay.formatFor(action.id, requireEnabled: false);
+      final keys = combo?.split('+') ?? const <String>[];
+      return MdShortcut(
+        id: action.id,
+        label: translate(action.labelKey),
+        keys: isApple ? keys.map((key) => _keycaps[key] ?? key) : keys,
+        isDefault: current?['key'] == defaultBinding?['key'] &&
+            setEquals(shortcutModSetFrom(current?['mods']),
+                shortcutModSetFrom(defaultBinding?['mods'])),
+      );
+    }));
   }
 
   Future<void> _saveShortcuts(
@@ -594,16 +565,14 @@ class MdSettings extends ChangeNotifier {
   ) async {
     config['bindings'] = bindings;
     await bind.mainSetLocalOption(
-      key: kShortcutLocalConfigKey,
-      value: jsonEncode(config),
-    );
+        key: kShortcutLocalConfigKey, value: jsonEncode(config));
     bind.mainReloadKeyboardShortcuts();
   }
 
   Future<void> editShortcut(BuildContext context, String id) async {
     _requireUnlocked(kShortcutLocalConfigKey);
     final actions = {
-      for (final action in _shortcutActions()) action.id: action.labelKey,
+      for (final action in _shortcutActions()) action.id: action.labelKey
     };
     final label = actions[id];
     if (label == null) throw ArgumentError.value(id, 'id', 'Unknown shortcut');
@@ -615,9 +584,8 @@ class MdSettings extends ChangeNotifier {
         context: context,
         actionId: id,
         actionLabel: translate(label),
-        existingBindings: shortcutBindingMapsFrom(
-          _readShortcutConfig()['bindings'],
-        ),
+        existingBindings:
+            shortcutBindingMapsFrom(_readShortcutConfig()['bindings']),
         actionLabelLookup: (id) => translate(actions[id] ?? id),
       );
     } finally {
@@ -628,20 +596,16 @@ class MdSettings extends ChangeNotifier {
     await _write(kShortcutLocalConfigKey, () async {
       final config = _readShortcutConfig();
       final bindings = shortcutBindingMapsFrom(config['bindings'])
-        ..removeWhere(
-          (binding) =>
-              binding['action'] == id ||
-              binding['action'] == recorded.clearActionId,
-        )
+        ..removeWhere((binding) =>
+            binding['action'] == id ||
+            binding['action'] == recorded.clearActionId)
         ..add(recorded.binding);
       await _saveShortcuts(config, bindings);
     });
   }
 
-  Future<void> resetShortcuts() => _write(
-    kShortcutLocalConfigKey,
-    () => _saveShortcuts(_readShortcutConfig(), _defaultBindings()),
-  );
+  Future<void> resetShortcuts() => _write(kShortcutLocalConfigKey,
+      () => _saveShortcuts(_readShortcutConfig(), _defaultBindings()));
 
   Future<void> setShortcutsEnabled(bool enabled) =>
       _write(kShortcutLocalConfigKey, () => ShortcutModel.setEnabled(enabled));
@@ -662,9 +626,7 @@ class MdSettings extends ChangeNotifier {
   }
 
   Future<void> clearProxy() => _write(
-    proxyKey,
-    () => bind.mainSetSocks(proxy: '', username: '', password: ''),
-  );
+      proxyKey, () => bind.mainSetSocks(proxy: '', username: '', password: ''));
 
   Future<void> setDirectAccess(bool v) => _setBool(kOptionDirectServer, v);
 
@@ -676,24 +638,16 @@ class MdSettings extends ChangeNotifier {
             number < 1 ||
             number > 65535)) {
       throw ArgumentError.value(
-        port,
-        'port',
-        'Expected 1–65535 or an empty string',
-      );
+          port, 'port', 'Expected 1–65535 or an empty string');
     }
     await _write(
-      kOptionDirectAccessPort,
-      () => bind.mainSetOption(
-        key: kOptionDirectAccessPort,
-        value: number?.toString() ?? '',
-      ),
-    );
+        kOptionDirectAccessPort,
+        () => bind.mainSetOption(
+            key: kOptionDirectAccessPort, value: number?.toString() ?? ''));
   }
 
-  static final _dialogTag = RegExp(
-    r'^BackButtonInterceptor: (\d+),',
-    multiLine: true,
-  );
+  static final _dialogTag =
+      RegExp(r'^BackButtonInterceptor: (\d+),', multiLine: true);
 
   Set<String> _openDialogTags() => _dialogTag
       .allMatches(BackButtonInterceptor.describe())
