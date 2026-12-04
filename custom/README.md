@@ -1,9 +1,9 @@
-# MyDesk 构建定制层
+# CC-Remote 构建定制层
 
 `brand.toml` 定义应用名、显示名、对外产物/公司名、macOS 组织名、Bundle ID、MSI UpgradeCode 种子和文档入口。
 `apply.py` 在构建前修改当前脚本所在的 checkout，覆盖共享 Rust 品牌默认值，以及 macOS、Windows、Linux 的应用标识、打包资源和桌面集成。
-应用名派生出 `mydesk://` 和 macOS 偏好目录 `~/Library/Preferences/com.mydesk.mydesk/`。
-配置文件名仍按显示名生成，例如 `MyDesk.toml` 和 `MyDesk2.toml`。
+应用名派生出主协议 `cc-remote://` 和 macOS 偏好目录 `~/Library/Preferences/com.mydesk.cc-remote/`。旧的 `mydesk://` 链接也可继续使用。
+配置文件名按应用名生成，例如 `CC-Remote.toml` 和 `CC-Remote2.toml`。macOS Bundle ID 仍为 `com.mydesk.mydesk`。
 launchd 标签按 `<org>.<app_name>_server`、`<org>.<app_name>_service` 生成，保留应用名大小写。plist 的 `AssociatedBundleIdentifiers` 使用应用的 Bundle ID。
 目前两个文档链接都指向 `docs_url`。应用名须以大写 ASCII 字母开头，其余字符可用 ASCII 字母、数字和连字符。
 
@@ -28,15 +28,15 @@ Windows 和 Linux 会报告跳过 ICNS 生成与校验，并用 Python 标准库
 
 在 macOS CI 作业中，使用已初始化子模块的 checkout，把上述 apply 步骤放在 Cargo 和 Flutter 编译前。
 签名、版本探测和打包步骤使用 `flutter/build/macos/Build/Products/Release/CC-Remote.app`，
-GUI 可执行文件为 `Contents/MacOS/MyDesk`，服务可执行文件为 `Contents/MacOS/service`。
+GUI 可执行文件为 `Contents/MacOS/CC-Remote`，服务可执行文件为 `Contents/MacOS/service`。
 上游 GitHub Actions 仍引用 `RustDesk.app`，使用此层的 CI 作业需要接入自己的 apply 步骤和对应产物路径。
 Cargo 包名、原生可执行文件名 `rustdesk` 和 Flutter 链接的 `liblibrustdesk.dylib` 沿用现有构建约定。
-`res/osx-dist.sh` 使用小写应用名生成 `mydesk-$VERSION.dmg`，Flutter DMG 卷标使用 `<artifact_name> Installer`，版权信息使用 `windows_company`（默认取应用名）。
+`res/osx-dist.sh` 使用小写应用名生成 `cc-remote-$VERSION.dmg`，Flutter DMG 卷标使用 `<artifact_name> Installer`，版权信息使用 `windows_company`（默认取应用名）。
 `build.py --flutter` 产出应用包，DMG 由后续打包步骤生成。旧 Sciter 包仍使用 Cargo bundle 的上游图标资源。
 CI 和本地构建脚本在 `build.py` 拷入 `service` 后，从内向外执行 ad-hoc 签名。
 最后给应用包应用 `Release.entitlements`，校验整个包的签名，并核对签名中的 entitlements。
 
-上游把 MyDesk 识别为定制客户端，跳过 RustDesk 官方自动更新。
+上游把 CC-Remote 识别为定制客户端，跳过 RustDesk 官方自动更新。
 macOS 更新使用小写应用名派生暂存路径、挂载路径、更新锁及失败标记。更新脚本、Rust 更新器和清理逻辑使用匹配的路径。
 若分发带签名元数据的离线更新，客户端按自己的 Bundle ID 校验包标识。
 
@@ -47,30 +47,37 @@ macOS 更新使用小写应用名派生暂存路径、挂载路径、更新锁�
 使用 `--skip-portable-pack` 可保留 Flutter 构建目录供 MSI 打包使用。
 Runner、原生资源及托盘的 ICO 从 `custom/icons/icon-1024.png` 生成。`windows_company` 默认使用 `app_name`，并写入版本资源和 MSI 制造商字段；`artifact_name` 默认使用 `app_name`，并写入版本资源 `FileDescription` 与 CI 发布产物文件名。
 
-在 Windows 上按 `res/msi/README.md` 的步骤预处理并构建 WiX 项目。默认分发目录为仓库根目录下的 `mydesk/`，
+在 Windows 上按 `res/msi/README.md` 的步骤预处理并构建 WiX 项目。默认分发目录为仓库根目录下的 `cc-remote/`，
 也可用 `--dist-dir ../../flutter/build/windows/x64/runner/Release` 指向 x64 Flutter 产物。路径相对 `res/msi/`。
 预处理程序使用 `app_name` 生成 WiX 产品名、服务名和协议注册，并用 UUIDv5 对 `urn:mydesk:msi:<msi_upgrade_code_seed>` 计算 UpgradeCode（`msi_upgrade_code_seed` 默认取小写 `app_name`，当前固定为 `mydesk`）。
 同一 `msi_upgrade_code_seed` 共用此 UpgradeCode，改变种子会创建新的安装产品系列。现有 RustDesk MSI 需要单独维护或卸载。
 
-EXE 安装器由运行时 `APP_NAME` 派生服务、安装目录、卸载注册表项和 `mydesk://` 协议。MyDesk 跳过只适用于上游安装包的 Inno Setup GUID 查找。
+EXE 安装器由运行时 `APP_NAME` 派生服务、安装目录、卸载注册表项和 `cc-remote://` 协议，并注册兼容协议 `mydesk://`。CC-Remote 跳过只适用于上游安装包的 Inno Setup GUID 查找。
 窗口类由 Win32 Runner 与 Rust 使用同一构建时常量，窗口标题优先由运行时提供。
 打印机驱动名称和 RuntimeBroker 辅助进程协议沿用上游约定。与 RustDesk 并存时仍需验证辅助进程和驱动的生命周期。
 
 ## Linux
 
 `app_name` 小写后作为可执行文件名、包名、systemd 单元名及 URL Scheme。
-`linux_app_id` 默认使用 `<org>.<小写应用名>`，其中连字符转为下划线。MyDesk 的 GTK 应用 ID 为 `com.mydesk.mydesk`，
+`linux_app_id` 默认使用 `<org>.<小写应用名>`，其中连字符转为下划线。CC-Remote 的 GTK 应用 ID 仍为 `com.mydesk.mydesk`，
 Rust URL 转发在独立的 `com.mydesk.mydesk.ipc` D-Bus 名称上运行。
-原生安装继续使用 `mydesk.desktop` 和 `mydesk-link.desktop`，与 Rust 运行时查找的桌面文件名一致。
+原生安装使用 `cc-remote.desktop` 和 `cc-remote-link.desktop`，与 Rust 运行时查找的桌面文件名一致。
 
 Debian、RPM 和 Arch 打包将程序及私有库分别放在相应的 `/usr/share/cc-remote` 和 `/usr/lib/cc-remote` 路径，
 并使用 `/usr/bin/cc-remote` 启动。构建脚本与 DRM 加载器共用 `/usr/lib/cc-remote/libdrmtap.so.0` 约定。
 打包模板保留 `res/rustdesk*.desktop`、`res/rustdesk.service` 等源文件名，安装时写入品牌化的 launcher、协议处理器和单元。
 Linux 包使用定制 SVG 和 256 px PNG。Cargo bundle 的公共 PNG 仍供旧 macOS 打包使用。
 
-Linux 包、服务配置和 Windows MSI 产品系列均使用新标识。改名不会自动迁移旧包、服务或配置。
 Flutter、WiX、Debian、RPM 和 Arch 构建及安装验证应在各自平台进行。
 上游发布工作流及 AppImage、Flatpak 等独立打包入口仍使用原有路径约定。
+
+## 从 MyDesk 升级
+
+首次启动时，CC-Remote 从旧配置目录复制设备身份和可用的持久设置。已有的 CC-Remote 身份和旧目录中的文件都会保留。Wake 锁文件和临时状态由运行进程重新创建。可选文件或 Windows 文件访问权限迁移失败时记录警告，旧设备身份无法迁移时记录错误并中止启动。
+
+Windows MSI 沿用 MyDesk 的 UpgradeCode，并清理旧服务、防火墙规则及全局启动文件夹中的托盘快捷方式。macOS 在安装 CC-Remote 系统服务时清理旧的 launchd 任务和匹配 Bundle ID 的旧应用。Debian 包替换旧的 `mydesk` 包并停用旧的 `mydesk.service`。
+
+从旧版 MyDesk 跨名称升级时，请手动运行对应平台的 CC-Remote 安装包。旧版应用内更新器依赖旧应用路径。
 
 ## MyDesk 桌面 UI
 
@@ -81,11 +88,11 @@ Flutter、WiX、Debian、RPM 和 Arch 构建及安装验证应在各自平台进
 
 ## 服务器默认值
 
-MyDesk 通过构建环境注入 ID 地址、公钥和账号 API 地址。环境变量及本机构建方式见 [MyDesk CI](CI.md)。内置 ID 地址默认启用，显式自建 ID 地址优先。关闭默认 ID 地址或切换到公共 ID 服务器时，本机 relay 设置会保留。
+CC-Remote 通过构建环境注入 ID 地址、公钥和账号 API 地址。内置 ID 地址默认启用，显式自建 ID 地址优先。关闭默认 ID 地址或切换到公共 ID 服务器时，本机 relay 设置会保留。环境变量及本机构建方式见 [构建文档](CI.md)。
 
 在服务器设置中可单独填写自建 hbbr 和可选密钥。登录后，客户端通过 HTTPS 每 20 秒检查账号的 relay 设置。清空地址或密钥也会同步。账号设置服务需支持 T51 的 `PATCH`、`ETag` 和 `If-Match`。切换 ID 服务器时，可继续使用同一账号的 relay。
 
-使用已升级的内置 hbbs 时，两个已登录的 MyDesk 设备可跨账号协商 relay。如果被控端通告的 relay 无需密钥且能从被控端拨通，优先使用它。两端配置同一 relay 时直接使用发起端的地址与密钥配对。其余情况下，发起端的 relay 需通过公共单播地址及端口检查。该 relay 只用于当前连接。被控端会收到发起端的 hbbr 密钥，可用它连接该 hbbr，直至所有者轮换密钥。会话数据使用双方设备之间的加密连接。
+使用已升级的内置 hbbs 时，两个已登录的 CC-Remote 设备可跨账号协商 relay。如果被控端通告的 relay 无需密钥且能从被控端拨通，优先使用它。两端配置同一 relay 时直接使用发起端的地址与密钥配对。其余情况下，发起端的 relay 需通过公共单播地址及端口检查。该 relay 只用于当前连接。被控端会收到发起端的 hbbr 密钥，可用它连接该 hbbr，直至所有者轮换密钥。会话数据使用双方设备之间的加密连接。
 
 IPv6 地址可写为 `[2001:db8::1]:21116`。已在构建目录注入配置时，从干净的 checkout 切换构建环境。预览和日志隐藏构建注入的值。
 

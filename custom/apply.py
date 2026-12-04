@@ -512,7 +512,9 @@ def patch_macos_legacy_install(overlay, install, brand, legacy):
     cleanup = [
         f"test -x /Applications/{name}.app/Contents/MacOS/service || exit 1",
         f"/bin/launchctl bootout system/{daemon} 2>/dev/null || true",
-        f"/bin/launchctl bootout gui/$uid/{agent} 2>/dev/null || true",
+        f'[ -n "$uid" ] && {{ /bin/launchctl bootout "gui/$uid" {agent_plist} 2>/dev/null || '
+        f'/bin/launchctl bootout "user/$uid" {agent_plist} 2>/dev/null; }} || '
+        f"/bin/launchctl unload -w {agent_plist} 2>/dev/null || true",
         f"/bin/rm -f {daemon_plist} {agent_plist} || exit 1",
         f"if [ -d {old_app} ] && [ ! -L {old_app} ] && "
         f'[ "$(/usr/libexec/PlistBuddy -c \'Print :CFBundleIdentifier\' '
@@ -534,7 +536,7 @@ def patch_macos_legacy_install(overlay, install, brand, legacy):
     old = "  set sh to sh1 & sh2 & sh3 & sh4 & sh5"
     overlay.literal(install, "retire the matching legacy launchd installation", old,
                     '  set cleanup to "uid=$(/usr/bin/id -u " & quoted form of user & '
-                    '" 2>/dev/null); " & '
+                    '" 2>/dev/null) || uid=; " & '
                     + json.dumps("; ".join(cleanup) + ";") + "\n"
                     + "  set sh to cleanup & sh1 & sh2 & sh3 & sh5")
 
@@ -854,25 +856,61 @@ pub mod config_migration {{
         ) else {{
             return Ok(());
         }};
-        migrate(&old, &new, "{legacy}", "{name}")
+        // The process logger is initialized once with the process's own name later on, so
+        // migration notes go to a file beside the profile instead of claiming the logger.
+        let note = |line: String| {{
+            use std::io::Write;
+            eprintln!("{{line}}");
+            let _ = std::fs::create_dir_all(&new);
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(new.join("config-migration.log"))
+            {{
+                let _ = writeln!(file, "{{line}}");
+            }}
+        }};
+        let result = migrate(&old, &new, "{legacy}", "{name}", |warning| note(warning));
+        if let Err(err) = &result {{
+            note(format!(
+                "Could not migrate the {legacy} identity from {{}} to {{}}: {{err}}",
+                old.display(),
+                new.display()
+            ));
+        }}
+        result
+    }}
+
+    pub(crate) fn migrate_for_startup() -> io::Result<()> {{
+        let mut args = std::env::args_os().skip(1);
+        match args.next() {{
+            Some(command) if args.len() == 0
+                && (command == "--version" || command == "--build-date") => return Ok(()),
+            Some(command) if command == "--remove" && args.len() == 1 => {{
+                if args.next().is_some_and(|path| !path.as_encoded_bytes().starts_with(b"-")) {{
+                    return Ok(());
+                }}
+            }}
+            _ => (),
+        }}
+        migrate_current_profile()
     }}
 }}
 '''
     overlay.literal("src/lib.rs", "legacy profile migration module",
                     "mod custom_server;", module + "\nmod custom_server;")
-    main = "pub fn core_main() -> Option<CoreMainAction> {"
-    overlay.literal("src/core_main.rs", "migrate before desktop startup", main, main + f'''
-    #[cfg({desktop})]
-    if let Err(err) = crate::config_migration::migrate_current_profile() {{
+    main = "    if !crate::common::global_init() {"
+    overlay.literal("src/core_main.rs", "migrate before desktop startup", main, f'''    #[cfg({desktop})]
+    if let Err(err) = crate::config_migration::migrate_for_startup() {{
         return Some(CoreMainAction::ExitFailure(
-            hbb_common::anyhow::anyhow!("Could not migrate {legacy} settings: {{err}}"),
+            hbb_common::anyhow::anyhow!("Could not migrate the {legacy} identity: {{err}}"),
         ));
-    }}''')
-    service = '    hbb_common::init_log(false, "service");'
-    overlay.literal("src/service.rs", "migrate the launchd service profile", service, f'''    if let Err(err) = librustdesk::config_migration::migrate_current_profile() {{
-        eprintln!("Could not migrate {legacy} service settings: {{err}}");
-        std::process::exit(1);
     }}
+''' + main)
+    service = '    hbb_common::init_log(false, "service");'
+    overlay.literal("src/service.rs", "migrate the launchd service profile", service, '''    if librustdesk::config_migration::migrate_current_profile().is_err() {
+        std::process::exit(1);
+    }
 ''' + service)
 
 
@@ -1138,16 +1176,25 @@ def patch_windows_legacy_install(overlay, slug, legacy):
 
     actions = "res/msi/Package/Fragments/CustomActions.wxs"
     components = "res/msi/Package/Components/RustDesk.wxs"
+    startup = '\t\t<StandardDirectory Id="StartupFolder">'
+    overlay.literal(components, "remove the legacy shortcut during MSI file removal", startup,
+                    startup + f'''
+			<Component Id="App.StartupFolder.LegacyCleanup" Guid="*">
+				<RemoveFile Id="RemoveLegacyStartupShortcut" Name="{legacy} Tray.lnk" On="install" />
+				<RegistryValue Root="HKCU" Key="Software\\$(var.Product)" Name="App.StartupFolder.LegacyCleanup" Type="integer" Value="1" KeyPath="yes" />
+			</Component>''')
+    startup_ref = '\t\t\t<ComponentRef Id="App.StartupFolder.ShortcutTray" />'
+    overlay.literal(components, "include legacy startup cleanup in the main feature", startup_ref,
+                    startup_ref + '\n\t\t\t<ComponentRef Id="App.StartupFolder.LegacyCleanup" />')
+
     declarations, params, sequence = [], [], []
-    for action, entry, value, execute, impersonate, before in (
-        ("StopDeleteLegacyService", "TryStopDeleteService", legacy, "deferred", "no", "RemoveLegacyFirewallRules.SetParam"),
-        ("RemoveLegacyFirewallRules", "AddFirewallRules", f"0{legacy}.exe", "deferred", "no", "InstallFiles"),
-        ("DeleteLegacyStartupShortcut", "TryDeleteStartupShortcut", f"{legacy} Tray", "immediate", "yes", "InstallFiles"),
+    for action, entry, value, before in (
+        ("StopDeleteLegacyService", "TryStopDeleteService", legacy, "RemoveLegacyFirewallRules.SetParam"),
+        ("RemoveLegacyFirewallRules", "AddFirewallRules", f"0{legacy}.exe", "InstallFiles"),
     ):
-        declarations.append(f'\t\t<CustomAction Id="{action}" DllEntry="{entry}" Impersonate="{impersonate}" '
-                            f'Execute="{execute}" Return="ignore" BinaryRef="Custom_Actions_Dll"/>')
-        prop = action if execute == "deferred" else "ShortcutName"
-        params.append(f'\t\t<CustomAction Id="{action}.SetParam" Property="{prop}" Value="{value}" />')
+        declarations.append(f'\t\t<CustomAction Id="{action}" DllEntry="{entry}" Impersonate="no" '
+                            'Execute="deferred" Return="ignore" BinaryRef="Custom_Actions_Dll"/>')
+        params.append(f'\t\t<CustomAction Id="{action}.SetParam" Property="{action}" Value="{value}" />')
         sequence.extend((
             f'\t\t\t<Custom Action="{action}.SetParam" Before="{action}" Condition="NOT Installed" />',
             f'\t\t\t<Custom Action="{action}" Before="{before}" Condition="NOT Installed" />',
@@ -1155,7 +1202,7 @@ def patch_windows_legacy_install(overlay, slug, legacy):
     for path, anchor, prefix, lines in (
         (actions, "legacy cleanup action definitions", '\t\t<CustomAction Id="AddRegSoftwareSASGeneration"', declarations),
         (components, "legacy cleanup action arguments", '\t\t<CustomAction Id="SetPropertyIsServiceRunning.SetParam.AppName"', params),
-        (components, "retire the legacy service and startup artifacts", '\t\t\t<!-- Do not call CreateStartService if is uninstalling. -->', sequence),
+        (components, "retire the legacy service and firewall rules", '\t\t\t<!-- Do not call CreateStartService if is uninstalling. -->', sequence),
     ):
         overlay.literal(path, anchor, prefix, "\n".join(lines) + "\n" + prefix)
 
@@ -1194,14 +1241,13 @@ def patch_windows_legacy_install(overlay, slug, legacy):
     windows = "src/platform/windows.rs"
     register = r'    reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f /ve /t REG_SZ /d \"\\\"{nested_exe}\\\" \\\"%%1\\\"\"'
     protocol = r'    reg add HKEY_CLASSES_ROOT\\{ext} /f /v \"URL Protocol\" /t REG_SZ /d \"\"'
+    legacy_condition = f'\n    if \\"{{ext}}\\"==\\"{slug}\\" '
     overlay.literal(windows, "register the legacy URI protocol for EXE installs", register,
-                    register + f'\n    if \\"{{ext}}\\"==\\"{slug}\\" (\n'
-                    + protocol.replace("{ext}", legacy_slug) + "\n"
-                    + register.replace("{ext}", legacy_slug) + "\n    )")
+                    register + legacy_condition + protocol.strip().replace("{ext}", legacy_slug)
+                    + legacy_condition + register.strip().replace("{ext}", legacy_slug))
     unregister = r"    reg delete HKEY_CLASSES_ROOT\\{ext} /f"
     overlay.literal(windows, "unregister the EXE install's legacy URI protocol", unregister,
-                    unregister + f'\n    if \\"{{ext}}\\"==\\"{slug}\\" '
-                    + rf"reg delete HKEY_CLASSES_ROOT\\{legacy_slug} /f")
+                    unregister + legacy_condition + rf"reg delete HKEY_CLASSES_ROOT\\{legacy_slug} /f")
 
 
 def patch_linux(overlay, brand):
