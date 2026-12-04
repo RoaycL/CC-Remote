@@ -12,6 +12,8 @@ import 'popover.dart';
 import 'device_sheets.dart';
 import '../devices/device_actions.dart';
 import 'incoming_banner.dart' show MdIncomingState;
+import '../remote/auto_unlock.dart' show mdHasSavedOsPassword;
+import '../remote/auto_unlock_ui.dart';
 import '../i18n/i18n.dart';
 
 class MdTopBar extends StatelessWidget {
@@ -58,10 +60,7 @@ class MdTopBar extends StatelessWidget {
                 ),
                 if (peer != null) ...[
                   const SizedBox(width: 4),
-                  _PeerMoreButton(
-                    peer: peer!,
-                    onRemoved: onPeerRemoved,
-                  ),
+                  _PeerMoreButton(peer: peer!, onRemoved: onPeerRemoved),
                 ],
               ],
             ),
@@ -132,34 +131,50 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
       gap: 6,
       builder: (ctx) {
         void pick(String v) => Navigator.of(ctx).pop(v);
-        return MdMenuSurface(children: [
-          MdMenuItem(
+        return MdMenuSurface(
+          children: [
+            MdMenuItem(
               icon: Icons.refresh_rounded,
               label: tr('刷新'),
-              onTap: () => pick('refresh')),
-          MdMenuItem(
+              onTap: () => pick('refresh'),
+            ),
+            MdMenuItem(
               icon: Icons.edit_outlined,
               label: tr('重命名'),
-              onTap: () => pick('rename')),
-          MdMenuItem(
+              onTap: () => pick('rename'),
+            ),
+            MdMenuItem(
               icon: Icons.info_outline_rounded,
               label: tr('设备信息'),
-              onTap: () => pick('info')),
-          MdMenuItem(
+              onTap: () => pick('info'),
+            ),
+            if (!isThisDevice(p) && mdOsPasswordSupported(p.platform))
+              MdMenuItem(
+                icon: Icons.password_rounded,
+                label: mdHasSavedOsPassword(p.id)
+                    ? tr('锁屏密码（已保存）')
+                    : tr('锁屏密码…'),
+                onTap: () => pick('os-password'),
+              ),
+            MdMenuItem(
               icon: isFav ? Icons.star_rounded : Icons.star_outline_rounded,
               label: isFav ? tr('取消收藏') : tr('收藏设备'),
-              onTap: () => pick('fav')),
-          MdMenuItem(
+              onTap: () => pick('fav'),
+            ),
+            MdMenuItem(
               icon: Icons.copy_rounded,
               label: tr('复制设备 ID'),
-              onTap: () => pick('copy')),
-          const MdMenuDivider(),
-          MdMenuItem(
+              onTap: () => pick('copy'),
+            ),
+            const MdMenuDivider(),
+            MdMenuItem(
               icon: Icons.delete_outline_rounded,
               label: tr('删除设备'),
               color: const Color(0xFFE5484D),
-              onTap: () => pick('delete')),
-        ]);
+              onTap: () => pick('delete'),
+            ),
+          ],
+        );
       },
     );
     if (!mounted) return;
@@ -174,6 +189,9 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
         break;
       case 'info':
         await showMdDeviceInfo(context, p);
+        break;
+      case 'os-password':
+        await mdEditOsPassword(context, p.id, mdDisplayName(p));
         break;
       case 'fav':
         final added = await MdDevices.instance.toggleFavorite(p.id);
@@ -209,10 +227,11 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
                 color: active ? Colors.black.mdAlpha(0.06) : Colors.transparent,
                 borderRadius: BorderRadius.circular(7),
               ),
-              child: Icon(Icons.more_vert_rounded,
-                  size: 18,
-                  color:
-                      active ? MdColors.textPrimary : MdColors.textSecondary),
+              child: Icon(
+                Icons.more_vert_rounded,
+                size: 18,
+                color: active ? MdColors.textPrimary : MdColors.textSecondary,
+              ),
             ),
           ),
         ),

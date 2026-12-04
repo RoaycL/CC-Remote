@@ -9,6 +9,8 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 
+import 'auto_unlock.dart';
+import 'auto_unlock_ui.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
 
@@ -71,9 +73,28 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
   final _focusNode = FocusNode(debugLabel: 'MyDesk control center');
   List<Widget> _sessionItems = const [];
   bool _loading = false;
+  MdAutoUnlock? _unlock;
+  VoidCallback? _detachUnlock;
+
+  // Lock-screen prompts (对方已锁屏 / 自动解锁失败) for this session.
+  void _watchAutoUnlock() {
+    final ffi = widget.session.connected.value;
+    final unlock = ffi?.closed == false ? ffi!.autoUnlock : null;
+    if (identical(unlock, _unlock)) return;
+    _detachUnlock?.call();
+    _unlock = unlock;
+    _detachUnlock = unlock == null
+        ? null
+        : MdAutoUnlockWatcher.attach(
+            context,
+            ffi!,
+            () => myDeskDeviceName(ffi.id, ffi),
+          );
+  }
 
   @override
   void dispose() {
+    _detachUnlock?.call();
     _focusNode.dispose();
     super.dispose();
   }
@@ -104,15 +125,14 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
   @override
   Widget build(BuildContext context) {
     final fullscreen = stateGlobal.fullscreen.value;
+    _watchAutoUnlock();
     return MenuAnchor(
       childFocusNode: _focusNode,
       onClose: () => _focusNode.unfocus(
         disposition: UnfocusDisposition.previouslyFocusedChild,
       ),
       consumeOutsideTap: true,
-      style: _menuStyle.copyWith(
-        alignment: Alignment.bottomRight,
-      ),
+      style: _menuStyle.copyWith(alignment: Alignment.bottomRight),
       alignmentOffset: const Offset(0, 3),
       menuChildren: [
         ..._sessionItems,
@@ -169,20 +189,20 @@ Widget _item(
   bool? checked,
   Color? color,
   String? hint,
-}) =>
-    MenuItemButton(
-      style: _itemStyle,
-      leadingIcon: checked == true
-          ? SizedBox(
-              width: 15,
-              child: Text(isMacOS ? '✓' : '•', textAlign: TextAlign.center))
-          : Icon(checked == null ? icon : null, size: 15, color: color),
-      trailingIcon: hint == null
-          ? null
-          : Text(hint, style: const TextStyle(color: Color(0xff626a75))),
-      onPressed: onPressed,
-      child: Text(label, style: TextStyle(color: color)),
-    );
+}) => MenuItemButton(
+  style: _itemStyle,
+  leadingIcon: checked == true
+      ? SizedBox(
+          width: 15,
+          child: Text(isMacOS ? '✓' : '•', textAlign: TextAlign.center),
+        )
+      : Icon(checked == null ? icon : null, size: 15, color: color),
+  trailingIcon: hint == null
+      ? null
+      : Text(hint, style: const TextStyle(color: Color(0xff626a75))),
+  onPressed: onPressed,
+  child: Text(label, style: TextStyle(color: color)),
+);
 
 Widget _submenu(String label, IconData icon, List<Widget> children) =>
     SubmenuButton(
@@ -194,20 +214,20 @@ Widget _submenu(String label, IconData icon, List<Widget> children) =>
     );
 
 Widget _toggle(String label, TToggleMenu menu) => _item(
-      label,
-      checked: menu.value,
-      onPressed: menu.onChanged == null
-          ? null
-          : () => menu.onChanged?.call(!menu.value),
-    );
+  label,
+  checked: menu.value,
+  onPressed: menu.onChanged == null
+      ? null
+      : () => menu.onChanged?.call(!menu.value),
+);
 
 Widget _radio(String label, TRadioMenu<String> menu) => _item(
-      label,
-      checked: menu.value == menu.groupValue,
-      onPressed: menu.onChanged == null
-          ? null
-          : () => menu.onChanged?.call(menu.value),
-    );
+  label,
+  checked: menu.value == menu.groupValue,
+  onPressed: menu.onChanged == null
+      ? null
+      : () => menu.onChanged?.call(menu.value),
+);
 
 class _SessionMenu {
   _SessionMenu(this.context, this.ffi, this.session);
@@ -223,8 +243,15 @@ class _SessionMenu {
 
   Future<List<Widget>> load() async {
     final controls = toolbarControls(context, id, ffi);
-    final (views, quality, toggles, scale, keyboard, fpsOption, publicServer) =
-        await (
+    final (
+      views,
+      quality,
+      toggles,
+      scale,
+      keyboard,
+      fpsOption,
+      publicServer,
+    ) = await (
       toolbarViewStyle(context, id, ffi),
       toolbarImageQuality(context, id, ffi),
       toolbarDisplayToggle(context, id, ffi),
@@ -249,22 +276,31 @@ class _SessionMenu {
     final displayIndex = pi.currentDisplay;
     final sound = _displayToggle(toggles, kShortcutActionToggleMute, tr('静音'));
     final lockAfter = _displayToggle(
-        toggles, kShortcutActionToggleLockAfterSessionEnd, tr('结束后锁屏'));
+      toggles,
+      kShortcutActionToggleLockAfterSessionEnd,
+      tr('结束后锁屏'),
+    );
     final network = _displayToggle(
-        toggles, kShortcutActionToggleQualityMonitor, tr('显示网络状态'));
+      toggles,
+      kShortcutActionToggleQualityMonitor,
+      tr('显示网络状态'),
+    );
     final lock = _control(controls, kShortcutActionInsertLock);
     final sas = _control(controls, kShortcutActionSendCtrlAltDel);
     final security = <Widget>[
       if (lock != null) _item(tr('锁定被控端'), onPressed: lock),
       if (lockAfter != null) lockAfter,
       ..._privacy(),
+      ..._unlockItems(),
     ];
     final peripherals = _peripherals(keyboard, sas);
     final transfer = controls
-        .where((menu) => switch (menu.child) {
-              Text(:final data) => data == translate('Transfer file'),
-              _ => false,
-            })
+        .where(
+          (menu) => switch (menu.child) {
+            Text(:final data) => data == translate('Transfer file'),
+            _ => false,
+          },
+        )
         .firstOrNull
         ?.onPressed;
 
@@ -301,7 +337,8 @@ class _SessionMenu {
         if (model.keyboard &&
             versionCmp(pi.version, '1.2.0') >= 0 &&
             bind.mainGetBuildinOption(
-                    key: kOptionHideToolbarKeyboardSettings) !=
+                  key: kOptionHideToolbarKeyboardSettings,
+                ) !=
                 'Y')
           _item(
             tr('观看模式'),
@@ -324,7 +361,10 @@ class _SessionMenu {
       controls.where((menu) => menu.actionId == action).firstOrNull?.onPressed;
 
   Widget? _displayToggle(
-      List<TToggleMenu> toggles, String action, String label) {
+    List<TToggleMenu> toggles,
+    String action,
+    String label,
+  ) {
     final menu = toggles.where((menu) => menu.actionId == action).firstOrNull;
     return menu == null ? null : _toggle(label, menu);
   }
@@ -334,9 +374,11 @@ class _SessionMenu {
         (!display.isVirtualDisplayResolution && pi.resolutions.length < 2)) {
       return [];
     }
-    final original = pi.resolutions.any((size) =>
-        size.width == display.originalWidth &&
-        size.height == display.originalHeight);
+    final original = pi.resolutions.any(
+      (size) =>
+          size.width == display.originalWidth &&
+          size.height == display.originalHeight,
+    );
 
     void change(int width, int height) {
       if (ffi.closed || pi.currentDisplay != index) return;
@@ -351,8 +393,10 @@ class _SessionMenu {
     return [
       if (original)
         _item(
-          tr('跟随被控端 ({0}×{1})',
-              [display.originalWidth, display.originalHeight]),
+          tr('跟随被控端 ({0}×{1})', [
+            display.originalWidth,
+            display.originalHeight,
+          ]),
           checked: display.isOriginalResolution,
           onPressed: () =>
               change(display.originalWidth, display.originalHeight),
@@ -362,7 +406,8 @@ class _SessionMenu {
           for (final size in pi.resolutions)
             _item(
               '${size.width}×${size.height}',
-              checked: size.width == (display.width / display.scale).round() &&
+              checked:
+                  size.width == (display.width / display.scale).round() &&
                   size.height == (display.height / display.scale).round(),
               onPressed: () => change(size.width, size.height),
             ),
@@ -371,14 +416,17 @@ class _SessionMenu {
   }
 
   List<Widget> _scale(
-      List<TRadioMenu<String>> views, List<Widget> window, int scale) {
-    final custom =
-        views.firstWhere((menu) => menu.value == kRemoteViewStyleCustom);
+    List<TRadioMenu<String>> views,
+    List<Widget> window,
+    int scale,
+  ) {
+    final custom = views.firstWhere(
+      (menu) => menu.value == kRemoteViewStyleCustom,
+    );
     final percents = {
       ...[100, 125, 150, 175, 200],
-      scale
-    }.toList()
-      ..sort();
+      scale,
+    }.toList()..sort();
     return [
       ...window,
       _submenu(tr('自定义缩放'), Icons.zoom_in, [
@@ -410,12 +458,14 @@ class _SessionMenu {
     final automaticPreset = isMacOS && preferred != kRemoteImageQualityCustom
         ? preferred
         : kRemoteImageQualityBalanced;
-    final auto = quality
-            .where((menu) => menu.value == automaticPreset)
-            .firstOrNull ??
+    final auto =
+        quality.where((menu) => menu.value == automaticPreset).firstOrNull ??
         quality.firstWhere((menu) => menu.value == kRemoteImageQualityBalanced);
-    final trueColor =
-        _displayToggle(toggles, kShortcutActionToggleTrueColor, tr('真彩 4:4:4'));
+    final trueColor = _displayToggle(
+      toggles,
+      kShortcutActionToggleTrueColor,
+      tr('真彩 4:4:4'),
+    );
     final labels = {
       kRemoteImageQualityBest: tr('画质优先'),
       kRemoteImageQualityBalanced: tr('均衡'),
@@ -458,6 +508,38 @@ class _SessionMenu {
     ];
   }
 
+  // 解锁被控端 / 锁屏密码 (Windows and macOS peers, remote control only).
+  List<Widget> _unlockItems() {
+    final unlock = ffi.autoUnlock;
+    if (unlock == null ||
+        model.viewOnly ||
+        !mdOsPasswordSupported(pi.platform)) {
+      return [];
+    }
+    final name = myDeskDeviceName(id, ffi);
+    final locked = switch (unlock.state) {
+      MdAutoUnlockState.locked ||
+      MdAutoUnlockState.failed ||
+      MdAutoUnlockState.needsPassword => true,
+      _ => false,
+    };
+    return [
+      if (locked)
+        _item(
+          tr('解锁被控端'),
+          icon: Icons.lock_open_rounded,
+          onPressed: model.keyboard
+              ? () => mdUnlockSession(context, ffi, name)
+              : null,
+        ),
+      _item(
+        unlock.hasSavedPassword ? tr('锁屏密码（已保存）') : tr('锁屏密码…'),
+        icon: Icons.password_rounded,
+        onPressed: () => mdEditOsPassword(context, id, name),
+      ),
+    ];
+  }
+
   List<Widget> _privacy() {
     final privacy = PrivacyModeState.find(id);
     if (privacy.value.isEmpty &&
@@ -469,11 +551,11 @@ class _SessionMenu {
       0 => [],
       1 => [_toggle(tr('隐私模式'), options.single)],
       _ => [
-          _submenu(tr('隐私模式'), Icons.visibility_off_outlined, [
-            for (final menu in options)
-              _toggle(_menuLabel(menu.child, tr('隐私模式')), menu),
-          ]),
-        ],
+        _submenu(tr('隐私模式'), Icons.visibility_off_outlined, [
+          for (final menu in options)
+            _toggle(_menuLabel(menu.child, tr('隐私模式')), menu),
+        ]),
+      ],
     };
   }
 
@@ -485,9 +567,11 @@ class _SessionMenu {
       kKeyLegacyMode: tr('兼容模式'),
     };
     final modes = modeLabels.keys
-        .where((mode) =>
-            (!pi.isWayland || mode == kKeyMapMode) &&
-            bind.sessionIsKeyboardModeSupported(sessionId: sid, mode: mode))
+        .where(
+          (mode) =>
+              (!pi.isWayland || mode == kKeyMapMode) &&
+              bind.sessionIsKeyboardModeSupported(sessionId: sid, mode: mode),
+        )
         .toList();
     if (isInputSourceFlutter && modes.contains(kKeyMapMode)) {
       modes.retainWhere((mode) => mode == kKeyMapMode);
@@ -505,7 +589,9 @@ class _SessionMenu {
               onPressed: enabled
                   ? () async {
                       await bind.sessionSetKeyboardMode(
-                          sessionId: sid, value: mode);
+                        sessionId: sid,
+                        value: mode,
+                      );
                       if (!ffi.closed) {
                         await ffi.inputModel.updateKeyboardMode();
                       }
@@ -521,6 +607,6 @@ class _SessionMenu {
 }
 
 String _menuLabel(Widget child, String fallback) => switch (child) {
-      Text(data: final String label) => label,
-      _ => fallback,
-    };
+  Text(data: final String label) => label,
+  _ => fallback,
+};

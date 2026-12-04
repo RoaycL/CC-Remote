@@ -17,6 +17,7 @@ import '../widgets/relay_guide.dart';
 import '../widgets/popover.dart';
 import '../widgets/wake_setup_sheet.dart';
 import 'settings_model.dart';
+import '../remote/auto_unlock.dart' show mdAutoUnlockEnabled, mdSetAutoUnlockEnabled;
 import '../i18n/i18n.dart';
 import '../wallpaper/wallpaper_service.dart';
 
@@ -528,6 +529,20 @@ class _TabBody extends StatelessWidget {
           desc: tr('登录同一账号的设备连接本机时，无需验证码，也无需本机确认。'),
           trailing: _Toggle(
               value: s.allowSameAccount, onChanged: s.setAllowSameAccount),
+        ),
+        StatefulBuilder(
+          builder: (_, setLocal) => _Row(
+            icon: Icons.lock_open_rounded,
+            title: tr('连接时自动解锁'),
+            desc: tr('对方电脑锁屏时，用你为它保存的锁屏密码自动解锁并进入桌面。在设备的「⋯」菜单或远控中的「控制中心」里设置锁屏密码。'),
+            trailing: _Toggle(
+              value: mdAutoUnlockEnabled(),
+              onChanged: (v) async {
+                await mdSetAutoUnlockEnabled(v);
+                setLocal(() {});
+              },
+            ),
+          ),
         ),
         _Row(
           icon: Icons.power_settings_new_rounded,
