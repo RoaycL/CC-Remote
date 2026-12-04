@@ -10,7 +10,8 @@ Future<void> mdConnect(BuildContext context, String id,
     {bool viewOnly = false,
     bool isFileTransfer = false,
     bool isTerminal = false,
-    bool isTcpTunneling = false}) async {
+    bool isTcpTunneling = false,
+    String? password}) async {
   id = id.replaceAll(' ', '');
   if (id.isEmpty) return;
   // 不能远程控制本机（侧栏、设备页、手动输入都会走到这里）
@@ -40,5 +41,6 @@ Future<void> mdConnect(BuildContext context, String id,
   await connect(context, id,
       isFileTransfer: isFileTransfer,
       isTerminal: isTerminal,
-      isTcpTunneling: isTcpTunneling);
+      isTcpTunneling: isTcpTunneling,
+      password: password);
 }

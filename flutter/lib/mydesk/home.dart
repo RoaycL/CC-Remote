@@ -18,6 +18,7 @@ import 'pages/account_page.dart';
 import 'pages/all_devices_page.dart';
 import 'pages/assist_page.dart';
 import 'pages/device_page.dart';
+import 'pages/favorites_page.dart';
 import 'pages/server_settings_page.dart';
 import 'settings/settings_page.dart';
 import 'widgets/incoming_banner.dart';
@@ -203,10 +204,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
         );
         break;
       case MdNav.favorites:
-        body = AllDevicesPage(
-          peers: devices.favorites,
-          emptyHint: tr('还没有收藏的设备'),
-          grouped: false,
+        body = FavoritesPage(
           onOpen: (p) => _go(MdNavState(MdNav.device, p.id)),
         );
         break;
