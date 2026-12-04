@@ -42,7 +42,11 @@ Future<Map<String, Peer>> fetchMdAccountDevices({
       if (row is! Map<String, dynamic> || row['user_name'] != username) {
         continue;
       }
-      final peer = PeerPayload.toPeer(PeerPayload.fromJson(row));
+      final payload = PeerPayload.fromJson(row);
+      final peer = PeerPayload.toPeer(payload);
+      if (peer.platform.isEmpty) {
+        peer.platform = payload.info['os']?.toString().split(' / ').first.trim() ?? '';
+      }
       if (peer.id.isNotEmpty) peers[peer.id] = peer;
     }
     if (rows.isEmpty || seen >= (body['total'] as int) || page >= 100) {

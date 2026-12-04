@@ -13,7 +13,7 @@ class _ActionsBinding extends Fake implements RustdeskImpl {
   final peerConfigs = <String, String>{};
   final existingPeers = <String>{};
   final favs = <String>[];
-  final wolCalls = <String>[];
+  final lanMacs = <String>{};
   final queriedOnlineBatches = <List<String>>[];
   final removedPeers = <String>[];
   final removedDiscovered = <String>[];
@@ -54,9 +54,8 @@ class _ActionsBinding extends Fake implements RustdeskImpl {
   }
 
   @override
-  Future<void> mainWol({required String id, dynamic hint}) async {
-    wolCalls.add(id);
-  }
+  String mainGetCommonSync({required String key, dynamic hint}) =>
+      lanMacs.any((id) => key == 'md-wake:has-mac:$id').toString();
 
   @override
   Future<void> queryOnlines({required List<String> ids, dynamic hint}) async {
@@ -200,19 +199,31 @@ void main() {
 
     expect(actions.isSupported(androidPeer, MdTool.fileTransfer), isTrue);
     expect(actions.isSupported(androidPeer, MdTool.viewCamera), isTrue);
-    expect(actions.isSupported(androidPeer, MdTool.terminal), isFalse);
+    expect(actions.isSupported(androidPeer, MdTool.terminal), isTrue);
     expect(actions.isSupported(androidPeer, MdTool.terminalAdmin), isFalse);
     expect(actions.isSupported(androidPeer, MdTool.portForward), isFalse);
     expect(actions.isSupported(androidPeer, MdTool.rdp), isFalse);
 
-    expect(actions.isSupported(iosPeer, MdTool.fileTransfer), isFalse);
-    expect(actions.isSupported(iosPeer, MdTool.viewOnly), isFalse);
-    expect(actions.isSupported(iosPeer, MdTool.terminal), isFalse);
+    expect(actions.isSupported(iosPeer, MdTool.fileTransfer), isTrue);
+    expect(actions.isSupported(iosPeer, MdTool.viewOnly), isTrue);
+    expect(actions.isSupported(iosPeer, MdTool.terminal), isTrue);
     expect(actions.isSupported(iosPeer, MdTool.portForward), isFalse);
 
     expect(actions.isSupported(unknownPeer, MdTool.fileTransfer), isTrue);
     expect(actions.isSupported(unknownPeer, MdTool.portForward), isTrue);
     expect(actions.isSupported(unknownPeer, MdTool.rdp), isFalse);
+
+    for (final peer in [winPeer, macPeer, linuxPeer]) {
+      expect(actions.isEnabled(peer, MdTool.restart), isTrue);
+      expect(actions.isEnabled(peer, MdTool.shutdown), isTrue);
+    }
+    for (final peer in [macPeer, iosPeer, androidPeer]) {
+      expect(actions.isSupported(peer, MdTool.wakeOnLan), isFalse);
+    }
+    for (final peer in [iosPeer, androidPeer, unknownPeer]) {
+      expect(actions.isSupported(peer, MdTool.restart), isFalse);
+      expect(actions.isSupported(peer, MdTool.shutdown), isFalse);
+    }
 
     // macOS / Linux desktop host
     actions.hostPlatformOverride = const MdHostPlatform(
@@ -269,10 +280,15 @@ void main() {
 
     expect(actions.isSupported(offlineLanPeer, MdTool.fileTransfer), isTrue);
     expect(actions.isEnabled(offlineLanPeer, MdTool.fileTransfer), isFalse);
+    expect(actions.isEnabled(offlineLanPeer, MdTool.restart), isFalse);
+    expect(actions.isEnabled(offlineLanPeer, MdTool.shutdown), isFalse);
+    expect(mdWakeAvailable(offlineLanPeer), isFalse);
+    binding.lanMacs.add(offlineLanPeer.id);
     expect(actions.isEnabled(offlineLanPeer, MdTool.wakeOnLan), isTrue);
 
     offlineLanPeer.online = true;
     expect(actions.isEnabled(offlineLanPeer, MdTool.fileTransfer), isTrue);
+    expect(mdWakeAvailable(offlineLanPeer), isFalse);
   });
 
   test('pinned tools persist order, cap at 4, dedupe, and drop unknown ids',
@@ -323,6 +339,10 @@ void main() {
       MdTool.terminal,
     ]);
 
+    await actions.setPinned([MdTool.restart, MdTool.shutdown, MdTool.viewOnly]);
+    actions.reloadPinned();
+    expect(actions.pinned, [MdTool.restart, MdTool.shutdown, MdTool.viewOnly]);
+
     // Explicitly saving an empty list persists as empty rather than reverting to defaults.
     await actions.setPinned(const []);
     actions.reloadPinned();
@@ -334,20 +354,17 @@ void main() {
     expect(actions.pinned, MdDeviceActions.defaultPinned);
   });
 
-  test('wake, refresh, delete, and info use real upstream bindings', () async {
+  test('local wake availability, refresh, delete, and info use upstream bindings', () async {
     final lanPeer = _peer('301', platform: kPeerPlatformLinux, online: false);
     final otherPeer =
         _peer('302', platform: kPeerPlatformMacOS, online: true, alias: 'Mac');
     final selfPeer = _peer('999000111', platform: kPeerPlatformMacOS);
 
     gFFI.lanPeersModel.peers = [lanPeer];
+    binding.lanMacs.add(lanPeer.id);
 
-    expect(actions.canWake(lanPeer), isTrue);
-    expect(actions.canWake(otherPeer), isFalse);
-
-    await actions.wake(lanPeer);
-    await actions.wake(otherPeer);
-    expect(binding.wolCalls, ['301']);
+    expect(mdWakeAvailable(lanPeer), isTrue);
+    expect(mdWakeAvailable(otherPeer), isFalse);
 
     await actions.refresh(otherPeer);
     expect(binding.queriedOnlineBatches, [

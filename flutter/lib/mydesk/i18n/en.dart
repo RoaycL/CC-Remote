@@ -168,6 +168,8 @@ const Map<String, String> mdEn = {
   '设置保存失败，请重试。': 'Couldn\'t save the setting. Try again.',
   '登录账号后开始工作。': 'Starts working after you sign in.',
   '远程开机': 'Remote power-on',
+  '重启': 'Restart',
+  '关机': 'Shut down',
   '开启后，同一局域网内、登录同一账号的其他设备关机或睡眠时，可以通过这台设备发送开机指令。适合一直开机的电脑，如 Mac mini。':
       'When on, other devices on the same LAN and signed in to the same account can be powered on through this device while they\'re off or asleep. Best for an always-on computer such as a Mac mini.',
   '作为唤醒代理': 'Act as wake agent',

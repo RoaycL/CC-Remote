@@ -13,6 +13,11 @@ import '../devices.dart';
 import 'device_groups.dart';
 import '../widgets/incoming_banner.dart' show MdIncomingState;
 import '../i18n/i18n.dart';
+import '../power/power_model.dart';
+import '../wake/wake_model.dart';
+
+export '../power/power_model.dart'
+    show MdPowerAction, MdPowerResult, MdPowerStatus, mdAllowRemotePowerKey;
 
 enum MdTool {
   fileTransfer,
@@ -25,12 +30,59 @@ enum MdTool {
   requestApproval,
   wakeOnLan,
   createShortcut,
+  restart,
+  shutdown,
 }
 
 /// Online state shown for [p]. This device uses its own live registration
 /// state; the account device list only catches up after a refresh.
 bool mdPeerOnline(Peer p) =>
     isThisDevice(p) ? MdIncomingState.instance.selfOnline : p.online;
+
+String _platform(Peer p) => p.platform.trim().toLowerCase();
+
+bool _isMac(String platform) =>
+    const {'mac', 'macos', 'mac os', 'mac os x', 'darwin', 'osx'}
+        .contains(platform);
+
+bool _isIOS(String platform) =>
+    platform == 'ios' ||
+    platform.startsWith('ios ') ||
+    platform.startsWith('ios/') ||
+    platform.contains('iphone') ||
+    platform.contains('ipad');
+
+bool _isAndroid(String platform) => platform.startsWith('android');
+
+bool _powerSupported(Peer p) {
+  final platform = _platform(p);
+  return platform == 'windows' || platform == 'linux' || _isMac(platform);
+}
+
+bool _wakeSupported(Peer p) {
+  final platform = _platform(p);
+  return !_isMac(platform) && !_isIOS(platform) && !_isAndroid(platform);
+}
+
+bool mdWakeAvailable(Peer p) {
+  final actions = MdDeviceActions.instance;
+  return actions.isSupported(p, MdTool.wakeOnLan) &&
+      !mdPeerOnline(p) &&
+      (MdWake.instance.hasWakeAgent(p.id) || actions.canWake(p));
+}
+
+Future<MdPowerResult> mdPowerAction(Peer p, MdPowerAction action) async {
+  if (p.id.trim().isEmpty) {
+    return const MdPowerResult(MdPowerStatus.invalidRequest);
+  }
+  if (!_powerSupported(p)) {
+    return const MdPowerResult(MdPowerStatus.unsupportedPlatform);
+  }
+  if (!mdPeerOnline(p)) {
+    return const MdPowerResult(MdPowerStatus.deviceOffline);
+  }
+  return mdRequestPower(p.id, action);
+}
 
 class MdToolInfo {
   final MdTool tool;
@@ -116,6 +168,15 @@ class MdDeviceActions extends ChangeNotifier {
   static final MdDeviceActions instance = MdDeviceActions._();
 
   static const pinnedToolsKey = 'mydesk-device-pinned-tools';
+  static const myDeviceTools = <MdTool>[
+    MdTool.fileTransfer,
+    MdTool.viewOnly,
+    MdTool.terminal,
+    MdTool.wakeOnLan,
+    MdTool.restart,
+    MdTool.shutdown,
+  ];
+
   static const maxPinnedTools = 4;
   static const defaultPinned = <MdTool>[
     MdTool.fileTransfer,
@@ -180,6 +241,18 @@ class MdDeviceActions extends ChangeNotifier {
           needsOnline: false,
         ),
         MdToolInfo(
+          tool: MdTool.restart,
+          id: 'restart',
+          label: tr('重启'),
+          needsOnline: true,
+        ),
+        MdToolInfo(
+          tool: MdTool.shutdown,
+          id: 'shutdown',
+          label: tr('关机'),
+          needsOnline: true,
+        ),
+        MdToolInfo(
           tool: MdTool.createShortcut,
           id: 'create_shortcut',
           label: tr('创建桌面快捷方式'),
@@ -216,18 +289,6 @@ class MdDeviceActions extends ChangeNotifier {
     }
   }
 
-  static bool _isPeerPlatform(Peer p, String target) =>
-      p.platform.trim().toLowerCase() == target;
-
-  static bool _isPeerIOS(Peer p) {
-    final s = p.platform.trim().toLowerCase();
-    return s == 'ios' ||
-        s.startsWith('ios ') ||
-        s.startsWith('ios/') ||
-        s.contains('iphone') ||
-        s.contains('ipad');
-  }
-
   bool _isLanPeer(String id) {
     if (id.isEmpty) return false;
     return gFFI.lanPeersModel.peers.any((peer) => peer.id == id);
@@ -237,18 +298,19 @@ class MdDeviceActions extends ChangeNotifier {
     if (p.id.trim().isEmpty) return false;
     final host = _host;
     final incomingOnly = _isIncomingOnly();
-    final isPeerWindows = _isPeerPlatform(p, 'windows');
-    final isPeerAndroid = _isPeerPlatform(p, 'android');
-    final isPeerIOS = _isPeerIOS(p);
+    final platform = _platform(p);
+    final isPeerWindows = platform == 'windows';
+    final isPeerAndroid = _isAndroid(platform);
+    final isPeerIOS = _isIOS(platform);
 
     switch (t) {
       case MdTool.fileTransfer:
       case MdTool.viewOnly:
+      case MdTool.terminal:
+        return !incomingOnly;
       case MdTool.viewCamera:
       case MdTool.requestApproval:
         return !incomingOnly && !isPeerIOS;
-      case MdTool.terminal:
-        return !incomingOnly && !isPeerAndroid && !isPeerIOS;
       case MdTool.terminalAdmin:
         return !incomingOnly && isPeerWindows;
       case MdTool.portForward:
@@ -256,14 +318,21 @@ class MdDeviceActions extends ChangeNotifier {
       case MdTool.rdp:
         return !incomingOnly && host.isWindows && isPeerWindows;
       case MdTool.wakeOnLan:
-        return canWake(p);
+        return host.isDesktop && !host.isWeb && !host.isIOS && _wakeSupported(p);
+      case MdTool.restart:
+      case MdTool.shutdown:
+        return _powerSupported(p);
       case MdTool.createShortcut:
         return !incomingOnly && host.isWindows;
     }
   }
 
-  bool isEnabled(Peer p, MdTool t) =>
-      isSupported(p, t) && (p.online || !infoOf(t).needsOnline);
+  bool isEnabled(Peer p, MdTool t) {
+    if (t == MdTool.wakeOnLan) return mdWakeAvailable(p);
+    if (!isSupported(p, t)) return false;
+    final online = myDeviceTools.contains(t) ? mdPeerOnline(p) : p.online;
+    return online || !infoOf(t).needsOnline;
+  }
 
   Future<void> run(BuildContext ctx, Peer p, MdTool t) async {
     if (!isEnabled(p, t)) return;
@@ -295,6 +364,12 @@ class MdDeviceActions extends ChangeNotifier {
         break;
       case MdTool.wakeOnLan:
         await wake(p);
+        break;
+      case MdTool.restart:
+        await mdPowerAction(p, MdPowerAction.restart);
+        break;
+      case MdTool.shutdown:
+        await mdPowerAction(p, MdPowerAction.shutdown);
         break;
       case MdTool.createShortcut:
         await bind.mainCreateShortcut(id: p.id);
@@ -448,14 +523,13 @@ class MdDeviceActions extends ChangeNotifier {
   }
 
   bool canWake(Peer p) {
-    final host = _host;
-    if (host.isWeb || host.isIOS || p.id.trim().isEmpty) return false;
-    return _isLanPeer(p.id);
+    if (!isSupported(p, MdTool.wakeOnLan) || !_isLanPeer(p.id)) return false;
+    return bind.mainGetCommonSync(key: 'md-wake:has-mac:${p.id}') == 'true';
   }
 
   Future<void> wake(Peer p) async {
-    if (!canWake(p)) return;
-    await bind.mainWol(id: p.id);
+    if (!mdWakeAvailable(p)) return;
+    await MdWake.instance.wake(p.id);
   }
 
   Future<void> refresh(Peer p) async {
@@ -611,7 +685,7 @@ class MdDeviceActions extends ChangeNotifier {
       online: mdPeerOnline(p),
       isSelf: self,
       isFavorite: MdDevices.instance.isFavorite(p.id),
-      canWake: canWake(p),
+      canWake: mdWakeAvailable(p),
       forceAlwaysRelay: forceRelay,
       rdpPort: rdpPort,
       rdpUsername: rdpUsername,

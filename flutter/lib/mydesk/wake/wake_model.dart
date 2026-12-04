@@ -28,6 +28,7 @@ const _prefix = '/api/mydesk';
 const _agentPath = '$_prefix/wake-agent';
 const _wakePath = '$_prefix/wake';
 const _networkIndex = '$_prefix/devices/network';
+const _wakeAvailability = '$_wakePath/availability';
 const _presenceInterval = Duration(seconds: 10);
 
 const _accountOption = 'mydesk-wake-account';
@@ -190,7 +191,9 @@ class _WakeSession {
       throw pollLimit;
     }
     final uri = Uri.parse('$server$path').replace(queryParameters: query);
-    final metadata = path == _networkIndex || path.endsWith('/network');
+    final metadata = path == _networkIndex ||
+        path == _wakeAvailability ||
+        path.endsWith('/network');
     final client =
         metadata ? (_metadataClient ??= _connect()) : (_client ??= _connect());
     HttpClientRequest? request;
@@ -304,6 +307,7 @@ class MdWakeAgent extends ChangeNotifier {
   String? _reportedInterfaces;
   DateTime? _reportAt;
   DateTime? _indexAt;
+  DateTime? _availabilityAt;
   DateTime? _lastWakeAt;
   String? _lastError;
   String? _reportError;
@@ -501,6 +505,7 @@ class MdWakeAgent extends ChangeNotifier {
     _reportAt = null;
     _reportError = null;
     _indexAt = null;
+    _availabilityAt = null;
     _lastWakeAt = null;
     _lastError = null;
     if (hadSession) MdWake.instance._clearSession();
@@ -546,6 +551,7 @@ class MdWakeAgent extends ChangeNotifier {
         await _syncNetwork(session);
         await _syncAgent(session);
       }
+      await _refreshAvailability(session);
       if (_retryAt == retryAt) {
         _resetBackoff();
         if (_lastError == 'sync_unavailable' ||
@@ -757,6 +763,29 @@ class MdWakeAgent extends ChangeNotifier {
     _indexAt = now;
   }
 
+  Future<void> _refreshAvailability(_WakeSession session) async {
+    if (_loggingOut || !session.current) return;
+    final now = DateTime.now();
+    final last = _availabilityAt;
+    if (last != null && now.difference(last) < _presenceInterval) return;
+    _availabilityAt = now;
+    try {
+      final response = await session.request(
+        _wakeAvailability,
+        timeout: const Duration(seconds: 4),
+      );
+      if (!_loggingOut && session.current) {
+        final devices = response['devices'] as Map<String, dynamic>;
+        MdWake.instance._setAvailability({
+          for (final entry in devices.entries)
+            if (entry.value == true) entry.key,
+        });
+      }
+    } catch (_) {
+      // Let the snapshot expire if sync cannot confirm current availability.
+    }
+  }
+
   Future<void> _poll(_WakeSession session) async {
     _polling = true;
     notifyListeners();
@@ -895,6 +924,8 @@ class MdWake extends ChangeNotifier {
 
   final _attempts = <String, _WakeAttempt>{};
   Set<String> _knownDevices = const {};
+  Set<String> _availableDevices = const {};
+  Timer? _availabilityExpiry;
   (String, _WakeHttpError)? _createLimit;
 
   void _startTracking() => MdDevices.instance.addListener(_updateAttempts);
@@ -941,17 +972,36 @@ class MdWake extends ChangeNotifier {
 
   bool hasNetworkInfo(String peerId) => _knownDevices.contains(peerId);
 
+  bool hasWakeAgent(String peerId) => _availableDevices.contains(peerId);
+
   void _clearSession() {
     _createLimit = null;
-    if (_attempts.isEmpty && _knownDevices.isEmpty) return;
+    _availabilityExpiry?.cancel();
+    _availabilityExpiry = null;
+    if (_attempts.isEmpty && _knownDevices.isEmpty && _availableDevices.isEmpty) {
+      return;
+    }
     _attempts.clear();
     _knownDevices = const {};
+    _availableDevices = const {};
     notifyListeners();
   }
 
   void _setKnownDevices(Set<String> ids) {
     if (setEquals(_knownDevices, ids)) return;
     _knownDevices = ids;
+    notifyListeners();
+  }
+
+  void _setAvailability(Set<String> devices) {
+    _availabilityExpiry?.cancel();
+    _availabilityExpiry = Timer(const Duration(seconds: 25), () {
+      if (_availableDevices.isEmpty) return;
+      _availableDevices = const {};
+      notifyListeners();
+    });
+    if (setEquals(_availableDevices, devices)) return;
+    _availableDevices = devices;
     notifyListeners();
   }
 

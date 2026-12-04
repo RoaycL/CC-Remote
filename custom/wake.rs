@@ -20,6 +20,11 @@ use std::{
 };
 
 #[cfg(feature = "flutter")]
+mod power {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/power.rs"));
+}
+
+#[cfg(feature = "flutter")]
 mod remote_sessions {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/remote_sessions.rs"));
 }
@@ -540,10 +545,12 @@ pub(super) fn start_background() {
     #[cfg(all(feature = "flutter", windows))]
     if !crate::platform::is_root() {
         tokio::spawn(remote_sessions::run());
+        tokio::spawn(power::run());
     }
     #[cfg(all(feature = "flutter", unix))]
     if unsafe { hbb_common::libc::geteuid() } != 0 {
         tokio::spawn(remote_sessions::run());
+        tokio::spawn(power::run());
     }
     if !crate::is_server() {
         return;
