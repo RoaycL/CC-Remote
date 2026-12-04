@@ -16,10 +16,19 @@ import tomllib
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+([1-9][0-9]*))?")
 TAG = re.compile(r"v([0-9]+\.[0-9]+\.[0-9]+)-b([0-9]+)")
 REPOSITORY = "RoaycL/CC-Remote"
+BRAND_PATH = Path(__file__).resolve().parent / "brand.toml"
+
+
+def artifact_name():
+    brand = tomllib.loads(BRAND_PATH.read_text(encoding="utf-8"))
+    return brand.get("artifact_name") or brand["app_name"]
+
+
+ARTIFACT_NAME = artifact_name()
 ASSETS = {
-    "windows-x64": "MyDesk-{stem}-x86_64-windows.msi",
-    "macos-arm64": "MyDesk-{stem}-aarch64.dmg",
-    "linux-x64": "MyDesk-{stem}-x86_64-linux.deb",
+    "windows-x64": f"{ARTIFACT_NAME}-{{stem}}-x86_64-windows.msi",
+    "macos-arm64": f"{ARTIFACT_NAME}-{{stem}}-aarch64.dmg",
+    "linux-x64": f"{ARTIFACT_NAME}-{{stem}}-x86_64-linux.deb",
 }
 
 

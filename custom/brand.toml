@@ -4,8 +4,10 @@ org = "com.mydesk"
 bundle_id_macos = "com.mydesk.mydesk"
 docs_url = "https://github.com/RoaycL/CC-Remote"
 
-# Optional overrides. Defaults are app_name and org + lowercase app_name.
-# windows_company = "MyDesk"
+# Optional overrides. Defaults are app_name, app_name.lower(), and org + lowercase app_name.
+windows_company = "CC-Remote"
+artifact_name = "CC-Remote"
+msi_upgrade_code_seed = "mydesk"
 # linux_app_id = "com.mydesk.mydesk"
 
 # desktop UI: "mydesk" (flutter/lib/mydesk) or "upstream"

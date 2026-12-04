@@ -223,10 +223,14 @@ def load_brand(path):
     defaults = {
         "windows_company": brand["app_name"],
         "linux_app_id": f'{brand["org"]}.{brand["app_name"].lower()}'.replace("-", "_"),
+        "artifact_name": brand["app_name"],
+        "msi_upgrade_code_seed": brand["app_name"].lower(),
     }
     for key, pattern in (
         ("windows_company", r"[A-Za-z0-9][A-Za-z0-9 .,'()-]*"),
         ("linux_app_id", r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+"),
+        ("artifact_name", r"[A-Z][A-Za-z0-9-]*"),
+        ("msi_upgrade_code_seed", r"[a-z0-9-]+"),
     ):
         value = brand.setdefault(key, defaults[key])
         if not isinstance(value, str) or not re.fullmatch(pattern, value):
@@ -300,7 +304,8 @@ def patch_macos_build(overlay, brand):
                         f'title="{title}{display}"', count)
     for path, count in (("build.py", 13), ("res/osx-dist.sh", 4)):
         overlay.literal(path, "macOS app paths and packaging references", "RustDesk.app", f"{name}.app", count)
-    overlay.literal("build.py", "Flutter DMG volume name", "RustDesk Installer", f"{name} Installer")
+    artifact = brand["artifact_name"]
+    overlay.literal("build.py", "Flutter DMG volume name", "RustDesk Installer", f"{artifact} Installer")
     overlay.literal("build.py", "cargo-bundle DMG staging name", "RustDesk %s.dmg", f"{name} %s.dmg", 2)
     overlay.literal("res/osx-dist.sh", "DMG filename",
                     "rustdesk-$VERSION.dmg", f"{name.lower()}-$VERSION.dmg", 4)
@@ -434,8 +439,10 @@ def patch_macos_services(overlay, brand):
     overlay.literal(path, "root update script basename", "rustdesk_update.sh", f"{scheme}_update.sh")
     overlay.literal(path, "root update log basename", "rustdesk_root_update.log",
                     f"{scheme}_root_update.log", 25)
+    display = brand["display_name"]
     overlay.literal("src/whiteboard/macos.rs", "whiteboard window title",
-                    '.with_title("RustDesk whiteboard")', f'.with_title("{name} whiteboard")')
+                    '.with_title("RustDesk whiteboard")',
+                    f'.with_title({json.dumps(f"{display} whiteboard", ensure_ascii=False)})')
 
 
 def valid_server(value):
@@ -741,6 +748,7 @@ def patch_windows(overlay, brand):
     name = brand["app_name"]
     slug = name.lower()
     company = brand["windows_company"]
+    artifact = brand["artifact_name"]
     display = brand["display_name"]
     wide_display = "".join(c if c.isascii() else f"\\U{ord(c):08X}" for c in display)
     runner = "flutter/windows/runner"
@@ -753,7 +761,7 @@ def patch_windows(overlay, brand):
     resources = f"{runner}/Runner.rc"
     for key, old, new in (
         ("CompanyName", "Purslane Tech Pte. Ltd.", company),
-        ("FileDescription", "RustDesk Remote Desktop", f"{name} Remote Desktop"),
+        ("FileDescription", "RustDesk Remote Desktop", f"{artifact} Remote Desktop"),
         ("InternalName", "rustdesk", slug),
         ("OriginalFilename", "rustdesk.exe", f"{name}.exe"),
         ("ProductName", "RustDesk", name),
@@ -866,6 +874,8 @@ def patch_windows(overlay, brand):
     overlay.literal(language, "MSI summary codepage for the Chinese title",
                     '<String Id="SummaryCodepage" Value="1252" />',
                     '<String Id="SummaryCodepage" Value="936" />')
+    # Keep SC_Client_Tray matching `{app_name} Tray` so windows.rs and RustDesk.wxs
+    # TryDeleteStartupShortcut remove the startup shortcut cleanly without leftovers.
     for key, old, new in (
         ("SC_Client", "RustDesk", display),
         ("SC_Uninstall", "Uninstall RustDesk", f"Uninstall {display}"),
@@ -874,13 +884,14 @@ def patch_windows(overlay, brand):
         overlay.literal(language, key, f'<String Id="{key}" Value="{old}" />',
                         f'<String Id="{key}" Value="{new}" />')
     msi = "res/msi/preprocess.py"
-    overlay.literal(msi, "default product and UpgradeCode input",
+    seed = brand["msi_upgrade_code_seed"]
+    overlay.literal(msi, "default product name",
                     '--app-name", type=str, default="RustDesk"',
                     f'--app-name", type=str, default="{name}"')
     overlay.literal(
         msi, "product-specific UUIDv5 UpgradeCode",
         'upgrade_code = uuid.uuid5(uuid.NAMESPACE_OID, app_name + ".exe")',
-        'upgrade_code = uuid.uuid5(uuid.NAMESPACE_URL, f"urn:mydesk:msi:{args.app_name.lower()}")',
+        f'upgrade_code = uuid.uuid5(uuid.NAMESPACE_URL, "urn:mydesk:msi:{seed}")',
     )
     overlay.literal(msi, "default manufacturer",
                     'default="Purslane Tech Pte. Ltd.",\n        help="The app manufacturer.",',
@@ -899,7 +910,7 @@ def patch_windows(overlay, brand):
     for key, old, new in (
         ("ProductName", "RustDesk", name),
         ("OriginalFilename", "rustdesk.exe", f"{slug}_portable.exe"),
-        ("FileDescription", "RustDesk Remote Desktop", f"{name} Remote Desktop"),
+        ("FileDescription", "RustDesk Remote Desktop", f"{artifact} Remote Desktop"),
         ("LegalCopyright", "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved.",
          f"Copyright © 2026 {company.rstrip('.')}. All rights reserved."),
     ):

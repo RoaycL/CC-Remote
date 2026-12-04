@@ -431,7 +431,8 @@ fn resume_asset(client: &Client, asset: &Asset, path: &Path, request: u64) -> Re
 }
 
 fn can_install() -> bool {
-    if crate::get_app_name() != "MyDesk" {
+    let app = crate::get_app_name();
+    if app.eq_ignore_ascii_case("RustDesk") {
         return false;
     }
     #[cfg(target_os = "windows")]
@@ -441,7 +442,7 @@ fn can_install() -> bool {
     {
         use hbb_common::libc;
         let applications = Path::new("/Applications");
-        let expected = applications.join("MyDesk.app/Contents/MacOS/MyDesk");
+        let expected = applications.join(format!("{app}.app/Contents/MacOS/{app}"));
         return std::env::current_exe()
             .and_then(fs::canonicalize)
             .is_ok_and(|exe| exe == expected)
@@ -684,7 +685,7 @@ mod tests {
             assets.insert(
                 key.into(),
                 json!({
-                    "url": format!("{REPOSITORY}v1.5.3-b12/MyDesk{extension}"),
+                    "url": format!("{REPOSITORY}v1.5.3-b12/CC-Remote{extension}"),
                     "sha256": "ab".repeat(32),
                     "size": 123,
                 }),
@@ -714,9 +715,9 @@ mod tests {
         let release = Release::parse(&serde_json::to_vec(&manifest()).unwrap()).unwrap();
         assert_eq!(release.notes, "## Updates");
         for (os, arch, filename) in [
-            ("windows", "x86_64", "MyDesk.msi"),
-            ("macos", "aarch64", "MyDesk.dmg"),
-            ("linux", "x86_64", "MyDesk.deb"),
+            ("windows", "x86_64", "CC-Remote.msi"),
+            ("macos", "aarch64", "CC-Remote.dmg"),
+            ("linux", "x86_64", "CC-Remote.deb"),
         ] {
             assert_eq!(release.asset(os, arch).unwrap().1, filename);
         }
@@ -726,11 +727,11 @@ mod tests {
     #[test]
     fn rejects_noncanonical_urls_and_invalid_asset_metadata() {
         for url in [
-            "https://github.com/RoaycL/Other/releases/download/v1.5.3-b12/MyDesk.msi",
-            "https://github.com:443/RoaycL/CC-Remote/releases/download/v1.5.3-b12/MyDesk.msi",
-            "https://github.com.evil.example/RoaycL/CC-Remote/releases/download/v1.5.3-b12/MyDesk.msi",
-            "https://github.com/RoaycL/CC-Remote/releases/download/v1.5.3-b12/%2e%2e/MyDesk.msi",
-            "https://github.com/RoaycL/CC-Remote/releases/download/v1.5.3-b11/MyDesk.msi",
+            "https://github.com/RoaycL/Other/releases/download/v1.5.3-b12/CC-Remote.msi",
+            "https://github.com:443/RoaycL/CC-Remote/releases/download/v1.5.3-b12/CC-Remote.msi",
+            "https://github.com.evil.example/RoaycL/CC-Remote/releases/download/v1.5.3-b12/CC-Remote.msi",
+            "https://github.com/RoaycL/CC-Remote/releases/download/v1.5.3-b12/%2e%2e/CC-Remote.msi",
+            "https://github.com/RoaycL/CC-Remote/releases/download/v1.5.3-b11/CC-Remote.msi",
         ] {
             let mut manifest = manifest();
             manifest["assets"]["windows-x64"]["url"] = json!(url);
@@ -747,7 +748,7 @@ mod tests {
         assert!(release_tag("1.5.3").is_err());
         for tag in ["v1.5.3+12", "v1.5.3%2B12", "v1.5.3-b012"] {
             assert!(
-                asset_filename(&format!("{REPOSITORY}{tag}/MyDesk.msi"), "1.5.3+12", ".msi")
+                asset_filename(&format!("{REPOSITORY}{tag}/CC-Remote.msi"), "1.5.3+12", ".msi")
                     .is_err()
             );
         }
@@ -788,7 +789,7 @@ mod tests {
                     write!(stream, "HTTP/1.1 {response}").unwrap();
                 }
             });
-            let path = new_cache_path(&std::env::temp_dir(), "MyDesk.msi").unwrap();
+            let path = new_cache_path(&std::env::temp_dir(), "CC-Remote.msi").unwrap();
             let client = asset_client().unwrap();
             assert!(resume_asset(&client, &asset, &path, u64::MAX).is_err());
             assert!(!path.exists());
@@ -805,7 +806,7 @@ mod tests {
     fn startup_keeps_only_a_verified_current_installer_and_skips_running_downloads() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&root).unwrap();
-        let filename = "MyDesk.dmg";
+        let filename = "CC-Remote.dmg";
         let asset = Asset {
             url: String::new(),
             sha256: TEST_SHA.into(),

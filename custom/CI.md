@@ -1,4 +1,4 @@
-# MyDesk CI
+# CC-Remote CI
 
 ## 启用工作流
 
@@ -45,14 +45,14 @@ gh variable set MYDESK_API_SERVER --body https://api.example.com
 
 1. 在 macOS 钥匙串访问的证书助理中创建名为 `CC-Remote Signing` 的自签名根证书，证书类型选 **代码签名**。将证书和私钥一起导出为带密码的 `.p12`，保留安全备份。后续版本须复用同一张证书，重新签发同名证书也会改变指纹。参见 [Apple 代码签名指南](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html)。
 2. 在仓库 **Settings → Secrets and variables → Actions** 中设置上述两个必填 secrets。可在 macOS 用 `base64 -i signing.p12 | pbcopy` 复制编码后的内容。若使用不同的证书名称，另设 `MACOS_SIGN_IDENTITY`。
-3. 运行一次 **MyDesk build**，在 macOS 签名步骤确认日志中的 designated requirement 包含 `certificate leaf = H"…"`，之后的版本应显示相同指纹。缺少任一必填 secret 时，CI 会警告并使用 ad-hoc 签名。
+3. 运行一次 **CC-Remote build**，在 macOS 签名步骤确认日志中的 designated requirement 包含 `certificate leaf = H"…"`，之后的版本应显示相同指纹。缺少任一必填 secret 时，CI 会警告并使用 ad-hoc 签名。
 4. 本机需要固定签名时，导入同一份 `.p12`，将钥匙串加入搜索列表并解锁，然后设定 `MYDESK_SIGN_IDENTITY="CC-Remote Signing"` 后运行 `build-macos-local.sh`。若 macOS 拒绝使用自签名证书，在钥匙串访问中为该证书设置代码签名信任。未设定名称或找不到对应身份时，本机使用 ad-hoc 签名。
 
 从 ad-hoc 版切换到固定签名版时，macOS 可能要求重新授予屏幕录制、辅助功能与输入监控权限。安装固定签名版后，应用内更新要求相同的签名证书。自签名构建仍受 Gatekeeper 的分发限制。
 
 ## 构建与下载
 
-- 手动构建时，打开 **Actions → MyDesk build → Run workflow**，选择 `mydesk`。勾选 **Publish a GitHub Release** 时，同时发布三个平台的安装包、SHA-256 校验文件和 `latest.json`。
+- 手动构建时，打开 **Actions → CC-Remote build → Run workflow**，选择 `mydesk`。勾选 **Publish a GitHub Release** 时，同时发布三个平台的安装包、SHA-256 校验文件和 `latest.json`。
 - Release 标签使用 `v<版本>-b<构建号>`，例如 `v1.5.3-b12`。推送这种标签时，版本必须与 `Cargo.toml` 相符，三个平台和发版作业统一使用标签中的构建号。手动触发时使用工作流运行编号。应用与 `latest.json` 的版本仍为 `1.5.3+12`，文件名使用 `1.5.3-12`，下载链接使用新标签。
 - 平台作业全部成功后，发版作业在草稿中上传三份安装包和校验文件，最后上传 `latest.json`，核对资产大小后再公开。重跑时复用同一标签并覆盖资产。已发布的同标签版本会先转为草稿，较旧的构建不会取代较新的 Latest。此流程要求仓库允许编辑发布资产。
 - 仍使用旧版标签校验的客户端需手动安装一次支持新格式的版本。
@@ -60,13 +60,13 @@ gh variable set MYDESK_API_SERVER --body https://api.example.com
 
 | 平台 | 文件名 |
 | --- | --- |
-| macOS arm64 | `MyDesk-<ver>-aarch64.dmg` |
-| Windows x64 | `MyDesk-<ver>-x86_64-windows.msi` |
-| Linux x64 | `MyDesk-<ver>-x86_64-linux.deb` |
+| macOS arm64 | `CC-Remote-<ver>-aarch64.dmg` |
+| Windows x64 | `CC-Remote-<ver>-x86_64-windows.msi` |
+| Linux x64 | `CC-Remote-<ver>-x86_64-linux.deb` |
 
 ## 上游同步
 
-**MyDesk upstream sync** 每周一 03:23 UTC（台北时间 11:23）运行，也可以在 **Actions** 手动触发。它先把 `master` 快进到 `rustdesk/rustdesk` 的 `master`，再尝试将该提交合入从 `mydesk` 创建的 `sync/upstream-<UTC 时间戳>`。如果 `mydesk` 已包含该提交，流程结束。合并干净且定制锚点检查通过后，工作流推送同步分支并创建目标为 `mydesk` 的 PR。审核时用 **Create a merge commit** 合并 PR，以保留上游提交的祖先关系。
+**CC-Remote upstream sync** 每周一 03:23 UTC（台北时间 11:23）运行，也可以在 **Actions** 手动触发。它先把 `master` 快进到 `rustdesk/rustdesk` 的 `master`，再尝试将该提交合入从 `mydesk` 创建的 `sync/upstream-<UTC 时间戳>`。如果 `mydesk` 已包含该提交，流程结束。合并干净且定制锚点检查通过后，工作流推送同步分支并创建目标为 `mydesk` 的 PR。审核时用 **Create a merge commit** 合并 PR，以保留上游提交的祖先关系。
 
 同步遇到以下问题时会报告失败，并更新对应的同名开放 Issue。修好后关闭 Issue。若该问题再次发生，流程会创建新的 Issue。
 

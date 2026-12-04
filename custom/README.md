@@ -1,6 +1,6 @@
 # MyDesk 构建定制层
 
-`brand.toml` 定义应用名、macOS 组织名、Bundle ID 和文档入口。
+`brand.toml` 定义应用名、显示名、对外产物/公司名、macOS 组织名、Bundle ID、MSI UpgradeCode 种子和文档入口。
 `apply.py` 在构建前修改当前脚本所在的 checkout，覆盖共享 Rust 品牌默认值，以及 macOS、Windows、Linux 的应用标识、打包资源和桌面集成。
 应用名派生出 `mydesk://` 和 macOS 偏好目录 `~/Library/Preferences/com.mydesk.mydesk/`。
 配置文件名仍按显示名生成，例如 `MyDesk.toml` 和 `MyDesk2.toml`。
@@ -31,7 +31,7 @@ Windows 和 Linux 会报告跳过 ICNS 生成与校验，并用 Python 标准库
 GUI 可执行文件为 `Contents/MacOS/MyDesk`，服务可执行文件为 `Contents/MacOS/service`。
 上游 GitHub Actions 仍引用 `RustDesk.app`，使用此层的 CI 作业需要接入自己的 apply 步骤和对应产物路径。
 Cargo 包名、原生可执行文件名 `rustdesk` 和 Flutter 链接的 `liblibrustdesk.dylib` 沿用现有构建约定。
-`res/osx-dist.sh` 使用小写应用名生成 `mydesk-$VERSION.dmg`，版权信息使用 `windows_company`，默认取应用名。
+`res/osx-dist.sh` 使用小写应用名生成 `mydesk-$VERSION.dmg`，Flutter DMG 卷标使用 `<artifact_name> Installer`，版权信息使用 `windows_company`（默认取应用名）。
 `build.py --flutter` 产出应用包，DMG 由后续打包步骤生成。旧 Sciter 包仍使用 Cargo bundle 的上游图标资源。
 CI 和本地构建脚本在 `build.py` 拷入 `service` 后，从内向外执行 ad-hoc 签名。
 最后给应用包应用 `Release.entitlements`，校验整个包的签名，并核对签名中的 entitlements。
@@ -45,12 +45,12 @@ macOS 更新使用小写应用名派生暂存路径、挂载路径、更新锁�
 在 Windows 的独立构建 checkout 中运行上述 apply 命令。
 `python3 build.py --flutter` 生成 `MyDesk.exe`，便携打包产物为 `mydesk-<version>-install.exe`。
 使用 `--skip-portable-pack` 可保留 Flutter 构建目录供 MSI 打包使用。
-Runner、原生资源及托盘的 ICO 从 `custom/icons/icon-1024.png` 生成。`windows_company` 默认使用 `app_name`，并写入版本资源和 MSI 制造商字段。
+Runner、原生资源及托盘的 ICO 从 `custom/icons/icon-1024.png` 生成。`windows_company` 默认使用 `app_name`，并写入版本资源和 MSI 制造商字段；`artifact_name` 默认使用 `app_name`，并写入版本资源 `FileDescription` 与 CI 发布产物文件名。
 
 在 Windows 上按 `res/msi/README.md` 的步骤预处理并构建 WiX 项目。默认分发目录为仓库根目录下的 `mydesk/`，
 也可用 `--dist-dir ../../flutter/build/windows/x64/runner/Release` 指向 x64 Flutter 产物。路径相对 `res/msi/`。
-预处理程序使用 `app_name` 生成 WiX 产品名、服务名和协议注册，并用 UUIDv5 对 `urn:mydesk:msi:<小写应用名>` 计算 UpgradeCode。
-同名构建共用此 UpgradeCode，改名会创建新的安装产品系列。现有 RustDesk MSI 需要单独维护或卸载。
+预处理程序使用 `app_name` 生成 WiX 产品名、服务名和协议注册，并用 UUIDv5 对 `urn:mydesk:msi:<msi_upgrade_code_seed>` 计算 UpgradeCode（`msi_upgrade_code_seed` 默认取小写 `app_name`，当前固定为 `mydesk`）。
+同一 `msi_upgrade_code_seed` 共用此 UpgradeCode，改变种子会创建新的安装产品系列。现有 RustDesk MSI 需要单独维护或卸载。
 
 EXE 安装器由运行时 `APP_NAME` 派生服务、安装目录、卸载注册表项和 `mydesk://` 协议。MyDesk 跳过只适用于上游安装包的 Inno Setup GUID 查找。
 窗口类由 Win32 Runner 与 Rust 使用同一构建时常量，窗口标题优先由运行时提供。

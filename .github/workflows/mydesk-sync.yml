@@ -1,4 +1,4 @@
-name: MyDesk upstream sync
+name: CC-Remote upstream sync
 
 on:
   schedule:
@@ -11,7 +11,7 @@ permissions:
   issues: write
 
 concurrency:
-  group: mydesk-upstream-sync
+  group: cc-remote-upstream-sync
   cancel-in-progress: false
 
 jobs:
