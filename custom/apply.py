@@ -1690,6 +1690,130 @@ def patch_server_settings_ui(overlay):
     )
 
 
+def patch_incoming_sessions(overlay):
+    desktop = ('#[cfg(all(feature = "flutter", '
+               'any(target_os = "linux", target_os = "macos", target_os = "windows")))]')
+    anchor = "    VideoConnCount(Option<usize>),\n"
+    overlay.literal(
+        "src/ipc.rs", "MyDesk incoming IPC messages", anchor,
+        anchor
+        + f"    {desktop} // MYDESK_UI\n"
+        + "    MyDeskIncomingRequest(Option<(String, Option<i32>)>),\n"
+        + f"    {desktop}\n"
+        + "    MyDeskIncomingSessions(crate::server::mydesk_incoming::Snapshot),\n"
+        + f"    {desktop}\n"
+        + "    MyDeskAccountSessionsRequest(String, [u8; 32]),\n"
+        + f"    {desktop}\n"
+        + "    MyDeskAccountSessionsDisconnect(String, String, Vec<i32>),\n"
+        + f"    {desktop}\n"
+        + "    #[serde(skip)]\n"
+        + "    MyDeskCloseIncoming,\n",
+    )
+    anchor = "                                    handle(data, &mut stream).await;\n"
+    context = "                                        continue;\n                                    }\n"
+    overlay.literal(
+        "src/ipc.rs", "MyDesk incoming main IPC dispatch", context + anchor,
+        context
+        + f"                                    {desktop} // MYDESK_UI\n"
+        + "                                    if let Data::MyDeskIncomingRequest(target) = &data {\n"
+        + "                                        if postfix.is_empty() {\n"
+        + "                                            if let Some((instance, id)) = target {\n"
+        + "                                                crate::server::mydesk_incoming::disconnect(instance, *id);\n"
+        + "                                            } else {\n"
+        + "                                                let snapshot = crate::server::mydesk_incoming::snapshot();\n"
+        + "                                                if let Err(err) = stream.send(&Data::MyDeskIncomingSessions(snapshot)).await {\n"
+        + '                                                    log::trace!("Could not send MyDesk incoming sessions: {err}");\n'
+        + "                                                }\n"
+        + "                                            }\n"
+        + "                                        }\n"
+        + "                                        continue;\n"
+        + "                                    }\n"
+        + f"                                    {desktop}\n"
+        + """                                    match &data {
+                                        Data::MyDeskAccountSessionsRequest(device, token) => {
+                                            if postfix.is_empty() && *device == Config::get_id() {
+                                                let snapshot = crate::server::mydesk_incoming::account_snapshot(*token);
+                                                if let Err(err) = stream.send(&Data::MyDeskIncomingSessions(snapshot)).await {
+                                                    log::trace!("Could not send MyDesk account sessions: {err}");
+                                                }
+                                            }
+                                            continue;
+                                        }
+                                        Data::MyDeskAccountSessionsDisconnect(device, instance, ids) => {
+                                            if postfix.is_empty() && *device == Config::get_id() {
+                                                crate::server::mydesk_incoming::disconnect_sessions(instance, ids);
+                                            }
+                                            continue;
+                                        }
+                                        _ => {}
+                                    }
+"""
+        + anchor,
+    )
+    anchor = "mod raii {\n"
+    overlay.literal(
+        "src/server/connection.rs", "MyDesk incoming authorized sessions", anchor,
+        desktop + ' // MYDESK_UI\npub mod mydesk_incoming {\n'
+        '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/incoming_sessions.rs"));\n'
+        '}\n\n' + anchor,
+    )
+    anchor = "                Some(data) = rx_from_authed.recv() => {\n                    match data {\n"
+    overlay.literal(
+        "src/server/connection.rs", "MyDesk incoming manual close", anchor,
+        anchor
+        + f"                        {desktop} // MYDESK_UI\n"
+        + """                        ipc::Data::MyDeskCloseIncoming => {
+                            conn.chat_unanswered = false;
+                            conn.file_transferred = false;
+                            conn.send_close_reason_no_retry("").await;
+                            conn.on_close("connection manager", true).await;
+                            break;
+                        }
+""",
+    )
+    connection = "src/server/connection.rs"
+    hooks = (
+        ("per-connection account proof", "    conn_audit_primary_auth: ConnAuditPrimaryAuth,",
+         f"    {desktop}\n    mydesk_same_account_token: Option<[u8; 32]>,"),
+        ("initialize the account proof", "            conn_audit_primary_auth: ConnAuditPrimaryAuth::None,",
+         f"            {desktop}\n            mydesk_same_account_token: None,"),
+        ("authorized session metadata", "    pub printer: bool,",
+         f"    {desktop}\n    incoming: mydesk_incoming::Metadata,"),
+        ("register session metadata", "            self.lr.clone(),\n        ));",
+         f"            {desktop}\n"
+         "            mydesk_incoming::Metadata::new(&self.lr.my_platform, &self.lr.my_id, self.mydesk_same_account_token),"),
+        ("accept session metadata", "            lr: LoginRequest,\n        ) -> Self {",
+         f"            {desktop}\n            incoming: mydesk_incoming::Metadata,"),
+        ("store session metadata", "                printer,\n            });",
+         f"                {desktop}\n                incoming,"),
+        ("initialize test connection metadata", "            printer: false,\n        };",
+         f"            {desktop}\n            incoming: mydesk_incoming::Metadata::default(),"),
+    )
+    for label, anchor, addition in hooks:
+        first, _, rest = anchor.partition("\n")
+        replacement = first + "\n" + addition
+        if rest:
+            replacement += "\n" + rest
+        overlay.literal(connection, "MyDesk " + label, anchor, replacement)
+
+    anchor = "conn.try_port_forward_loop(&mut rx_from_cm).await"
+    overlay.literal(connection, "MyDesk pass disconnect channel to the raw tunnel", anchor,
+                    "conn.try_port_forward_loop(&mut rx_from_cm, &mut rx_from_authed).await")
+    anchor = "        rx_from_cm: &mut mpsc::UnboundedReceiver<Data>,\n    ) -> ResultType<()> {\n        let mut last_recv_time"
+    overlay.literal(connection, "MyDesk raw tunnel disconnect receiver", anchor,
+                    anchor.replace("    ) ->", "        _rx_from_authed: &mut mpsc::UnboundedReceiver<Data>,\n    ) ->"))
+    anchor = "                    res = forward.next() => {"
+    overlay.literal(connection, "MyDesk close a raw tunnel using the incoming disconnect signal", anchor,
+                    "                    Some(_data) = _rx_from_authed.recv(), if cfg!(all(feature = \"flutter\", "
+                    "any(target_os = \"linux\", target_os = \"macos\", target_os = \"windows\"))) => {\n"
+                    f"                        {desktop}\n"
+                    "                        if matches!(_data, Data::MyDeskCloseIncoming) {\n"
+                    '                            bail!("Closed manually by the peer");\n'
+                    "                        }\n"
+                    "                    }\n" + anchor)
+
+
+
 def patch_ui(overlay, brand):
     """Apply MyDesk home, incoming-session and remote-window UI hooks.
 
@@ -1823,160 +1947,6 @@ def patch_ui(overlay, brand):
 
     desktop = ('#[cfg(all(feature = "flutter", '
                'any(target_os = "linux", target_os = "macos", target_os = "windows")))]')
-    anchor = "    VideoConnCount(Option<usize>),\n"
-    overlay.literal(
-        "src/ipc.rs", "MyDesk incoming IPC messages", anchor,
-        anchor
-        + f"    {desktop} // MYDESK_UI\n"
-        + "    MyDeskIncomingRequest(Option<(String, Option<i32>)>),\n"
-        + f"    {desktop}\n"
-        + "    MyDeskIncomingSessions(crate::server::mydesk_incoming::Snapshot),\n"
-        + f"    {desktop}\n"
-        + "    #[serde(skip)]\n"
-        + "    MyDeskCloseIncoming,\n",
-    )
-    anchor = "                                    handle(data, &mut stream).await;\n"
-    context = "                                        continue;\n                                    }\n"
-    overlay.literal(
-        "src/ipc.rs", "MyDesk incoming main IPC dispatch", context + anchor,
-        context
-        + f"                                    {desktop} // MYDESK_UI\n"
-        + "                                    if let Data::MyDeskIncomingRequest(target) = &data {\n"
-        + "                                        if postfix.is_empty() {\n"
-        + "                                            if let Some((instance, id)) = target {\n"
-        + "                                                crate::server::mydesk_incoming::disconnect(instance, *id);\n"
-        + "                                            } else {\n"
-        + "                                                let snapshot = crate::server::mydesk_incoming::snapshot();\n"
-        + "                                                if let Err(err) = stream.send(&Data::MyDeskIncomingSessions(snapshot)).await {\n"
-        + '                                                    log::trace!("Could not send MyDesk incoming sessions: {err}");\n'
-        + "                                                }\n"
-        + "                                            }\n"
-        + "                                        }\n"
-        + "                                        continue;\n"
-        + "                                    }\n"
-        + anchor,
-    )
-    anchor = "mod raii {\n"
-    overlay.literal(
-        "src/server/connection.rs", "MyDesk incoming authorized sessions", anchor,
-        desktop + """ // MYDESK_UI
-pub mod mydesk_incoming {
-    use super::{AuthConnType, AuthedConn, Data, AUTHED_CONNS};
-    use serde_derive::{Deserialize, Serialize};
-    use std::sync::OnceLock;
-
-    #[derive(Clone, Debug, Serialize, Deserialize)]
-    pub struct Session {
-        id: i32,
-        peer_id: String,
-        name: String,
-        connection_type: String,
-    }
-
-    #[derive(Clone, Debug, Serialize, Deserialize)]
-    pub struct Snapshot {
-        instance: String,
-        sessions: Vec<Session>,
-    }
-
-    fn instance() -> &'static str {
-        static INSTANCE: OnceLock<String> = OnceLock::new();
-        INSTANCE.get_or_init(|| uuid::Uuid::new_v4().to_string())
-    }
-
-    pub fn snapshot() -> Snapshot {
-        let sessions = AUTHED_CONNS
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|conn| conn.conn_type == AuthConnType::Remote)
-            .map(|conn| Session {
-                id: conn.conn_id,
-                peer_id: conn.session_key.peer_id.clone(),
-                name: conn.session_key.name.clone(),
-                connection_type: conn.conn_type.as_str().to_owned(),
-            })
-            .collect();
-        Snapshot {
-            instance: instance().to_owned(),
-            sessions,
-        }
-    }
-
-    pub fn disconnect(expected_instance: &str, id: Option<i32>) {
-        // The numeric connection ID can be reused after a server restart.
-        if expected_instance != instance() {
-            return;
-        }
-        disconnect_remote(&AUTHED_CONNS.lock().unwrap(), id);
-    }
-
-    fn disconnect_remote(conns: &[AuthedConn], id: Option<i32>) {
-        for conn in conns.iter().filter(|conn| {
-            conn.conn_type == AuthConnType::Remote && id.map_or(true, |id| conn.conn_id == id)
-        }) {
-            if let Err(err) = conn.sender.send(Data::MyDeskCloseIncoming) {
-                hbb_common::log::trace!("Incoming session {} already closed: {err}", conn.conn_id);
-            }
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn disconnect_targets_only_the_requested_remote_sessions() {
-            use super::super::SessionKey;
-            use hbb_common::tokio::sync::mpsc;
-
-            let make_conn = |conn_id, conn_type| {
-                let (sender, receiver) = mpsc::unbounded_channel();
-                let conn = AuthedConn {
-                    conn_id,
-                    conn_type,
-                    session_key: SessionKey {
-                        peer_id: String::new(),
-                        name: String::new(),
-                        session_id: 0,
-                    },
-                    sender,
-                    printer: false,
-                };
-                (conn, receiver)
-            };
-            let (first, mut first_rx) = make_conn(1, AuthConnType::Remote);
-            let (second, mut second_rx) = make_conn(2, AuthConnType::Remote);
-            let (file, mut file_rx) = make_conn(3, AuthConnType::FileTransfer);
-            let conns = [first, second, file];
-
-            disconnect_remote(&conns, Some(2));
-            assert!(matches!(second_rx.try_recv(), Ok(Data::MyDeskCloseIncoming)));
-            assert!(first_rx.try_recv().is_err());
-            disconnect_remote(&conns, None);
-            assert!(matches!(first_rx.try_recv(), Ok(Data::MyDeskCloseIncoming)));
-            assert!(matches!(second_rx.try_recv(), Ok(Data::MyDeskCloseIncoming)));
-            assert!(file_rx.try_recv().is_err());
-        }
-    }
-}
-
-""" + anchor,
-    )
-    anchor = "                Some(data) = rx_from_authed.recv() => {\n                    match data {\n"
-    overlay.literal(
-        "src/server/connection.rs", "MyDesk incoming manual close", anchor,
-        anchor
-        + f"                        {desktop} // MYDESK_UI\n"
-        + """                        ipc::Data::MyDeskCloseIncoming => {
-                            conn.chat_unanswered = false;
-                            conn.file_transferred = false;
-                            conn.send_close_reason_no_retry("").await;
-                            conn.on_close("connection manager", true).await;
-                            break;
-                        }
-""",
-    )
     status_file = "src/ui_interface.rs"
     anchor = "    pub video_conn_count: usize,\n"
     overlay.literal(
@@ -2531,6 +2501,7 @@ def patch_wake(overlay):
         "flutter/lib/models/user_model.dart", "MyDesk account lifecycle imports",
         "import '../common.dart';",
         "import '../common.dart';\nimport '../mydesk/wake/wake_model.dart';\n"
+        "import '../mydesk/remote_sessions/remote_sessions.dart';\n"
         "import '../mydesk/wallpaper/wallpaper_service.dart';",
     )
     overlay.literal(
@@ -2590,6 +2561,12 @@ def patch_wake(overlay):
         MdWakeAgent.instance.afterLogout();
         gFFI.dialogManager.dismissByTag(tag);
       }''',
+    )
+    overlay.literal(
+        "flutter/lib/models/user_model.dart", "invalidate incoming-session reads on account reset",
+        "    await bind.mainSetLocalOption(key: 'access_token', value: '');",
+        "    await bind.mainSetLocalOption(key: 'access_token', value: '');\n"
+        "    MdRemoteSessions.instance.resetAccount();",
     )
     anchor = '    if key == "is-printer-installed" {'
     overlay.literal(
@@ -4084,13 +4061,17 @@ def patch_same_account(overlay):
             let grant = std::mem::take(&mut lr.same_account_grant);""")
     anchor = "            if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)"
     overlay.literal(controlled, "Accept a verified grant before password and manual approval", anchor,
-                    """            if crate::md_same_account::consume(&self.stream, &grant) {
+                    """            if let Some(_same_account_token) = crate::md_same_account::consume(&self.stream, &grant) {
                 let (failure, allowed) = self.check_failure(0).await;
                 if !allowed {
                     return true;
                 }
                 self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
                 self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SameAccount);
+                #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+                {
+                    self.mydesk_same_account_token = Some(_same_account_token);
+                }
                 if !self.send_logon_response_and_keep_alive().await {
                     return false;
                 }
@@ -4136,6 +4117,7 @@ def main():
         patch_macos_services(overlay, brand)
         patch_servers(overlay, brand)
         patch_icons(overlay)
+        patch_incoming_sessions(overlay)
         patch_ui(overlay, brand)
         patch_windows(overlay, brand)
         patch_linux(overlay, brand)

@@ -19,6 +19,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(feature = "flutter")]
+mod remote_sessions {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/remote_sessions.rs"));
+}
+
 #[cfg(windows)]
 mod windows {
     include!(concat!(
@@ -532,6 +537,14 @@ pub(super) fn release_foreground() {
 }
 
 pub(super) fn start_background() {
+    #[cfg(all(feature = "flutter", windows))]
+    if !crate::platform::is_root() {
+        tokio::spawn(remote_sessions::run());
+    }
+    #[cfg(all(feature = "flutter", unix))]
+    if unsafe { hbb_common::libc::geteuid() } != 0 {
+        tokio::spawn(remote_sessions::run());
+    }
     if !crate::is_server() {
         return;
     }
@@ -680,20 +693,22 @@ impl HostConfig {
 
 impl AgentConfig {
     async fn still_enabled(&self) -> bool {
+        self.current_preferences()
+            .await
+            .is_some_and(|preferences| preferences.option(&self.preference) == "Y")
+    }
+
+    async fn current_preferences(&self) -> Option<WakePreferences> {
         #[cfg(target_os = "macos")]
         if !blocking(console_user).await.unwrap_or(false) {
-            return false;
+            return None;
         }
-        let Some(preferences) = WakePreferences::load().await else {
-            return false;
-        };
-        let Some((binding, user)) = preferences.binding() else {
-            return false;
-        };
-        binding == self.account_binding
+        let preferences = WakePreferences::load().await?;
+        let (binding, user) = preferences.binding()?;
+        (binding == self.account_binding
             && user == self.user
-            && preferences.option("access_token") == self.token
-            && preferences.option(&self.preference) == "Y"
+            && preferences.option("access_token") == self.token)
+            .then_some(preferences)
     }
 
     fn url(&self, segments: &[&str]) -> Url {

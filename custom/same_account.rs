@@ -63,22 +63,24 @@ pub(crate) fn remember(host: &str, signed: &[u8]) {
         .remember(signed, &public_key, &Config::get_id(), &registration, now);
 }
 
-pub(crate) fn consume(stream: &Stream, nonce: &[u8]) -> bool {
+pub(crate) fn consume(stream: &Stream, nonce: &[u8]) -> Option<[u8; 32]> {
     if !valid_nonce(nonce) || !stream.is_secured() {
-        return false;
+        return None;
     }
-    let (Some(cache), Some(now), Some(registration)) =
-        (ATTESTATIONS.get(), unix_now(), current_registration())
-    else {
-        return false;
-    };
-    cache.lock().unwrap().consume(
-        nonce,
-        &Config::get_id(),
-        &registration,
-        &Config::get_option(OPTION),
-        now,
-    )
+    let token = crate::md_account_gate::token();
+    let registration = auth::Key::from_slice(&registration_binding(&token))?;
+    ATTESTATIONS
+        .get()?
+        .lock()
+        .unwrap()
+        .consume(
+            nonce,
+            &Config::get_id(),
+            &registration,
+            &Config::get_option(OPTION),
+            unix_now()?,
+        )
+        .then(|| sha256::hash(token.as_bytes()).0)
 }
 
 pub(crate) async fn secure_hbbs(stream: &mut Stream, key: &str) -> bool {

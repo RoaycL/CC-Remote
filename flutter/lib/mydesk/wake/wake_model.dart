@@ -53,7 +53,6 @@ String _fingerprint(String server, String value) =>
 
 String _server(String value) => value.trim().replaceFirst(RegExp(r'/+$'), '');
 
-@visibleForTesting
 bool mdWakeApiAllowed(Uri uri) {
   final host = uri.host;
   return host.isNotEmpty &&

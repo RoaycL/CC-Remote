@@ -238,6 +238,8 @@ fn launch(session: u32) -> io::Result<(OwnedHandle, OwnedHandle)> {
 #[tokio::main(flavor = "current_thread")]
 pub(super) async fn run() {
     if !crate::platform::is_root() {
+        #[cfg(feature = "flutter")]
+        tokio::spawn(super::remote_sessions::run());
         host().await;
     }
 }
