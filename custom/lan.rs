@@ -807,6 +807,7 @@ pub(crate) type StartResult = ResultType<(
         Option<Vec<u8>>,
         Option<crate::kcp_stream::KcpStream>,
         &'static str,
+        hbb_common::bytes::Bytes,
     ),
     (i32, String),
     bool,
@@ -840,7 +841,11 @@ pub(crate) async fn race(
                     } else {
                         (None, UNVERIFIED)
                     };
-                    return Ok(((stream, true, pk, None, kind), (0, String::new()), false));
+                    return Ok((
+                        (stream, true, pk, None, kind, Default::default()),
+                        (0, String::new()),
+                        false,
+                    ));
                 }
                 let result = match fallback {
                     Some(result) => result,
@@ -851,7 +856,7 @@ pub(crate) async fn race(
             result = &mut normal, if fallback.is_none() => {
                 // A legacy plaintext result can be returned immediately when there is no
                 // LAN candidate. Let an already-dialing LAN peer finish its secure handshake.
-                if result.as_ref().is_ok_and(|((stream, _, _, _, _), _, _)| {
+                if result.as_ref().is_ok_and(|((stream, _, _, _, _, _), _, _)| {
                     stream.is_secured() || !dialing.load(Ordering::Relaxed)
                 }) {
                     return cache_normal(result, identity, cache);
@@ -869,7 +874,7 @@ fn cache_normal(
     cache: PathBuf,
 ) -> StartResult {
     if let Ok(connection) = &result {
-        let ((stream, _, pk, _, _), _, _) = connection;
+        let ((stream, _, pk, _, _, _), _, _) = connection;
         if let Some(key) = identity.borrow().key {
             if stream.is_secured() && pk.as_deref() == Some(key.as_slice()) {
                 save_cache(cache, key);

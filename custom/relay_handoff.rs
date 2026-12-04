@@ -382,6 +382,9 @@ pub async fn accept(
             response.refuse_reason = crate::md_relay::RelayFailure::Unreachable.code().to_owned()
         }
     }
+    if joined.is_ok() {
+        crate::md_same_account::remember(host, &envelope.same_account_attestation);
+    }
     response.set_id(Config::get_id());
     send_response(host, response).await?;
     if let Ok((_, stream)) = joined {
@@ -436,6 +439,7 @@ pub async fn request(
     offer: RelayOffer,
     conn_type: ConnType,
     relay_attempt: &AtomicBool,
+    same_account_grant: &mut hbb_common::bytes::Bytes,
 ) -> ResultType<Stream> {
     // Only the signed hand-off challenge authorizes a proof containing relay credentials.
     let address = endpoint(&offer.address)
@@ -443,7 +447,12 @@ pub async fn request(
     if !valid_key(&offer.key) {
         return Err(crate::md_relay::RelayFailure::Unreachable.into());
     }
+    same_account_grant.clear();
     let mut socket = hbb_common::socket_client::connect_tcp(host, CONNECT_TIMEOUT).await?;
+    let pinned = crate::md_account_gate::rendezvous_key(host, String::new());
+    if !crate::md_same_account::secure_hbbs(&mut socket, &pinned).await {
+        socket = hbb_common::socket_client::connect_tcp(host, CONNECT_TIMEOUT).await?;
+    }
     let mut msg = RendezvousMessage::new();
     let uuid = uuid.to_string();
     msg.set_request_relay(RequestRelay {
@@ -484,6 +493,9 @@ pub async fn request(
     } else {
         String::new()
     };
+    *same_account_grant = crate::md_same_account::received_grant(
+        host, &socket, reply.same_account_grant.clone(),
+    );
     join(&selected, peer.to_owned(), uuid, key, conn_type)
         .await
         .map_err(|err| err.context(crate::md_relay::RelayFailure::Unreachable))

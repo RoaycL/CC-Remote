@@ -99,7 +99,7 @@ pub fn rendezvous_key(host: &str, key: String) -> String {
     key
 }
 
-fn token() -> String {
+pub(crate) fn token() -> String {
     use base::config::keys::{OPTION_API_SERVER, OPTION_CUSTOM_RENDEZVOUS_SERVER};
 
     let Some(issuer) = option_env!("MYDESK_API_SERVER").filter(|value| !value.is_empty()) else {
@@ -195,6 +195,15 @@ fn seal_request_for_domain(
 
     let mut inner = msg.clone();
     *proof_field(&mut inner).context("Invalid MyDesk hbbs account request")? = Bytes::new();
+    match inner.union.as_mut() {
+        Some(Union::RegisterPeer(reg)) => {
+            reg.same_account_registration = crate::md_same_account::registration_binding(token);
+        }
+        Some(Union::RegisterPk(reg)) => {
+            reg.same_account_registration = crate::md_same_account::registration_binding(token);
+        }
+        _ => {}
+    }
     let message = inner.write_to_bytes()?;
     let length = u16::try_from(token.len())?.to_be_bytes();
     let plaintext = [cookie, &length, token.as_bytes(), &message].concat();
@@ -420,6 +429,9 @@ mod tests {
         let proof = &wrapped.register_peer().account_proof;
         assert!(!proof.windows(5).any(|part| part == b"token"));
         let plaintext = sealedbox::open(proof, &box_pk, &box_sk).unwrap();
+        assert!(wrapped.register_peer().same_account_registration.is_empty());
+        msg.mut_register_peer().same_account_registration =
+            crate::md_same_account::registration_binding("token");
         let expected = [
             &cookie[..],
             &[0, 5],

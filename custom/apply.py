@@ -2938,7 +2938,7 @@ def patch_relay(overlay):
                                     .context(crate::md_relay::RelayFailure::Unreachable)?;
                                 let conn = match crate::md_relay_handoff::request(
                                     &rendezvous_server, &peer, uuid, relay_server_rr.clone(), offer, conn_type,
-                                    relay_attempt,
+                                    relay_attempt, &mut same_account_grant,
                                 ).await {
                                     Ok(conn) => conn,
                                     Err(err) if crate::md_relay_handoff::can_fallback(&err, &relay_server_rr) => {
@@ -2952,6 +2952,7 @@ def patch_relay(overlay):
                                             conn_type,
                                             None,
                                             relay_attempt,
+                                            &mut same_account_grant,
                                             &interface.get_switch_code(),
                                         )
                                         .await?
@@ -3045,10 +3046,13 @@ def patch_account_gate(overlay):
     for message in ("RegisterPeer", "RegisterPk", "PunchHoleRequest", "RequestRelay"):
         anchor = f"message {message} {{" + (" " if message == "PunchHoleRequest" else "") + "\n"
         fields = "  bytes account_proof = 100;\n"
+        if message in ("RegisterPeer", "RegisterPk"):
+            fields += "  bytes same_account_registration = 103;\n"
         if message == "PunchHoleRequest":
             fields += "  bool relay_handoff = 101;\n  string relay_handoff_uuid = 102;\n"
         if message == "RequestRelay":
-            fields += "  RelayOffer relay_offer = 101;\n  bytes relay_grant = 102;\n"
+            fields += ("  RelayOffer relay_offer = 101;\n  bytes relay_grant = 102;\n"
+                       "  bytes same_account_attestation = 103;\n")
         overlay.literal(proto, f"{message} account proof", anchor, anchor + fields)
     anchor = "message RendezvousMessage {"
     overlay.literal(
@@ -3119,7 +3123,8 @@ def patch_account_gate(overlay):
         '            ""\n'
         '        } else {\n'
         '            token\n'
-        '        };\n' + anchor,
+        '        };\n'
+        '        same_account_grant.clear();\n' + anchor,
     )
     anchor = '''            socket.send(&msg_out).await?;
 
@@ -3330,6 +3335,9 @@ def patch_relay_handoff(overlay):
         fields = "\n  bool relay_handoff = 101;"
         if name in ("PunchHole", "FetchLocalAddr"):
             fields += "\n  string relay_handoff_uuid = 102;"
+            fields += "\n  bytes same_account_attestation = 103;"
+        elif name in ("PunchHoleResponse", "RelayResponse"):
+            fields += "\n  bytes same_account_grant = 103;"
         overlay.literal(proto, f"{name} relay hand-off negotiation", anchor,
                         anchor + fields)
     anchor = "message RequestRelay {"
@@ -3509,24 +3517,28 @@ async fn create_tcp_connection_inner(
                                 .map_err(|relay_e| {"""
     overlay.literal(client, "Retry a WebRTC failure through the advertised hand-off path",
                     anchor, "                                    deferred_handoff,\n"
-                    "                                    relay_attempt,\n" + anchor)
+                    "                                    relay_attempt,\n"
+                    "                                    &mut same_account_grant,\n" + anchor)
     anchor = "                                conn = relay_conn;\n                                typ = if use_ws()"
     overlay.literal(client, "Require encryption on WebRTC-to-handoff fallback", anchor,
                     "                                crate::md_relay_handoff::require_encryption(&relay_conn, deferred)?;\n" + anchor)
     anchor = "                &relay_server,\n                &rendezvous_server,\n                time_used,"
     overlay.literal(client, "Carry hand-off capability through the regular punch fallback",
                     anchor, anchor.replace("                time_used,", "                relay_handoff,\n"
-                                           "                relay_attempt,\n                time_used,"))
+                                           "                relay_attempt,\n"
+                                           "                same_account_grant,\n                time_used,"))
     anchor = "        rendezvous_server: &str,\n        punch_time_used: u64,"
     overlay.literal(client, "Scope hand-off support to the current punch result",
                     anchor, anchor.replace("        punch_time_used", "        relay_handoff: Option<Uuid>,\n"
-                                           "        relay_attempt: &AtomicBool,\n        punch_time_used"))
+                                           "        relay_attempt: &AtomicBool,\n"
+                                           "        mut same_account_grant: bytes::Bytes,\n        punch_time_used"))
     anchor = "            if !relay_server.is_empty() {\n                let switch_code = interface.get_switch_code();"
     overlay.literal(client, "A requester offer can supply an otherwise missing relay",
                     anchor, anchor.replace("!relay_server.is_empty()", "!relay_server.is_empty() || relay_handoff.is_some()"))
     anchor = "                    &switch_code,\n                )\n                .await;"
     overlay.literal(client, "Allow hand-off after ordinary direct connection failures", anchor,
-                    "                    relay_handoff,\n                    relay_attempt,\n" + anchor)
+                    "                    relay_handoff,\n                    relay_attempt,\n"
+                    "                    &mut same_account_grant,\n" + anchor)
     anchor = '''            Ok(pk) => pk,
             Err(e) if typ == "WebRTC" && !relay_server.is_empty() => {'''
     overlay.literal(client, "Require encryption when the regular fallback used hand-off", anchor, '''            Ok(pk) => {
@@ -3536,7 +3548,8 @@ async fn create_tcp_connection_inner(
             Err(e) if typ == "WebRTC" && (!relay_server.is_empty() || relay_handoff.is_some()) => {''')
     anchor = "                    &interface.get_switch_code(),\n                )\n                .await\n                {"
     overlay.literal(client, "Allow hand-off when ordinary WebRTC security fails", anchor,
-                    "                    relay_handoff,\n                    relay_attempt,\n" + anchor)
+                    "                    relay_handoff,\n                    relay_attempt,\n"
+                    "                    &mut same_account_grant,\n" + anchor)
     anchor = '                                conn = relay_conn;\n                                typ = "Relay";'
     overlay.literal(client, "Require encryption on hand-off after ordinary WebRTC", anchor,
                     "                                crate::md_relay_handoff::require_encryption(&relay_conn, relay_handoff.is_some())?;\n" + anchor)
@@ -3546,12 +3559,14 @@ async fn create_tcp_connection_inner(
     overlay.literal(client, "Dispatch compatible gated requests to the credential hand-off", anchor, """        conn_type: ConnType,
         relay_handoff: Option<Uuid>,
         relay_attempt: &AtomicBool,
+        same_account_grant: &mut bytes::Bytes,
         switch_code: &str,
     ) -> ResultType<Stream> {
         if let Some(uuid) = relay_handoff.filter(|_| switch_code.is_empty()) {
             if let Some(offer) = crate::md_relay_handoff::offer() {
                 match crate::md_relay_handoff::request(
                     rendezvous_server, peer, uuid, relay_server.clone(), offer, conn_type, relay_attempt,
+                    same_account_grant,
                 ).await {
                     Ok(stream) => return Ok(stream),
                     Err(err) if crate::md_relay_handoff::can_fallback(&err, &relay_server) => {}
@@ -3775,7 +3790,7 @@ message PeerDiscovery {
     forward = "src/port_forward.rs"
     anchor = "kcp, _stream_type), (feedback, rendezvous_server))"
     overlay.literal(forward, "Read the transport of both forwarding login paths", anchor,
-                    "kcp, stream_type), (feedback, rendezvous_server))", count=2)
+                    "kcp, stream_type, same_account_grant), (feedback, rendezvous_server))", count=2)
     anchor = "    if !stream.is_secured() && !crate::common::is_direct_ip_access(id) {"
     overlay.literal(forward, "Gate both forwarding login paths before any peer messages are processed",
                     anchor, """    if matches!(stream_type, crate::md_lan::VERIFIED | crate::md_lan::UNVERIFIED) {
@@ -3849,6 +3864,217 @@ message PeerDiscovery {
                     anchor.replace("      js.context", "      if (key == 'mydesk-lan-unverified') return Future.value();\n      js.context"))
 
 
+def patch_same_account(overlay):
+    peer_proto = "libs/base/protos/message.proto"
+    for name, field in (("LoginRequest", "bytes same_account_grant"),
+                        ("Hash", "bool same_account_supported")):
+        anchor = f"message {name} {{"
+        overlay.literal(peer_proto, f"{name} same-account negotiation", anchor,
+                        f"{anchor}\n  {field} = 103;")
+
+    anchor = "mod lan;"
+    overlay.literal("src/lib.rs", "MyDesk same-account module", anchor,
+                    'mod md_same_account {\n'
+                    '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/same_account.rs"));\n'
+                    '}\n' + anchor)
+    anchor = "async fn key_exchange(conn: &mut Stream, key: &str, log_on_success: bool)"
+    overlay.literal("src/common.rs", "Reuse pinned hbbs key exchange for grants", anchor,
+                    "pub(crate) " + anchor)
+
+    mediator = "src/rendezvous_mediator.rs"
+    for name, var, content in (
+        ("PunchHole", "ph", "handle_punch_hole(ph, server)"),
+        ("FetchLocalAddr", "fla", "handle_intranet(fla, server)"),
+        ("RequestRelay", "rr", "handle_request_relay(rr, server)"),
+    ):
+        anchor = f"                    allow_err!(rz.{content}.await);"
+        if name == "RequestRelay":
+            hook = """                    if rr.relay_grant.is_empty() {
+                        crate::md_same_account::remember(&rz.host, &rr.same_account_attestation);
+                    }
+"""
+        else:
+            hook = f"                    crate::md_same_account::remember(&rz.host, &{var}.same_account_attestation);\n"
+        overlay.literal(mediator, f"Remember the target attestation from {name}", anchor, hook + anchor)
+
+    client = "src/client.rs"
+    anchor = "            &'static str,\n        ),"
+    overlay.literal(client, "Carry grants with the selected transport", anchor,
+                    "            &'static str,\n            bytes::Bytes,\n        ),", count=3)
+    anchor = '                    "TCP",\n                ),\n                (0, "".to_owned()),'
+    overlay.literal(client, "Direct-address sessions have no hbbs grant", anchor,
+                    anchor.replace('"TCP",\n', '"TCP",\n                    bytes::Bytes::new(),\n'),
+                    count=2)
+    anchor = "        let mut exchanged = false;\n        if carries_offer {"
+    overlay.literal(client, "Use a pinned encrypted hbbs channel for same-account grants", anchor,
+                    """        let mut exchanged = false;
+        if crate::md_account_gate::configured(&rendezvous_server) {
+            exchanged = crate::md_same_account::secure_hbbs(&mut socket, &key).await;
+            if !exchanged {
+                socket = connect_tcp(&*rendezvous_server, CONNECT_TIMEOUT).await?;
+                my_addr = socket.local_addr();
+            }
+        }
+        if carries_offer && !exchanged {""")
+    anchor = "        let mut signed_id_pk = Vec::new();"
+    overlay.literal(client, "Track the grant for this rendezvous attempt", anchor,
+                    anchor + "\n        let mut same_account_grant = bytes::Bytes::new();")
+    anchor = "                            peer_nat_type = ph.nat_type();"
+    overlay.literal(client, "Read the grant from a successful punch response", anchor,
+                    """                            same_account_grant = crate::md_same_account::received_grant(
+                                &rendezvous_server, &socket, ph.same_account_grant.clone(),
+                            );
+""" + anchor)
+    anchor = "                        crate::md_lan::RendezvousIdentity::record(identity, &peer, &key, &signed_id_pk);"
+    overlay.literal(client, "Read the grant from a relay or WebRTC response", anchor,
+                    anchor + """
+                        same_account_grant = crate::md_same_account::received_grant(
+                            &rendezvous_server, &socket, rr.same_account_grant.clone(),
+                        );""")
+    anchor = "                            (conn, direct, pk, kcp, typ),"
+    overlay.literal(client, "Return the grant with the selected relay or WebRTC connection", anchor,
+                    "                            (conn, direct, pk, kcp, typ, same_account_grant),")
+    anchor = "        Option<KcpStream>,\n        &'static str,\n    )> {"
+    overlay.literal(client, "Return the grant through direct and fallback connection setup", anchor,
+                    "        Option<KcpStream>,\n        &'static str,\n        bytes::Bytes,\n    )> {")
+    anchor = "        Ok((conn, direct, pk, kcp, typ))"
+    overlay.literal(client, "Carry the active punch or relay grant", anchor,
+                    "        Ok((conn, direct, pk, kcp, typ, same_account_grant))")
+    anchor = "            if !key.is_empty() && (!token.is_empty() || !switch_code.is_empty()) {\n                secure_tcp(&mut socket, key).await?;\n            }"
+    overlay.literal(client, "Use a pinned encrypted hbbs channel on relay retries", anchor,
+                    """            let mut exchanged = false;
+            if crate::md_account_gate::configured(rendezvous_server) {
+                exchanged = crate::md_same_account::secure_hbbs(&mut socket, key).await;
+                if !exchanged {
+                    socket = connect_tcp(rendezvous_server, CONNECT_TIMEOUT).await?;
+                }
+            }
+            if !exchanged && !key.is_empty() && (!token.is_empty() || !switch_code.is_empty()) {
+                secure_tcp(&mut socket, key).await?;
+            }""")
+    anchor = "                    succeed = true;"
+    overlay.literal(client, "Replace the punch grant with the fresh relay grant", anchor,
+                    """                    *same_account_grant = crate::md_same_account::received_grant(
+                        rendezvous_server, &socket, rs.same_account_grant,
+                    );
+""" + anchor)
+    anchor = "    let is_terminal_admin = lc.read().unwrap().is_terminal_admin;"
+    overlay.literal(client, "Defer the password prompt while trying a same-account grant", anchor,
+                    """    if !hash.same_account_supported || !peer.is_secured() {
+        trust.same_account_grant.clear();
+    }
+    let trying_same_account = crate::md_same_account::valid_nonce(&trust.same_account_grant);
+""" + anchor)
+    anchor = '        if request_approval {\n            interface.msgbox("terminal-admin-login-request-approval", "", "", "");'
+    overlay.literal(client, "Keep OS credential entry for same-account admin terminal sessions", anchor,
+                    '''        if trying_same_account {
+            interface.msgbox("terminal-admin-login", "", "", "");
+        } else if request_approval {
+            interface.msgbox("terminal-admin-login-request-approval", "", "", "");''')
+    anchor = '''        if !request_approval {
+            interface.msgbox("input-password", "Password Required", "", "");'''
+    overlay.literal(client, "Skip the password dialog while an attestation is being tried", anchor,
+                    anchor.replace("!request_approval", "!request_approval && !trying_same_account"))
+    anchor = '''    if request_approval {
+        interface.msgbox(
+            "wait-remote-accept-nook",'''
+    overlay.literal(client, "Skip the manual-approval dialog while an attestation is being tried", anchor,
+                    anchor.replace("if request_approval", "if request_approval && !trying_same_account"))
+    anchor = '''    let msg_out = trust.login(msg_out).await?;
+    peer.send(&msg_out).await'''
+    overlay.literal(client, "Present each grant once on its encrypted peer connection", anchor,
+                    '''    let mut msg_out = trust.login(msg_out).await?;
+    let grant = std::mem::take(&mut trust.same_account_grant);
+    if peer.is_secured()
+        && lc.read().unwrap().hash.same_account_supported
+        && crate::md_same_account::valid_nonce(&grant)
+    {
+        msg_out.mut_login_request().same_account_grant = grant;
+    }
+    peer.send(&msg_out).await''')
+    anchor = "    if err == LOGIN_MSG_PASSWORD_EMPTY {"
+    overlay.literal(client, "Resume the usual prompt if same-account authentication fails", anchor,
+                    '''    if err == crate::md_same_account::FALLBACK {
+        let (request_approval, terminal_admin) = {
+            let login = lc.read().unwrap();
+            (login.skips_saved_password(), login.is_terminal_admin && login.conn_type == ConnType::TERMINAL)
+        };
+        if terminal_admin {
+            let prompt = if request_approval {
+                "terminal-admin-login-request-approval"
+            } else {
+                "terminal-admin-login-password"
+            };
+            interface.msgbox(prompt, "", "", "");
+        } else if request_approval {
+            interface.msgbox(
+                "wait-remote-accept-nook", "Prompt",
+                "Please wait for the remote side to accept your session request...", "",
+            );
+        } else {
+            interface.msgbox("input-password", "Password Required", "", "");
+        }
+        true
+    } else if err == LOGIN_MSG_PASSWORD_EMPTY {''')
+
+    anchor = "pub struct Session {\n    credentials: Option<Credentials>,"
+    overlay.literal("src/trusted_devices/client.rs", "Keep the grant with the peer authentication state",
+                    anchor, anchor + "\n    pub(crate) same_account_grant: hbb_common::bytes::Bytes,")
+    io_loop = "src/client/io_loop.rs"
+    anchor = "Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server)))"
+    overlay.literal(io_loop, "Read the grant attached to the selected peer connection",
+                    anchor, anchor.replace("stream_type)", "stream_type, same_account_grant)"))
+    anchor = "                        self.trusted_device = trust;"
+    overlay.literal(io_loop, "Keep the grant in the current authentication round", anchor,
+                    anchor + "\n                        self.trusted_device.same_account_grant = same_account_grant;")
+    anchor = "        &interface.get_lch().read().unwrap(), stream.is_secured(), pk.as_deref())?;"
+    overlay.literal("src/port_forward.rs", "Keep separate grants for forwarding connections", anchor,
+                    anchor + "\n    trust.same_account_grant = same_account_grant;", count=2)
+
+    controlled = "src/server/connection.rs"
+    anchor = "    SwitchSides = 4,"
+    overlay.literal(controlled, "Record same-account as a distinct audit authentication method", anchor,
+                    anchor + "\n    SameAccount = 5,")
+    anchor = "        msg_out.set_hash(self.hash.clone());"
+    overlay.literal(controlled, "Advertise grant support on secured sessions when enabled", anchor,
+                    "        self.hash.same_account_supported = crate::md_same_account::supported(&self.stream);\n"
+                    + anchor)
+    anchor = "        if let Some(message::Union::LoginRequest(lr)) = msg.union {"
+    overlay.literal(controlled, "Keep grants out of retained login metadata", anchor,
+                    """        if let Some(message::Union::LoginRequest(mut lr)) = msg.union {
+            let grant = std::mem::take(&mut lr.same_account_grant);""")
+    anchor = "            if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)"
+    overlay.literal(controlled, "Accept a verified grant before password and manual approval", anchor,
+                    """            if crate::md_same_account::consume(&self.stream, &grant) {
+                let (failure, allowed) = self.check_failure(0).await;
+                if !allowed {
+                    return true;
+                }
+                self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
+                self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SameAccount);
+                if !self.send_logon_response_and_keep_alive().await {
+                    return false;
+                }
+                if self.authorized {
+                    self.try_start_cm(lr.my_id, lr.my_name, true);
+                }
+            } else if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)""")
+    anchor = "            } else if lr.password.is_empty() {"
+    overlay.literal(controlled, "Restore the controller prompt when an attempted grant fails", anchor,
+                    anchor + """
+                if self.hash.same_account_supported && crate::md_same_account::valid_nonce(&grant) {
+                    self.send_login_error(crate::md_same_account::FALLBACK).await;
+                }""")
+    anchor = "        self.authorized = true;"
+    overlay.literal(controlled, "Log same-account admission after all checks succeed", anchor,
+                    anchor + """
+        log::info!(
+            "#{} Session admitted (same-account: {})",
+            self.inner.id(),
+            self.conn_audit_primary_auth == ConnAuditPrimaryAuth::SameAccount,
+        );""")
+
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -3882,6 +4108,7 @@ def main():
             patch_account_gate(overlay)
             patch_relay_handoff(overlay)
             patch_lan(overlay)
+            patch_same_account(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)
