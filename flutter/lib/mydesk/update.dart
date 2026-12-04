@@ -2,6 +2,7 @@
 // All logic lives in updater/update_model.dart (MdUpdateModel); this file is
 // presentation only.
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -83,6 +84,10 @@ const _kSide = 40.0;
 const _kText = Color(0xFF1F2329);
 const _kNote = Color(0xFF4E5969);
 
+/// Windows/Linux follow UU's Windows dialog: square-ish card with a border,
+/// big centred buttons and a one-step 「下载并重启更新」.
+final bool _win = !Platform.isMacOS;
+
 class _UpdateDialog extends StatelessWidget {
   const _UpdateDialog();
 
@@ -97,7 +102,8 @@ class _UpdateDialog extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(_win ? 8 : 14),
+            border: _win ? Border.all(color: const Color(0xFFD6D9DE)) : null,
             boxShadow: [
               BoxShadow(
                 color: Colors.black.mdAlpha(0.18),
@@ -144,7 +150,7 @@ class _UpdateDialog extends StatelessWidget {
               icon: Icons.check_circle_rounded, color: _kGreen),
           title: tr('已是最新版本'),
           subtitle: '$mdAppName ${m.currentVersion}',
-          footer: [_Btn(label: tr('好的'), onTap: close)],
+          footer: [_Btn(label: tr('好的'), primary: true, onTap: close)],
         );
       case MdUpdatePhase.failed:
         return _Frame(
@@ -155,6 +161,7 @@ class _UpdateDialog extends StatelessWidget {
             _Btn(label: tr('关闭'), onTap: close),
             _Btn(
                 label: tr('重试'),
+                primary: true,
                 onTap: () => unawaited(
                     m.latestVersion == null ? m.check() : m.download())),
           ],
@@ -163,7 +170,11 @@ class _UpdateDialog extends StatelessWidget {
       case MdUpdatePhase.downloading:
       case MdUpdatePhase.ready:
       case MdUpdatePhase.installing:
-        return _NewVersion(m: m, onClose: close);
+        if (!_win) return _NewVersion(m: m, onClose: close);
+        return m.phase == MdUpdatePhase.downloading ||
+                m.phase == MdUpdatePhase.installing
+            ? _WinUpdating(m: m, onClose: close)
+            : _WinNewVersion(m: m, onClose: close);
     }
   }
 }
@@ -232,10 +243,11 @@ class _Frame extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(title,
-                        style: const TextStyle(
-                            fontSize: 18,
+                        style: TextStyle(
+                            fontSize: _win ? 20 : 18,
                             height: 1.3,
-                            fontWeight: FontWeight.w600,
+                            fontWeight:
+                                _win ? FontWeight.w500 : FontWeight.w600,
                             color: _kText)),
                     const SizedBox(height: 7),
                     Text(subtitle,
@@ -253,35 +265,58 @@ class _Frame extends StatelessWidget {
           fixedHeight
               ? Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(_kSide, 20, _kSide, 36),
+                    padding:
+                        EdgeInsets.fromLTRB(_kSide, 20, _kSide, _win ? 48 : 36),
                     child: middle,
                   ),
                 )
               : Padding(
-                  padding: const EdgeInsets.fromLTRB(_kSide, 20, _kSide, 36),
+                  padding:
+                      EdgeInsets.fromLTRB(_kSide, 20, _kSide, _win ? 48 : 36),
                   child: middle,
                 )
         else
           const SizedBox(height: 32),
-        const Divider(height: 1, thickness: 1, color: Color(0xFFEDEEF0)),
-        SizedBox(
-          height: 57,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Row(
-              children: [
-                if (footerNote != null)
-                  Expanded(child: footerNote!)
-                else
-                  const Spacer(),
-                for (var i = 0; i < footer.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 8),
-                  footer[i],
+        if (_win)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 44),
+            child: Column(children: [
+              if (footerNote != null)
+                Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: footerNote!),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  for (var i = 0; i < footer.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 24),
+                    footer[i],
+                  ],
                 ],
-              ],
+              ),
+            ]),
+          )
+        else ...[
+          const Divider(height: 1, thickness: 1, color: Color(0xFFEDEEF0)),
+          SizedBox(
+            height: 57,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Row(
+                children: [
+                  if (footerNote != null)
+                    Expanded(child: footerNote!)
+                  else
+                    const Spacer(),
+                  for (var i = 0; i < footer.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    footer[i],
+                  ],
+                ],
+              ),
             ),
           ),
-        ),
+        ],
       ],
     );
     return fixedHeight
@@ -549,7 +584,10 @@ class _Changelog extends StatelessWidget {
   final String? notes;
   const _Changelog({this.notes});
 
-  static const _body = TextStyle(fontSize: 13, height: 1.65, color: _kNote);
+  static final _body = TextStyle(
+      fontSize: 13,
+      height: 1.65,
+      color: _win ? const Color(0xFF9AA0AA) : _kNote);
 
   @override
   Widget build(BuildContext context) {
@@ -582,11 +620,13 @@ class _Changelog extends StatelessWidget {
     }
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFFF7F8FA),
+        color: _win ? const Color(0xFFF4F6FB) : const Color(0xFFF7F8FA),
         borderRadius: BorderRadius.circular(8),
       ),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(22, 16, 22, 16),
+        padding: _win
+            ? const EdgeInsets.fromLTRB(10, 8, 10, 8)
+            : const EdgeInsets.fromLTRB(22, 16, 22, 16),
         child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
       ),
@@ -628,11 +668,14 @@ class _Spinner extends StatelessWidget {
       );
 }
 
-/// UU's small grey footer button (72×24, radius 4).
+/// Footer button. macOS: UU's small grey button (72×24, radius 4), all equal.
+/// Windows/Linux: UU's 200×40 buttons, blue filled for [primary], light blue
+/// otherwise.
 class _Btn extends StatefulWidget {
   final String label;
+  final bool primary;
   final VoidCallback? onTap;
-  const _Btn({required this.label, this.onTap});
+  const _Btn({required this.label, this.onTap, this.primary = false});
 
   @override
   State<_Btn> createState() => _BtnState();
@@ -644,6 +687,24 @@ class _BtnState extends State<_Btn> {
   @override
   Widget build(BuildContext context) {
     final enabled = widget.onTap != null;
+    final Color bg;
+    final Color fg;
+    if (!_win) {
+      bg =
+          _hover && enabled ? const Color(0xFFE1E3E6) : const Color(0xFFEBECEE);
+      fg = enabled ? _kText : MdColors.textTertiary;
+    } else if (widget.primary) {
+      bg = !enabled
+          ? const Color(0xFFA9C6FF)
+          : _hover
+              ? const Color(0xFF2F6EF0)
+              : const Color(0xFF3D7EFF);
+      fg = Colors.white;
+    } else {
+      bg =
+          _hover && enabled ? const Color(0xFFD5E3FF) : const Color(0xFFE2ECFF);
+      fg = enabled ? const Color(0xFF5B7BB8) : const Color(0xFFA9B6CC);
+    }
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hover = true),
@@ -652,20 +713,283 @@ class _BtnState extends State<_Btn> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
-          height: 24,
-          constraints: const BoxConstraints(minWidth: 72),
+          width: _win ? 200 : null,
+          height: _win ? 40 : 24,
+          constraints: _win ? null : const BoxConstraints(minWidth: 72),
           padding: const EdgeInsets.symmetric(horizontal: 10),
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: _hover && enabled
-                ? const Color(0xFFE1E3E6)
-                : const Color(0xFFEBECEE),
+            color: bg,
             borderRadius: BorderRadius.circular(4),
           ),
           child: Text(widget.label,
-              style: TextStyle(
-                  fontSize: 13,
-                  color: enabled ? _kText : MdColors.textTertiary)),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: _win ? 14 : 13, color: fg)),
+        ),
+      ),
+    );
+  }
+}
+
+/// Windows/Linux new-version dialog: one-step 「下载并重启更新」.
+class _WinNewVersion extends StatelessWidget {
+  final MdUpdateModel m;
+  final VoidCallback onClose;
+  const _WinNewVersion({required this.m, required this.onClose});
+
+  /// Download, then install straight away unless someone is connected — in
+  /// that case stop at 「ready」 so the user sees the warning first.
+  Future<void> _downloadAndInstall() async {
+    await m.download();
+    if (m.phase == MdUpdatePhase.ready && !m.hasActiveSessions) {
+      await m.installAndRestart();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ready =
+        m.phase == MdUpdatePhase.ready || m.phase == MdUpdatePhase.installing;
+    return _Frame(
+      art: const _RocketArt(),
+      title: ready ? tr('新版本已准备好') : tr('有新的版本发布'),
+      subtitle: tr('请更新到新版本 {0}', [m.latestVersion ?? '']),
+      fixedHeight: true,
+      middle: _Changelog(notes: m.notes),
+      footerNote: m.phase == MdUpdatePhase.ready && m.hasActiveSessions
+          ? Text(tr('当前有远程会话，更新时连接会短暂中断'),
+              style: const TextStyle(fontSize: 12, color: _kOrange))
+          : null,
+      footer: _actions(),
+    );
+  }
+
+  List<Widget> _actions() {
+    switch (m.phase) {
+      case MdUpdatePhase.available:
+        if (!m.canInstallInPlace) {
+          return [
+            _Btn(
+              label: tr('前往下载'),
+              primary: true,
+              onTap: () {
+                onClose();
+                unawaited(launchUrl(Uri.parse(_kReleasesPage),
+                    mode: LaunchMode.externalApplication));
+              },
+            ),
+            _Btn(label: tr('稍后再说'), onTap: onClose),
+          ];
+        }
+        return [
+          _Btn(
+              label: tr('下载并重启更新'),
+              primary: true,
+              onTap: () => unawaited(_downloadAndInstall())),
+          _Btn(label: tr('稍后再说'), onTap: onClose),
+        ];
+      case MdUpdatePhase.downloading:
+        return [
+          _WinProgress(m: m),
+          _Btn(label: tr('后台下载'), onTap: onClose),
+        ];
+      case MdUpdatePhase.ready:
+        return [
+          _Btn(
+              label: tr('立即重启更新'),
+              primary: true,
+              onTap: () => unawaited(m.installAndRestart(
+                  confirmActiveSessions: m.hasActiveSessions))),
+          _Btn(label: tr('稍后再说'), onTap: onClose),
+        ];
+      case MdUpdatePhase.installing:
+        return [
+          _Btn(label: tr('正在安装…'), primary: true),
+          _Btn(label: tr('稍后再说')),
+        ];
+      default:
+        return const [];
+    }
+  }
+}
+
+/// Takes the primary button's 200×40 slot while downloading.
+class _WinProgress extends StatelessWidget {
+  final MdUpdateModel m;
+  const _WinProgress({required this.m});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = m.progress;
+    return SizedBox(
+      width: 200,
+      height: 40,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: LinearProgressIndicator(
+              value: p,
+              minHeight: 6,
+              color: const Color(0xFF3D7EFF),
+              backgroundColor: const Color(0xFFE2ECFF),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            p == null
+                ? tr('正在下载…')
+                : tr('正在下载 {0}%', [(p * 100).clamp(0, 100).round()]),
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+                fontSize: 12,
+                color: _kNote,
+                fontFeatures: [FontFeature.tabularFigures()]),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Windows/Linux: once 「下载并重启更新」 is pressed the dialog turns into UU's
+/// updater view — logo, 「正在更新到新版本」, a thin progress bar with status
+/// and percentage, and the release notes underneath.
+class _WinUpdating extends StatelessWidget {
+  final MdUpdateModel m;
+  final VoidCallback onClose;
+  const _WinUpdating({required this.m, required this.onClose});
+
+  @override
+  Widget build(BuildContext context) {
+    final installing = m.phase == MdUpdatePhase.installing;
+    final p = installing ? 1.0 : m.progress;
+    final status = installing
+        ? tr('正在安装 {0} ...', [mdAppName])
+        : tr('正在下载 {0} ...', [mdAppName]);
+    return SizedBox(
+      height: _kDialogHeight,
+      child: Stack(
+        children: [
+          Positioned(
+            top: 10,
+            right: 12,
+            child: Row(children: [
+              _WinChrome(
+                  icon: Icons.remove_rounded,
+                  tooltip: tr('后台下载'),
+                  onTap: installing ? null : onClose),
+              const SizedBox(width: 4),
+              _WinChrome(
+                  icon: Icons.close_rounded,
+                  tooltip: tr('后台下载'),
+                  onTap: installing ? null : onClose),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(_kSide, 0, _kSide, 40),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const SizedBox(height: 92),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(9),
+                      child:
+                          Image.asset('assets/icon.png', width: 42, height: 42),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(mdAppName,
+                        style: const TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w700,
+                            color: _kText)),
+                  ],
+                ),
+                const SizedBox(height: 56),
+                Text(
+                  tr('正在更新到新版本 {0}', [m.latestVersion ?? '']),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 14, color: _kNote),
+                ),
+                const SizedBox(height: 50),
+                LinearProgressIndicator(
+                  value: p,
+                  minHeight: 4,
+                  color: const Color(0xFF3D7EFF),
+                  backgroundColor: const Color(0xFFD9DBDF),
+                ),
+                const SizedBox(height: 14),
+                Row(children: [
+                  Expanded(
+                    child: Text(status,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13, color: _kNote)),
+                  ),
+                  if (p != null)
+                    Text('${(p * 100).clamp(0, 100).round()}%',
+                        style: const TextStyle(
+                            fontSize: 13,
+                            color: _kNote,
+                            fontFeatures: [FontFeature.tabularFigures()])),
+                ]),
+                const SizedBox(height: 14),
+                Expanded(child: _Changelog(notes: m.notes)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WinChrome extends StatefulWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
+  const _WinChrome({required this.icon, required this.tooltip, this.onTap});
+
+  @override
+  State<_WinChrome> createState() => _WinChromeState();
+}
+
+class _WinChromeState extends State<_WinChrome> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 500),
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: _hover && enabled
+                  ? Colors.black.mdAlpha(0.06)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Icon(widget.icon,
+                size: 18,
+                color: enabled
+                    ? const Color(0xFF8A9099)
+                    : const Color(0xFFC9CDD3)),
+          ),
         ),
       ),
     );
