@@ -280,9 +280,8 @@ jobs:
         run: |
           signing_dir="$RUNNER_TEMP/mydesk-signing"
           status=0
-          if [[ -f "$signing_dir/trust-added" ]]; then
-            sudo -n security remove-trusted-cert -d "$signing_dir/leaf.pem" || status=1
-          fi
+          # The hosted runner is thrown away after the job; removing the trust
+          # setting waits on an authorization prompt, so leave it.
           if [[ -f "$signing_dir/build.keychain-db" ]]; then
             security delete-keychain "$signing_dir/build.keychain-db" || status=1
           fi

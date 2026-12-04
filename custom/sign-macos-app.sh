@@ -48,7 +48,7 @@ if [[ "$identity" != - ]]; then
     echo "Invalid app bundle identifier." >&2
     exit 1
   fi
-  app_sign_args+=(-r "designated => identifier \"$bundle_id\" and certificate leaf = H\"$identity\"")
+  app_sign_args+=(-r "=designated => identifier \"$bundle_id\" and certificate leaf = H\"$identity\"")
 fi
 
 main_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Contents/Info.plist")
