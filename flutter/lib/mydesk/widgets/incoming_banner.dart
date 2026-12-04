@@ -8,10 +8,10 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
-import 'package:window_manager/window_manager.dart';
 
 import '../theme.dart';
 import '../i18n/i18n.dart';
+import 'drag_area.dart';
 
 class _IncomingSession {
   const _IncomingSession(this.id, this.peerId, this.name, this.type);
@@ -54,6 +54,7 @@ class MdIncomingState extends ChangeNotifier {
   String? _serverInstance;
   List<_IncomingSession>? _sessions;
   ({Set<int> ids, DateTime deadline})? _disconnecting;
+  final Map<int, DateTime> _since = {};
   ({String message, Set<int> ids})? _disconnectError;
 
   int get count => _count;
@@ -141,6 +142,14 @@ class MdIncomingState extends ChangeNotifier {
     final error = _disconnectError;
     _serverInstance = instance;
     _sessions = sessions;
+    final now = DateTime.now();
+    final live = {
+      for (final row in sessions ?? const <_IncomingSession>[]) row.id
+    };
+    _since.removeWhere((id, _) => !live.contains(id));
+    for (final id in live) {
+      _since.putIfAbsent(id, () => now);
+    }
     _count = n;
 
     bool targetsGone(Set<int> ids) =>
@@ -349,6 +358,9 @@ class _IncomingBannerState extends State<IncomingBanner> {
 }
 
 /// Full-window view shown when the user expands the "being controlled" banner.
+///
+/// Layout follows UU: an inset panel with a thin border, a blue hero that holds
+/// the title, timer and the "disconnect all" pill, then grey session cards.
 class BeingControlledView extends StatefulWidget {
   const BeingControlledView({Key? key}) : super(key: key);
 
@@ -357,19 +369,8 @@ class BeingControlledView extends StatefulWidget {
 }
 
 class _BeingControlledViewState extends State<BeingControlledView> {
-  bool _collapseHover = false;
-
-  Widget _disconnectButton(String label, VoidCallback? onPressed) {
-    const red = Color(0xFFB42318);
-    return OutlinedButton(
-      style: OutlinedButton.styleFrom(
-        foregroundColor: red,
-        side: BorderSide(color: onPressed == null ? MdColors.cardBorder : red),
-      ),
-      onPressed: onPressed,
-      child: Text(label),
-    );
-  }
+  static const _inset = 5.0;
+  static const _gutter = 40.0;
 
   @override
   Widget build(BuildContext context) {
@@ -383,251 +384,72 @@ class _BeingControlledViewState extends State<BeingControlledView> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const DragToMoveArea(child: SizedBox(height: 36)),
-            Container(
-              height: 152,
-              clipBehavior: Clip.antiAlias,
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [MdColors.bannerStart, MdColors.bannerEnd],
-                ),
-              ),
-              child: Stack(
-                children: [
-                  Positioned(
-                    right: 36,
-                    bottom: -14,
-                    child: Icon(
-                      Icons.cast_connected_rounded,
-                      size: 128,
-                      color: Colors.white.mdAlpha(0.12),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 38),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.baseline,
-                          textBaseline: TextBaseline.alphabetic,
-                          children: [
-                            Text(
-                              tr('本机被控中'),
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 24,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            ValueListenableBuilder<Duration>(
-                              valueListenable: incoming._elapsed,
-                              builder: (_, elapsed, __) => Text(
-                                MdIncomingState._formatDuration(elapsed),
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.w700,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          tr('当前有 {0} 台设备正在控制此电脑', [incoming.count]),
-                          style: TextStyle(
-                            color: Colors.white.mdAlpha(0.92),
-                            fontSize: 13.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Positioned(
-                    top: 12,
-                    right: 14,
-                    child: Tooltip(
-                      message: tr('收起'),
-                      waitDuration: const Duration(milliseconds: 400),
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        onEnter: (_) => setState(() => _collapseHover = true),
-                        onExit: (_) => setState(() => _collapseHover = false),
-                        child: GestureDetector(
-                          onTap: incoming.collapse,
-                          child: Container(
-                            width: 30,
-                            height: 30,
-                            decoration: BoxDecoration(
-                              color: _collapseHover
-                                  ? Colors.white.mdAlpha(0.18)
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: const Icon(
-                              Icons.close_fullscreen_rounded,
-                              size: 17,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            const MdDragArea(child: SizedBox(height: 46)),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(38, 24, 38, 28),
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(_inset, 0, _inset, _inset),
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: const BorderRadius.vertical(
+                      bottom: Radius.circular(8), top: Radius.circular(2)),
+                  border: Border.all(color: MdColors.cardBorder),
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          tr('当前远控连接'),
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: MdColors.textPrimary,
-                          ),
-                        ),
-                        if (sessions != null && sessions.isNotEmpty)
-                          _disconnectButton(
-                            tr('断开所有远控'),
-                            disconnecting ? null : () => incoming._disconnect(),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    if (error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Text(error, style: MdText.caption),
-                      )
-                    else if (disconnecting)
-                      Padding(
-                        padding: EdgeInsets.only(bottom: 12),
-                        child: Text(tr('正在断开远控…'), style: MdText.caption),
-                      ),
-                    if (sessions != null)
-                      for (final session in sessions)
-                        Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          decoration: mdCard(),
-                          child: ListTile(
-                            leading: const Icon(Icons.cast_connected_rounded,
-                                color: MdColors.accent),
-                            title: Text(
-                              session.name.trim().isEmpty
-                                  ? session.peerId
-                                  : session.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: MdText.title,
-                            ),
-                            subtitle: Text(
-                              tr('{0}  ·  {1}', [
-                                session.peerId,
-                                session.type == 'remote'
-                                    ? tr('远程控制')
-                                    : session.type
-                              ]),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: MdText.caption,
-                            ),
-                            trailing: _disconnectButton(
-                              tr('断开远控'),
-                              disconnecting
-                                  ? null
-                                  : () => incoming._disconnect(session.id),
-                            ),
-                          ),
-                        )
-                    else
-                      Container(
-                        height: 76,
-                        padding: const EdgeInsets.symmetric(horizontal: 18),
-                        decoration: mdCard(),
-                        child: Row(
+                    _hero(incoming, sessions, disconnecting),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding:
+                            const EdgeInsets.fromLTRB(_gutter, 26, _gutter, 28),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color: MdColors.accent,
-                                borderRadius: BorderRadius.circular(9),
-                              ),
-                              child: const Icon(
-                                Icons.cast_connected_rounded,
-                                size: 22,
-                                color: Colors.white,
-                              ),
-                            ),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    tr('{0} 台远程设备正在控制此电脑', [incoming.count]),
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w500,
-                                      color: MdColors.textPrimary,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Row(
-                                    children: [
-                                      Text(tr('远程控制'), style: MdText.caption),
-                                      Container(
-                                        width: 1,
-                                        height: 11,
-                                        margin: const EdgeInsets.symmetric(
-                                            horizontal: 8),
-                                        color: MdColors.cardBorder,
-                                      ),
-                                      ValueListenableBuilder<Duration>(
-                                        valueListenable: incoming._elapsed,
-                                        builder: (_, elapsed, __) => Text(
-                                          tr('连接时长 {0}', [
-                                            MdIncomingState._formatDuration(
-                                                elapsed)
-                                          ]),
-                                          style: MdText.caption.copyWith(
-                                            fontFeatures: const [
-                                              FontFeature.tabularFigures()
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 12),
                             Text(
-                              tr('请在连接管理窗口中管理连接'),
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: MdColors.textTertiary,
+                              tr('当前远控连接'),
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: MdColors.textPrimary,
                               ),
                             ),
+                            const SizedBox(height: 12),
+                            if (error != null || disconnecting)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: Text(error ?? tr('正在断开远控…'),
+                                    style: MdText.caption),
+                              ),
+                            if (sessions != null)
+                              for (final session in sessions)
+                                _SessionCard(
+                                  icon: session.peerId.startsWith('web-')
+                                      ? Icons.language_rounded
+                                      : Icons.desktop_windows_rounded,
+                                  title: session.name.trim().isEmpty
+                                      ? session.peerId
+                                      : session.name,
+                                  kind: session.type == 'remote'
+                                      ? tr('远程控制')
+                                      : session.type,
+                                  since: incoming._since[session.id],
+                                  onDisconnect: disconnecting
+                                      ? null
+                                      : () => incoming._disconnect(session.id),
+                                )
+                            else
+                              _SessionCard(
+                                icon: Icons.desktop_windows_rounded,
+                                title: tr('{0} 台远程设备正在控制此电脑', [incoming.count]),
+                                kind: tr('远程控制'),
+                                since: null,
+                                trailingText: tr('请在连接管理窗口中管理连接'),
+                              ),
                           ],
                         ),
                       ),
+                    ),
                   ],
                 ),
               ),
@@ -635,6 +457,291 @@ class _BeingControlledViewState extends State<BeingControlledView> {
           ],
         );
       },
+    );
+  }
+
+  Widget _hero(MdIncomingState incoming, List<_IncomingSession>? sessions,
+      bool disconnecting) {
+    return Container(
+      height: 140,
+      clipBehavior: Clip.antiAlias,
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: [MdColors.bannerStart, MdColors.bannerEnd],
+        ),
+      ),
+      child: Stack(
+        children: [
+          // Large faint mark, cropped by the hero's bottom edge.
+          Positioned(
+            right: 54,
+            bottom: -26,
+            child: Icon(
+              Icons.cast_rounded,
+              size: 150,
+              color: Colors.white.mdAlpha(0.13),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: _gutter),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ValueListenableBuilder<Duration>(
+                  valueListenable: incoming._elapsed,
+                  builder: (_, elapsed, __) => Text(
+                    '${tr('本机被控中')} ${MdIncomingState._formatDuration(elapsed)}',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 26,
+                      height: 1.2,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  tr('当前有 {0} 台设备正在控制此电脑', [incoming.count]),
+                  style: TextStyle(
+                    color: Colors.white.mdAlpha(0.95),
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Positioned(
+            top: 10,
+            right: 12,
+            child: _HeroIconButton(
+              icon: Icons.close_fullscreen_rounded,
+              tooltip: tr('收起'),
+              onTap: incoming.collapse,
+            ),
+          ),
+          if (sessions != null && sessions.isNotEmpty)
+            Positioned(
+              right: _gutter,
+              bottom: 38,
+              child: _Pill(
+                label: tr('断开所有远控'),
+                background: Colors.white,
+                hover: const Color(0xFFF2F5FA),
+                onTap: disconnecting ? null : () => incoming._disconnect(),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SessionCard extends StatelessWidget {
+  const _SessionCard({
+    required this.icon,
+    required this.title,
+    required this.kind,
+    required this.since,
+    this.onDisconnect,
+    this.trailingText,
+  });
+
+  final IconData icon;
+  final String title;
+  final String kind;
+  final DateTime? since;
+  final VoidCallback? onDisconnect;
+  final String? trailingText;
+
+  @override
+  Widget build(BuildContext context) {
+    final incoming = MdIncomingState.instance;
+    return Container(
+      height: 82,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF7F8FA),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: const Color(0xFFEDEFF2)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [MdColors.bannerEnd, MdColors.bannerStart],
+              ),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(icon, size: 22, color: Colors.white),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: MdColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Row(
+                  children: [
+                    Text(kind, style: _meta),
+                    Container(
+                      width: 1,
+                      height: 10,
+                      margin: const EdgeInsets.symmetric(horizontal: 8),
+                      color: const Color(0xFFD5D8DD),
+                    ),
+                    ValueListenableBuilder<Duration>(
+                      valueListenable: incoming._elapsed,
+                      builder: (_, elapsed, __) => Text(
+                        tr('连接时长 {0}', [
+                          MdIncomingState._formatDuration(since == null
+                              ? elapsed
+                              : DateTime.now().difference(since!))
+                        ]),
+                        style: _meta.copyWith(
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          if (trailingText != null)
+            Text(trailingText!,
+                style:
+                    const TextStyle(fontSize: 12, color: MdColors.textTertiary))
+          else
+            _Pill(
+              label: tr('断开远控'),
+              background: const Color(0xFFEBEDF0),
+              hover: const Color(0xFFE1E4E8),
+              onTap: onDisconnect,
+            ),
+        ],
+      ),
+    );
+  }
+
+  static const _meta = TextStyle(fontSize: 12, color: MdColors.textSecondary);
+}
+
+/// Small rounded button used in the hero and on session cards.
+class _Pill extends StatefulWidget {
+  const _Pill({
+    required this.label,
+    required this.background,
+    required this.hover,
+    required this.onTap,
+  });
+
+  final String label;
+  final Color background;
+  final Color hover;
+  final VoidCallback? onTap;
+
+  @override
+  State<_Pill> createState() => _PillState();
+}
+
+class _PillState extends State<_Pill> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _hover && enabled ? widget.hover : widget.background,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              color: enabled ? MdColors.textPrimary : MdColors.textTertiary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HeroIconButton extends StatefulWidget {
+  const _HeroIconButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  State<_HeroIconButton> createState() => _HeroIconButtonState();
+}
+
+class _HeroIconButtonState extends State<_HeroIconButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 400),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: _hover ? Colors.white.mdAlpha(0.18) : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Icon(widget.icon, size: 16, color: Colors.white),
+          ),
+        ),
+      ),
     );
   }
 }

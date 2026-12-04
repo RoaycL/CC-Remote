@@ -26,6 +26,7 @@ import 'widgets/top_bar.dart';
 import 'update.dart';
 import 'updater/update_model.dart';
 import 'i18n/i18n.dart';
+import 'widgets/drag_area.dart';
 
 /// 主窗口固定 920×680（与 UU 一致，不可拉伸）。名字沿用旧的以免改动上游 main.dart 的调用。
 const mdMainWindowSize = Size(920, 680);
@@ -125,7 +126,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
                       children: [
                         // Room for the macOS traffic lights; aligns banner top
                         // with the top bar divider.
-                        const DragToMoveArea(child: SizedBox(height: 44)),
+                        const MdDragArea(child: SizedBox(height: 44)),
                         const IncomingBanner(),
                         Expanded(
                           child: AnimatedBuilder(
@@ -226,7 +227,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        DragToMoveArea(
+        MdDragArea(
           child: MdTopBar(
             title: title,
             peer: peer,

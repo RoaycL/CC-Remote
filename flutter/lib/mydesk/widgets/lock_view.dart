@@ -1,12 +1,12 @@
 // Full-window cover shown while 安全锁定 is on. Only gates the local UI:
 // the incoming service keeps running, so the machine stays reachable.
 import 'package:flutter/material.dart';
-import 'package:window_manager/window_manager.dart';
 
 import '../brand.dart';
 import '../security/app_lock.dart';
 import '../theme.dart';
 import '../i18n/i18n.dart';
+import 'drag_area.dart';
 
 class MdLockView extends StatefulWidget {
   const MdLockView({super.key});
@@ -40,8 +40,7 @@ class _MdLockViewState extends State<MdLockView> {
       color: MdColors.contentBg,
       child: Column(
         children: [
-          const DragToMoveArea(
-              child: SizedBox(height: 44, width: double.infinity)),
+          const MdDragArea(child: SizedBox(height: 44, width: double.infinity)),
           Expanded(
             child: Center(
               child: Column(
