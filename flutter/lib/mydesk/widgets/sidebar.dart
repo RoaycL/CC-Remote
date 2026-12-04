@@ -7,6 +7,7 @@ import '../devices.dart';
 import '../home.dart';
 import '../theme.dart';
 import '../i18n/i18n.dart';
+import '../remote_sessions/remote_sessions.dart';
 
 class MdSidebar extends StatefulWidget {
   final MdNavState state;
@@ -22,6 +23,24 @@ class _MdSidebarState extends State<MdSidebar> {
   bool _devicesOpen = true;
   bool _assistOpen = true;
   static const _maxSidebarDevices = 8;
+
+  @override
+  void initState() {
+    super.initState();
+    MdRemoteSessions.instance.addListener(_onSessions);
+    MdRemoteSessions.instance.watch();
+  }
+
+  void _onSessions() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    MdRemoteSessions.instance.removeListener(_onSessions);
+    MdRemoteSessions.instance.unwatch();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -44,6 +63,7 @@ class _MdSidebarState extends State<MdSidebar> {
               label: mdDisplayName(p),
               offline: !p.online,
               selected: s.nav == MdNav.device && s.deviceId == p.id,
+              badge: MdRemoteSessions.instance.countOf(p.id),
               onTap: () => widget.onNavigate(MdNavState(MdNav.device, p.id)),
             ),
           _NavItem(
@@ -161,6 +181,7 @@ class _NavItem extends StatefulWidget {
   final bool selected;
   final bool offline;
   final bool? dot;
+  final int badge;
   final VoidCallback onTap;
   const _NavItem({
     required this.leading,
@@ -169,6 +190,7 @@ class _NavItem extends StatefulWidget {
     required this.onTap,
     this.offline = false,
     this.dot,
+    this.badge = 0,
   });
 
   @override
@@ -212,6 +234,7 @@ class _NavItemState extends State<_NavItem> {
                     overflow: TextOverflow.ellipsis,
                     style: widget.offline ? MdText.itemOffline : MdText.item),
               ),
+              if (widget.badge > 0) _ControlledBadge(count: widget.badge),
             ],
           ),
         ),
@@ -255,6 +278,41 @@ class _DeviceIcon extends StatelessWidget {
         borderRadius: BorderRadius.circular(6),
       ),
       child: Icon(mdPlatformIcon(peer), size: 14, color: Colors.white),
+    );
+  }
+}
+
+/// 「被控中」 count next to a device that someone is controlling right now.
+class _ControlledBadge extends StatelessWidget {
+  final int count;
+  const _ControlledBadge({required this.count});
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tr('{0} 个远程连接', [count]),
+      waitDuration: const Duration(milliseconds: 400),
+      child: Container(
+        height: 18,
+        padding: const EdgeInsets.symmetric(horizontal: 5),
+        decoration: BoxDecoration(
+          color: MdColors.accentSoft,
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.screen_share_outlined,
+                size: 11, color: MdColors.accent),
+            const SizedBox(width: 3),
+            Text('$count',
+                style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: MdColors.accent)),
+          ],
+        ),
+      ),
     );
   }
 }

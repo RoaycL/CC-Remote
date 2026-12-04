@@ -10,6 +10,8 @@ import '../theme.dart';
 import '../widgets/device_sheets.dart';
 import '../i18n/i18n.dart';
 import '../widgets/incoming_banner.dart' show MdIncomingState;
+import '../widgets/remote_sessions_panel.dart';
+import '../devices/device_groups.dart' show isThisDevice;
 import '../wallpaper/wallpaper_service.dart';
 
 class DevicePage extends StatelessWidget {
@@ -24,7 +26,14 @@ class DevicePage extends StatelessWidget {
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 600),
-          child: _PreviewCard(peer: peer),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              MdRemoteSessionsPanel(
+                  deviceId: peer.id, isSelf: isThisDevice(peer)),
+              _PreviewCard(peer: peer),
+            ],
+          ),
         ),
       ),
     );
