@@ -12,6 +12,7 @@ import '../devices/device_groups.dart';
 import '../theme.dart';
 import '../wake/wake_model.dart';
 import 'md_dialog.dart';
+import 'incoming_banner.dart' show MdIncomingState;
 import '../i18n/i18n.dart';
 
 MdDeviceActions get _actions => MdDeviceActions.instance;
@@ -126,7 +127,8 @@ Future<void> showMdDeviceInfo(BuildContext context, Peer p) {
   return showMdDialog<void>(
     context,
     builder: (ctx) => AnimatedBuilder(
-      animation: MdDevices.instance,
+      animation:
+          Listenable.merge([MdDevices.instance, MdIncomingState.instance]),
       builder: (ctx, _) {
         final peer = MdDevices.instance.byId(p.id) ?? p;
         final info = _actions.info(peer);

@@ -60,6 +60,12 @@ class MdIncomingState extends ChangeNotifier {
   int get count => _count;
   bool get expanded => _expanded;
 
+  /// Whether this device is registered with the ID server right now
+  /// (`status_num == 1`). The account device list lags behind after a
+  /// restart, so 「本机」 uses this instead of the server's online flag.
+  bool _selfOnline = false;
+  bool get selfOnline => _selfOnline;
+
   static String _formatDuration(Duration elapsed) {
     final total = elapsed.inSeconds;
     final h = (total ~/ 3600).toString().padLeft(2, '0');
@@ -111,9 +117,11 @@ class MdIncomingState extends ChangeNotifier {
     int n = 0;
     String? instance;
     List<_IncomingSession>? sessions;
+    var selfOnline = false;
     try {
       final raw = await bind.mainGetConnectStatus();
       final status = jsonDecode(raw);
+      selfOnline = status is Map && status['status_num'] == 1;
       if (status is Map && status['status_num'] != -1) {
         final v = status['video_conn_count'];
         if (v is int) n = v;
@@ -133,6 +141,10 @@ class MdIncomingState extends ChangeNotifier {
       }
     } catch (error) {
       debugPrint('Could not read incoming session status: $error');
+    }
+    if (selfOnline != _selfOnline) {
+      _selfOnline = selfOnline;
+      notifyListeners();
     }
     final instanceChanged = _serverInstance != instance;
     final sessionsChanged = !_sameSessions(_sessions, sessions);

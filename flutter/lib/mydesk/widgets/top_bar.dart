@@ -11,6 +11,7 @@ import '../theme.dart';
 import 'popover.dart';
 import 'device_sheets.dart';
 import '../devices/device_actions.dart';
+import 'incoming_banner.dart' show MdIncomingState;
 import '../i18n/i18n.dart';
 
 class MdTopBar extends StatelessWidget {
@@ -37,7 +38,10 @@ class MdTopBar extends StatelessWidget {
         children: [
           const SizedBox(width: 36),
           if (peer != null) ...[
-            _StatusPill(online: peer!.online),
+            AnimatedBuilder(
+              animation: MdIncomingState.instance,
+              builder: (_, __) => _StatusPill(online: mdPeerOnline(peer!)),
+            ),
             const SizedBox(width: 10),
           ],
           Expanded(

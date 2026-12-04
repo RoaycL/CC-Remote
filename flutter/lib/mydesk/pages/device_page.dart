@@ -9,6 +9,7 @@ import '../devices/device_actions.dart';
 import '../theme.dart';
 import '../widgets/device_sheets.dart';
 import '../i18n/i18n.dart';
+import '../widgets/incoming_banner.dart' show MdIncomingState;
 import '../wallpaper/wallpaper_service.dart';
 
 class DevicePage extends StatelessWidget {
@@ -106,10 +107,9 @@ class _HeroState extends State<_Hero> {
   @override
   Widget build(BuildContext context) {
     final p = widget.peer;
-    final online = p.online;
     return AnimatedBuilder(
-      animation: MdWake.instance,
-      builder: (context, _) => _build(context, p, online),
+      animation: Listenable.merge([MdWake.instance, MdIncomingState.instance]),
+      builder: (context, _) => _build(context, p, mdPeerOnline(p)),
     );
   }
 

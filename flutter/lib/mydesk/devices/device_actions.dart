@@ -11,6 +11,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../devices.dart';
 import 'device_groups.dart';
+import '../widgets/incoming_banner.dart' show MdIncomingState;
 import '../i18n/i18n.dart';
 
 enum MdTool {
@@ -25,6 +26,11 @@ enum MdTool {
   wakeOnLan,
   createShortcut,
 }
+
+/// Online state shown for [p]. This device uses its own live registration
+/// state; the account device list only catches up after a refresh.
+bool mdPeerOnline(Peer p) =>
+    isThisDevice(p) ? MdIncomingState.instance.selfOnline : p.online;
 
 class MdToolInfo {
   final MdTool tool;
@@ -602,7 +608,7 @@ class MdDeviceActions extends ChangeNotifier {
       tags: List.unmodifiable(
         p.tags.map((e) => e.toString()).where((e) => e.isNotEmpty),
       ),
-      online: p.online,
+      online: mdPeerOnline(p),
       isSelf: self,
       isFavorite: MdDevices.instance.isFavorite(p.id),
       canWake: canWake(p),
