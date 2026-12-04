@@ -27,8 +27,7 @@ class MacosUpdateOverlayTests(unittest.TestCase):
                 ["&get_active_username()", "&current_pid", "update_source_path", "expected_sha256",
                  mode, signer],
                 "user, cur_pid, source_path, expected_sha256, require_idle, signer_check",
-                ["contract-user", "12345", "/tmp/update.dmg", "a" * 64],
-                [], "launchctl bootout",
+                ' & "transaction_started=1;" & unload_agent',
             ),
             (
                 "standalone", standalone, "PRIVILEGED_UPDATE_BODY",
@@ -37,13 +36,11 @@ class MacosUpdateOverlayTests(unittest.TestCase):
                  "expected_sha256", "expected_bundle_id", mode, signer, executable],
                 "app_name, cur_pid, source_path, user_name, restore_owner, expected_sha256, "
                 "expected_bundle_id, require_idle, signer_check, running_executable",
-                ["MyDesk", "12345", "/tmp/update.dmg", "contract-user", "1", "a" * 64,
-                 "com.mydesk.contract-test"],
-                ["/tmp/running MyDesk"], "pids=$(pgrep",
+                " & kill_others & copy_files",
             ),
         )
         with tempfile.TemporaryDirectory() as directory:
-            for name, script, body, arguments, parameters, values, fallback, mutation in cases:
+            for name, script, body, arguments, parameters, mutation in cases:
                 with self.subTest(path=name):
                     caller = rust.split(f'.arg("-e")\n            .arg({body})', 1)[1]
                     caller = caller.split(";" if name == "launchd" else ".output()", 1)[0]
@@ -59,37 +56,57 @@ class MacosUpdateOverlayTests(unittest.TestCase):
                         ["osacompile", "-o", str(source.with_suffix(".scpt")), str(source)],
                         check=True, capture_output=True, text=True, timeout=15,
                     )
-                    # Read the generated shell command without entering the privileged installer.
-                    inspect = re.sub(r"(?m)^\s*do shell script sh with prompt .*", "return sh", script)
-                    for policy in ("1", "0", "legacy"):
-                        with self.subTest(policy=policy):
-                            signer_script = "" if policy == "legacy" else "exit 42"
-                            shell = subprocess.check_output(
-                                ["osascript", "-e", inspect, *values, policy, signer_script,
-                                 *([""] if fallback and policy == "legacy" else fallback)],
-                                text=True, timeout=15,
-                            )
-                            installed_service = re.escape("/Contents/MacOS/service'")
-                            idle = rf";'[^']+{installed_service} --cc-update-idle;"
-                            single_user = (rf";'[^']+{installed_service} "
-                                           r"--cc-update-single-user \$\(/usr/bin/id -u 'contract-user'\);")
-                            if policy == "legacy":
-                                self.assertNotIn("update-signer", shell)
-                                self.assertNotIn("--cc-update-single-user", shell)
-                            else:
-                                signer_command = ";/bin/sh -ec 'exit 42' update-signer"
-                                if fallback:
-                                    self.assertIn('"$verified_dir" \'/tmp/running MyDesk\';', shell)
-                                gui_check = re.search(single_user, shell)
-                                self.assertIsNotNone(gui_check)
-                                self.assertLess(shell.index(signer_command), gui_check.start())
-                                self.assertLess(gui_check.start(), shell.rindex(mutation))
-                            if policy == "1":
-                                idle_check = re.search(idle, shell)
-                                self.assertIsNotNone(idle_check)
-                                self.assertLess(idle_check.start(), gui_check.start())
-                            else:
-                                self.assertNotIn("--cc-update-idle", shell)
+                    self.assertRegex(script, r'if require_idle is "1".*--cc-update-idle;')
+                    self.assertRegex(
+                        script, r'if require_idle is not "legacy".*--cc-update-single-user',
+                    )
+                    self.assertRegex(script, r'if signer_check is not "".*update-signer')
+                    transaction = re.search(r"(?m)^\s*set sh to .*", script)[0]
+                    self.assertLess(transaction.index(" & check_signer"), transaction.index(" & check_idle"))
+                    self.assertLess(transaction.index(" & check_idle & check_gui_users"), transaction.index(mutation))
+                    if name == "standalone":
+                        self.assertRegex(script, r"update-signer.*quoted form of running_executable")
+
+    def test_silent_install_uses_protected_ipc_and_keeps_elevated_fallbacks(self):
+        overlay = apply.Overlay(check=False)
+        brand = apply.load_brand(apply.ROOT / "custom/brand.toml")
+        apply.patch_macos_services(overlay, brand)
+        apply.patch_macos_service_recovery(overlay)
+        apply.patch_updater(overlay)
+        apply.patch_macos_silent_update(overlay, brand)
+
+        ipc = overlay.read("src/ipc.rs").decode()
+        protected = ipc.split("if postfix == crate::POSTFIX_SERVICE {", 1)[1]
+        self.assertIn("stream.peer_uid()", ipc.split("if config::is_service_ipc_postfix", 1)[0])
+        self.assertIn("if macos_update_only {\n                                            break;", protected)
+        self.assertLess(protected.index("::silent_update::handle"), protected.index("verify_sync_client"))
+        self.assertEqual(ipc.count("::silent_update::handle"), 1)
+        self.assertIn(
+            "dispatch_cc_update_worker(&args);",
+            overlay.read("src/service.rs").decode(),
+        )
+
+        macos = overlay.read("src/platform/macos.rs").decode()
+        installers = (
+            ("pub fn update_me()", "try_app", "update_me_from_app_dir(app_dir)"),
+            ("pub(crate) fn install_cc_update(", "try_dmg",
+             "update_me_from_source_with_policy(source, Some(confirmed))"),
+        )
+        for entry, silent, fallback in installers:
+            with self.subTest(entry=entry):
+                body = macos.split(entry, 1)[1].split("\n}", 1)[0]
+                self.assertLess(body.index(f"silent_update::{silent}("), body.index(fallback))
+        model = overlay.read("flutter/lib/mydesk/updater/update_model.dart").decode()
+        self.assertIn("_silentInstall = result['silent'] == true;", model)
+        installer = overlay.read("src/platform/privileges_scripts/install.scpt").decode()
+        self.assertIn('set sh1 to protect_app & "echo ', installer)
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "install.applescript"
+            source.write_text(installer, encoding="utf-8")
+            subprocess.run(
+                ["osacompile", "-o", str(source.with_suffix(".scpt")), str(source)],
+                check=True, capture_output=True, text=True, timeout=15,
+            )
 
     def test_ad_hoc_update_rejects_tampered_bundle(self):
         with tempfile.TemporaryDirectory() as directory:

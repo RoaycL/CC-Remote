@@ -57,7 +57,7 @@ fn number(part: Option<&str>) -> ResultType<&str> {
     }
 }
 
-fn version(value: &str) -> ResultType<(u16, u16, u16, u64)> {
+pub(crate) fn version(value: &str) -> ResultType<(u16, u16, u16, u64)> {
     let (base, build) = value.split_once('+').unwrap_or((value, "0"));
     let mut components = base.split('.');
     let major = number(components.next())?.parse()?;
@@ -430,6 +430,13 @@ fn resume_asset(client: &Client, asset: &Asset, path: &Path, request: u64) -> Re
     Ok(())
 }
 
+fn silent_available() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::silent_update::available();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 fn can_install() -> bool {
     let app = crate::get_app_name();
     if app.eq_ignore_ascii_case("RustDesk") {
@@ -440,15 +447,11 @@ fn can_install() -> bool {
         && crate::platform::is_msi_installed().unwrap_or(false);
     #[cfg(target_os = "macos")]
     {
-        use hbb_common::libc;
         let applications = Path::new("/Applications");
         let expected = applications.join(format!("{app}.app/Contents/MacOS/{app}"));
         return std::env::current_exe()
             .and_then(fs::canonicalize)
-            .is_ok_and(|exe| exe == expected)
-            && unsafe {
-                libc::access(b"/Applications\0".as_ptr().cast(), libc::W_OK | libc::X_OK)
-            } == 0;
+            .is_ok_and(|exe| exe == expected);
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     false
@@ -629,6 +632,7 @@ pub(crate) fn command(command: &str) -> String {
                     "publishedAt": release.as_ref().map(|r| &r.published_at),
                     "total": asset.as_ref().map(|(asset, _)| asset.size),
                     "canInstall": can_install,
+                    "silent": can_install && silent_available(),
                 });
                 state.release = release;
                 Ok(result)

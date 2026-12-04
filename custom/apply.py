@@ -2263,7 +2263,12 @@ def patch_updater(overlay):
                     "    path: &str, sha256: &str, size: u64, confirmed: bool,\n"
                     ") -> ResultType<()> {\n"
                     "    let verified = copy_and_verify_dmg_file(path, sha256, Some(size))?;\n"
-                    "    update_me_from_source_with_policy(verified_dmg_update_source(&verified)?, Some(confirmed))?;\n"
+                    "    let source = verified_dmg_update_source(&verified)?;\n"
+                    "    if silent_update::try_dmg(verified_dmg_path(&verified)?, confirmed)? {\n"
+                    "        silent_update::open_updated_app();\n"
+                    "    } else {\n"
+                    "        update_me_from_source_with_policy(source, Some(confirmed))?;\n"
+                    "    }\n"
                     "    drop(verified);\n"
                     "    crate::updater::cc::cleanup_installed_download(Path::new(path));\n"
                     "    extern \"C\" { fn QuitCcUpdateGuiOnMainThread(); }\n"
@@ -4572,6 +4577,135 @@ def patch_macos_service_recovery(overlay):
     }''')
 
 
+def patch_macos_silent_update(overlay, brand):
+    macos = "src/platform/macos.rs"
+    module = "crate::platform::macos::silent_update"
+    app, org, bundle = (brand[key] for key in ("app_name", "org", "bundle_id_macos"))
+    anchor = "mod update_temp;"
+    overlay.literal(macos, "macOS silent updater module", anchor, anchor + f'''
+
+pub(crate) mod silent_update {{
+    const APP_NAME: &str = "{app}";
+    const FULL_NAME: &str = "{org}.{app}";
+    const BUNDLE_ID: &str = "{bundle}";
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/macos_silent_update.rs"));
+}}
+
+pub fn dispatch_cc_update_worker(args: &[String]) {{
+    if args.get(1).map(String::as_str) == Some(silent_update::WORKER_ARG) {{
+        if let Err(err) = silent_update::worker(&args[2..]) {{
+            eprintln!("CC macOS update worker failed: {{err:#}}");
+            std::process::exit(1);
+        }}
+        std::process::exit(0);
+    }}
+}}''')
+    anchor = "    update_me_from_app_dir(app_dir)\n}"
+    overlay.literal(macos, "try the root service for bare macOS --update", anchor,
+                    "    if silent_update::try_app(Path::new(&app_dir))? {\n"
+                    "        silent_update::reopen_after_cli_update();\n"
+                    "        return Ok(());\n"
+                    "    }\n" + anchor)
+    anchor = "    crate::common::load_custom_client();"
+    overlay.literal("src/service.rs", "dispatch the detached macOS transaction worker", anchor,
+                    "    librustdesk::platform::dispatch_cc_update_worker(&args);\n" + anchor)
+
+    ipc = "src/ipc.rs"
+    anchor = "    MyDeskAgentRestart(Option<bool>),"
+    overlay.literal(ipc, "silent macOS update IPC messages", anchor, anchor + f'''
+    #[cfg(target_os = "macos")]
+    MyDeskUpdateRequest({module}::Request),
+    #[cfg(target_os = "macos")]
+    MyDeskUpdateReply({module}::Reply),''')
+    anchor = '''                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    if config::is_service_ipc_postfix(&postfix) {'''
+    overlay.literal(ipc, "limit staged macOS binaries to the update protocol", anchor, f'''                    #[cfg(target_os = "macos")]
+                    let macos_update_only = postfix == crate::POSTFIX_SERVICE
+                        && {module}::may_request(stream.peer_uid())
+                        && ipc_auth::ensure_peer_executable_matches_current_by_pid_opt(
+                            stream.peer_pid(), &postfix,
+                        ).is_err();
+                    #[cfg(target_os = "linux")]
+                    let macos_update_only = false;
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    if config::is_service_ipc_postfix(&postfix) && !macos_update_only {{''')
+    anchor = "                            match stream.next().await {"
+    overlay.literal(ipc, "bound the first frame of an update-only IPC connection", anchor,
+                    '''                            #[cfg(target_os = "macos")]
+                            let next = if macos_update_only {
+                                stream.inner.codec_mut().set_max_packet_length(8192);
+                                stream.next_timeout(2000).await
+                            } else {
+                                stream.next().await
+                            };
+                            #[cfg(not(target_os = "macos"))]
+                            let next = stream.next().await;
+                            match next {''')
+    anchor = '                                        if matches!(&data, Data::SyncConfig(_)) {'
+    overlay.literal(ipc, "dispatch updates only on the protected service socket", anchor,
+                    f'''                                        #[cfg(target_os = "macos")]
+                                        if let Data::MyDeskUpdateRequest(request) = data {{
+                                            {module}::handle(&mut stream, request).await;
+                                            break;
+                                        }}
+                                        if macos_update_only {{
+                                            break;
+                                        }}
+''' + anchor)
+    overlay.literal(ipc, "document service IPC allowlist",
+                    "the protected `_service` channel is used only for\n"
+                    "                                    // syncing config between root service and the active user process.",
+                    "the protected `_service` channel handles config sync and\n"
+                    "                                    // the separately authorized macOS install protocol.")
+    overlay.literal(ipc, "document service socket authorization",
+                    "// channel is further restricted by an explicit message allowlist (SyncConfig\n"
+                    "                // only).",
+                    "// channel is further restricted by an explicit message allowlist.")
+    anchor = '''    pub(crate) fn macos_peer_process(&self) -> Option<(u32, u32)> {
+        Some((self.peer_uid()?, self.peer_pid()?))
+    }'''
+    overlay.literal("src/ipc/auth.rs", "pass the authenticated socket to the detached worker", anchor,
+                    anchor + '''
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn macos_update_socket(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+        let fd = self.inner.get_ref().as_raw_fd();
+        // The stream owns the FD for the duration of this borrow.
+        unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()
+    }''')
+
+    installer = "src/platform/privileges_scripts/install.scpt"
+    anchor = '  set sh1 to "echo '
+    overlay.literal(installer, "protect the first installed app before starting the root service", anchor,
+                    f'''  set app_path to quoted form of "/Applications/{app}.app"
+  set protect_app to "test -d " & app_path & " && test ! -L " & app_path & " && /usr/sbin/chown -Rh root:wheel " & app_path & " && /usr/bin/find -P " & app_path & " '(' -type d -o -type f ')' -exec /bin/chmod -N {{}} + && /bin/chmod -R -P go-w " & app_path & " || exit 1;"
+
+  set sh1 to protect_app & "echo ''')
+
+    model = "flutter/lib/mydesk/updater/update_model.dart"
+    for anchor, new in (
+        ("  bool _canInstallInPlace = false;", "  bool _silentInstall = false;"),
+        ("  bool get canInstallInPlace => _canInstallInPlace;",
+         "  bool get silentInstall => _silentInstall;"),
+        ("      _canInstallInPlace = result['canInstall'] == true;",
+         "      _silentInstall = result['silent'] == true;"),
+    ):
+        overlay.literal(model, "macOS silent updater capability", anchor, anchor + "\n" + new)
+    model_test = "flutter/test/mydesk_update_model_test.dart"
+    anchor = """            return ++checks == 2 ? '{"failed":true}' : jsonEncode(release);"""
+    overlay.literal(model_test, "exercise service install capability in the updater model", anchor,
+                    """            return ++checks == 2
+                ? '{"failed":true}'
+                : jsonEncode({...release, 'silent': true});""")
+    anchor = "      await model.check();\n      await model.check();"
+    overlay.literal(model_test, "report silent installs to the updater UI", anchor,
+                    "      await model.check();\n      expect(model.silentInstall, isTrue);\n"
+                    "      await model.check();")
+    anchor = "      expect(model.manualOnly, isTrue);"
+    overlay.literal(model_test, "preserve checks from older native clients", anchor,
+                    anchor + "\n      expect(model.silentInstall, isFalse);")
+
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -4601,6 +4735,7 @@ def main():
         patch_windows(overlay, brand)
         patch_linux(overlay, brand)
         patch_updater(overlay)
+        patch_macos_silent_update(overlay, brand)
         patch_wake(overlay)
         patch_wallpaper(overlay)
         patch_verification_method(overlay)

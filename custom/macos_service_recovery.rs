@@ -399,7 +399,7 @@ async fn launchctl(args: &[&str]) -> std::io::Result<std::process::Output> {
         .await
 }
 
-fn launchd_pid(output: &[u8]) -> Option<u32> {
+pub(super) fn launchd_pid(output: &[u8]) -> Option<u32> {
     String::from_utf8_lossy(output)
         .lines()
         .find_map(|line| line.trim().strip_prefix("pid = ")?.parse().ok())
