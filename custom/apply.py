@@ -291,9 +291,13 @@ def patch_macos_build(overlay, brand):
     info = f"{MACOS}/Runner/Info.plist"
     bundle_name = "\t<key>CFBundleName</key>\n\t<string>$(PRODUCT_NAME)</string>"
     display = brand["display_name"]
+    # The bundle keeps its technical name (/Applications/{name}.app is used at runtime), so
+    # Info.plist must match the file name; Finder, Dock and System Settings then show the
+    # localized name from InfoPlist.strings, which build.py writes after the Flutter build.
     overlay.literal(info, "bundle display names", bundle_name,
-                    f"\t<key>CFBundleDisplayName</key>\n\t<string>{display}</string>\n"
-                    f"\t<key>CFBundleName</key>\n\t<string>{display}</string>")
+                    f"\t<key>CFBundleDisplayName</key>\n\t<string>{name}</string>\n"
+                    f"\t<key>CFBundleName</key>\n\t<string>{name}</string>\n"
+                    "\t<key>LSHasLocalizedDisplayName</key>\n\t<true/>")
     overlay.literal(info, "CFBundleURLName", f"<string>{PUBLIC_ID}</string>", f"<string>{bundle}</string>")
     overlay.literal(info, "CFBundleURLSchemes", "<string>rustdesk</string>", f"<string>{name.lower()}</string>")
     menu = f"{MACOS}/Runner/Base.lproj/MainMenu.xib"
@@ -304,6 +308,17 @@ def patch_macos_build(overlay, brand):
                         f'title="{title}{display}"', count)
     for path, count in (("build.py", 13), ("res/osx-dist.sh", 4)):
         overlay.literal(path, "macOS app paths and packaging references", "RustDesk.app", f"{name}.app", count)
+    service_copy = ("    system2('cp -rf ../target/release/service "
+                    f"./build/macos/Build/Products/Release/{name}.app/Contents/MacOS/')")
+    strings = f'"CFBundleDisplayName" = "{display}";\n"CFBundleName" = "{display}";\n'
+    overlay.literal("build.py", "localized macOS display name", service_copy, service_copy + (
+        "\n    for lproj in ('en', 'zh-Hans', 'zh-Hant'):"
+        # Joined so the bundle path does not count as another "<name>.app" reference above.
+        f"\n        lproj_dir = os.path.join('./build/macos/Build/Products/Release', '{name}' + '.app',"
+        "\n                                 'Contents', 'Resources', lproj + '.lproj')"
+        "\n        os.makedirs(lproj_dir, exist_ok=True)"
+        "\n        with open(os.path.join(lproj_dir, 'InfoPlist.strings'), 'w', encoding='utf-8') as f:"
+        f"\n            f.write({json.dumps(strings, ensure_ascii=False)})"))
     artifact = brand["artifact_name"]
     overlay.literal("build.py", "Flutter DMG volume name", "RustDesk Installer", f"{artifact} Installer")
     overlay.literal("build.py", "cargo-bundle DMG staging name", "RustDesk %s.dmg", f"{name} %s.dmg", 2)
