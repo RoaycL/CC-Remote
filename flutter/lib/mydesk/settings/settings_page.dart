@@ -24,19 +24,21 @@ enum MdSettingsTab { general, security, keyboard, network }
 extension on MdSettingsTab {
   String get label => [tr('常规'), tr('安全'), tr('键盘'), tr('网络')][index];
   IconData get icon => const [
-        Icons.settings_outlined,
-        Icons.lock_outline_rounded,
-        Icons.keyboard_alt_outlined,
-        Icons.language_rounded,
-      ][index];
+    Icons.settings_outlined,
+    Icons.lock_outline_rounded,
+    Icons.keyboard_alt_outlined,
+    Icons.language_rounded,
+  ][index];
 }
 
 bool get _mac => Platform.isMacOS;
 
 /// macOS: opens the settings sheet. Windows/Linux callers should navigate to
 /// [MdSettingsPage] inside the main window instead (sidebar 「设置」).
-Future<void> showMdSettings(BuildContext context,
-    {MdSettingsTab tab = MdSettingsTab.general}) {
+Future<void> showMdSettings(
+  BuildContext context, {
+  MdSettingsTab tab = MdSettingsTab.general,
+}) {
   MdSettings.instance.load();
   MdServerSettings.instance.reload();
   return showGeneralDialog(
@@ -52,7 +54,9 @@ Future<void> showMdSettings(BuildContext context,
       return FadeTransition(
         opacity: c,
         child: ScaleTransition(
-            scale: Tween(begin: 0.97, end: 1.0).animate(c), child: child),
+          scale: Tween(begin: 0.97, end: 1.0).animate(c),
+          child: child,
+        ),
       );
     },
   ).whenComplete(MdSettings.instance.lock);
@@ -87,9 +91,10 @@ class _MacSettingsWindowState extends State<_MacSettingsWindow> {
           border: Border.all(color: Colors.black.mdAlpha(0.12), width: 0.5),
           boxShadow: const [
             BoxShadow(
-                color: Color(0x33000000),
-                blurRadius: 40,
-                offset: Offset(0, 18)),
+              color: Color(0x33000000),
+              blurRadius: 40,
+              offset: Offset(0, 18),
+            ),
           ],
         ),
         clipBehavior: Clip.antiAlias,
@@ -120,7 +125,8 @@ class _MacToolbar extends StatelessWidget {
       decoration: BoxDecoration(
         color: const Color(0xFFFBFBFC),
         border: Border(
-            bottom: BorderSide(color: Colors.black.mdAlpha(0.08), width: 0.5)),
+          bottom: BorderSide(color: Colors.black.mdAlpha(0.08), width: 0.5),
+        ),
       ),
       child: Column(
         children: [
@@ -130,15 +136,19 @@ class _MacToolbar extends StatelessWidget {
             child: Stack(
               alignment: Alignment.center,
               children: [
-                Text(tr('设置'),
-                    style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: MdColors.textPrimary)),
+                Text(
+                  tr('设置'),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: MdColors.textPrimary,
+                  ),
+                ),
                 Positioned(
                   right: 8,
                   child: _CloseButton(
-                      onTap: () => Navigator.of(context).maybePop()),
+                    onTap: () => Navigator.of(context).maybePop(),
+                  ),
                 ),
               ],
             ),
@@ -150,7 +160,10 @@ class _MacToolbar extends StatelessWidget {
               children: [
                 for (final t in MdSettingsTab.values)
                   _MacTabButton(
-                      tab: t, selected: t == tab, onTap: () => onTab(t)),
+                    tab: t,
+                    selected: t == tab,
+                    onTap: () => onTab(t),
+                  ),
               ],
             ),
           ),
@@ -192,9 +205,11 @@ class _CloseButtonState extends State<_CloseButton> {
               shape: BoxShape.circle,
               color: Colors.black.mdAlpha(_hover ? 0.10 : 0.05),
             ),
-            child: Icon(Icons.close_rounded,
-                size: 14,
-                color: _hover ? MdColors.textPrimary : MdColors.textSecondary),
+            child: Icon(
+              Icons.close_rounded,
+              size: 14,
+              color: _hover ? MdColors.textPrimary : MdColors.textSecondary,
+            ),
           ),
         ),
       ),
@@ -206,8 +221,11 @@ class _MacTabButton extends StatefulWidget {
   final MdSettingsTab tab;
   final bool selected;
   final VoidCallback onTap;
-  const _MacTabButton(
-      {required this.tab, required this.selected, required this.onTap});
+  const _MacTabButton({
+    required this.tab,
+    required this.selected,
+    required this.onTap,
+  });
 
   @override
   State<_MacTabButton> createState() => _MacTabButtonState();
@@ -235,8 +253,8 @@ class _MacTabButtonState extends State<_MacTabButton> {
             color: sel
                 ? Colors.black.mdAlpha(0.06)
                 : _hover
-                    ? Colors.black.mdAlpha(0.035)
-                    : Colors.transparent,
+                ? Colors.black.mdAlpha(0.035)
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(8),
           ),
           child: Column(
@@ -244,11 +262,14 @@ class _MacTabButtonState extends State<_MacTabButton> {
             children: [
               Icon(widget.tab.icon, size: 21, color: color),
               const SizedBox(height: 3),
-              Text(widget.tab.label,
-                  style: TextStyle(
-                      fontSize: 11,
-                      color: color,
-                      fontWeight: sel ? FontWeight.w600 : FontWeight.w400)),
+              Text(
+                widget.tab.label,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: color,
+                  fontWeight: sel ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
             ],
           ),
         ),
@@ -293,19 +314,23 @@ class _MdSettingsPageState extends State<MdSettingsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(tr('设置'),
-                style: TextStyle(
-                    fontSize: 26,
-                    fontWeight: FontWeight.w700,
-                    color: MdColors.textPrimary)),
+            Text(
+              tr('设置'),
+              style: TextStyle(
+                fontSize: 26,
+                fontWeight: FontWeight.w700,
+                color: MdColors.textPrimary,
+              ),
+            ),
             const SizedBox(height: 22),
             Row(
               children: [
                 for (final t in MdSettingsTab.values)
                   _WinTab(
-                      tab: t,
-                      selected: t == _tab,
-                      onTap: () => setState(() => _tab = t)),
+                    tab: t,
+                    selected: t == _tab,
+                    onTap: () => setState(() => _tab = t),
+                  ),
               ],
             ),
             const SizedBox(height: 18),
@@ -321,8 +346,11 @@ class _WinTab extends StatefulWidget {
   final MdSettingsTab tab;
   final bool selected;
   final VoidCallback onTap;
-  const _WinTab(
-      {required this.tab, required this.selected, required this.onTap});
+  const _WinTab({
+    required this.tab,
+    required this.selected,
+    required this.onTap,
+  });
 
   @override
   State<_WinTab> createState() => _WinTabState();
@@ -345,21 +373,25 @@ class _WinTabState extends State<_WinTab> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(widget.tab.label,
-                  style: TextStyle(
-                      fontSize: 15,
-                      color: sel || _hover
-                          ? MdColors.textPrimary
-                          : MdColors.textSecondary,
-                      fontWeight: sel ? FontWeight.w600 : FontWeight.w400)),
+              Text(
+                widget.tab.label,
+                style: TextStyle(
+                  fontSize: 15,
+                  color: sel || _hover
+                      ? MdColors.textPrimary
+                      : MdColors.textSecondary,
+                  fontWeight: sel ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
               const SizedBox(height: 7),
               AnimatedContainer(
                 duration: const Duration(milliseconds: 150),
                 width: sel ? 18 : 0,
                 height: 3,
                 decoration: BoxDecoration(
-                    color: MdColors.accent,
-                    borderRadius: BorderRadius.circular(2)),
+                  color: MdColors.accent,
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
             ],
           ),
@@ -379,8 +411,11 @@ class _TabBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = MdSettings.instance;
     return AnimatedBuilder(
-      animation: Listenable.merge(
-          [s, MdServerSettings.instance, MdWakeAgent.instance]),
+      animation: Listenable.merge([
+        s,
+        MdServerSettings.instance,
+        MdWakeAgent.instance,
+      ]),
       builder: (context, _) {
         switch (tab) {
           case MdSettingsTab.general:
@@ -401,63 +436,77 @@ class _TabBody extends StatelessWidget {
   }
 
   Widget _general(BuildContext context, MdSettings s) {
-    return _Sections(children: [
-      if (s.canManageService)
-        _Group(children: [
-          _Row(
-            icon: Icons.power_settings_new_rounded,
-            title: s.serviceInstalled ? tr('开机自动启动') : tr('安装后台服务'),
-            desc: s.serviceInstalled
-                ? tr('开机后自动运行，未登录桌面时也能被远程协助。')
-                : tr('安装后可开机自启，并在锁屏或未登录时接受远程协助。'),
-            trailing: s.serviceInstalled
-                ? _Toggle(
-                    value: s.serviceRunning, onChanged: s.setServiceRunning)
-                : _Button(label: tr('安装'), onTap: s.installService),
-          ),
-        ]),
-      _Group(children: [
-        _Row(
-          icon: Icons.wb_sunny_outlined,
-          title: _mac ? tr('被控时保持这台 Mac 唤醒') : tr('被控时防止电脑休眠'),
-          desc: tr('有人远程协助本机时，屏幕不会自动熄灭或进入睡眠。'),
-          trailing: _Toggle(
-              value: s.keepAwakeIncoming, onChanged: s.setKeepAwakeIncoming),
-        ),
-        _Row(
-          icon: Icons.desktop_windows_outlined,
-          title: tr('远控他人时保持唤醒'),
-          desc: tr('远程控制其他设备期间，本机不会进入睡眠。'),
-          trailing: _Toggle(
-              value: s.keepAwakeOutgoing, onChanged: s.setKeepAwakeOutgoing),
-        ),
-      ]),
-      if (!Platform.isAndroid && !Platform.isIOS) _wakeAgentGroup(context),
-      _Group(children: [
-        _Row(
-          icon: Icons.translate_rounded,
-          title: tr('语言'),
-          trailing: _Select<String>(
-            value: s.lang,
-            options: [for (final e in s.langs) _Opt(e.key, e.value)],
-            onChanged: s.setLang,
-          ),
-        ),
-        _Row(
-          icon: Icons.contrast_rounded,
-          title: tr('外观'),
-          trailing: _Select<MdThemeMode>(
-            value: s.theme,
-            options: [
-              _Opt(MdThemeMode.system, tr('跟随系统')),
-              _Opt(MdThemeMode.light, tr('浅色')),
-              _Opt(MdThemeMode.dark, tr('深色')),
+    return _Sections(
+      children: [
+        if (s.canManageService)
+          _Group(
+            children: [
+              _Row(
+                icon: Icons.power_settings_new_rounded,
+                title: s.serviceInstalled ? tr('开机自动启动') : tr('安装后台服务'),
+                desc: s.serviceInstalled
+                    ? tr('开机后自动运行，未登录桌面时也能被远程协助。')
+                    : tr('安装后可开机自启，并在锁屏或未登录时接受远程协助。'),
+                trailing: s.serviceInstalled
+                    ? _Toggle(
+                        value: s.serviceRunning,
+                        onChanged: s.setServiceRunning,
+                      )
+                    : _Button(label: tr('安装'), onTap: s.installService),
+              ),
             ],
-            onChanged: s.setTheme,
           ),
+        _Group(
+          children: [
+            _Row(
+              icon: Icons.wb_sunny_outlined,
+              title: _mac ? tr('被控时保持这台 Mac 唤醒') : tr('被控时防止电脑休眠'),
+              desc: tr('有人远程协助本机时，屏幕不会自动熄灭或进入睡眠。'),
+              trailing: _Toggle(
+                value: s.keepAwakeIncoming,
+                onChanged: s.setKeepAwakeIncoming,
+              ),
+            ),
+            _Row(
+              icon: Icons.desktop_windows_outlined,
+              title: tr('远控他人时保持唤醒'),
+              desc: tr('远程控制其他设备期间，本机不会进入睡眠。'),
+              trailing: _Toggle(
+                value: s.keepAwakeOutgoing,
+                onChanged: s.setKeepAwakeOutgoing,
+              ),
+            ),
+          ],
         ),
-      ]),
-    ]);
+        if (!Platform.isAndroid && !Platform.isIOS) _wakeAgentGroup(context),
+        _Group(
+          children: [
+            _Row(
+              icon: Icons.translate_rounded,
+              title: tr('语言'),
+              trailing: _Select<String>(
+                value: s.lang,
+                options: [for (final e in s.langs) _Opt(e.key, e.value)],
+                onChanged: s.setLang,
+              ),
+            ),
+            _Row(
+              icon: Icons.contrast_rounded,
+              title: tr('外观'),
+              trailing: _Select<MdThemeMode>(
+                value: s.theme,
+                options: [
+                  _Opt(MdThemeMode.system, tr('跟随系统')),
+                  _Opt(MdThemeMode.light, tr('浅色')),
+                  _Opt(MdThemeMode.dark, tr('深色')),
+                ],
+                onChanged: s.setTheme,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   Widget _wakeAgentGroup(BuildContext context) {
@@ -469,15 +518,21 @@ class _TabBody extends StatelessWidget {
         final t = agent.lastWakeAt?.toLocal();
         status = t == null
             ? tr('代理运行中，正在等待开机请求。')
-            : tr('代理运行中 · 上次代为开机 {0}月{1}日 {2}:{3}',
-                [t.month, t.day, two(t.hour), two(t.minute)]);
+            : tr('代理运行中 · 上次代为开机 {0}月{1}日 {2}:{3}', [
+                t.month,
+                t.day,
+                two(t.hour),
+                two(t.minute),
+              ]);
       } else {
         status = switch (agent.lastError) {
           'sync_unavailable' || 'poll_unavailable' => tr('暂时连不上服务器，稍后会自动重试。'),
           'preference_write_failed' => tr('设置保存失败，请重试。'),
           'udp_send_failed' => tr('开机指令发送失败，请检查本机网络连接。'),
-          'local_network_denied' =>
-            tr('没有本地网络权限。请在「系统设置 → 隐私与安全性 → 本地网络」中允许 {0}。', [mdAppName]),
+          'local_network_denied' => tr(
+            '没有本地网络权限。请在「系统设置 → 隐私与安全性 → 本地网络」中允许 {0}。',
+            [mdAppName],
+          ),
           'unauthorized' => tr('登录已过期，请重新登录账号。'),
           'starting' => tr('正在启动唤醒代理…'),
           'forbidden' => tr('这台设备的唤醒代理正由另一次登录使用，请稍后再试或在那边关闭。'),
@@ -490,8 +545,11 @@ class _TabBody extends StatelessWidget {
     }
     return _Group(
       header: tr('远程开机'),
-      footer: status ??
-          tr('开启后，同一局域网内、登录同一账号的其他设备关机或睡眠时，可以通过这台设备发送开机指令。适合一直开机的电脑，如 Mac mini。'),
+      footer:
+          status ??
+          tr(
+            '开启后，同一局域网内、登录同一账号的其他设备关机或睡眠时，可以通过这台设备发送开机指令。适合一直开机的电脑，如 Mac mini。',
+          ),
       children: [
         _Row(
           icon: Icons.settings_remote_outlined,
@@ -503,177 +561,228 @@ class _TabBody extends StatelessWidget {
           icon: Icons.fact_check_outlined,
           title: tr('远程开机准备'),
           desc: tr('检查这台电脑能否被远程开机，或能否为其他电脑开机，并一键修复。'),
-          trailing:
-              _Button(label: tr('检查'), onTap: () => showMdWakeSetup(context)),
+          trailing: _Button(
+            label: tr('检查'),
+            onTap: () => showMdWakeSetup(context),
+          ),
         ),
       ],
     );
   }
 
   Widget _security(BuildContext context, MdSettings s) {
-    return _Sections(children: [
-      _Group(children: [
-        _Row(
-          icon: Icons.screen_share_outlined,
-          title: tr('允许他人远程协助'),
-          desc: tr('关闭后，任何人都无法连接这台设备。'),
-          trailing: _Toggle(value: s.allowAssist, onChanged: s.setAllowAssist),
+    return _Sections(
+      children: [
+        _Group(
+          children: [
+            _Row(
+              icon: Icons.screen_share_outlined,
+              title: tr('允许他人远程协助'),
+              desc: tr('关闭后，任何人都无法连接这台设备。'),
+              trailing: _Toggle(
+                value: s.allowAssist,
+                onChanged: s.setAllowAssist,
+              ),
+            ),
+          ],
         ),
-      ]),
-      _Group(children: [
-        _Row(
-          icon: Icons.verified_user_outlined,
-          title: tr('连接本设备的确认方式'),
-          trailing: _Select<MdApproveMode>(
-            value: s.approveMode,
-            options: [
-              _Opt(MdApproveMode.both, tr('验证码或本机确认')),
-              _Opt(MdApproveMode.password, tr('仅验证码')),
-              _Opt(MdApproveMode.click, tr('仅本机点击确认')),
+        _Group(
+          children: [
+            _Row(
+              icon: Icons.manage_accounts_outlined,
+              title: tr('允许同账号设备直接控制'),
+              desc: tr('登录同一账号的设备连接本机时，无需验证码，也无需本机确认。'),
+              trailing: _Toggle(
+                value: s.allowSameAccount,
+                onChanged: s.setAllowSameAccount,
+              ),
+            ),
+          ],
+        ),
+        _Group(
+          children: [
+            _Row(
+              icon: Icons.verified_user_outlined,
+              title: tr('连接本设备的确认方式'),
+              trailing: _Select<MdApproveMode>(
+                value: s.approveMode,
+                options: [
+                  _Opt(MdApproveMode.both, tr('验证码或本机确认')),
+                  _Opt(MdApproveMode.password, tr('仅验证码')),
+                  _Opt(MdApproveMode.click, tr('仅本机点击确认')),
+                ],
+                onChanged: s.setApproveMode,
+              ),
+            ),
+            if (s.approveMode != MdApproveMode.click)
+              _Row(
+                icon: Icons.password_rounded,
+                title: tr('验证码类型'),
+                trailing: _Select<MdVerifyMethod>(
+                  value: s.verifyMethod,
+                  options: [
+                    _Opt(MdVerifyMethod.both, tr('同时使用两种验证码')),
+                    _Opt(MdVerifyMethod.temporary, tr('仅一次性验证码')),
+                    _Opt(MdVerifyMethod.permanent, tr('仅固定验证码')),
+                  ],
+                  onChanged: s.setVerifyMethod,
+                ),
+              ),
+            if (s.approveMode != MdApproveMode.click &&
+                s.verifyMethod != MdVerifyMethod.permanent)
+              _Row(
+                icon: Icons.pin_outlined,
+                title: tr('一次性验证码长度'),
+                trailing: _Select<int>(
+                  value: s.tempPasswordLength,
+                  options: [
+                    for (final n in s.tempPasswordLengths)
+                      _Opt(n, tr('{0} 位', [n])),
+                  ],
+                  onChanged: s.setTempPasswordLength,
+                ),
+              ),
+            if (s.approveMode != MdApproveMode.click &&
+                s.verifyMethod != MdVerifyMethod.temporary)
+              _Row(
+                icon: Icons.key_rounded,
+                title: tr('固定验证码'),
+                desc: tr('设置后可用它随时连接本机，请妥善保管。'),
+                trailing: _Button(
+                  label: tr('修改'),
+                  onTap: () => s.changePermanentPassword(context),
+                ),
+              ),
+          ],
+        ),
+        _Group(
+          header: tr('被远程协助时允许对方'),
+          children: [
+            _Row(
+              icon: Icons.mouse_outlined,
+              title: tr('控制键盘和鼠标'),
+              trailing: _Toggle(
+                value: s.enableKeyboard,
+                onChanged: s.setEnableKeyboard,
+              ),
+            ),
+            _Row(
+              icon: Icons.content_paste_rounded,
+              title: tr('使用剪贴板'),
+              trailing: _Toggle(
+                value: s.enableClipboard,
+                onChanged: s.setEnableClipboard,
+              ),
+            ),
+            _Row(
+              icon: Icons.folder_copy_outlined,
+              title: tr('传输文件'),
+              trailing: _Toggle(
+                value: s.enableFileTransfer,
+                onChanged: s.setEnableFileTransfer,
+              ),
+            ),
+            _Row(
+              icon: Icons.volume_up_outlined,
+              title: tr('听到本机声音'),
+              trailing: _Toggle(
+                value: s.enableAudio,
+                onChanged: s.setEnableAudio,
+              ),
+            ),
+          ],
+        ),
+        if (s.canUseUnlockPin)
+          _Group(
+            children: [
+              _Row(
+                icon: Icons.lock_person_outlined,
+                title: tr('客户端锁定'),
+                desc: tr('设置解锁 PIN，防止他人修改安全和网络设置。'),
+                trailing: _Button(
+                  label: s.hasUnlockPin ? tr('修改 PIN') : tr('设置 PIN'),
+                  onTap: () => s.editUnlockPin(context),
+                ),
+              ),
             ],
-            onChanged: s.setApproveMode,
           ),
-        ),
-        if (s.approveMode != MdApproveMode.click)
-          _Row(
-            icon: Icons.password_rounded,
-            title: tr('验证码类型'),
-            trailing: _Select<MdVerifyMethod>(
-              value: s.verifyMethod,
-              options: [
-                _Opt(MdVerifyMethod.both, tr('同时使用两种验证码')),
-                _Opt(MdVerifyMethod.temporary, tr('仅一次性验证码')),
-                _Opt(MdVerifyMethod.permanent, tr('仅固定验证码')),
-              ],
-              onChanged: s.setVerifyMethod,
-            ),
-          ),
-        if (s.approveMode != MdApproveMode.click &&
-            s.verifyMethod != MdVerifyMethod.permanent)
-          _Row(
-            icon: Icons.pin_outlined,
-            title: tr('一次性验证码长度'),
-            trailing: _Select<int>(
-              value: s.tempPasswordLength,
-              options: [
-                for (final n in s.tempPasswordLengths) _Opt(n, tr('{0} 位', [n]))
-              ],
-              onChanged: s.setTempPasswordLength,
-            ),
-          ),
-        if (s.approveMode != MdApproveMode.click &&
-            s.verifyMethod != MdVerifyMethod.temporary)
-          _Row(
-            icon: Icons.key_rounded,
-            title: tr('固定验证码'),
-            desc: tr('设置后可用它随时连接本机，请妥善保管。'),
-            trailing: _Button(
-                label: tr('修改'),
-                onTap: () => s.changePermanentPassword(context)),
-          ),
-      ]),
-      _Group(header: tr('被远程协助时允许对方'), children: [
-        _Row(
-          icon: Icons.mouse_outlined,
-          title: tr('控制键盘和鼠标'),
-          trailing:
-              _Toggle(value: s.enableKeyboard, onChanged: s.setEnableKeyboard),
-        ),
-        _Row(
-          icon: Icons.content_paste_rounded,
-          title: tr('使用剪贴板'),
-          trailing: _Toggle(
-              value: s.enableClipboard, onChanged: s.setEnableClipboard),
-        ),
-        _Row(
-          icon: Icons.folder_copy_outlined,
-          title: tr('传输文件'),
-          trailing: _Toggle(
-              value: s.enableFileTransfer, onChanged: s.setEnableFileTransfer),
-        ),
-        _Row(
-          icon: Icons.volume_up_outlined,
-          title: tr('听到本机声音'),
-          trailing: _Toggle(value: s.enableAudio, onChanged: s.setEnableAudio),
-        ),
-      ]),
-      if (s.canUseUnlockPin)
-        _Group(children: [
-          _Row(
-            icon: Icons.lock_person_outlined,
-            title: tr('客户端锁定'),
-            desc: tr('设置解锁 PIN，防止他人修改安全和网络设置。'),
-            trailing: _Button(
-                label: s.hasUnlockPin ? tr('修改 PIN') : tr('设置 PIN'),
-                onTap: () => s.editUnlockPin(context)),
-          ),
-        ]),
-    ]);
+      ],
+    );
   }
 
   Widget _keyboard(BuildContext context, MdSettings s) {
-    return _Sections(children: [
-      _Group(
-        header: tr('功能快捷键'),
-        footer: tr('按下以下快捷键时，只在本机触发对应功能，不会发送到被控端。'),
-        trailingAction: s.shortcutsEnabled
-            ? _LinkButton(label: tr('还原默认'), onTap: s.resetShortcuts)
-            : null,
-        children: [
-          _Row(
-            icon: Icons.keyboard_command_key_rounded,
-            title: tr('启用功能快捷键'),
-            desc: s.shortcutsEnabled ? null : tr('开启后可在远控时用快捷键操作本机功能。'),
-            trailing: _Toggle(
-                value: s.shortcutsEnabled, onChanged: s.setShortcutsEnabled),
-          ),
-          if (s.shortcutsEnabled)
-            for (final k in s.shortcuts)
-              _Row(
-                title: k.label,
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (k.keys.isEmpty)
-                      Text(tr('未设置'),
-                          style: const TextStyle(
-                              fontSize: 12, color: MdColors.textTertiary)),
-                    for (final cap in k.keys) _Keycap(cap),
-                    const SizedBox(width: 10),
-                    _Button(
-                        label: tr('编辑'),
-                        onTap: () => s.editShortcut(context, k.id)),
-                  ],
-                ),
-              ),
-        ],
-      ),
-      if (s.keyboardModes.length > 1)
+    return _Sections(
+      children: [
         _Group(
-          header: tr('远控时的键盘输入'),
+          header: tr('功能快捷键'),
+          footer: tr('按下以下快捷键时，只在本机触发对应功能，不会发送到被控端。'),
+          trailingAction: s.shortcutsEnabled
+              ? _LinkButton(label: tr('还原默认'), onTap: s.resetShortcuts)
+              : null,
           children: [
             _Row(
-              icon: Icons.keyboard_outlined,
-              title: tr('键盘模式'),
-              desc: tr('映射模式按物理按键发送；翻译模式按输入的字符发送。'),
-              trailing: _Select<MdKeyboardMode>(
-                value: s.keyboardMode,
-                options: [
-                  for (final m in s.keyboardModes)
-                    _Opt(
+              icon: Icons.keyboard_command_key_rounded,
+              title: tr('启用功能快捷键'),
+              desc: s.shortcutsEnabled ? null : tr('开启后可在远控时用快捷键操作本机功能。'),
+              trailing: _Toggle(
+                value: s.shortcutsEnabled,
+                onChanged: s.setShortcutsEnabled,
+              ),
+            ),
+            if (s.shortcutsEnabled)
+              for (final k in s.shortcuts)
+                _Row(
+                  title: k.label,
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (k.keys.isEmpty)
+                        Text(
+                          tr('未设置'),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: MdColors.textTertiary,
+                          ),
+                        ),
+                      for (final cap in k.keys) _Keycap(cap),
+                      const SizedBox(width: 10),
+                      _Button(
+                        label: tr('编辑'),
+                        onTap: () => s.editShortcut(context, k.id),
+                      ),
+                    ],
+                  ),
+                ),
+          ],
+        ),
+        if (s.keyboardModes.length > 1)
+          _Group(
+            header: tr('远控时的键盘输入'),
+            children: [
+              _Row(
+                icon: Icons.keyboard_outlined,
+                title: tr('键盘模式'),
+                desc: tr('映射模式按物理按键发送；翻译模式按输入的字符发送。'),
+                trailing: _Select<MdKeyboardMode>(
+                  value: s.keyboardMode,
+                  options: [
+                    for (final m in s.keyboardModes)
+                      _Opt(
                         m,
                         {
                           MdKeyboardMode.map: tr('映射模式'),
                           MdKeyboardMode.translate: tr('翻译模式'),
                           MdKeyboardMode.legacy: tr('传统模式'),
-                        }[m]!),
-                ],
-                onChanged: s.setKeyboardMode,
+                        }[m]!,
+                      ),
+                  ],
+                  onChanged: s.setKeyboardMode,
+                ),
               ),
-            ),
-          ],
-        ),
-    ]);
+            ],
+          ),
+      ],
+    );
   }
 }
 
@@ -721,105 +830,130 @@ class _NetworkTabState extends State<_NetworkTab> {
   }
 
   MdServerConfig _draft() => MdServerConfig(
-        idServer: _id.text.trim(),
-        relayServer: _relay.text.trim(),
-        relayKey: _relayKey.text.trim(),
-        key: _key.text.trim(),
-        apiServer: _api.text.trim(),
-      );
+    idServer: _id.text.trim(),
+    relayServer: _relay.text.trim(),
+    relayKey: _relayKey.text.trim(),
+    key: _key.text.trim(),
+    apiServer: _api.text.trim(),
+  );
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
-      animation: Listenable.merge([MdSettings.instance, _srv]),
-      builder: (context, _) => _build(context));
+    animation: Listenable.merge([MdSettings.instance, _srv]),
+    builder: (context, _) => _build(context),
+  );
 
   Widget _build(BuildContext context) {
     _fill();
     final s = MdSettings.instance;
     final busy = _srv.busy;
     final builtIn = _srv.usePublicServer;
-    return _Sections(children: [
-      _Group(
-        header: tr('中继服务器'),
-        trailingAction: _LinkButton(
-            label: tr('如何部署'), onTap: () => showMdRelayGuide(context)),
-        footer: _srv.relaySyncError ??
-            (_srv.loggedIn
-                ? tr('中继设置会自动同步到你登录的其他设备。由你发起连接时，对方也会使用你的中继。')
-                : tr('只在设备之间无法直连时使用。登录账号后，中继设置会自动同步到你的其他设备。')),
-        children: [
-          _FieldRow(
+    return _Sections(
+      children: [
+        _Group(
+          header: tr('中继服务器'),
+          trailingAction: _LinkButton(
+            label: tr('如何部署'),
+            onTap: () => showMdRelayGuide(context),
+          ),
+          footer:
+              _srv.relaySyncError ??
+              (_srv.loggedIn
+                  ? tr('中继设置会自动同步到你登录的其他设备。由你发起连接时，对方也会使用你的中继。')
+                  : tr('只在设备之间无法直连时使用。登录账号后，中继设置会自动同步到你的其他设备。')),
+          children: [
+            _FieldRow(
               label: tr('中继地址'),
               hint: tr('host 或 host:21117'),
-              controller: _relay),
-          _FieldRow(
+              controller: _relay,
+            ),
+            _FieldRow(
               label: tr('中继密钥'),
               hint: tr('中继服务器的公钥，可留空'),
               controller: _relayKey,
-              obscure: true),
-        ],
-      ),
-      _Group(
-        header: tr('ID 服务器'),
-        footer: builtIn
-            ? tr('当前使用内置 ID 服务器。如需使用自建服务器，填写地址和公钥后保存。')
-            : (_srv.loggedIn
-                ? tr('保存后会同步到你的账号，在其他设备登录即可自动使用。')
-                : tr('登录账号后，服务器设置会随账号同步到你的其他设备。')),
-        children: [
-          _FieldRow(
+              obscure: true,
+            ),
+          ],
+        ),
+        _Group(
+          header: tr('ID 服务器'),
+          footer: builtIn
+              ? tr('当前使用内置 ID 服务器。如需使用自建服务器，填写地址和公钥后保存。')
+              : (_srv.loggedIn
+                    ? tr('保存后会同步到你的账号，在其他设备登录即可自动使用。')
+                    : tr('登录账号后，服务器设置会随账号同步到你的其他设备。')),
+          children: [
+            _FieldRow(
               label: tr('ID 服务器'),
               hint: builtIn ? tr('留空使用内置服务器') : tr('host 或 host:21116'),
-              controller: _id),
-          _FieldRow(
-              label: 'Key', hint: tr('服务器公钥'), controller: _key, obscure: true),
-          _FieldRow(label: tr('账号服务器'), hint: 'https://…', controller: _api),
-          _Row(
-            title: _srv.message ?? (busy ? tr('正在处理…') : ''),
-            muted: true,
-            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-              _Button(
-                  label: tr('测试连接'),
-                  onTap: busy ? null : () => _srv.test(_draft())),
-              const SizedBox(width: 8),
-              if (_srv.loggedIn) ...[
-                _Button(label: tr('从账号同步'), onTap: busy ? null : _srv.sync),
-                const SizedBox(width: 8),
-              ],
-              _Button(
-                  label: tr('保存'),
-                  primary: true,
-                  onTap: busy ? null : () => _srv.save(_draft())),
-            ]),
+              controller: _id,
+            ),
+            _FieldRow(
+              label: 'Key',
+              hint: tr('服务器公钥'),
+              controller: _key,
+              obscure: true,
+            ),
+            _FieldRow(label: tr('账号服务器'), hint: 'https://…', controller: _api),
+            _Row(
+              title: _srv.message ?? (busy ? tr('正在处理…') : ''),
+              muted: true,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _Button(
+                    label: tr('测试连接'),
+                    onTap: busy ? null : () => _srv.test(_draft()),
+                  ),
+                  const SizedBox(width: 8),
+                  if (_srv.loggedIn) ...[
+                    _Button(label: tr('从账号同步'), onTap: busy ? null : _srv.sync),
+                    const SizedBox(width: 8),
+                  ],
+                  _Button(
+                    label: tr('保存'),
+                    primary: true,
+                    onTap: busy ? null : () => _srv.save(_draft()),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        _Lockable(
+          locked: s.networkLocked,
+          onUnlock: () => s.unlockNetwork(context),
+          child: _Group(
+            children: [
+              _Row(
+                icon: Icons.public_rounded,
+                title: tr('代理设置'),
+                desc: s.proxySummary.isEmpty ? tr('不使用代理') : s.proxySummary,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (s.proxySummary.isNotEmpty) ...[
+                      _Button(label: tr('清除'), onTap: s.clearProxy),
+                      const SizedBox(width: 8),
+                    ],
+                    _Button(label: tr('设置'), onTap: () => s.editProxy(context)),
+                  ],
+                ),
+              ),
+              _Row(
+                icon: Icons.lan_outlined,
+                title: tr('允许通过 IP 地址连接'),
+                desc: tr('其他设备可输入本机 IP 地址直接连接。同一局域网内按 ID 连接时会自动直连，无需开启。'),
+                trailing: _Toggle(
+                  value: s.directAccess,
+                  onChanged: s.setDirectAccess,
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
-      _Lockable(
-        locked: s.networkLocked,
-        onUnlock: () => s.unlockNetwork(context),
-        child: _Group(children: [
-          _Row(
-            icon: Icons.public_rounded,
-            title: tr('代理设置'),
-            desc: s.proxySummary.isEmpty ? tr('不使用代理') : s.proxySummary,
-            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-              if (s.proxySummary.isNotEmpty) ...[
-                _Button(label: tr('清除'), onTap: s.clearProxy),
-                const SizedBox(width: 8),
-              ],
-              _Button(label: tr('设置'), onTap: () => s.editProxy(context)),
-            ]),
-          ),
-          _Row(
-            icon: Icons.lan_outlined,
-            title: tr('允许通过 IP 地址连接'),
-            desc: tr('其他设备可输入本机 IP 地址直接连接。同一局域网内按 ID 连接时会自动直连，无需开启。'),
-            trailing:
-                _Toggle(value: s.directAccess, onChanged: s.setDirectAccess),
-          ),
-        ]),
-      ),
-    ]);
+        ),
+      ],
+    );
   }
 }
 
@@ -831,8 +965,11 @@ class _Lockable extends StatelessWidget {
   final bool locked;
   final VoidCallback onUnlock;
   final Widget child;
-  const _Lockable(
-      {required this.locked, required this.onUnlock, required this.child});
+  const _Lockable({
+    required this.locked,
+    required this.onUnlock,
+    required this.child,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -847,16 +984,23 @@ class _Lockable extends StatelessWidget {
             borderRadius: BorderRadius.circular(_mac ? 10 : 6),
             border: Border.all(color: MdColors.accent.mdAlpha(0.18)),
           ),
-          child: Row(children: [
-            const Icon(Icons.lock_outline_rounded,
-                size: 16, color: MdColors.accent),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(tr('这些设置已锁定，修改前需要验证身份。'),
-                  style: TextStyle(fontSize: 13, color: MdColors.textPrimary)),
-            ),
-            _Button(label: tr('解锁'), primary: true, onTap: onUnlock),
-          ]),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.lock_outline_rounded,
+                size: 16,
+                color: MdColors.accent,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  tr('这些设置已锁定，修改前需要验证身份。'),
+                  style: TextStyle(fontSize: 13, color: MdColors.textPrimary),
+                ),
+              ),
+              _Button(label: tr('解锁'), primary: true, onTap: onUnlock),
+            ],
+          ),
         ),
         SizedBox(height: _mac ? 14 : 10),
         IgnorePointer(child: Opacity(opacity: 0.55, child: child)),
@@ -871,14 +1015,14 @@ class _Sections extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < children.length; i++) ...[
-            if (i > 0) SizedBox(height: _mac ? 14 : 10),
-            children[i],
-          ],
-        ],
-      );
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (var i = 0; i < children.length; i++) ...[
+        if (i > 0) SizedBox(height: _mac ? 14 : 10),
+        children[i],
+      ],
+    ],
+  );
 }
 
 /// macOS: one rounded white card holding hairline-separated rows.
@@ -888,8 +1032,12 @@ class _Group extends StatelessWidget {
   final String? footer;
   final Widget? trailingAction;
   final List<Widget> children;
-  const _Group(
-      {this.header, this.footer, this.trailingAction, required this.children});
+  const _Group({
+    this.header,
+    this.footer,
+    this.trailingAction,
+    required this.children,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -902,31 +1050,36 @@ class _Group extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           border: Border.all(color: Colors.black.mdAlpha(0.07), width: 0.5),
         ),
-        child: Column(children: [
-          for (var i = 0; i < rows.length; i++) ...[
-            if (i > 0)
-              Container(
+        child: Column(
+          children: [
+            for (var i = 0; i < rows.length; i++) ...[
+              if (i > 0)
+                Container(
                   margin: const EdgeInsets.only(left: 14),
                   height: 0.5,
-                  color: Colors.black.mdAlpha(0.08)),
-            rows[i],
+                  color: Colors.black.mdAlpha(0.08),
+                ),
+              rows[i],
+            ],
           ],
-        ]),
+        ),
       );
     } else {
-      body = Column(children: [
-        for (var i = 0; i < rows.length; i++) ...[
-          if (i > 0) const SizedBox(height: 8),
-          Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFFE6E8EC)),
+      body = Column(
+        children: [
+          for (var i = 0; i < rows.length; i++) ...[
+            if (i > 0) const SizedBox(height: 8),
+            Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFE6E8EC)),
+              ),
+              child: rows[i],
             ),
-            child: rows[i],
-          ),
+          ],
         ],
-      ]);
+      );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -934,24 +1087,34 @@ class _Group extends StatelessWidget {
         if (header != null || trailingAction != null)
           Padding(
             padding: EdgeInsets.fromLTRB(_mac ? 4 : 2, 0, 2, 8),
-            child: Row(children: [
-              if (header != null)
-                Text(header!,
+            child: Row(
+              children: [
+                if (header != null)
+                  Text(
+                    header!,
                     style: TextStyle(
-                        fontSize: _mac ? 13 : 14,
-                        fontWeight: FontWeight.w600,
-                        color: MdColors.textPrimary)),
-              const Spacer(),
-              if (trailingAction != null) trailingAction!,
-            ]),
+                      fontSize: _mac ? 13 : 14,
+                      fontWeight: FontWeight.w600,
+                      color: MdColors.textPrimary,
+                    ),
+                  ),
+                const Spacer(),
+                if (trailingAction != null) trailingAction!,
+              ],
+            ),
           ),
         body,
         if (footer != null)
           Padding(
             padding: EdgeInsets.fromLTRB(_mac ? 4 : 2, 7, 4, 0),
-            child: Text(footer!,
-                style: const TextStyle(
-                    fontSize: 11.5, color: MdColors.textMuted, height: 1.4)),
+            child: Text(
+              footer!,
+              style: const TextStyle(
+                fontSize: 11.5,
+                color: MdColors.textMuted,
+                height: 1.4,
+              ),
+            ),
           ),
       ],
     );
@@ -964,12 +1127,13 @@ class _Row extends StatelessWidget {
   final String? desc;
   final Widget? trailing;
   final bool muted;
-  const _Row(
-      {this.icon,
-      required this.title,
-      this.desc,
-      this.trailing,
-      this.muted = false});
+  const _Row({
+    this.icon,
+    required this.title,
+    this.desc,
+    this.trailing,
+    this.muted = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -978,7 +1142,9 @@ class _Row extends StatelessWidget {
       constraints: BoxConstraints(minHeight: _mac ? 44 : 60),
       child: Padding(
         padding: EdgeInsets.symmetric(
-            horizontal: _mac ? 14 : 18, vertical: _mac ? 8 : 12),
+          horizontal: _mac ? 14 : 18,
+          vertical: _mac ? 8 : 12,
+        ),
         child: Row(
           children: [
             if (showIcon) ...[
@@ -990,20 +1156,24 @@ class _Row extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(title,
-                      style: TextStyle(
-                        fontSize: _mac ? 13 : 14.5,
-                        fontWeight: muted ? FontWeight.w400 : FontWeight.w500,
-                        color:
-                            muted ? MdColors.textMuted : MdColors.textPrimary,
-                      )),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: _mac ? 13 : 14.5,
+                      fontWeight: muted ? FontWeight.w400 : FontWeight.w500,
+                      color: muted ? MdColors.textMuted : MdColors.textPrimary,
+                    ),
+                  ),
                   if (desc != null && desc!.isNotEmpty) ...[
                     const SizedBox(height: 3),
-                    Text(desc!,
-                        style: TextStyle(
-                            fontSize: _mac ? 11 : 12.5,
-                            color: MdColors.textMuted,
-                            height: 1.35)),
+                    Text(
+                      desc!,
+                      style: TextStyle(
+                        fontSize: _mac ? 11 : 12.5,
+                        color: MdColors.textMuted,
+                        height: 1.35,
+                      ),
+                    ),
                   ],
                 ],
               ),
@@ -1021,58 +1191,75 @@ class _FieldRow extends StatelessWidget {
   final String hint;
   final TextEditingController controller;
   final bool obscure;
-  const _FieldRow(
-      {required this.label,
-      required this.hint,
-      required this.controller,
-      this.obscure = false});
+  const _FieldRow({
+    required this.label,
+    required this.hint,
+    required this.controller,
+    this.obscure = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: EdgeInsets.symmetric(
-          horizontal: _mac ? 14 : 18, vertical: _mac ? 7 : 10),
-      child: Row(children: [
-        SizedBox(
-          width: 92,
-          child: Text(label,
+        horizontal: _mac ? 14 : 18,
+        vertical: _mac ? 7 : 10,
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 92,
+            child: Text(
+              label,
               style: TextStyle(
-                  fontSize: _mac ? 13 : 14,
-                  fontWeight: FontWeight.w500,
-                  color: MdColors.textPrimary)),
-        ),
-        Expanded(
-          child: SizedBox(
-            height: 30,
-            child: TextField(
-              controller: controller,
-              obscureText: obscure,
-              style: const TextStyle(fontSize: 13, color: MdColors.textPrimary),
-              cursorColor: MdColors.accent,
-              cursorWidth: 1.5,
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: hint,
-                hintStyle:
-                    const TextStyle(fontSize: 13, color: MdColors.textTertiary),
-                filled: true,
-                fillColor: const Color(0xFFF4F5F7),
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(6),
-                  borderSide: BorderSide.none,
+                fontSize: _mac ? 13 : 14,
+                fontWeight: FontWeight.w500,
+                color: MdColors.textPrimary,
+              ),
+            ),
+          ),
+          Expanded(
+            child: SizedBox(
+              height: 30,
+              child: TextField(
+                controller: controller,
+                obscureText: obscure,
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: MdColors.textPrimary,
                 ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(6),
-                  borderSide:
-                      const BorderSide(color: MdColors.accent, width: 1.2),
+                cursorColor: MdColors.accent,
+                cursorWidth: 1.5,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: hint,
+                  hintStyle: const TextStyle(
+                    fontSize: 13,
+                    color: MdColors.textTertiary,
+                  ),
+                  filled: true,
+                  fillColor: const Color(0xFFF4F5F7),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    borderSide: BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    borderSide: const BorderSide(
+                      color: MdColors.accent,
+                      width: 1.2,
+                    ),
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-      ]),
+        ],
+      ),
     );
   }
 }
@@ -1101,8 +1288,8 @@ class _Toggle extends StatelessWidget {
             color: !enabled
                 ? const Color(0xFFE3E5E8)
                 : value
-                    ? MdColors.accent
-                    : const Color(0xFFD9DCE1),
+                ? MdColors.accent
+                : const Color(0xFFD9DCE1),
             borderRadius: BorderRadius.circular(h / 2),
           ),
           child: AnimatedAlign(
@@ -1117,9 +1304,10 @@ class _Toggle extends StatelessWidget {
                 shape: BoxShape.circle,
                 boxShadow: [
                   BoxShadow(
-                      color: Color(0x33000000),
-                      blurRadius: 2,
-                      offset: Offset(0, 1)),
+                    color: Color(0x33000000),
+                    blurRadius: 2,
+                    offset: Offset(0, 1),
+                  ),
                 ],
               ),
             ),
@@ -1128,12 +1316,17 @@ class _Toggle extends StatelessWidget {
       ),
     );
     if (_mac) return sw;
-    return Row(mainAxisSize: MainAxisSize.min, children: [
-      Text(value ? tr('开') : tr('关'),
-          style: const TextStyle(fontSize: 13, color: MdColors.textPrimary)),
-      const SizedBox(width: 10),
-      sw,
-    ]);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          value ? tr('开') : tr('关'),
+          style: const TextStyle(fontSize: 13, color: MdColors.textPrimary),
+        ),
+        const SizedBox(width: 10),
+        sw,
+      ],
+    );
   }
 }
 
@@ -1156,11 +1349,11 @@ class _ButtonState extends State<_Button> {
     final p = widget.primary;
     final bg = p
         ? (enabled
-            ? (_hover ? MdColors.accentLight : MdColors.accent)
-            : MdColors.accent.mdAlpha(0.4))
+              ? (_hover ? MdColors.accentLight : MdColors.accent)
+              : MdColors.accent.mdAlpha(0.4))
         : (_hover && enabled
-            ? const Color(0xFFE4E6EA)
-            : const Color(0xFFEDEEF1));
+              ? const Color(0xFFE4E6EA)
+              : const Color(0xFFEDEEF1));
     final fg = p
         ? Colors.white
         : (enabled ? MdColors.textPrimary : MdColors.actionDisabled);
@@ -1176,12 +1369,17 @@ class _ButtonState extends State<_Button> {
           padding: EdgeInsets.symmetric(horizontal: _mac ? 11 : 14),
           alignment: Alignment.center,
           decoration: BoxDecoration(
-              color: bg, borderRadius: BorderRadius.circular(_mac ? 6 : 6)),
-          child: Text(widget.label,
-              style: TextStyle(
-                  fontSize: _mac ? 12 : 13,
-                  color: fg,
-                  fontWeight: FontWeight.w500)),
+            color: bg,
+            borderRadius: BorderRadius.circular(_mac ? 6 : 6),
+          ),
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              fontSize: _mac ? 12 : 13,
+              color: fg,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
         ),
       ),
     );
@@ -1195,13 +1393,15 @@ class _LinkButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: onTap,
-          child: Text(label,
-              style: const TextStyle(fontSize: 12, color: MdColors.accent)),
-        ),
-      );
+    cursor: SystemMouseCursors.click,
+    child: GestureDetector(
+      onTap: onTap,
+      child: Text(
+        label,
+        style: const TextStyle(fontSize: 12, color: MdColors.accent),
+      ),
+    ),
+  );
 }
 
 class _Keycap extends StatelessWidget {
@@ -1210,21 +1410,24 @@ class _Keycap extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        margin: const EdgeInsets.only(left: 4),
-        constraints: const BoxConstraints(minWidth: 24),
-        height: 22,
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: MdColors.accentSoft,
-          borderRadius: BorderRadius.circular(5),
-        ),
-        child: Text(cap,
-            style: const TextStyle(
-                fontSize: 12,
-                color: MdColors.accent,
-                fontWeight: FontWeight.w600)),
-      );
+    margin: const EdgeInsets.only(left: 4),
+    constraints: const BoxConstraints(minWidth: 24),
+    height: 22,
+    padding: const EdgeInsets.symmetric(horizontal: 6),
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      color: MdColors.accentSoft,
+      borderRadius: BorderRadius.circular(5),
+    ),
+    child: Text(
+      cap,
+      style: const TextStyle(
+        fontSize: 12,
+        color: MdColors.accent,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
 }
 
 class _Opt<T> {
@@ -1238,8 +1441,11 @@ class _Select<T> extends StatelessWidget {
   final T value;
   final List<_Opt<T>> options;
   final Future<void> Function(T) onChanged;
-  const _Select(
-      {required this.value, required this.options, required this.onChanged});
+  const _Select({
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1247,51 +1453,66 @@ class _Select<T> extends StatelessWidget {
     for (final o in options) {
       if (o.value == value) label = o.label;
     }
-    return Builder(builder: (anchor) {
-      return MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: () async {
-            final picked = await showMdPopover<T>(
-              anchor: anchor,
-              width: 200,
-              gap: 4,
-              builder: (ctx) => MdMenuSurface(children: [
-                for (final o in options)
-                  MdMenuItem(
-                    label: o.label,
-                    trailing: o.value == value
-                        ? Icon(_mac ? Icons.check_rounded : Icons.circle,
-                            size: _mac ? 15 : 7, color: MdColors.accent)
-                        : null,
-                    onTap: () => Navigator.of(ctx).pop(o.value),
+    return Builder(
+      builder: (anchor) {
+        return MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: () async {
+              final picked = await showMdPopover<T>(
+                anchor: anchor,
+                width: 200,
+                gap: 4,
+                builder: (ctx) => MdMenuSurface(
+                  children: [
+                    for (final o in options)
+                      MdMenuItem(
+                        label: o.label,
+                        trailing: o.value == value
+                            ? Icon(
+                                _mac ? Icons.check_rounded : Icons.circle,
+                                size: _mac ? 15 : 7,
+                                color: MdColors.accent,
+                              )
+                            : null,
+                        onTap: () => Navigator.of(ctx).pop(o.value),
+                      ),
+                  ],
+                ),
+              );
+              if (picked != null && picked != value) await onChanged(picked);
+            },
+            child: Container(
+              height: _mac ? 24 : 32,
+              padding: EdgeInsets.symmetric(horizontal: _mac ? 8 : 12),
+              decoration: BoxDecoration(
+                color: _mac ? Colors.transparent : const Color(0xFFF4F5F7),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label.isEmpty ? '—' : label,
+                    style: TextStyle(
+                      fontSize: _mac ? 13 : 13.5,
+                      color: MdColors.textPrimary,
+                    ),
                   ),
-              ]),
-            );
-            if (picked != null && picked != value) await onChanged(picked);
-          },
-          child: Container(
-            height: _mac ? 24 : 32,
-            padding: EdgeInsets.symmetric(horizontal: _mac ? 8 : 12),
-            decoration: BoxDecoration(
-              color: _mac ? Colors.transparent : const Color(0xFFF4F5F7),
-              borderRadius: BorderRadius.circular(6),
+                  const SizedBox(width: 6),
+                  Icon(
+                    _mac
+                        ? Icons.unfold_more_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: _mac ? 15 : 18,
+                    color: MdColors.textSecondary,
+                  ),
+                ],
+              ),
             ),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Text(label.isEmpty ? '—' : label,
-                  style: TextStyle(
-                      fontSize: _mac ? 13 : 13.5, color: MdColors.textPrimary)),
-              const SizedBox(width: 6),
-              Icon(
-                  _mac
-                      ? Icons.unfold_more_rounded
-                      : Icons.keyboard_arrow_down_rounded,
-                  size: _mac ? 15 : 18,
-                  color: MdColors.textSecondary),
-            ]),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
   }
 }
