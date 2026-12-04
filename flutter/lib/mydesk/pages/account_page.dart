@@ -5,9 +5,15 @@ import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../account.dart';
 import '../devices.dart';
+import '../devices/device_actions.dart' show mdPeerOnline;
+import '../devices/device_groups.dart' show isThisDevice;
 import '../theme.dart';
 import '../i18n/i18n.dart';
+import '../widgets/incoming_banner.dart' show MdIncomingState;
 
+/// 「我的」: a profile header, then grouped list sections in the style of
+/// macOS settings — whole rows are the click targets, with a quiet value and
+/// arrow on the right instead of loose blue link buttons.
 class MdAccountPage extends StatefulWidget {
   final String username;
   final Iterable<Peer> devices;
@@ -27,6 +33,9 @@ class _MdAccountPageState extends State<MdAccountPage> {
 
   @override
   Widget build(BuildContext context) {
+    final devices = widget.devices.toList()
+      ..sort((a, b) =>
+          isThisDevice(a) == isThisDevice(b) ? 0 : (isThisDevice(a) ? -1 : 1));
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(36, 24, 36, 28),
       child: Center(
@@ -35,92 +44,51 @@ class _MdAccountPageState extends State<MdAccountPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _AccountCard(
-                title: tr('账号信息'),
+              _ProfileHeader(
+                username: widget.username,
+                email: _email,
+                onRetryEmail: () => setState(
+                    () => _email = fetchMdAccountEmail(widget.username)),
+              ),
+              _Section(
+                title: tr('账号安全'),
                 children: [
-                  _AccountRow(
-                    label: tr('用户名'),
-                    trailing:
-                        SelectableText(widget.username, style: MdText.body),
-                  ),
-                  _AccountRow(
-                    label: tr('邮箱'),
-                    trailing: FutureBuilder<String>(
-                      future: _email,
-                      builder: (context, snapshot) {
-                        if (snapshot.connectionState != ConnectionState.done) {
-                          return Text(tr('加载中…'), style: MdText.caption);
-                        }
-                        if (snapshot.hasError) {
-                          return TextButton(
-                            style: _accountButtonStyle,
-                            onPressed: () => setState(() =>
-                                _email = fetchMdAccountEmail(widget.username)),
-                            child: Text(tr('邮箱加载失败，重试')),
-                          );
-                        }
-                        final email = snapshot.data ?? '';
-                        return SelectableText(email.isEmpty ? tr('未设置') : email,
-                            style: MdText.body);
-                      },
-                    ),
-                  ),
-                  _AccountRow(
+                  _ListRow(
+                    icon: Icons.lock_outline_rounded,
                     label: tr('修改密码'),
-                    trailing: const _WebAccountButton(),
-                  ),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton(
-                      style: _accountButtonStyle,
-                      onPressed: logOutConfirmDialog,
-                      child: Text(tr('退出登录')),
-                    ),
+                    value: tr('网页账号中心'),
+                    onTap: openMdAccountCenter,
                   ),
                 ],
               ),
-              _AccountCard(
+              _Section(
                 title: tr('我的设备'),
+                trailingTitle:
+                    devices.isEmpty ? null : tr('{0} 台', [devices.length]),
                 children: [
-                  if (widget.devices.isEmpty)
+                  if (devices.isEmpty)
                     Padding(
-                      padding: EdgeInsets.symmetric(vertical: 10),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 16),
                       child: Text(tr('暂无账号设备'), style: MdText.caption),
                     ),
-                  for (final peer in widget.devices)
-                    _AccountRow(
-                      label: mdDisplayName(peer),
-                      detail: formatID(peer.id),
-                      icon: mdPlatformIcon(peer),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          CircleAvatar(
-                            radius: 3,
-                            backgroundColor: peer.online
-                                ? MdColors.online
-                                : MdColors.offline,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(peer.online ? tr('在线') : tr('离线'),
-                              style: MdText.caption),
-                        ],
-                      ),
-                    ),
+                  for (final peer in devices) _DeviceRow(peer: peer),
                 ],
               ),
-              _AccountCard(
+              _Section(
                 title: tr('账号管理'),
                 children: [
-                  _AccountRow(
+                  _ListRow(
+                    icon: Icons.devices_other_rounded,
                     label: tr('登录中的设备'),
                     detail: tr('查看登录会话和强制下线需要管理员权限'),
-                    trailing: _WebAccountButton(),
+                    onTap: openMdAccountCenter,
                   ),
-                  _AccountRow(
+                  _ListRow(
+                    icon: Icons.history_rounded,
                     label: tr('远控记录'),
                     detail: tr('查看远控记录需要管理员权限'),
-                    trailing: _WebAccountButton(),
+                    onTap: openMdAccountCenter,
                   ),
                 ],
               ),
@@ -132,83 +100,395 @@ class _MdAccountPageState extends State<MdAccountPage> {
   }
 }
 
-class _AccountCard extends StatelessWidget {
-  final String title;
-  final List<Widget> children;
+// ------------------------------------------------------------ header
 
-  const _AccountCard({required this.title, required this.children});
+class _ProfileHeader extends StatelessWidget {
+  final String username;
+  final Future<String> email;
+  final VoidCallback onRetryEmail;
 
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
-      decoration: mdCard(),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(title, style: MdText.h2),
-          const SizedBox(height: 6),
-          ...children,
-        ],
-      ),
-    );
-  }
-}
-
-class _AccountRow extends StatelessWidget {
-  final String label;
-  final String? detail;
-  final IconData? icon;
-  final Widget trailing;
-
-  const _AccountRow({
-    required this.label,
-    required this.trailing,
-    this.detail,
-    this.icon,
+  const _ProfileHeader({
+    required this.username,
+    required this.email,
+    required this.onRetryEmail,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+    final initial =
+        username.isEmpty ? '?' : username.characters.first.toUpperCase();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 22),
+      padding: const EdgeInsets.fromLTRB(18, 16, 16, 16),
+      decoration: mdCard(),
       child: Row(
         children: [
-          if (icon != null) ...[
-            Icon(icon, size: 18, color: MdColors.accent),
-            const SizedBox(width: 10),
-          ],
+          Container(
+            width: 48,
+            height: 48,
+            alignment: Alignment.center,
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [MdColors.bannerEnd, MdColors.bannerStart],
+              ),
+            ),
+            child: Text(initial,
+                style: const TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white)),
+          ),
+          const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Text(label, style: MdText.item),
-                if (detail != null) Text(detail!, style: MdText.caption),
+                SelectableText(username,
+                    maxLines: 1,
+                    style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: MdColors.textPrimary)),
+                const SizedBox(height: 3),
+                FutureBuilder<String>(
+                  future: email,
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState != ConnectionState.done) {
+                      return Text(tr('加载中…'), style: MdText.caption);
+                    }
+                    if (snapshot.hasError) {
+                      return _InlineLink(
+                          label: tr('邮箱加载失败，重试'), onTap: onRetryEmail);
+                    }
+                    final value = snapshot.data ?? '';
+                    return SelectableText(value.isEmpty ? tr('未设置') : value,
+                        maxLines: 1, style: MdText.caption);
+                  },
+                ),
               ],
             ),
           ),
           const SizedBox(width: 12),
-          Flexible(child: trailing),
+          const _SignOutButton(),
         ],
       ),
     );
   }
 }
 
-final _accountButtonStyle =
-    TextButton.styleFrom(foregroundColor: MdColors.accent);
+class _SignOutButton extends StatefulWidget {
+  const _SignOutButton();
 
-class _WebAccountButton extends StatelessWidget {
-  const _WebAccountButton();
+  @override
+  State<_SignOutButton> createState() => _SignOutButtonState();
+}
+
+class _SignOutButtonState extends State<_SignOutButton> {
+  bool _hover = false;
+
+  static const _red = Color(0xFFE5484D);
 
   @override
   Widget build(BuildContext context) {
-    return TextButton.icon(
-      onPressed: openMdAccountCenter,
-      style: _accountButtonStyle,
-      icon: const Icon(Icons.open_in_new, size: 15),
-      label: Text(tr('在网页账号中心管理')),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: logOutConfirmDialog,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _hover ? const Color(0xFFFFF1F1) : Colors.white,
+            borderRadius: BorderRadius.circular(15),
+            border: Border.all(
+                color: _hover ? const Color(0xFFF6C9CA) : MdColors.cardBorder),
+          ),
+          child: Text(tr('退出登录'),
+              style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: _hover ? _red : MdColors.textSecondary)),
+        ),
+      ),
+    );
+  }
+}
+
+class _InlineLink extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+  const _InlineLink({required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Text(label,
+            style: const TextStyle(fontSize: 12, color: MdColors.accent)),
+      ),
+    );
+  }
+}
+
+// ------------------------------------------------------------ sections
+
+class _Section extends StatelessWidget {
+  final String title;
+  final String? trailingTitle;
+  final List<Widget> children;
+
+  const _Section(
+      {required this.title, required this.children, this.trailingTitle});
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <Widget>[];
+    for (var i = 0; i < children.length; i++) {
+      if (i > 0) {
+        rows.add(const Padding(
+          padding: EdgeInsets.only(left: 56),
+          child: Divider(height: 1, thickness: 1, color: MdColors.divider),
+        ));
+      }
+      rows.add(children[i]);
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(title,
+                      style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: MdColors.textSecondary)),
+                ),
+                if (trailingTitle != null)
+                  Text(trailingTitle!,
+                      style: const TextStyle(
+                          fontSize: 12, color: MdColors.textTertiary)),
+              ],
+            ),
+          ),
+          Container(
+            clipBehavior: Clip.antiAlias,
+            decoration: mdCard(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: rows,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Leading glyph in a soft rounded tile, shared by every row.
+class _Glyph extends StatelessWidget {
+  final IconData icon;
+  final bool dim;
+  const _Glyph(this.icon, {this.dim = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 28,
+      height: 28,
+      decoration: BoxDecoration(
+        color: dim ? const Color(0xFFF0F1F3) : MdColors.accentSoft,
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Icon(icon,
+          size: 16, color: dim ? MdColors.offlineTile : MdColors.accent),
+    );
+  }
+}
+
+/// Whole-row target that opens the web account center; the trailing arrow
+/// points out of the app to say so.
+class _ListRow extends StatefulWidget {
+  final IconData icon;
+  final String label;
+  final String? detail;
+  final String? value;
+  final VoidCallback onTap;
+
+  const _ListRow({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.detail,
+    this.value,
+  });
+
+  @override
+  State<_ListRow> createState() => _ListRowState();
+}
+
+class _ListRowState extends State<_ListRow> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          constraints: const BoxConstraints(minHeight: 54),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          color: _hover ? MdColors.cardHover : Colors.transparent,
+          child: Row(
+            children: [
+              _Glyph(widget.icon),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(widget.label, style: MdText.item),
+                    if (widget.detail != null) ...[
+                      const SizedBox(height: 2),
+                      Text(widget.detail!,
+                          style: const TextStyle(
+                              fontSize: 12, color: MdColors.textTertiary)),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Text(widget.value ?? tr('前往管理'),
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      color: _hover ? MdColors.accent : MdColors.textMuted)),
+              const SizedBox(width: 4),
+              Icon(Icons.north_east_rounded,
+                  size: 13,
+                  color: _hover ? MdColors.accent : MdColors.textTertiary),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DeviceRow extends StatelessWidget {
+  final Peer peer;
+  const _DeviceRow({required this.peer});
+
+  @override
+  Widget build(BuildContext context) {
+    final self = isThisDevice(peer);
+    return AnimatedBuilder(
+      animation: MdIncomingState.instance,
+      builder: (context, _) {
+        final online = mdPeerOnline(peer);
+        return Container(
+          constraints: const BoxConstraints(minHeight: 54),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          child: Row(
+            children: [
+              _Glyph(mdPlatformIcon(peer), dim: !online),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(mdDisplayName(peer),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: MdText.item),
+                        ),
+                        if (self) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 5, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: MdColors.accentSoft,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(tr('本机'),
+                                style: const TextStyle(
+                                    fontSize: 10.5, color: MdColors.accent)),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(formatID(peer.id),
+                        style: const TextStyle(
+                            fontSize: 12,
+                            color: MdColors.textTertiary,
+                            fontFeatures: [FontFeature.tabularFigures()])),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              _StatusChip(online: online),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _StatusChip extends StatelessWidget {
+  final bool online;
+  const _StatusChip({required this.online});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 22,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: online ? const Color(0xFFE8F8EC) : const Color(0xFFF0F1F3),
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CircleAvatar(
+            radius: 3,
+            backgroundColor: online ? MdColors.online : MdColors.offline,
+          ),
+          const SizedBox(width: 5),
+          Text(online ? tr('在线') : tr('离线'),
+              style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  color:
+                      online ? const Color(0xFF248A3D) : MdColors.textMuted)),
+        ],
+      ),
     );
   }
 }
