@@ -371,7 +371,7 @@ class _PrimaryButtonState extends State<_PrimaryButton> {
   }
 }
 
-class _SecondaryButton extends StatelessWidget {
+class _SecondaryButton extends StatefulWidget {
   final String label;
   final Widget icon;
   final VoidCallback? onTap;
@@ -379,32 +379,57 @@ class _SecondaryButton extends StatelessWidget {
       {required this.label, required this.icon, required this.onTap});
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-        height: 38,
-        width: double.infinity,
-        child: OutlinedButton(
-          style: OutlinedButton.styleFrom(
-            backgroundColor: Colors.white,
-            foregroundColor: MdColors.textPrimary,
-            disabledForegroundColor: MdColors.textTertiary,
-            overlayColor: Colors.black.mdAlpha(0.04),
-            side: const BorderSide(color: MdColors.cardBorder),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-          ),
-          onPressed: onTap,
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            SizedBox(width: 18, height: 18, child: FittedBox(child: icon)),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(label,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 13.5, fontWeight: FontWeight.w500)),
+  State<_SecondaryButton> createState() => _SecondaryButtonState();
+}
+
+class _SecondaryButtonState extends State<_SecondaryButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: widget.label,
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            height: 38,
+            width: double.infinity,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: enabled && _hover ? MdColors.cardHover : Colors.white,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: MdColors.cardBorder),
             ),
-          ]),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              SizedBox(
+                  width: 18, height: 18, child: FittedBox(child: widget.icon)),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(widget.label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        color: enabled
+                            ? MdColors.textPrimary
+                            : MdColors.textTertiary)),
+              ),
+            ]),
+          ),
         ),
-      );
+      ),
+    );
+  }
 }
 
 class _Link extends StatelessWidget {
