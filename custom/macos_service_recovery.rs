@@ -1,0 +1,586 @@
+use crate::ipc::{self, Data};
+use hbb_common::{
+    config::{self, Config},
+    libc, log,
+    tokio::{
+        self,
+        sync::{Semaphore, SemaphorePermit},
+        time::timeout,
+    },
+    ResultType,
+};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Once, OnceLock,
+    },
+    time::{Duration, Instant, SystemTime},
+};
+
+const STOP_SERVICE: &str = "stop-service";
+pub(crate) const BUILD_QUERY: &str = "mydesk-agent-build";
+const CHECK_INTERVAL: Duration = Duration::from_secs(30);
+const IPC_TIMEOUT_MS: u64 = 1_000;
+const RESTART_LEASE: Duration = Duration::from_secs(8);
+
+static NEEDS_RELOAD: AtomicBool = AtomicBool::new(false);
+const INCOMING_PERMITS: u32 = u32::MAX;
+static INCOMING: Semaphore = Semaphore::const_new(INCOMING_PERMITS as usize);
+static STARTED_BUILD: OnceLock<Option<String>> = OnceLock::new();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Incident {
+    Unreachable,
+    DifferentBuild,
+}
+
+#[derive(Default)]
+struct Recovery {
+    incident: Option<Incident>,
+    last_attempt: Option<Instant>,
+    restarted: bool,
+}
+
+impl Recovery {
+    fn observe(&mut self, incident: Option<Incident>) -> bool {
+        let changed = self.incident != incident;
+        self.incident = incident;
+        if incident.is_none() {
+            self.restarted = false;
+        }
+        changed && incident.is_some()
+    }
+
+    fn action(&self, enabled: bool, idle: bool, now: Instant) -> Option<Incident> {
+        if !enabled
+            || self
+                .last_attempt
+                .is_some_and(|last| now.duration_since(last) < CHECK_INTERVAL)
+        {
+            return None;
+        }
+        match self.incident? {
+            Incident::DifferentBuild if !idle || self.restarted => None,
+            incident => Some(incident),
+        }
+    }
+}
+
+fn uid() -> u32 {
+    unsafe { libc::geteuid() }
+}
+
+fn bundle() -> PathBuf {
+    PathBuf::from(format!("/Applications/{}.app", crate::get_app_name()))
+}
+
+fn installed_agent() -> PathBuf {
+    bundle().join("Contents/MacOS").join(crate::get_app_name())
+}
+
+fn core_library(exe: &Path) -> Option<PathBuf> {
+    Some(
+        exe.parent()?
+            .parent()?
+            .join("Frameworks/liblibrustdesk.dylib"),
+    )
+}
+
+fn file_identity(path: &Path) -> Option<String> {
+    let file = fs::metadata(path).ok()?;
+    Some(format!(
+        "{}:{}:{}:{}",
+        file.dev(),
+        file.ino(),
+        file.mtime(),
+        file.mtime_nsec()
+    ))
+}
+
+fn build_identity(exe: &Path) -> Option<String> {
+    let executable = file_identity(exe)?;
+    let library = core_library(exe)
+        .and_then(|path| file_identity(&path))
+        .unwrap_or_default();
+    Some(format!(
+        "{}:{}:{executable}:{library}",
+        crate::VERSION,
+        crate::BUILD_DATE
+    ))
+}
+
+pub(crate) fn started_build() -> Option<&'static str> {
+    STARTED_BUILD
+        .get_or_init(|| build_identity(&std::env::current_exe().ok()?))
+        .as_deref()
+}
+
+fn bsd_start_time(pid: u32) -> Option<Duration> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let result = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if result != size {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    Some(Duration::new(
+        info.pbi_start_tvsec,
+        info.pbi_start_tvusec as u32 * 1_000,
+    ))
+}
+
+fn parse_elapsed(output: &[u8]) -> Option<Duration> {
+    let elapsed = std::str::from_utf8(output).ok()?.trim();
+    let (days, clock) = elapsed.split_once('-').unwrap_or(("0", elapsed));
+    let mut fields = clock.rsplit(':').map(str::parse::<u64>);
+    let seconds = fields.next()?.ok()?;
+    let minutes = fields.next()?.ok()?;
+    let hours = fields.next().transpose().ok()?.unwrap_or_default();
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(Duration::from_secs(
+        days.parse::<u64>().ok()? * 86_400 + hours * 3_600 + minutes * 60 + seconds,
+    ))
+}
+
+async fn process_start_time(pid: u32) -> Option<Duration> {
+    if let Some(started) = bsd_start_time(pid) {
+        return Some(started);
+    }
+    // BSD task info requires matching UIDs. ps exposes elapsed time for the root daemon.
+    let output = timeout(
+        Duration::from_secs(1),
+        tokio::process::Command::new("/bin/ps")
+            .args(["-p", &pid.to_string(), "-o", "etime="])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?
+        .checked_sub(parse_elapsed(&output.stdout)?)
+}
+
+// DMG copies can preserve mtime, and a same-volume rename can preserve the file inode.
+async fn predates_install(pid: u32, exe: &Path, library: Option<PathBuf>) -> Option<bool> {
+    let started = process_start_time(pid).await?;
+    let started = (started.as_secs() as i64, started.subsec_nanos() as i64);
+    let changed = |file: fs::Metadata| (file.ctime(), file.ctime_nsec());
+    let executable = changed(fs::metadata(exe).ok()?);
+    let bundle_change = changed(fs::metadata(bundle()).ok()?);
+    let library = library
+        .and_then(|path| fs::metadata(path).ok())
+        .map(changed);
+    Some(
+        started
+            < executable
+                .max(bundle_change)
+                .max(library.unwrap_or(executable)),
+    )
+}
+
+pub(crate) fn installed() -> bool {
+    uid() != 0 && super::is_installed_daemon(false) && !config::is_outgoing_only()
+}
+
+fn stopped() -> bool {
+    Config::get_bool_option(STOP_SERVICE)
+        || config::option2bool(STOP_SERVICE, &crate::ui_interface::get_option(STOP_SERVICE))
+}
+
+pub(crate) fn start() {
+    static START: Once = Once::new();
+    if uid() == 0 || config::is_outgoing_only() {
+        return;
+    }
+    started_build();
+    START.call_once(|| {
+        if let Err(err) = std::thread::Builder::new()
+            .name("macos-service-recovery".into())
+            .spawn(watch)
+        {
+            log::warn!("Could not start macOS service recovery: {err}");
+        }
+    });
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn watch() {
+    let mut recovery = Recovery::default();
+    loop {
+        if installed() && !stopped() {
+            check_agent(&mut recovery).await;
+            NEEDS_RELOAD.store(root_needs_reload().await, Ordering::Release);
+        } else {
+            recovery.observe(None);
+            NEEDS_RELOAD.store(false, Ordering::Release);
+        }
+        tokio::time::sleep(CHECK_INTERVAL).await;
+    }
+}
+
+async fn check_agent(recovery: &mut Recovery) {
+    let (mut peer, pid, build) = match probe_agent().await {
+        Ok(probe) => probe,
+        Err(err) => {
+            log::trace!("macOS LaunchAgent IPC probe failed: {err}");
+            observe(recovery, Some(Incident::Unreachable));
+            act(recovery, None).await;
+            return;
+        }
+    };
+    let exe = installed_agent();
+    // A UI still running from an old bundle must not try to switch the agent back.
+    let current = build_identity(&exe);
+    let mismatch = if current.is_some() && started_build() == current.as_deref() {
+        match &build {
+            Some(build) => Some(build.as_str()) != current.as_deref(),
+            None => predates_install(pid, &exe, core_library(&exe)).await == Some(true),
+        }
+    } else {
+        false
+    };
+    observe(recovery, mismatch.then_some(Incident::DifferentBuild));
+    if recovery
+        .action(installed() && !stopped(), true, Instant::now())
+        .is_some()
+    {
+        let idle = timeout(
+            Duration::from_millis(IPC_TIMEOUT_MS),
+            agent_idle(&mut peer, build.is_none()),
+        )
+        .await;
+        if matches!(idle, Ok(Ok(true))) {
+            // The new agent holds the restart reservation until this IPC connection closes.
+            act(recovery, Some(pid)).await;
+        }
+    }
+}
+
+async fn probe_agent() -> ResultType<(ipc::Connection, u32, Option<String>)> {
+    let mut peer = ipc::connect(IPC_TIMEOUT_MS, "").await?;
+    let (peer_uid, pid) = peer
+        .macos_peer_process()
+        .ok_or_else(|| hbb_common::anyhow::anyhow!("Missing agent credentials"))?;
+    if peer_uid != uid() {
+        hbb_common::bail!("Unexpected agent UID");
+    }
+    let query = Data::Config((BUILD_QUERY.to_owned(), None));
+    match timeout(Duration::from_millis(IPC_TIMEOUT_MS), async {
+        peer.send(&query).await?;
+        peer.next_timeout(IPC_TIMEOUT_MS).await
+    })
+    .await??
+    {
+        Some(Data::Config((name, build))) if name == BUILD_QUERY => Ok((peer, pid, build)),
+        _ => hbb_common::bail!("No build query response from agent"),
+    }
+}
+
+async fn agent_idle(peer: &mut ipc::Connection, legacy: bool) -> ResultType<bool> {
+    if legacy {
+        // The previous updater protocol checks all live incoming connections.
+        peer.send(&Data::Options(None)).await?;
+        match peer.next_timeout(IPC_TIMEOUT_MS).await? {
+            Some(Data::Options(Some(options)))
+                if !options
+                    .get(STOP_SERVICE)
+                    .is_some_and(|value| config::option2bool(STOP_SERVICE, value)) => {}
+            _ => return Ok(false),
+        }
+        peer.send(&Data::HasNoActiveConns(None)).await?;
+        return Ok(matches!(
+            peer.next_timeout(IPC_TIMEOUT_MS).await?,
+            Some(Data::HasNoActiveConns(Some(true)))
+        ));
+    }
+    peer.send(&Data::MyDeskAgentRestart(None)).await?;
+    Ok(matches!(
+        peer.next_timeout(IPC_TIMEOUT_MS).await?,
+        Some(Data::MyDeskAgentRestart(Some(true)))
+    ))
+}
+
+fn observe(recovery: &mut Recovery, incident: Option<Incident>) {
+    if recovery.observe(incident) {
+        match incident {
+            Some(Incident::Unreachable) => {
+                log::warn!("macOS LaunchAgent is not answering IPC; trying launchd recovery")
+            }
+            Some(Incident::DifferentBuild) => {
+                log::info!("macOS LaunchAgent has a different build; restart deferred until idle")
+            }
+            None => {}
+        }
+    }
+}
+
+async fn act(recovery: &mut Recovery, restart_pid: Option<u32>) {
+    let Some(action) = recovery.action(
+        installed() && !stopped(),
+        restart_pid.is_some(),
+        Instant::now(),
+    ) else {
+        return;
+    };
+    recovery.last_attempt = Some(Instant::now());
+    let label = format!("{}_server", crate::get_full_name());
+    let uid = uid();
+    let command = async {
+        for domain in ["gui", "user"] {
+            let target = format!("{domain}/{uid}/{label}");
+            let mut args = vec!["kickstart"];
+            if let Some(pid) = restart_pid {
+                let output = launchctl(&["print", &target]).await?;
+                if !output.status.success() || launchd_pid(&output.stdout) != Some(pid) {
+                    continue;
+                }
+                args.push("-k");
+            }
+            args.push(&target);
+            let output = launchctl(&args).await?;
+            if output.status.success() {
+                return Ok(true);
+            }
+            log::trace!(
+                "launchctl {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        if action == Incident::Unreachable && installed() && !stopped() {
+            // A developer install can write the plist before the job is registered.
+            let plist = format!("/Library/LaunchAgents/{label}.plist");
+            for domain in ["gui", "user"] {
+                if launchctl(&["bootstrap", &format!("{domain}/{uid}"), &plist])
+                    .await?
+                    .status
+                    .success()
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok::<_, hbb_common::anyhow::Error>(false)
+    };
+    // A timed-out -k may already have signalled launchd. Avoid a second forced restart.
+    let result = timeout(RESTART_LEASE / 2, command).await;
+    if action == Incident::DifferentBuild && (matches!(result, Ok(Ok(true))) || result.is_err()) {
+        recovery.restarted = true;
+    }
+    if let Ok(Err(err)) = result {
+        log::trace!("macOS LaunchAgent recovery could not run launchctl: {err}");
+    }
+}
+
+async fn launchctl(args: &[&str]) -> std::io::Result<std::process::Output> {
+    tokio::process::Command::new("/bin/launchctl")
+        .args(args)
+        .kill_on_drop(true)
+        .output()
+        .await
+}
+
+fn launchd_pid(output: &[u8]) -> Option<u32> {
+    String::from_utf8_lossy(output)
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pid = ")?.parse().ok())
+}
+
+pub(crate) fn admit_incoming() -> ResultType<SemaphorePermit<'static>> {
+    INCOMING
+        .try_acquire()
+        .map_err(|_| hbb_common::anyhow::anyhow!("LaunchAgent restart in progress"))
+}
+
+pub(crate) async fn reserve_restart(stream: &mut ipc::Connection) {
+    let lease = INCOMING
+        .try_acquire_many(INCOMING_PERMITS)
+        .ok()
+        .filter(|_| !stopped() && crate::is_server());
+    if let Err(err) = stream
+        .send(&Data::MyDeskAgentRestart(Some(lease.is_some())))
+        .await
+    {
+        log::trace!("Could not send LaunchAgent restart reservation: {err}");
+    } else if lease.is_some() {
+        // The caller holds this connection until launchctl returns. Release on EOF or timeout.
+        let _ = timeout(RESTART_LEASE, stream.next()).await;
+    }
+    drop(lease);
+}
+
+async fn root_needs_reload() -> bool {
+    let exe = bundle().join("Contents/MacOS/service");
+    if !exe.is_file() {
+        return false;
+    }
+    root_is_current(&exe).await != Some(true)
+}
+
+async fn root_is_current(exe: &Path) -> Option<bool> {
+    let peer = ipc::connect_root_service(IPC_TIMEOUT_MS).await.ok()?;
+    let (_, pid) = peer.macos_peer_process()?;
+    predates_install(pid, exe, None).await.map(|older| !older)
+}
+
+// The existing update transaction uses these same system/GUI domains and plist paths.
+// A service-only reload preserves the loaded agent and its sessions.
+#[cfg(feature = "flutter")]
+const RELOAD_SCRIPT: &str = r#"
+on run {daemon_label, agent_label, user_id, app_name}
+    set daemon_target to quoted form of ("system/" & daemon_label)
+    set daemon_plist to quoted form of ("/Library/LaunchDaemons/" & daemon_label & ".plist")
+    set agent_plist to quoted form of ("/Library/LaunchAgents/" & agent_label & ".plist")
+    set gui_domain to quoted form of ("gui/" & user_id)
+    set user_domain to quoted form of ("user/" & user_id)
+    set gui_target to quoted form of ("gui/" & user_id & "/" & agent_label)
+    set user_target to quoted form of ("user/" & user_id & "/" & agent_label)
+    set check_install to "test -f " & daemon_plist & " && test -f " & agent_plist & " || exit 1; "
+    set unload_service to "/bin/launchctl bootout " & daemon_target & " 2>/dev/null || /bin/launchctl unload " & daemon_plist & " 2>/dev/null || true; "
+    set load_service to "/bin/launchctl bootstrap system " & daemon_plist & " 2>/dev/null || /bin/launchctl load -w " & daemon_plist & "; "
+    set ensure_agent to "/bin/launchctl kickstart " & gui_target & " 2>/dev/null || /bin/launchctl kickstart " & user_target & " 2>/dev/null || /bin/launchctl bootstrap " & gui_domain & " " & agent_plist & " 2>/dev/null || /bin/launchctl bootstrap " & user_domain & " " & agent_plist
+    do shell script "set -e; " & check_install & unload_service & load_service & ensure_agent with prompt (app_name & " wants to reload its services") with administrator privileges
+end run
+"#;
+
+#[cfg(feature = "flutter")]
+#[no_mangle]
+pub extern "C" fn md_service_needs_reload() -> bool {
+    NEEDS_RELOAD.load(Ordering::Acquire) && installed() && !stopped()
+}
+
+#[cfg(feature = "flutter")]
+#[no_mangle]
+pub extern "C" fn md_reload_services() -> bool {
+    reload_services()
+}
+
+#[cfg(feature = "flutter")]
+#[tokio::main(flavor = "current_thread")]
+async fn reload_services() -> bool {
+    static RELOADING: Semaphore = Semaphore::const_new(1);
+    let Ok(_reload) = RELOADING.try_acquire() else {
+        return false;
+    };
+    if !installed() || stopped() {
+        return false;
+    }
+    let name = crate::get_app_name();
+    let full_name = crate::get_full_name();
+    let output = tokio::process::Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            RELOAD_SCRIPT,
+            &format!("{full_name}_service"),
+            &format!("{full_name}_server"),
+            &uid().to_string(),
+            &name,
+        ])
+        .output()
+        .await;
+    match output {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            log::info!(
+                "macOS service reload did not complete: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            return false;
+        }
+        Err(err) => {
+            log::warn!("Could not request macOS service reload: {err}");
+            return false;
+        }
+    }
+    let service = bundle().join("Contents/MacOS/service");
+    for _ in 0..15 {
+        if root_is_current(&service).await == Some(true) {
+            NEEDS_RELOAD.store(false, Ordering::Release);
+            if probe_agent().await.is_ok() {
+                return true;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_unreachable_agent_without_forcing_it_and_rate_limits_retries() {
+        let now = Instant::now();
+        let mut recovery = Recovery::default();
+        assert!(recovery.observe(Some(Incident::Unreachable)));
+        assert!(!recovery.observe(Some(Incident::Unreachable)));
+        assert_eq!(recovery.action(false, true, now), None);
+        assert_eq!(
+            recovery.action(true, false, now),
+            Some(Incident::Unreachable)
+        );
+        recovery.last_attempt = Some(now);
+        assert_eq!(
+            recovery.action(true, false, now + Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(
+            recovery.action(true, false, now + CHECK_INTERVAL),
+            Some(Incident::Unreachable)
+        );
+    }
+
+    #[test]
+    fn waits_for_sessions_and_does_not_loop_force_restarts() {
+        let now = Instant::now();
+        let mut recovery = Recovery::default();
+        assert_eq!(recovery.action(true, true, now), None);
+        recovery.observe(Some(Incident::DifferentBuild));
+        assert_eq!(recovery.action(true, false, now), None);
+        assert_eq!(recovery.action(false, true, now), None);
+        assert_eq!(
+            recovery.action(true, true, now),
+            Some(Incident::DifferentBuild)
+        );
+        recovery.restarted = true;
+        recovery.observe(Some(Incident::Unreachable));
+        recovery.observe(Some(Incident::DifferentBuild));
+        assert_eq!(recovery.action(true, true, now + CHECK_INTERVAL), None);
+        recovery.observe(None);
+        recovery.observe(Some(Incident::DifferentBuild));
+        assert_eq!(
+            recovery.action(true, true, now + CHECK_INTERVAL),
+            Some(Incident::DifferentBuild)
+        );
+    }
+
+    #[test]
+    fn reads_elapsed_time_for_daemons_owned_by_root() {
+        assert_eq!(parse_elapsed(b"   01:42\n"), Some(Duration::from_secs(102)));
+        assert_eq!(
+            parse_elapsed(b"2-03:04:05\n"),
+            Some(Duration::from_secs(183_845))
+        );
+        assert_eq!(parse_elapsed(b""), None);
+    }
+}

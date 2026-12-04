@@ -4508,6 +4508,70 @@ def patch_auto_unlock_flutter(overlay):
                     anchor + "\n    _autoUnlock?.dispose();\n    _autoUnlock = null;")
 
 
+def patch_macos_service_recovery(overlay):
+    anchor = "mod update_temp;"
+    overlay.literal("src/platform/macos.rs", "macOS service recovery module", anchor,
+                    '''pub(crate) mod service_recovery {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/macos_service_recovery.rs"));
+}
+
+''' + anchor)
+    mac = 'crate::platform::macos::service_recovery'
+    anchor = "            crate::platform::macos::try_remove_temp_update_dir(None);"
+    overlay.literal("src/core_main.rs", "Start macOS service recovery in the main UI", anchor,
+                    anchor + f"\n            {mac}::start();")
+    server = "src/server.rs"
+    anchor = "    let addr = hbb_common::try_into_v4(addr);"
+    overlay.literal(server, "Reserve incoming connections against agent restart", anchor,
+                    anchor + '\n    #[cfg(target_os = "macos")]\n'
+                    f'    let _incoming = {mac}::admit_incoming()?;')
+    anchor = '        crate::common::set_server_running(true);'
+    overlay.literal(server, "Capture the agent executable identity before opening IPC", anchor,
+                    '        #[cfg(target_os = "macos")]\n'
+                    f'        {mac}::started_build();\n' + anchor)
+    anchor = '        match crate::ipc::connect(1000, "").await {'
+    overlay.literal(server, "Wait for launchd instead of hosting from the installed macOS UI", anchor,
+                    f'''        #[cfg(target_os = "macos")]
+        let connection = loop {{
+            let connection = crate::ipc::connect(1000, "").await;
+            if connection.is_ok() || !{mac}::installed() {{
+                break connection;
+            }}
+            hbb_common::sleep(1.0).await;
+        }};
+        #[cfg(not(target_os = "macos"))]
+        let connection = crate::ipc::connect(1000, "").await;
+        match connection {{''')
+    ipc = "src/ipc.rs"
+    anchor = '    OnlineStatus(Option<(i64, bool)>),'
+    overlay.literal(ipc, "macOS main IPC agent restart reservation", anchor,
+                    anchor + '\n    #[cfg(target_os = "macos")]\n    MyDeskAgentRestart(Option<bool>),')
+    anchor = '        Data::Config((name, value)) => match value {'
+    overlay.literal(ipc, "Read-only agent build query with legacy response compatibility", anchor,
+                    '        #[cfg(target_os = "macos")]\n'
+                    f'        Data::Config((name, None)) if name == {mac}::BUILD_QUERY => {{\n'
+                    f'            let build = {mac}::started_build().map(str::to_owned);\n'
+                    '            allow_err!(stream.send(&Data::Config((name, build))).await);\n'
+                    '        }\n' + anchor)
+    anchor = ('                                    #[cfg(any(target_os = "linux", target_os = "macos"))]\n'
+              '                                    if postfix == crate::POSTFIX_SERVICE {')
+    overlay.literal(ipc, "Limit the restart reservation to main IPC", anchor,
+                    '                                    #[cfg(target_os = "macos")]\n'
+                    '                                    if postfix.is_empty() && matches!(&data, Data::MyDeskAgentRestart(None)) {\n'
+                    f'                                        {mac}::reserve_restart(&mut stream).await;\n'
+                    '                                        break;\n'
+                    '                                    }\n'
+                    + anchor)
+    anchor = '    pub(super) fn peer_pid(&self) -> Option<u32> {\n        peer_pid_from_fd(self.inner.get_ref().as_raw_fd())\n    }'
+    overlay.literal("src/ipc/auth.rs", "macOS recovery reads kernel peer credentials", anchor,
+                    anchor + '''
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn macos_peer_process(&self) -> Option<(u32, u32)> {
+        Some((self.peer_uid()?, self.peer_pid()?))
+    }''')
+
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -4528,6 +4592,7 @@ def main():
             patch_legacy_uris(overlay, brand, legacy)
         patch_macos_build(overlay, brand)
         patch_macos_services(overlay, brand)
+        patch_macos_service_recovery(overlay)
         patch_servers(overlay, brand)
         patch_icons(overlay)
         patch_incoming_sessions(overlay)
