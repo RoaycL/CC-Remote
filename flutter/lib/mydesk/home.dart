@@ -21,6 +21,7 @@ import 'pages/device_page.dart';
 import 'pages/favorites_page.dart';
 import 'pages/server_settings_page.dart';
 import 'settings/settings_page.dart';
+import 'widgets/service_reload_notice.dart';
 import 'widgets/incoming_banner.dart';
 import 'widgets/sidebar.dart';
 import 'widgets/top_bar.dart';
@@ -129,6 +130,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
                         // with the top bar divider.
                         const MdDragArea(child: SizedBox(height: 44)),
                         const IncomingBanner(),
+                        const MdServiceReloadNotice(),
                         Expanded(
                           child: AnimatedBuilder(
                             animation: devices,
