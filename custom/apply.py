@@ -1690,6 +1690,28 @@ def patch_server_settings_ui(overlay):
     )
 
 
+def patch_audit_success(overlay):
+    """Our API server (rustdesk-api) answers an accepted audit record with
+    {"code":0,"message":"success",...}; upstream only treats an empty body as
+    stored, so every record was retried and then logged as dropped."""
+    anchor = """                            if text.trim().is_empty() {
+                                return Ok(text);
+                            }
+"""
+    overlay.literal(
+        "src/server/connection.rs", "MyDesk accept the API server's audit success body", anchor,
+        """                            if text.trim().is_empty()
+                                || serde_json::from_str::<Value>(&text).ok().is_some_and(|v| {
+                                    v.get("code").and_then(|c| c.as_i64()) == Some(0)
+                                        && v.get("error").is_none()
+                                })
+                            {
+                                return Ok(text);
+                            }
+""",
+    )
+
+
 def patch_incoming_sessions(overlay):
     desktop = ('#[cfg(all(feature = "flutter", '
                'any(target_os = "linux", target_os = "macos", target_os = "windows")))]')
@@ -4118,6 +4140,7 @@ def main():
         patch_servers(overlay, brand)
         patch_icons(overlay)
         patch_incoming_sessions(overlay)
+        patch_audit_success(overlay)
         patch_ui(overlay, brand)
         patch_windows(overlay, brand)
         patch_linux(overlay, brand)
