@@ -2583,17 +2583,35 @@ def patch_relay(overlay):
                                 _ => err,
                             }
                         });
-                        let (mut conn, kcp, mut typ, mut direct) = match race_result {
-                            Err(_) if deferred => {
+                        let (mut conn, kcp, mut typ, mut direct) = match (race_result, deferred_handoff) {
+                            (Err(_), Some(uuid)) => {
                                 let offer = crate::md_relay_handoff::offer()
                                     .context(crate::md_relay::RelayFailure::Unreachable)?;
-                                let conn = crate::md_relay_handoff::request(
-                                    &rendezvous_server, &peer, relay_server_rr.clone(), offer, conn_type,
+                                let conn = match crate::md_relay_handoff::request(
+                                    &rendezvous_server, &peer, uuid, relay_server_rr.clone(), offer, conn_type,
                                     relay_attempt,
-                                ).await?;
+                                ).await {
+                                    Ok(conn) => conn,
+                                    Err(err) if crate::md_relay_handoff::can_fallback(&err, &relay_server_rr) => {
+                                        Self::request_relay(
+                                            &peer,
+                                            relay_server_rr.clone(),
+                                            &rendezvous_server,
+                                            !signed_id_pk.is_empty(),
+                                            &key,
+                                            &token,
+                                            conn_type,
+                                            None,
+                                            relay_attempt,
+                                            &interface.get_switch_code(),
+                                        )
+                                        .await?
+                                    }
+                                    Err(err) => return Err(err),
+                                };
                                 (conn, None, "Relay", false)
                             }
-                            result => result?,
+                            (result, _) => result?,
                         };''',
     )
     overlay.literal(
@@ -2679,7 +2697,7 @@ def patch_account_gate(overlay):
         anchor = f"message {message} {{" + (" " if message == "PunchHoleRequest" else "") + "\n"
         fields = "  bytes account_proof = 100;\n"
         if message == "PunchHoleRequest":
-            fields += "  bool relay_handoff = 101;\n"
+            fields += "  bool relay_handoff = 101;\n  string relay_handoff_uuid = 102;\n"
         if message == "RequestRelay":
             fields += "  RelayOffer relay_offer = 101;\n  bytes relay_grant = 102;\n"
         overlay.literal(proto, f"{message} account proof", anchor, anchor + fields)
@@ -2783,6 +2801,16 @@ def patch_account_gate(overlay):
                 if let Some(rendezvous_message::Union::RelayResponse(rs)) = msg_in.union {''',
     )
     mediator = "src/rendezvous_mediator.rs"
+    anchor = "        let (mut socket, mut addr) = new_udp_for(&host, CONNECT_TIMEOUT).await?;"
+    overlay.literal(mediator, "Scope UDP source validation to the built-in hbbs",
+                    anchor, anchor + "\n        let check_source = crate::md_account_gate::configured(&host);")
+    anchor = "                        Some(Ok((bytes, _))) => {\n"
+    overlay.literal(mediator, "Filter built-in hbbs UDP replies by the current resolved endpoint",
+                    anchor, """                        Some(Ok((bytes, source))) => {
+                            if check_source && !crate::md_account_gate::is_udp_server_reply(&addr, &source) {
+                                continue;
+                            }
+""")
     anchor = '        let key = crate::get_key(true).await;\n        crate::secure_tcp(&mut conn, &key).await?;'
     overlay.literal(mediator, "Use the built-in ID key for registration to the built-in hbbs", anchor,
                     '        let key = crate::md_account_gate::rendezvous_key(&host, crate::get_key(true).await);\n'
@@ -2950,8 +2978,11 @@ def patch_relay_handoff(overlay):
     for name in ("PunchHole", "FetchLocalAddr", "LocalAddr", "PunchHoleSent",
                  "PunchHoleResponse", "RelayResponse"):
         anchor = f"message {name} {{"
+        fields = "\n  bool relay_handoff = 101;"
+        if name in ("PunchHole", "FetchLocalAddr"):
+            fields += "\n  string relay_handoff_uuid = 102;"
         overlay.literal(proto, f"{name} relay hand-off negotiation", anchor,
-                        anchor + "\n  bool relay_handoff = 101;")
+                        anchor + fields)
     anchor = "message RequestRelay {"
     overlay.literal(proto, "Encrypted relay hand-off offer and grant", anchor, '''message RelayOffer {
   string address = 1;
@@ -2973,6 +3004,17 @@ message RelayGrant {
 ''' + anchor)
 
     mediator = "src/rendezvous_mediator.rs"
+    for method, binding, message in (
+        ("handle_punch_hole", "ph", "PunchHole"),
+        ("handle_intranet", "fla", "FetchLocalAddr"),
+    ):
+        anchor = f"    async fn {method}(&self, {binding}: {message}, server: ServerPtr) -> ResultType<()> {{"
+        overlay.literal(
+            mediator, f"Remember the hand-off session before replying to {message}", anchor,
+            anchor.replace(f"&self, {binding}:", f"&self, mut {binding}:") + f"""
+        {binding}.relay_handoff = {binding}.relay_handoff
+            && crate::md_relay_handoff::remember_pending(&self.host, &{binding}.relay_handoff_uuid);""",
+        )
     anchor = "    async fn handle_request_relay(&self, rr: RequestRelay, server: ServerPtr) -> ResultType<()> {"
     overlay.literal(mediator, "Accept peer relay credentials only in an authenticated grant", anchor, anchor + """
         if !rr.relay_grant.is_empty() {
@@ -3069,16 +3111,19 @@ async fn create_tcp_connection_inner(
     overlay.literal(client, "Keep hand-off slot scoped to the connection", anchor,
                     anchor.replace("    )", "        relay_attempt: &AtomicBool,\n    )"))
     anchor = "        let mut relay_server = \"\".to_owned();"
-    overlay.literal(client, "Track remote relay hand-off capability", anchor,
-                    anchor + "\n        let mut relay_handoff = false;")
+    overlay.literal(client, "Track the hand-off session accepted by the peer", anchor,
+                    anchor + "\n        let mut relay_handoff = None;")
     anchor = "        msg_out.set_punch_hole_request(PunchHoleRequest {\n"
     overlay.literal(client, "Negotiate hand-off only for a gated requester with a relay", anchor,
-                    anchor + "            relay_handoff: switch_code.is_empty()\n"
-                    "                && crate::md_account_gate::configured(&rendezvous_server)\n"
-                    "                && crate::md_relay_handoff::offer().is_some(),\n")
+                    """        let handoff_uuid = (switch_code.is_empty()
+            && crate::md_account_gate::configured(&rendezvous_server)
+            && crate::md_relay_handoff::offer().is_some())
+            .then(Uuid::new_v4);
+""" + anchor + "            relay_handoff: handoff_uuid.is_some(),\n"
+                    "            relay_handoff_uuid: handoff_uuid.map(|uuid| uuid.to_string()).unwrap_or_default(),\n")
     anchor = "                            relay_server = ph.relay_server;"
     overlay.literal(client, "Use hand-off only with a participating peer", anchor,
-                    anchor + "\n                            relay_handoff = ph.relay_handoff && crate::md_account_gate::configured(&rendezvous_server);")
+                    anchor + "\n                            relay_handoff = handoff_uuid.filter(|_| ph.relay_handoff);")
     anchor = """                        let fut = Self::create_relay(
                             &peer,
                             rr.uuid,
@@ -3087,8 +3132,8 @@ async fn create_tcp_connection_inner(
                             conn_type,
                             my_addr.is_ipv4(),
                         );"""
-    overlay.literal(client, "Use authenticated relay negotiation for deferred responses", anchor, """                        let deferred = rr.relay_handoff
-                            && crate::md_account_gate::configured(&rendezvous_server);
+    overlay.literal(client, "Use authenticated relay negotiation for deferred responses", anchor, """                        let deferred_handoff = handoff_uuid.filter(|_| rr.relay_handoff);
+                        let deferred = deferred_handoff.is_some();
                         let peer_id = &peer;
                         let relay_key = &key;
                         let fut = async move {
@@ -3114,7 +3159,7 @@ async fn create_tcp_connection_inner(
                                 .await
                                 .map_err(|relay_e| {"""
     overlay.literal(client, "Retry a WebRTC failure through the advertised hand-off path",
-                    anchor, "                                    deferred,\n"
+                    anchor, "                                    deferred_handoff,\n"
                     "                                    relay_attempt,\n" + anchor)
     anchor = "                                conn = relay_conn;\n                                typ = if use_ws()"
     overlay.literal(client, "Require encryption on WebRTC-to-handoff fallback", anchor,
@@ -3125,42 +3170,45 @@ async fn create_tcp_connection_inner(
                                            "                relay_attempt,\n                time_used,"))
     anchor = "        rendezvous_server: &str,\n        punch_time_used: u64,"
     overlay.literal(client, "Scope hand-off support to the current punch result",
-                    anchor, anchor.replace("        punch_time_used", "        relay_handoff: bool,\n"
+                    anchor, anchor.replace("        punch_time_used", "        relay_handoff: Option<Uuid>,\n"
                                            "        relay_attempt: &AtomicBool,\n        punch_time_used"))
     anchor = "            if !relay_server.is_empty() {\n                let switch_code = interface.get_switch_code();"
     overlay.literal(client, "A requester offer can supply an otherwise missing relay",
-                    anchor, anchor.replace("!relay_server.is_empty()", "!relay_server.is_empty() || relay_handoff"))
+                    anchor, anchor.replace("!relay_server.is_empty()", "!relay_server.is_empty() || relay_handoff.is_some()"))
     anchor = "                    &switch_code,\n                )\n                .await;"
     overlay.literal(client, "Allow hand-off after ordinary direct connection failures", anchor,
                     "                    relay_handoff,\n                    relay_attempt,\n" + anchor)
     anchor = '''            Ok(pk) => pk,
             Err(e) if typ == "WebRTC" && !relay_server.is_empty() => {'''
     overlay.literal(client, "Require encryption when the regular fallback used hand-off", anchor, '''            Ok(pk) => {
-                crate::md_relay_handoff::require_encryption(&conn, relay_handoff && typ == "Relay")?;
+                crate::md_relay_handoff::require_encryption(&conn, relay_handoff.is_some() && typ == "Relay")?;
                 pk
             }
-            Err(e) if typ == "WebRTC" && (!relay_server.is_empty() || relay_handoff) => {''')
+            Err(e) if typ == "WebRTC" && (!relay_server.is_empty() || relay_handoff.is_some()) => {''')
     anchor = "                    &interface.get_switch_code(),\n                )\n                .await\n                {"
     overlay.literal(client, "Allow hand-off when ordinary WebRTC security fails", anchor,
                     "                    relay_handoff,\n                    relay_attempt,\n" + anchor)
     anchor = '                                conn = relay_conn;\n                                typ = "Relay";'
     overlay.literal(client, "Require encryption on hand-off after ordinary WebRTC", anchor,
-                    "                                crate::md_relay_handoff::require_encryption(&relay_conn, relay_handoff)?;\n" + anchor)
+                    "                                crate::md_relay_handoff::require_encryption(&relay_conn, relay_handoff.is_some())?;\n" + anchor)
     anchor = """        conn_type: ConnType,
         switch_code: &str,
     ) -> ResultType<Stream> {"""
     overlay.literal(client, "Dispatch compatible gated requests to the credential hand-off", anchor, """        conn_type: ConnType,
-        relay_handoff: bool,
+        relay_handoff: Option<Uuid>,
         relay_attempt: &AtomicBool,
         switch_code: &str,
     ) -> ResultType<Stream> {
-        if relay_handoff && switch_code.is_empty() {
+        if let Some(uuid) = relay_handoff.filter(|_| switch_code.is_empty()) {
             if let Some(offer) = crate::md_relay_handoff::offer() {
-                return crate::md_relay_handoff::request(
-                    rendezvous_server, peer, relay_server, offer, conn_type, relay_attempt,
-                ).await;
-            }
-            if relay_server.is_empty() {
+                match crate::md_relay_handoff::request(
+                    rendezvous_server, peer, uuid, relay_server.clone(), offer, conn_type, relay_attempt,
+                ).await {
+                    Ok(stream) => return Ok(stream),
+                    Err(err) if crate::md_relay_handoff::can_fallback(&err, &relay_server) => {}
+                    Err(err) => return Err(err),
+                }
+            } else if relay_server.is_empty() {
                 return Err(crate::md_relay::missing_relay());
             }
         }""")

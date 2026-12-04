@@ -5,14 +5,18 @@
 // auth flow and are restyled through [MdOidcStyle].
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
-import 'package:flutter_hbb/common.dart' show CustomAlertDialog;
+import 'package:flutter_hbb/common.dart'
+    show CustomAlertDialog, gFFI, showToast;
+import 'package:flutter_hbb/common/widgets/login.dart' show loginDialog;
 
-import '../account.dart';
+import '../account/register_model.dart';
 import '../brand.dart';
 import '../i18n/i18n.dart';
 import '../theme.dart';
 import 'md_dialog.dart';
+import 'md_overlay_dialog.dart';
 
 // Extends CustomAlertDialog only because upstream DialogBuilder must return
 // one; build() is fully replaced.
@@ -80,7 +84,10 @@ class MdLoginDialog extends CustomAlertDialog {
                             fontSize: 12.5, color: MdColors.textSecondary)),
                     _Link(
                         label: tr('注册'),
-                        onTap: () => openMdAccountCenter(register: true)),
+                        onTap: () {
+                          onClose();
+                          showMdRegisterDialog();
+                        }),
                   ]),
                 ),
               ],
@@ -202,7 +209,9 @@ class _LoginField extends StatefulWidget {
   final String? error;
   final bool obscure;
   final VoidCallback onSubmitted;
+  final TextInputAction? action;
   const _LoginField({
+    this.action,
     required this.controller,
     this.focusNode,
     required this.hint,
@@ -237,6 +246,7 @@ class _LoginFieldState extends State<_LoginField> {
             controller: widget.controller,
             focusNode: widget.focusNode,
             obscureText: _hidden,
+            textInputAction: widget.action,
             onSubmitted: (_) => widget.onSubmitted(),
             cursorColor: MdColors.accent,
             cursorWidth: 1.5,
@@ -284,42 +294,81 @@ class _LoginFieldState extends State<_LoginField> {
   }
 }
 
-class _PrimaryButton extends StatelessWidget {
+// Drawn by hand: inside upstream dialogs the desktop button theme painted an
+// opaque white hover layer over TextButton, hiding the label.
+class _PrimaryButton extends StatefulWidget {
   final String label;
   final bool busy;
   final VoidCallback? onTap;
   const _PrimaryButton({required this.label, this.busy = false, this.onTap});
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-        height: 38,
-        child: TextButton(
-          style: TextButton.styleFrom(
-            backgroundColor: onTap != null || busy
-                ? MdColors.accent
-                : MdColors.actionDisabled,
-            foregroundColor: Colors.white,
-            disabledForegroundColor: Colors.white,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+  State<_PrimaryButton> createState() => _PrimaryButtonState();
+}
+
+class _PrimaryButtonState extends State<_PrimaryButton> {
+  bool _hover = false;
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    Color fill;
+    if (!enabled && !widget.busy) {
+      fill = MdColors.actionDisabled;
+    } else if (enabled && _down) {
+      fill = const Color(0xFF1F66D6);
+    } else if (enabled && _hover) {
+      fill = MdColors.accentLight;
+    } else {
+      fill = MdColors.accent;
+    }
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: widget.label,
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() {
+          _hover = false;
+          _down = false;
+        }),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: enabled ? (_) => setState(() => _down = true) : null,
+          onTapCancel: enabled ? () => setState(() => _down = false) : null,
+          onTapUp: enabled ? (_) => setState(() => _down = false) : null,
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            height: 38,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: fill,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (widget.busy) ...[
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Colors.white),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Text(widget.label,
+                  style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white)),
+            ]),
           ),
-          onPressed: onTap,
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (busy) ...[
-              const SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(
-                    strokeWidth: 2, color: Colors.white),
-              ),
-              const SizedBox(width: 8),
-            ],
-            Text(label,
-                style:
-                    const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-          ]),
         ),
-      );
+      ),
+    );
+  }
 }
 
 class _SecondaryButton extends StatelessWidget {
@@ -338,6 +387,7 @@ class _SecondaryButton extends StatelessWidget {
             backgroundColor: Colors.white,
             foregroundColor: MdColors.textPrimary,
             disabledForegroundColor: MdColors.textTertiary,
+            overlayColor: Colors.black.mdAlpha(0.04),
             side: const BorderSide(color: MdColors.cardBorder),
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
@@ -393,3 +443,334 @@ class _CloseButton extends StatelessWidget {
         icon: const Icon(Icons.close_rounded),
       );
 }
+
+// ---------------------------------------------------------------------------
+// Native registration (the server checks its own image captcha, so the web
+// page cannot be used). Data and validation live in MdRegisterModel.
+
+const _kRegisterTag = 'md-register';
+
+void showMdRegisterDialog() {
+  gFFI.dialogManager.show(
+    (setState, close, context) => MdOverlayDialog(
+      onEscape: () => close(),
+      child: _RegisterForm(close: () => close()),
+    ),
+    tag: _kRegisterTag,
+  );
+}
+
+class _RegisterForm extends StatefulWidget {
+  final VoidCallback close;
+  const _RegisterForm({required this.close});
+
+  @override
+  State<_RegisterForm> createState() => _RegisterFormState();
+}
+
+class _RegisterFormState extends State<_RegisterForm> {
+  final _model = MdRegisterModel();
+  final _username = TextEditingController();
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+  final _confirm = TextEditingController();
+  final _captcha = TextEditingController();
+  final _userFocus = FocusNode();
+  MdRegisterField? _errorField;
+  String? _fieldError;
+  String? _formError;
+
+  @override
+  void initState() {
+    super.initState();
+    _model.addListener(_changed);
+    _model.loadCaptcha();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _userFocus.requestFocus();
+    });
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _model.removeListener(_changed);
+    _model.dispose();
+    for (final c in [_username, _email, _password, _confirm, _captcha]) {
+      c.dispose();
+    }
+    _userFocus.dispose();
+    super.dispose();
+  }
+
+  String? _errorFor(MdRegisterField field) =>
+      _errorField == field ? _fieldError : null;
+
+  String _fieldText(MdRegisterField field) {
+    switch (field) {
+      case MdRegisterField.username:
+        return tr('用户名需为 2–32 个字符');
+      case MdRegisterField.email:
+        return _model.emailRequired ? tr('请填写正确的邮箱') : tr('邮箱格式不正确，不填也可以');
+      case MdRegisterField.password:
+        return tr('密码需为 {0}–32 位', ['${_model.minPasswordLength}']);
+      case MdRegisterField.confirm:
+        return tr('两次输入的密码不一致');
+      case MdRegisterField.captchaAnswer:
+        return tr('请输入图中的验证码');
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_model.busy) return;
+    setState(() {
+      _errorField = null;
+      _fieldError = null;
+      _formError = null;
+    });
+    final result = await _model.register(
+      username: _username.text,
+      email: _email.text,
+      password: _password.text,
+      confirm: _confirm.text,
+      captchaAnswer: _captcha.text,
+    );
+    if (!mounted) return;
+    switch (result.status) {
+      case MdRegisterStatus.success:
+        widget.close();
+        showToast(tr('注册成功，请登录'));
+        loginDialog();
+        return;
+      case MdRegisterStatus.invalidInput:
+        final field = result.field;
+        setState(() {
+          if (field == null) {
+            _formError = tr('填写的信息有误，请检查后重试');
+          } else {
+            _errorField = field;
+            _fieldError = _fieldText(field);
+          }
+        });
+        return;
+      case MdRegisterStatus.captchaWrong:
+        _captcha.clear();
+        setState(() {
+          _errorField = MdRegisterField.captchaAnswer;
+          _fieldError = tr('验证码不正确或已过期，已换一张');
+        });
+        return;
+      case MdRegisterStatus.disabled:
+        setState(() => _formError = tr('服务器暂未开放注册，请联系管理员'));
+        return;
+      case MdRegisterStatus.rateLimited:
+        final wait = result.retryAfter;
+        setState(() => _formError = wait == null || wait.inSeconds <= 0
+            ? tr('操作太频繁了，请稍等片刻再试')
+            : tr('操作太频繁了，请 {0} 分钟后再试',
+                ['${(wait.inSeconds / 60).ceil()}']));
+        return;
+      case MdRegisterStatus.unavailable:
+        _captcha.clear();
+        setState(() => _formError = tr('暂时连不上账号服务器，请检查网络后重试'));
+        return;
+      case MdRegisterStatus.failed:
+        _captcha.clear();
+        setState(() => _formError = tr('注册没有成功，用户名可能已被占用，换一个试试'));
+        return;
+      case MdRegisterStatus.unsupported:
+        setState(() => _formError = tr('当前服务器不支持在客户端内注册'));
+        return;
+    }
+  }
+
+  // Problems the captcha request already revealed, before any submit.
+  String? _policyError() {
+    switch (_model.captchaResult?.status) {
+      case MdRegisterStatus.disabled:
+        return tr('服务器暂未开放注册，请联系管理员');
+      case MdRegisterStatus.unsupported:
+        return tr('当前服务器不支持在客户端内注册');
+      case MdRegisterStatus.rateLimited:
+        return tr('操作太频繁了，请稍等片刻再试');
+      default:
+        return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = _model.busy;
+    final formError = _formError ?? _policyError();
+    return MdDialogFrame(
+      width: 360,
+      padding: const EdgeInsets.fromLTRB(24, 20, 24, 18),
+      title: tr('注册 {0} 账号', [mdAppName]),
+      titleTrailing: _CloseButton(onTap: widget.close),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _LoginField(
+              controller: _username,
+              focusNode: _userFocus,
+              hint: tr('用户名'),
+              icon: Icons.person_outline_rounded,
+              error: _errorFor(MdRegisterField.username),
+              action: TextInputAction.next,
+              onSubmitted: _submit,
+            ),
+            const SizedBox(height: 10),
+            _LoginField(
+              controller: _email,
+              hint: _model.emailRequired ? tr('邮箱') : tr('邮箱（选填）'),
+              icon: Icons.mail_outline_rounded,
+              error: _errorFor(MdRegisterField.email),
+              action: TextInputAction.next,
+              onSubmitted: _submit,
+            ),
+            const SizedBox(height: 10),
+            _LoginField(
+              controller: _password,
+              hint: tr('密码（{0}–32 位）', ['${_model.minPasswordLength}']),
+              icon: Icons.lock_outline_rounded,
+              error: _errorFor(MdRegisterField.password),
+              obscure: true,
+              action: TextInputAction.next,
+              onSubmitted: _submit,
+            ),
+            const SizedBox(height: 10),
+            _LoginField(
+              controller: _confirm,
+              hint: tr('确认密码'),
+              icon: Icons.lock_outline_rounded,
+              error: _errorFor(MdRegisterField.confirm),
+              obscure: true,
+              action: TextInputAction.next,
+              onSubmitted: _submit,
+            ),
+            const SizedBox(height: 10),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: _LoginField(
+                    controller: _captcha,
+                    hint: tr('验证码'),
+                    icon: Icons.verified_user_outlined,
+                    error: _errorFor(MdRegisterField.captchaAnswer),
+                    onSubmitted: _submit,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _CaptchaImage(model: _model),
+              ],
+            ),
+            if (formError != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(formError,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        fontSize: 12.5, color: Color(0xFFFF3B30))),
+              ),
+            const SizedBox(height: 16),
+            _PrimaryButton(
+              label: busy ? tr('正在注册…') : tr('注册'),
+              busy: busy,
+              onTap: busy ? null : _submit,
+            ),
+            const SizedBox(height: 14),
+            Center(
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Text(tr('已有账号？'),
+                    style: const TextStyle(
+                        fontSize: 12.5, color: MdColors.textSecondary)),
+                _Link(
+                    label: tr('去登录'),
+                    onTap: () {
+                      widget.close();
+                      loginDialog();
+                    }),
+              ]),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// flutter_svg cannot parse percentage lengths (e.g. a background
+// <rect width="100%">); swap them for the viewBox size.
+String _flutterSafeSvg(String svg) {
+  final box = RegExp(r'viewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*"')
+      .firstMatch(svg);
+  if (box == null) return svg;
+  return svg
+      .replaceAll('width="100%"', 'width="${box[1]}"')
+      .replaceAll('height="100%"', 'height="${box[2]}"');
+}
+
+class _CaptchaImage extends StatelessWidget {
+  final MdRegisterModel model;
+  const _CaptchaImage({required this.model});
+
+  @override
+  Widget build(BuildContext context) {
+    final captcha = model.captcha;
+    final failed = captcha == null &&
+        !model.busy &&
+        model.captchaResult != null &&
+        model.captchaResult!.status != MdRegisterStatus.success;
+    Widget content;
+    if (captcha != null) {
+      content = SvgPicture.string(
+        _flutterSafeSvg(captcha.svg),
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) => Text(tr('点击重试'),
+            style: const TextStyle(fontSize: 12, color: MdColors.accent)),
+      );
+    } else if (failed) {
+      content = Text(tr('点击重试'),
+          style: const TextStyle(fontSize: 12, color: MdColors.accent));
+    } else {
+      content = const SizedBox(
+        width: 14,
+        height: 14,
+        child: CircularProgressIndicator(
+            strokeWidth: 2, color: MdColors.textMuted),
+      );
+    }
+    return Tooltip(
+      message: tr('看不清？换一张'),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: model.busy ? null : () => model.loadCaptcha(),
+          child: Container(
+            width: 112,
+            height: 40,
+            alignment: Alignment.center,
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: const Color(0xFFF4F5F7),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: MdColors.cardBorder),
+            ),
+            child: content,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+@visibleForTesting
+Widget mdRegisterFormForTest(VoidCallback close) => _RegisterForm(close: close);
+
+@visibleForTesting
+String mdFlutterSafeSvgForTest(String svg) => _flutterSafeSvg(svg);

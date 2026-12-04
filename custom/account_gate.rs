@@ -8,7 +8,7 @@ use hbb_common::{
         self,
         crypto::{auth, box_, sealedbox, sign},
     },
-    ResultType, Stream,
+    try_into_v4, ResultType, Stream, TargetAddr,
 };
 
 const DOMAIN: &[u8] = b"mydesk-hbbs-account-v1";
@@ -17,6 +17,18 @@ const CHALLENGE_REQUEST: &[u8] = &[0; 160];
 const SIGNED_OUT: &[u8] = &[1; 160];
 pub const LOGIN_REQUIRED: &str = "mydesk-login-required";
 pub const UNAVAILABLE: &str = "mydesk-account-service-unavailable";
+
+pub fn is_udp_server_reply(expected: &TargetAddr<'_>, source: &TargetAddr<'_>) -> bool {
+    let normalize = |addr| {
+        let addr = try_into_v4(addr);
+        (addr.ip(), addr.port())
+    };
+    matches!(
+        (expected, source),
+        (TargetAddr::Ip(expected), TargetAddr::Ip(source))
+            if normalize(*expected) == normalize(*source)
+    )
+}
 
 pub fn matches_endpoint(configured: &str, host: &str) -> bool {
     use std::net::SocketAddr;
@@ -358,6 +370,37 @@ pub fn publish_state(_: &str, _: &str) {}
 mod tests {
     use super::*;
     use hbb_common::rendezvous_proto::RegisterPeer;
+
+    #[test]
+    fn udp_reply_must_match_the_resolved_server_ip_and_port() {
+        let server = TargetAddr::Ip("192.0.2.1:21116".parse().unwrap());
+        let mapped = TargetAddr::Ip("[::ffff:192.0.2.1]:21116".parse().unwrap());
+        let other_ip = TargetAddr::Ip("192.0.2.2:21116".parse().unwrap());
+        let other_port = TargetAddr::Ip("192.0.2.1:21117".parse().unwrap());
+        assert!(is_udp_server_reply(&server, &server));
+        assert!(is_udp_server_reply(&server, &mapped));
+        assert!(!is_udp_server_reply(&server, &other_ip));
+        assert!(!is_udp_server_reply(&server, &other_port));
+    }
+
+    #[test]
+    fn udp_reply_ignores_ipv6_flowinfo_and_scope_id() {
+        use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+
+        let ip: Ipv6Addr = "fe80::1".parse().unwrap();
+        let expected = TargetAddr::Ip(SocketAddr::V6(SocketAddrV6::new(ip, 21116, 0, 0)));
+        let reply = TargetAddr::Ip(SocketAddr::V6(SocketAddrV6::new(ip, 21116, 0x1234, 7)));
+        let other_port = TargetAddr::Ip(SocketAddr::V6(SocketAddrV6::new(ip, 21117, 0x1234, 7)));
+        let other_ip = TargetAddr::Ip(SocketAddr::V6(SocketAddrV6::new(
+            "fe80::2".parse().unwrap(),
+            21116,
+            0x1234,
+            7,
+        )));
+        assert!(is_udp_server_reply(&expected, &reply));
+        assert!(!is_udp_server_reply(&expected, &other_port));
+        assert!(!is_udp_server_reply(&expected, &other_ip));
+    }
 
     #[test]
     fn account_token_is_sealed_to_the_pinned_hbbs_identity() {

@@ -1,9 +1,10 @@
 use hbb_common::{
-    anyhow::{anyhow, bail, Context},
+    anyhow::{anyhow, bail, Context, Error},
     config::{Config, CONNECT_TIMEOUT, RELAY_PORT},
     protobuf::Message,
     rendezvous_proto::{
-        ConnType, RelayGrant, RelayOffer, RelayResponse, RendezvousMessage, RequestRelay,
+        AccountGateResponse, ConnType, RelayGrant, RelayOffer, RelayResponse, RendezvousMessage,
+        RequestRelay,
     },
     socket_client::connect_tcp_local,
     sodiumoxide::crypto::{sealedbox, sign},
@@ -22,10 +23,18 @@ use uuid::Uuid;
 
 const GRANT_DOMAIN: &[u8] = b"mydesk-hbbs-relay-grant-v1";
 const GRANT_LIFETIME: u64 = 30;
+const CLOCK_SKEW: u64 = 60;
+// Keep accepted UUIDs for the whole skew-adjusted validity window.
+const REPLAY_WINDOW: Duration = Duration::from_secs(GRANT_LIFETIME + 2 * CLOCK_SKEW);
+const PENDING_WINDOW: Duration = Duration::from_secs(60);
+const MAX_PENDING: usize = 64;
 const RATE_WINDOW: Duration = Duration::from_secs(40);
 const DIAL_TIMEOUT: u64 = 3_000;
 const MAX_GRANT_BYTES: usize = 2_048;
-static ADMISSIONS: Mutex<VecDeque<(Instant, IpAddr, Uuid)>> = Mutex::new(VecDeque::new());
+static ADMISSIONS: Mutex<Admissions> = Mutex::new(Admissions {
+    pending: VecDeque::new(),
+    accepted: VecDeque::new(),
+});
 
 pub fn offer() -> Option<RelayOffer> {
     use base::config::keys::{OPTION_MD_RELAY_KEY, OPTION_RELAY_SERVER};
@@ -166,13 +175,14 @@ fn open_grant(
         .request
         .into_option()
         .context("Missing relay hand-off request")?;
-    if request.id != id
-        || !request.secure
-        || request.socket_addr.is_empty()
-        || grant.expires_at <= now
-        || grant.expires_at - now > GRANT_LIFETIME
+    if request.id != id || !request.secure || request.socket_addr.is_empty() {
+        bail!("Relay hand-off is invalid or addressed to a different device");
+    }
+    if grant.expires_at == 0
+        || grant.expires_at.saturating_add(CLOCK_SKEW) <= now
+        || grant.expires_at.saturating_sub(now) > GRANT_LIFETIME + CLOCK_SKEW
     {
-        bail!("Relay hand-off is expired or addressed to a different device");
+        bail!("Relay hand-off is outside the expiry window");
     }
     let offer = request
         .relay_offer
@@ -186,30 +196,72 @@ fn open_grant(
     Ok(request)
 }
 
-fn admit(
-    admissions: &mut VecDeque<(Instant, IpAddr, Uuid)>,
-    ip: IpAddr,
-    uuid: Uuid,
-    now: Instant,
-) -> bool {
-    while admissions
-        .front()
-        .is_some_and(|(at, _, _)| now.duration_since(*at) >= RATE_WINDOW)
-    {
-        admissions.pop_front();
+#[derive(Default)]
+struct Admissions {
+    pending: VecDeque<(Uuid, Instant)>,
+    accepted: VecDeque<(Instant, IpAddr, Uuid)>,
+}
+
+impl Admissions {
+    fn prune_accepted(&mut self, now: Instant) {
+        while self
+            .accepted
+            .front()
+            .is_some_and(|(at, _, _)| now.saturating_duration_since(*at) >= REPLAY_WINDOW)
+        {
+            self.accepted.pop_front();
+        }
     }
-    if admissions.len() >= 12
-        || admissions.iter().any(|(_, _, seen)| *seen == uuid)
-        || admissions
+
+    fn remember(&mut self, uuid: Uuid, now: Instant) -> bool {
+        self.pending
+            .retain(|(_, at)| now.saturating_duration_since(*at) < PENDING_WINDOW);
+        self.prune_accepted(now);
+        if self.accepted.iter().any(|(_, _, seen)| *seen == uuid) {
+            return false;
+        }
+        if self.pending.iter().any(|(seen, _)| *seen == uuid) {
+            return true;
+        }
+        if self.pending.len() >= MAX_PENDING {
+            return false;
+        }
+        self.pending.push_back((uuid, now));
+        true
+    }
+
+    fn admit(&mut self, ip: IpAddr, uuid: Uuid, now: Instant) -> bool {
+        let Some(pending) = self.pending.iter().position(|(seen, at)| {
+            *seen == uuid && now.saturating_duration_since(*at) < PENDING_WINDOW
+        }) else {
+            return false;
+        };
+        self.prune_accepted(now);
+        let recent = self
+            .accepted
             .iter()
-            .filter(|(_, source, _)| *source == ip)
-            .count()
-            >= 3
-    {
+            .rev()
+            .take_while(|(at, _, _)| now.saturating_duration_since(*at) < RATE_WINDOW);
+        if self.accepted.iter().any(|(_, _, seen)| *seen == uuid)
+            || recent.clone().count() >= 12
+            || recent.filter(|(_, source, _)| *source == ip).count() >= 3
+        {
+            return false;
+        }
+        self.pending.remove(pending);
+        self.accepted.push_back((now, ip, uuid));
+        true
+    }
+}
+
+pub fn remember_pending(host: &str, uuid: &str) -> bool {
+    if !crate::md_account_gate::configured(host) || uuid.len() != 36 {
         return false;
     }
-    admissions.push_back((now, ip, uuid));
-    true
+    Uuid::parse_str(uuid).is_ok_and(|uuid| {
+        let mut admissions = ADMISSIONS.lock().unwrap();
+        admissions.remember(uuid, Instant::now())
+    })
 }
 
 async fn join(
@@ -255,12 +307,11 @@ pub async fn accept(
     )?;
     let peer = hbb_common::try_into_v4(AddrMangle::decode(&request.socket_addr));
     let uuid = Uuid::parse_str(&request.uuid)?;
-    if !admit(
-        &mut ADMISSIONS.lock().unwrap(),
-        peer.ip(),
-        uuid,
-        Instant::now(),
-    ) {
+    if !ADMISSIONS
+        .lock()
+        .unwrap()
+        .admit(peer.ip(), uuid, Instant::now())
+    {
         return Ok(());
     }
 
@@ -347,9 +398,40 @@ pub async fn send_response(host: &str, response: RelayResponse) -> ResultType<()
     socket.send(&message).await
 }
 
+#[derive(Debug)]
+struct HandoffUnavailable;
+
+impl std::fmt::Display for HandoffUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MyDesk relay hand-off challenge is unavailable")
+    }
+}
+
+impl std::error::Error for HandoffUnavailable {}
+
+fn handoff_unavailable() -> Error {
+    Error::new(HandoffUnavailable).context(crate::md_relay::RelayFailure::Unreachable)
+}
+
+fn handoff_challenge<'a>(
+    response: &'a AccountGateResponse,
+    host: &str,
+) -> ResultType<&'a [u8]> {
+    crate::md_account_gate::check_response(response, host)?;
+    if response.relay_handoff_challenge.is_empty() {
+        return Err(handoff_unavailable());
+    }
+    Ok(&response.relay_handoff_challenge)
+}
+
+pub fn can_fallback(err: &Error, relay_server: &str) -> bool {
+    !relay_server.trim().is_empty() && err.chain().any(|cause| cause.is::<HandoffUnavailable>())
+}
+
 pub async fn request(
     host: &str,
     peer: &str,
+    uuid: Uuid,
     advertised: String,
     offer: RelayOffer,
     conn_type: ConnType,
@@ -363,9 +445,10 @@ pub async fn request(
     }
     let mut socket = hbb_common::socket_client::connect_tcp(host, CONNECT_TIMEOUT).await?;
     let mut msg = RendezvousMessage::new();
+    let uuid = uuid.to_string();
     msg.set_request_relay(RequestRelay {
         id: peer.to_owned(),
-        uuid: Uuid::new_v4().to_string(),
+        uuid: uuid.clone(),
         secure: true,
         relay_server: advertised,
         ..Default::default()
@@ -376,12 +459,10 @@ pub async fn request(
         .await
         .context("MyDesk relay hand-off challenge timed out")?;
     let response = challenge.account_gate_response();
-    crate::md_account_gate::check_response(response, host)?;
-    let uuid = msg.request_relay().uuid.clone();
+    let offer_challenge = handoff_challenge(response, host)?;
     let advertised = endpoint(&msg.request_relay().relay_server).ok();
     msg.mut_request_relay().relay_offer = Some(offer.clone()).into();
-    let proof =
-        crate::md_account_gate::prepare_handoff(&msg, &response.relay_handoff_challenge, host)?;
+    let proof = crate::md_account_gate::prepare_handoff(&msg, offer_challenge, host)?;
     if relay_attempt.swap(true, Ordering::Relaxed) {
         bail!("This connection already negotiated a relay hand-off");
     }
@@ -497,7 +578,7 @@ mod tests {
         };
         let grant = RelayGrant {
             request: Some(request).into(),
-            expires_at: 50,
+            expires_at: 200,
             ..Default::default()
         };
         let signed = sign::sign(
@@ -507,18 +588,95 @@ mod tests {
         let pk = sign::to_curve25519_pk(&device).unwrap();
         let sealed = sealedbox::seal(&signed, &pk);
         let open = |id, now| open_grant(&sealed, &hbbs, (&device, &device_sk), id, now);
-        assert_eq!(open("target", 25).unwrap().uuid, uuid.to_string());
-        assert!(open("other", 25).is_err());
-        assert!(open("target", 50).is_err());
-        assert!(open_grant(&sealed, &foreign, (&device, &device_sk), "target", 25).is_err());
-        assert!(open_grant(&sealed, &hbbs, (&foreign, &foreign_sk), "target", 25).is_err());
+        assert_eq!(open("target", 175).unwrap().uuid, uuid.to_string());
+        assert!(open("other", 175).is_err());
+        assert!(open("target", 110).is_ok());
+        assert!(open("target", 109).is_err());
+        assert!(open("target", 259).is_ok());
+        assert!(open("target", 260).is_err());
+        assert!(open_grant(&sealed, &foreign, (&device, &device_sk), "target", 175).is_err());
+        assert!(open_grant(&sealed, &hbbs, (&foreign, &foreign_sk), "target", 175).is_err());
+    }
 
-        let mut grants = VecDeque::new();
+    #[test]
+    fn admits_only_a_recent_matching_punch_once() {
+        let mut admissions = Admissions::default();
+        let ip = "8.8.8.8".parse().unwrap();
+        let uuid = Uuid::new_v4();
+        let other = Uuid::new_v4();
         let now = Instant::now();
-        assert!(admit(&mut grants, ip.ip(), uuid, now));
-        assert!(!admit(&mut grants, ip.ip(), uuid, now));
-        assert!(admit(&mut grants, ip.ip(), Uuid::new_v4(), now));
-        assert!(admit(&mut grants, ip.ip(), Uuid::new_v4(), now));
-        assert!(!admit(&mut grants, ip.ip(), Uuid::new_v4(), now));
+        assert!(!admissions.admit(ip, uuid, now));
+        assert!(admissions.remember(uuid, now));
+        assert!(!admissions.admit(ip, other, now));
+        assert!(admissions.admit(ip, uuid, now));
+        assert!(!admissions.admit(ip, uuid, now));
+
+        let later = now + REPLAY_WINDOW - Duration::from_secs(1);
+        assert!(!admissions.remember(uuid, later));
+        assert!(!admissions.admit(ip, uuid, later));
+        assert!(admissions.remember(other, later));
+        assert!(admissions.remember(other, later + PENDING_WINDOW / 2));
+        assert!(!admissions.admit(ip, other, later + PENDING_WINDOW));
+    }
+
+    #[test]
+    fn accepted_uuid_is_not_re_remembered_or_requeued() {
+        let mut admissions = Admissions::default();
+        let ip = "8.8.8.8".parse().unwrap();
+        let uuid = Uuid::new_v4();
+        let now = Instant::now();
+        assert!(admissions.remember(uuid, now));
+        assert!(admissions.admit(ip, uuid, now));
+
+        let within_replay = now + REPLAY_WINDOW - Duration::from_secs(1);
+        assert!(!admissions.remember(uuid, within_replay));
+        assert!(!admissions.admit(ip, uuid, within_replay));
+        for _ in 0..MAX_PENDING {
+            assert!(admissions.remember(Uuid::new_v4(), within_replay));
+        }
+    }
+
+    #[test]
+    fn empty_handoff_challenge_reports_unreachable_and_allows_regular_relay_fallback() {
+        let empty = AccountGateResponse {
+            challenge: vec![1, 2, 3].into(),
+            ..Default::default()
+        };
+        let err = handoff_challenge(&empty, "id.example.org").unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<crate::md_relay::RelayFailure>(),
+            Some(&crate::md_relay::RelayFailure::Unreachable),
+        );
+        assert!(can_fallback(&err, "relay.example.invalid:21117"));
+        assert!(!can_fallback(&err, ""));
+        assert!(!can_fallback(&err, "   "));
+
+        let plain: Error = crate::md_relay::RelayFailure::Unreachable.into();
+        assert!(!can_fallback(&plain, "relay.example.invalid:21117"));
+
+        let present = AccountGateResponse {
+            relay_handoff_challenge: vec![7, 8, 9].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            handoff_challenge(&present, "id.example.org").unwrap(),
+            &[7, 8, 9],
+        );
+    }
+
+    #[test]
+    fn replay_retention_preserves_the_short_rate_window() {
+        let mut admissions = Admissions::default();
+        let ip = "8.8.8.8".parse().unwrap();
+        let now = Instant::now();
+        for _ in 0..3 {
+            let uuid = Uuid::new_v4();
+            assert!(admissions.remember(uuid, now));
+            assert!(admissions.admit(ip, uuid, now));
+        }
+        let next = Uuid::new_v4();
+        assert!(admissions.remember(next, now));
+        assert!(!admissions.admit(ip, next, now));
+        assert!(admissions.admit(ip, next, now + RATE_WINDOW));
     }
 }

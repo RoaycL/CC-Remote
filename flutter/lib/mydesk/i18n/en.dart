@@ -724,4 +724,50 @@ const Map<String, String> mdEn = {
       'This account has reached its limit of registered networks. Turn off remote power-on on devices you no longer use, then try again.',
   '操作太频繁了，请稍等片刻再试':
       'Too many attempts. Wait a moment and try again.',
+  '用户名需为 2–32 个字符':
+      'Username must be 2–32 characters',
+  '请填写正确的邮箱':
+      'Enter a valid email address',
+  '邮箱格式不正确，不填也可以':
+      'This email address isn\'t valid (you can leave it empty)',
+  '密码需为 {0}–32 位':
+      'Password must be {0}–32 characters',
+  '两次输入的密码不一致':
+      'The passwords don\'t match',
+  '请输入图中的验证码':
+      'Enter the code shown in the image',
+  '注册成功，请登录':
+      'Account created. Please sign in',
+  '填写的信息有误，请检查后重试':
+      'Some details are incorrect. Check them and try again',
+  '验证码不正确或已过期，已换一张':
+      'The code was wrong or expired. Here\'s a new one',
+  '服务器暂未开放注册，请联系管理员':
+      'Sign-up is turned off on this server. Contact your administrator',
+  '操作太频繁了，请 {0} 分钟后再试':
+      'Too many attempts. Try again in {0} min',
+  '暂时连不上账号服务器，请检查网络后重试':
+      'Can\'t reach the account server. Check your network and try again',
+  '注册没有成功，用户名可能已被占用，换一个试试':
+      'Sign-up failed. The username may be taken; try another one',
+  '当前服务器不支持在客户端内注册':
+      'This server doesn\'t support signing up from the app',
+  '注册 {0} 账号':
+      'Create a {0} account',
+  '邮箱（选填）':
+      'Email (optional)',
+  '密码（{0}–32 位）':
+      'Password ({0}–32 characters)',
+  '确认密码':
+      'Confirm password',
+  '验证码':
+      'Code',
+  '正在注册…':
+      'Creating account…',
+  '已有账号？':
+      'Already have an account?',
+  '点击重试':
+      'Tap to retry',
+  '看不清？换一张':
+      'Can\'t read it? Get a new one',
 };

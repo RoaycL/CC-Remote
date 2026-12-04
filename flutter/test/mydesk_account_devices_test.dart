@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
-import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart' show TabbarTheme;
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -132,6 +131,7 @@ class _Binding extends Fake implements RustdeskImpl {
 }
 
 void main() {
+  _registerFormTests();
   testWidgets('My devices merges own account peers across pages until logout',
       (tester) async {
     final binding = _Binding();
@@ -232,11 +232,12 @@ void main() {
   });
 
   testWidgets(
-      'Registration opens the configured browser URL and keeps login open',
+      'Registration closes login and stays in the app instead of the browser',
       (tester) async {
     final binding = _Binding()..apiServer = 'https://example.com:8443/rd';
     platformFFI.setBindingForTesting(binding);
     final launches = _captureBrowserLaunches(tester);
+    var closed = 0;
     await tester.pumpWidget(MaterialApp(
       navigatorKey: globalKey,
       theme: ThemeData(extensions: [ColorThemeExtension.light]),
@@ -251,7 +252,7 @@ void main() {
           curOP: ''.obs,
           showUserPass: true,
           onLogin: () {},
-          onClose: () {},
+          onClose: () => closed++,
           loginOptions: [].obs,
           optionsError: Rxn<Object>(),
           optionsInProgress: false.obs,
@@ -263,16 +264,34 @@ void main() {
     final loginContext = tester.element(find.text('登录'));
     expect(MyTheme.color(loginContext), ColorThemeExtension.light);
     await tester.tap(find.text('注册'));
-    await tester.pumpAndSettle();
-    expect(launches, ['https://example.com:8443/rd/_admin/#/register']);
-    expect(find.text('还没有账号？'), findsOneWidget);
-
-    binding.apiServer = '';
-    await tester.tap(find.text('注册'));
     await tester.pump();
-    expect(launches, hasLength(1));
-    expect(find.text('请先在设置中配置账号 API 服务器'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 3));
+    expect(closed, 1);
+    expect(launches, isEmpty);
+  });
+}
+
+void _registerFormTests() {
+  testWidgets('register form validates before contacting the server',
+      (tester) async {
+    final binding = _Binding()..apiServer = '';
+    platformFFI.setBindingForTesting(binding);
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: globalKey,
+      theme: ThemeData(extensions: [ColorThemeExtension.light]),
+      home: Scaffold(body: Center(child: mdRegisterFormForTest(() {}))),
+    ));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+    // Submit with empty fields: client-side validation reports the username.
+    await tester.tap(find.text('注册').last);
+    await tester.pump();
+    expect(find.text('用户名需为 2–32 个字符'), findsOneWidget);
+  });
+
+  test('captcha svg percentages become viewBox numbers', () {
+    const svg = '<svg viewBox="0 0 180 56"><rect width="100%" height="100%"/></svg>';
+    expect(mdFlutterSafeSvgForTest(svg),
+        '<svg viewBox="0 0 180 56"><rect width="180" height="56"/></svg>');
   });
 }
 
