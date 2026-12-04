@@ -2528,20 +2528,22 @@ def patch_wake(overlay):
         '  crypto:\n    dependency: "direct main"',
     )
     overlay.literal(
-        "flutter/lib/models/user_model.dart", "wake account lifecycle import",
+        "flutter/lib/models/user_model.dart", "MyDesk account lifecycle imports",
         "import '../common.dart';",
-        "import '../common.dart';\nimport '../mydesk/wake/wake_model.dart';",
+        "import '../common.dart';\nimport '../mydesk/wake/wake_model.dart';\n"
+        "import '../mydesk/wallpaper/wallpaper_service.dart';",
     )
     overlay.literal(
-        "flutter/lib/models/user_model.dart", "bind a refreshed wake login",
+        "flutter/lib/models/user_model.dart", "bind a refreshed MyDesk login",
         "      _parseAndUpdateUser(user);",
         "      if (token == bind.mainGetLocalOption(key: 'access_token')) {\n"
         "        await MdWakeAgent.instance.rememberAccount(url, token, user.name);\n"
+        "        unawaited(MdWallpapers.instance.start(token, user.name, apiServer: url));\n"
         "      }\n"
         "      _parseAndUpdateUser(user);",
     )
     overlay.literal(
-        "flutter/lib/models/user_model.dart", "bind the wake account after password or code login is stored",
+        "flutter/lib/models/user_model.dart", "bind the MyDesk account after password or code login is stored",
         "    return getLoginResponseFromAuthBody(body);",
         "    final login = getLoginResponseFromAuthBody(body, bindWake: false);\n"
         "    final token = login.access_token;\n"
@@ -2550,6 +2552,7 @@ def patch_wake(overlay):
         "        login.type == HttpType.kAuthResTypeToken && token != null && user != null) {\n"
         "      await bind.mainSetLocalOption(key: 'access_token', value: token);\n"
         "      await MdWakeAgent.instance.rememberAccount(url, token, user.name);\n"
+        "      unawaited(MdWallpapers.instance.start(token, user.name, apiServer: url));\n"
         "    }\n"
         "    return login;",
     )
@@ -2564,6 +2567,8 @@ def patch_wake(overlay):
         "      _parseAndUpdateUser(loginResponse.user!);\n"
         "      if (bindWake) {\n"
         "        unawaited(MdWakeAgent.instance.rememberLogin(\n"
+        "            loginResponse.access_token!, loginResponse.user!.name));\n"
+        "        unawaited(MdWallpapers.instance.start(\n"
         "            loginResponse.access_token!, loginResponse.user!.name));\n"
         "      }",
     )
@@ -2645,6 +2650,40 @@ def patch_wake(overlay):
         "\t<key>NSPrincipalClass</key>",
         "\t<key>NSLocalNetworkUsageDescription</key>\n"
         "\t<string>用于在局域网内唤醒你的其他设备</string>\n\t<key>NSPrincipalClass</key>",
+    )
+
+
+def patch_wallpaper(overlay):
+    desktop_flutter = ('all(feature = "flutter", '
+                       'any(target_os = "windows", target_os = "macos", target_os = "linux"))')
+    overlay.literal(
+        "src/lib.rs", "desktop wallpaper module", "pub mod flutter_ffi;",
+        'pub mod flutter_ffi;\n\n'
+        f'#[cfg({desktop_flutter})]\nmod md_wallpaper {{\n'
+        '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/wallpaper.rs"));\n}',
+    )
+    overlay.literal(
+        "src/flutter_ffi.rs", "desktop wallpaper thumbnail bridge",
+        '    } else if key == "is-support-printer-driver" {',
+        '    } else if key == "md-wallpaper:local" {\n'
+        '        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]\n'
+        '        return crate::md_wallpaper::local_thumbnail();\n'
+        '        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]\n'
+        '        return String::new();\n'
+        '    } else if key == "is-support-printer-driver" {',
+    )
+    model = "flutter/lib/models/user_model.dart"
+    overlay.literal(
+        model, "restore a signed-in wallpaper session at startup",
+        "    _updateLocalUserInfo();\n    final url = await bind.mainGetApiServer();",
+        "    _updateLocalUserInfo();\n    final url = await bind.mainGetApiServer();\n"
+        "    unawaited(MdWallpapers.instance.start(token, userName.value, apiServer: url));",
+    )
+    overlay.literal(
+        model, "clear the wallpaper session on account reset",
+        "  Future<void> reset({bool resetOther = false}) async {",
+        "  Future<void> reset({bool resetOther = false}) async {\n"
+        "    MdWallpapers.instance.stop();",
     )
 
 
@@ -4102,6 +4141,7 @@ def main():
         patch_linux(overlay, brand)
         patch_updater(overlay)
         patch_wake(overlay)
+        patch_wallpaper(overlay)
         patch_verification_method(overlay)
         if brand.get("ui", "mydesk") == "mydesk":
             patch_relay(overlay)
