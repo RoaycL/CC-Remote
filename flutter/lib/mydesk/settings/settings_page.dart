@@ -17,7 +17,8 @@ import '../widgets/relay_guide.dart';
 import '../widgets/popover.dart';
 import '../widgets/wake_setup_sheet.dart';
 import 'settings_model.dart';
-import '../remote/auto_unlock.dart' show mdAutoUnlockEnabled, mdSetAutoUnlockEnabled;
+import '../remote/auto_unlock.dart'
+    show mdAutoUnlockEnabled, mdSetAutoUnlockEnabled;
 import '../i18n/i18n.dart';
 import '../wallpaper/wallpaper_service.dart';
 
@@ -534,7 +535,8 @@ class _TabBody extends StatelessWidget {
           builder: (_, setLocal) => _Row(
             icon: Icons.lock_open_rounded,
             title: tr('连接时自动解锁'),
-            desc: tr('对方电脑锁屏时，用你为它保存的锁屏密码自动解锁并进入桌面。在设备的「⋯」菜单或远控中的「控制中心」里设置锁屏密码。'),
+            desc:
+                tr('对方电脑锁屏时，用你为它保存的锁屏密码自动解锁并进入桌面。在设备的「⋯」菜单或远控中的「控制中心」里设置锁屏密码。'),
             trailing: _Toggle(
               value: mdAutoUnlockEnabled(),
               onChanged: (v) async {

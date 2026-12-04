@@ -11,6 +11,7 @@ import '../theme.dart';
 import 'popover.dart';
 import 'device_sheets.dart';
 import '../devices/device_actions.dart';
+import '../devices/device_groups.dart' show isThisDevice;
 import 'incoming_banner.dart' show MdIncomingState;
 import '../remote/auto_unlock.dart' show mdHasSavedOsPassword;
 import '../remote/auto_unlock_ui.dart';
