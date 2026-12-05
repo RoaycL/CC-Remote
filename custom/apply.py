@@ -2219,13 +2219,69 @@ def patch_ui(overlay, brand):
         "          labelGetter: labelGetter,\n        ).paddingOnly(left: 10)",
         "          labelGetter: labelGetter,\n        ).paddingOnly(left: isWindows ? 4 : 10) /* MYDESK_UI */",
     )
-    # Windows: a taller session bar, like UU's (and the native 32 px caption + padding).
+    # A taller session bar, like UU 4.50's (40 on Windows and macOS, measured).
     # The height stays one shared value so the remote canvas/cursor maths agree with it.
     overlay.literal(
-        "flutter/lib/consts.dart", "MyDesk UI Windows tab bar height",
+        "flutter/lib/consts.dart", "MyDesk UI tab bar height",
         "const double kDesktopRemoteTabBarHeight = 28.0;",
         "final double kDesktopRemoteTabBarHeight = // MYDESK_UI\n"
-        "    isWindows ? 40.0 : 28.0;",
+        "    isLinux ? 28.0 : 40.0;",
+    )
+    # macOS: centre the traffic lights in our taller title bars, like UU 4.50
+    # (measured: main window 52 pt with buttons from x 18 every 23 pt; session
+    # windows 40 pt, every 20 pt). Same container trick as Tauri's
+    # traffic-light positioning; reapplied whenever AppKit lays the bar out.
+    MAIN_WINDOW_SWIFT = "flutter/macos/Runner/MainFlutterWindow.swift"
+    overlay.literal(
+        MAIN_WINDOW_SWIFT, "MyDesk UI traffic lights",
+        "class MainFlutterWindow: NSWindow {\n",
+        "// MYDESK_UI: traffic lights centred in the custom title bars.\n"
+        "enum MdTrafficLights {\n"
+        "    static let observers: [NSObjectProtocol] = [\n"
+        "        NSWindow.didBecomeKeyNotification,\n"
+        "        NSWindow.didBecomeMainNotification,\n"
+        "        NSWindow.didResizeNotification,\n"
+        "        NSWindow.didExitFullScreenNotification,\n"
+        "    ].map { name in\n"
+        "        NotificationCenter.default.addObserver(\n"
+        "            forName: name, object: nil, queue: .main\n"
+        "        ) { notification in\n"
+        "            if let window = notification.object as? NSWindow {\n"
+        "                MdTrafficLights.layout(window)\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "\n"
+        "    static func layout(_ window: NSWindow) {\n"
+        "        guard window.styleMask.contains(.fullSizeContentView),\n"
+        "              !window.styleMask.contains(.fullScreen),\n"
+        "              let close = window.standardWindowButton(.closeButton),\n"
+        "              let mini = window.standardWindowButton(.miniaturizeButton),\n"
+        "              let zoom = window.standardWindowButton(.zoomButton),\n"
+        "              let container = close.superview?.superview else {\n"
+        "            return\n"
+        "        }\n"
+        "        let main = window is MainFlutterWindow\n"
+        "        let bar: CGFloat = main ? 52 : 40\n"
+        "        let spacing: CGFloat = main ? 23 : 20\n"
+        "        let top = ((bar - close.frame.height) / 2).rounded()\n"
+        "        var frame = container.frame\n"
+        "        frame.size.height = close.frame.height + top\n"
+        "        frame.origin.y = window.frame.height - frame.size.height\n"
+        "        container.frame = frame\n"
+        "        for (i, button) in [close, mini, zoom].enumerated() {\n"
+        "            button.setFrameOrigin(NSPoint(x: 18 + CGFloat(i) * spacing, y: 0))\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "class MainFlutterWindow: NSWindow {\n",
+    )
+    overlay.literal(
+        MAIN_WINDOW_SWIFT, "MyDesk UI traffic lights observer",
+        "        _ = MainFlutterWindow.fullscreenObserver\n",
+        "        _ = MainFlutterWindow.fullscreenObserver\n"
+        "        _ = MdTrafficLights.observers // MYDESK_UI\n",
     )
     overlay.literal(
         TAB_BAR, "MyDesk UI tab bar height not const",

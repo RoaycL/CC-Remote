@@ -19,11 +19,11 @@ import '../i18n/i18n.dart';
 const myDeskSessionBarColor = Color(0xffe9ecf1);
 const _titleColor = Color(0xff28313d);
 
-// Windows uses a taller bar (40 px, like UU, see kDesktopRemoteTabBarHeight), so text and
-// tabs scale up with it; macOS keeps the compact bar beside the traffic lights.
-final double _font = isWindows ? 14 : 12;
-final double _smallFont = isWindows ? 12 : 11;
-final double _tabHeight = isWindows ? 32 : 24;
+// UU 4.50's session bar is 40 high on Windows and macOS (measured; see
+// kDesktopRemoteTabBarHeight), with 32-high tabs sitting flush on the canvas.
+final double _font = isWindows ? 14 : 13;
+const double _smallFont = 12;
+const double _tabHeight = 32;
 
 class MyDeskSessionTitleBar extends StatelessWidget {
   const MyDeskSessionTitleBar({
@@ -135,7 +135,7 @@ class _SecurityShield extends StatelessWidget {
                         security.trusted
                             ? Icons.verified_user_outlined
                             : Icons.gpp_maybe_outlined,
-                        size: isWindows ? 16 : 15,
+                        size: 16,
                         color: color,
                       ),
                       if (valid && security.lan) ...[
@@ -227,7 +227,7 @@ class _MonitorTabsState extends State<_MonitorTabs> {
 
   Widget _monitor(String label, {required bool selected, VoidCallback? onTap}) {
     const radius = BorderRadius.vertical(top: Radius.circular(8));
-    return Padding(
+    final tab = Padding(
       padding: const EdgeInsets.only(right: 3),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -246,11 +246,11 @@ class _MonitorTabsState extends State<_MonitorTabs> {
               child: SizedBox(
                 height: _tabHeight,
                 child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: isWindows ? 12 : 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Row(
                     children: [
                       Icon(Icons.monitor_outlined,
-                          size: isWindows ? 18 : 16, color: _titleColor),
+                          size: 18, color: _titleColor),
                       const SizedBox(width: 6),
                       Text(
                         label,
@@ -270,6 +270,8 @@ class _MonitorTabsState extends State<_MonitorTabs> {
         ),
       ),
     );
+    // Tabs hang from the bottom edge so the selected one joins the canvas.
+    return Align(alignment: Alignment.bottomCenter, child: tab);
   }
 }
 
