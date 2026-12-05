@@ -903,4 +903,10 @@ const Map<String, String> mdEn = {
   '高清': 'HD',
   '省流': 'Data saver',
   '推荐': 'Recommended',
+  // Session resolution menu, UU wording.
+  '分辨率': 'Resolution',
+  '跟随当前显示屏': 'Match this display',
+  '跟随被控端': 'Match remote',
+  '因系统限制，非 Mac 内建屏部分分辨率无法设置。':
+      'macOS limits some resolutions on non-built-in displays.',
 };

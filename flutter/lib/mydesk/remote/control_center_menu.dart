@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
@@ -342,15 +344,19 @@ class _SessionMenu {
         .firstOrNull
         ?.onPressed;
 
+    final resolutions =
+        display == null ? <Widget>[] : _resolutions(displayIndex, display);
     return [
       _submenu(
         display == null ? tr('显示屏') : myDeskDisplayLabel(displayIndex, display),
         Icons.monitor_outlined,
         [
-          if (display != null) ..._resolutions(displayIndex, display),
           _submenu(tr('缩放'), Icons.zoom_in, _scale(views, window, scale)),
         ],
       ),
+      // UU Control.Menu.resolution: its own submenu next to the display.
+      if (resolutions.isNotEmpty)
+        _submenu(tr('分辨率'), Icons.aspect_ratio, resolutions),
       if (pi.displays.length > 1 && myDeskCanSwitchDisplay(ffi))
         _item(
           tr('切换下一个屏幕'),
@@ -418,6 +424,8 @@ class _SessionMenu {
           size.width == display.originalWidth &&
           size.height == display.originalHeight,
     );
+    final currentW = (display.width / display.scale).round();
+    final currentH = (display.height / display.scale).round();
 
     void change(int width, int height) {
       if (ffi.closed || pi.currentDisplay != index) return;
@@ -429,14 +437,39 @@ class _SessionMenu {
       );
     }
 
+    // UU 跟随当前显示屏: the remote takes this computer's main-display size
+    // (any size on a virtual display, otherwise an exact supported mode).
+    Resolution? local;
+    try {
+      final main = jsonDecode(bind.mainGetMainDisplay());
+      final w = main['w'], h = main['h'];
+      if (w is int && h is int) local = Resolution(w, h);
+    } catch (_) {}
+    final fitLocal = local == null
+        ? null
+        : display.isVirtualDisplayResolution
+            ? local
+            : pi.resolutions
+                .where(
+                    (r) => r.width == local!.width && r.height == local.height)
+                .firstOrNull;
+
     return [
+      _item(
+        tr('跟随当前显示屏'),
+        checked: fitLocal != null &&
+            fitLocal.width == currentW &&
+            fitLocal.height == currentH,
+        hint: local == null ? null : '${local.width}×${local.height}',
+        onPressed: fitLocal == null
+            ? null
+            : () => change(fitLocal.width, fitLocal.height),
+      ),
       if (original)
         _item(
-          tr('跟随被控端 ({0}×{1})', [
-            display.originalWidth,
-            display.originalHeight,
-          ]),
+          tr('跟随被控端'),
           checked: display.isOriginalResolution,
+          hint: '${display.originalWidth}×${display.originalHeight}',
           onPressed: () =>
               change(display.originalWidth, display.originalHeight),
         ),
@@ -445,11 +478,15 @@ class _SessionMenu {
           for (final size in pi.resolutions)
             _item(
               '${size.width}×${size.height}',
-              checked: size.width == (display.width / display.scale).round() &&
-                  size.height == (display.height / display.scale).round(),
+              checked: size.width == currentW && size.height == currentH,
               onPressed: () => change(size.width, size.height),
             ),
         ]),
+      if (pi.platform == kPeerPlatformMacOS)
+        _item(
+          tr('因系统限制，非 Mac 内建屏部分分辨率无法设置。'),
+          onPressed: null,
+        ),
     ];
   }
 
