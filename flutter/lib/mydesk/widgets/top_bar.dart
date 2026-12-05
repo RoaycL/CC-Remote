@@ -92,6 +92,42 @@ class MdTopBar extends StatelessWidget {
   }
 }
 
+/// Status pill, name and ⋮ for a device. Windows shows it in the page
+/// (UU: 24-high pill, 26 px bold name); macOS in the top bar.
+class MdPeerHeader extends StatelessWidget {
+  final Peer peer;
+  final VoidCallback? onRemoved;
+  const MdPeerHeader({super.key, required this.peer, this.onRemoved});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 28,
+      child: Row(children: [
+        AnimatedBuilder(
+          animation: MdIncomingState.instance,
+          builder: (_, __) => _StatusPill(online: mdPeerOnline(peer)),
+        ),
+        const SizedBox(width: 11),
+        Flexible(
+          child: Text(
+            mdDisplayName(peer),
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 26,
+              height: 1.05,
+              fontWeight: FontWeight.w700,
+              color: peer.online ? MdColors.textPrimary : MdColors.textSecondary,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        _PeerMoreButton(peer: peer, onRemoved: onRemoved),
+      ]),
+    );
+  }
+}
+
 class _StatusPill extends StatelessWidget {
   final bool online;
   const _StatusPill({required this.online});

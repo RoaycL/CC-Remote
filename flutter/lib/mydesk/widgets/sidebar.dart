@@ -47,7 +47,10 @@ class _MdSidebarState extends State<MdSidebar> {
     final devices = MdDevices.instance.sidebar;
     final s = widget.state;
     final list = ListView(
-      padding: const EdgeInsets.fromLTRB(10, 6, 10, 16),
+      // UU (Windows): highlights run 3 from the left edge, 6 from the right.
+      padding: MdWin.on
+          ? const EdgeInsets.fromLTRB(3, 6, 6, 16)
+          : const EdgeInsets.fromLTRB(10, 6, 10, 16),
       children: [
         _SectionHeader(
           icon: Icons.devices_other_outlined,
@@ -147,17 +150,23 @@ class _SectionHeaderState extends State<_SectionHeader> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: Container(
-          height: 34,
-          margin: const EdgeInsets.only(bottom: 2),
+          // UU (Windows): 40 pitch, 18 px icon 13 in, label 9 after it.
+          height: MdWin.on ? 36 : 34,
+          margin: MdWin.on
+              ? const EdgeInsets.symmetric(vertical: 2)
+              : const EdgeInsets.only(bottom: 2),
           decoration: BoxDecoration(
-            color: _hover ? MdColors.sidebarHover : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
+            color: _hover
+                ? (MdWin.on ? MdWin.hover : MdColors.sidebarHover)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(MdWin.on ? 4 : 8),
           ),
           child: Row(
             children: [
-              const SizedBox(width: 8),
-              Icon(widget.icon, size: 16, color: MdColors.textPrimary),
-              const SizedBox(width: 8),
+              SizedBox(width: MdWin.on ? 13 : 8),
+              Icon(widget.icon,
+                  size: MdWin.on ? 18 : 16, color: MdColors.textPrimary),
+              SizedBox(width: MdWin.on ? 9 : 8),
               Expanded(child: Text(widget.label, style: MdText.section)),
               Icon(
                 widget.open
@@ -166,7 +175,7 @@ class _SectionHeaderState extends State<_SectionHeader> {
                 size: 16,
                 color: MdColors.textSecondary,
               ),
-              const SizedBox(width: 6),
+              SizedBox(width: MdWin.on ? 3 : 6),
             ],
           ),
         ),
@@ -202,9 +211,12 @@ class _NavItemState extends State<_NavItem> {
 
   @override
   Widget build(BuildContext context) {
+    final win = MdWin.on;
     final bg = widget.selected
-        ? MdColors.sidebarSelected
-        : (_hover ? MdColors.sidebarHover : Colors.transparent);
+        ? (win ? MdWin.selected : MdColors.sidebarSelected)
+        : (_hover
+            ? (win ? MdWin.hover : MdColors.sidebarHover)
+            : Colors.transparent);
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
@@ -213,22 +225,40 @@ class _NavItemState extends State<_NavItem> {
         onTap: widget.onTap,
         child: Container(
           height: MdSizes.itemHeight,
-          margin: const EdgeInsets.symmetric(vertical: 1.5),
+          // UU (Windows): 40 pitch, 6 px dot centred 25 in, 20 px icon 38 in,
+          // label 14 after it, 3×16 blue marker on the selected row.
+          margin: EdgeInsets.symmetric(vertical: win ? 2 : 1.5),
           padding: const EdgeInsets.only(right: 8),
-          decoration:
-              BoxDecoration(color: bg, borderRadius: BorderRadius.circular(8)),
+          decoration: BoxDecoration(
+              color: bg, borderRadius: BorderRadius.circular(win ? 4 : 8)),
           child: Row(
             children: [
               SizedBox(
-                width: 20,
-                child: widget.dot == true
-                    ? const Center(
-                        child: CircleAvatar(
-                            radius: 4, backgroundColor: MdColors.online))
-                    : null,
+                width: win ? 38 : 20,
+                child: Stack(alignment: Alignment.center, children: [
+                  if (win && widget.selected)
+                    Positioned(
+                      left: 0,
+                      child: Container(
+                        width: 3,
+                        height: 16,
+                        decoration: BoxDecoration(
+                          color: MdColors.accent,
+                          borderRadius: BorderRadius.circular(1.5),
+                        ),
+                      ),
+                    ),
+                  if (widget.dot == true)
+                    Positioned(
+                      left: win ? 22 : 6,
+                      child: CircleAvatar(
+                          radius: win ? 3 : 4,
+                          backgroundColor: MdColors.online),
+                    ),
+                ]),
               ),
               widget.leading,
-              const SizedBox(width: 8),
+              SizedBox(width: win ? 14 : 8),
               Expanded(
                 child: Text(widget.label,
                     overflow: TextOverflow.ellipsis,
@@ -295,11 +325,13 @@ class _ControlledBadge extends StatelessWidget {
       message: tr('{0} 个远程连接', [count]),
       waitDuration: const Duration(milliseconds: 400),
       child: Container(
-        height: 18,
-        padding: const EdgeInsets.symmetric(horizontal: 5),
+        // UU (Windows): 26×16 outlined tag.
+        height: MdWin.on ? 16 : 18,
+        padding: EdgeInsets.symmetric(horizontal: MdWin.on ? 4 : 5),
         decoration: BoxDecoration(
-          color: MdColors.accentSoft,
-          borderRadius: BorderRadius.circular(9),
+          color: MdWin.on ? null : MdColors.accentSoft,
+          border: MdWin.on ? Border.all(color: MdColors.accent) : null,
+          borderRadius: BorderRadius.circular(MdWin.on ? 3 : 9),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,

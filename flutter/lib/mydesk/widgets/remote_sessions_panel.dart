@@ -8,9 +8,11 @@ import 'package:flutter/material.dart';
 import '../i18n/i18n.dart';
 import '../remote_sessions/remote_sessions.dart';
 import '../theme.dart';
+import '../devices.dart';
 
-const _kBar = Color(0xFFEDF4FF);
-const _kBarBorder = Color(0xFFD5E4FF);
+// UU 4.50: #DEF0FF bar, #D6EDFF border.
+const _kBar = Color(0xFFDEF0FF);
+const _kBarBorder = Color(0xFFD6EDFF);
 const _kBlue = MdColors.accent;
 
 String mdRemoteSessionType(String type) {
@@ -126,19 +128,25 @@ class _MdRemoteSessionsPanelState extends State<MdRemoteSessionsPanel> {
         final headline = controllers > 0
             ? tr('当前有 {0} 台本账号设备正在控制{1}', [controllers, target])
             : tr('当前有 {0} 个远程连接正在控制{1}', [sessions.length, target]);
+        // UU: 「被控中 | 本机正在控制此电脑」 when this computer is the controller.
+        final selfId = MdDevices.instance.selfId;
+        final byMe = selfId.isNotEmpty &&
+            sessions.every((s) => s.controllerId == selfId);
+        final detail = byMe ? tr('本机正在控制{0}', [target]) : headline;
         return Container(
-          margin: const EdgeInsets.only(bottom: 14),
+          margin: EdgeInsets.only(bottom: MdWin.on ? 16 : 14),
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(MdSizes.radius),
+            borderRadius:
+                BorderRadius.circular(MdWin.on ? 4 : MdSizes.radius),
             border: Border.all(color: _kBarBorder),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _Bar(
-                headline: headline,
+                headline: detail,
                 expanded: _expanded,
                 busy: _pendingAll,
                 onToggle: () => setState(() => _expanded = !_expanded),
@@ -210,87 +218,47 @@ class _Bar extends StatelessWidget {
         behavior: HitTestBehavior.opaque,
         onTap: onToggle,
         child: Container(
-          height: 44,
+          // UU (Windows): 56 high; 18 px icon 17 in, 16 px bold 「被控中」,
+          // 14 px detail, outlined button, chevron 15 from the edge.
+          height: MdWin.on ? 56 : 44,
           color: _kBar,
-          padding: const EdgeInsets.only(left: 14, right: 8),
+          padding: const EdgeInsets.only(left: 16, right: 12),
           child: Row(
             children: [
-              const _LiveDot(),
+              const Icon(Icons.screen_share_outlined, size: 18, color: _kBlue),
               const SizedBox(width: 10),
+              Text(tr('被控中'),
+                  style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: _kBlue)),
+              const SizedBox(width: 12),
+              Container(width: 1, height: 14, color: _kBlue.mdAlpha(0.3)),
+              const SizedBox(width: 12),
               Expanded(
                 child: Text(headline,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: MdColors.textPrimary)),
+                    style: const TextStyle(fontSize: 14, color: _kBlue)),
               ),
-              _TextAction(
+              _OutlineButton(
                 label: busy ? tr('正在断开…') : tr('断开所有远控'),
+                height: 24,
                 onTap: busy ? null : onDisconnectAll,
               ),
-              const SizedBox(width: 2),
+              const SizedBox(width: 8),
               AnimatedRotation(
                 turns: expanded ? 0.5 : 0,
                 duration: const Duration(milliseconds: 180),
                 child: const Padding(
                   padding: EdgeInsets.all(4),
                   child: Icon(Icons.keyboard_arrow_down_rounded,
-                      size: 20, color: MdColors.textMuted),
+                      size: 18, color: _kBlue),
                 ),
               ),
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Small pulsing blue dot: something is live right now.
-class _LiveDot extends StatefulWidget {
-  const _LiveDot();
-
-  @override
-  State<_LiveDot> createState() => _LiveDotState();
-}
-
-class _LiveDotState extends State<_LiveDot>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 1400))
-    ..repeat();
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 18,
-      height: 18,
-      child: AnimatedBuilder(
-        animation: _c,
-        builder: (context, _) => Stack(alignment: Alignment.center, children: [
-          Container(
-            width: 8 + 10 * _c.value,
-            height: 8 + 10 * _c.value,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: _kBlue.mdAlpha(0.28 * (1 - _c.value)),
-            ),
-          ),
-          Container(
-            width: 8,
-            height: 8,
-            decoration:
-                const BoxDecoration(shape: BoxShape.circle, color: _kBlue),
-          ),
-        ]),
       ),
     );
   }
@@ -380,50 +348,11 @@ class _SessionRow extends StatelessWidget {
   }
 }
 
-class _TextAction extends StatefulWidget {
-  final String label;
-  final VoidCallback? onTap;
-  const _TextAction({required this.label, this.onTap});
-
-  @override
-  State<_TextAction> createState() => _TextActionState();
-}
-
-class _TextActionState extends State<_TextAction> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = widget.onTap != null;
-    return MouseRegion(
-      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Container(
-          height: 28,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: _hover && enabled ? _kBlue.mdAlpha(0.08) : null,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Text(widget.label,
-              style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: enabled ? _kBlue : MdColors.textTertiary)),
-        ),
-      ),
-    );
-  }
-}
-
 class _OutlineButton extends StatefulWidget {
   final String label;
   final VoidCallback? onTap;
-  const _OutlineButton({required this.label, this.onTap});
+  final double height;
+  const _OutlineButton({required this.label, this.onTap, this.height = 28});
 
   @override
   State<_OutlineButton> createState() => _OutlineButtonState();
@@ -443,18 +372,18 @@ class _OutlineButtonState extends State<_OutlineButton> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
-          height: 28,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          height: widget.height,
+          padding: EdgeInsets.symmetric(horizontal: widget.height < 28 ? 8 : 12),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: _hover && enabled ? const Color(0xFFF5F8FF) : Colors.white,
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(MdWin.on ? 4 : 6),
             border: Border.all(
                 color: _hover && enabled ? _kBarBorder : MdColors.cardBorder),
           ),
           child: Text(widget.label,
               style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: widget.height < 28 ? 14 : 12.5,
                   color:
                       enabled ? MdColors.textPrimary : MdColors.textTertiary)),
         ),

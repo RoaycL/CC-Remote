@@ -30,6 +30,7 @@ import 'updater/update_model.dart';
 import 'i18n/i18n.dart';
 import 'widgets/caption_button.dart' show MdWindowCaptions;
 import 'widgets/drag_area.dart';
+import 'brand.dart';
 
 /// 主窗口固定 920×680（与 UU 一致，不可拉伸）。名字沿用旧的以免改动上游 main.dart 的调用。
 const mdMainWindowSize = Size(920, 680);
@@ -109,7 +110,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
     return Theme(
       data: mdThemeData(),
       child: Container(
-        color: MdColors.contentBg,
+        color: MdWin.on ? MdWin.content : MdColors.contentBg,
         child: AnimatedBuilder(
           animation: Listenable.merge([incoming, MdAppLock.instance]),
           builder: (_, __) => _withCaptions(() {
@@ -126,13 +127,23 @@ class _MyDeskHomeState extends State<MyDeskHome> {
                       ? MdSizes.sidebarMinWidth
                       : MdSizes.sidebarWidth,
                   child: Container(
-                    color: MdColors.sidebarBg,
+                    decoration: MdWin.on
+                        ? const BoxDecoration(
+                            color: MdWin.chrome,
+                            border: Border(
+                                right: BorderSide(color: MdWin.chromeLine)),
+                          )
+                        : const BoxDecoration(color: MdColors.sidebarBg),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // Room for the macOS traffic lights; aligns banner top
-                        // with the top bar divider.
-                        const MdDragArea(child: SizedBox(height: 44)),
+                        // macOS: room for the traffic lights. Windows: UU's
+                        // 48 title-bar row with the logo and product name.
+                        MdDragArea(
+                          child: MdWin.on
+                              ? const _WinBrand()
+                              : const SizedBox(height: 44),
+                        ),
                         const IncomingBanner(),
                         const MdServiceReloadNotice(),
                         Expanded(
@@ -212,7 +223,10 @@ class _MyDeskHomeState extends State<MyDeskHome> {
       case MdNav.device:
         body = peer == null
             ? Center(child: Text(tr('设备不存在'), style: MdText.itemDim))
-            : DevicePage(peer: peer);
+            : DevicePage(
+                peer: peer,
+                onRemoved: () => _go(const MdNavState(MdNav.allDevices)),
+              );
         break;
       case MdNav.allDevices:
         body = AllDevicesPage(
@@ -243,17 +257,43 @@ class _MyDeskHomeState extends State<MyDeskHome> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         MdDragArea(
-          child: MdTopBar(
-            title: title,
-            peer: peer,
-            onAccount: () => _go(const MdNavState(MdNav.account)),
-            onSettings: _openSettings,
-            onPeerRemoved: () => _go(const MdNavState(MdNav.allDevices)),
+          child: ColoredBox(
+            color: MdWin.on ? MdWin.chrome : Colors.transparent,
+            child: MdTopBar(
+              // Windows: UU puts the device name in the page, under the bar.
+              title: MdWin.on && page == MdNav.device ? '' : title,
+              peer: MdWin.on ? null : peer,
+              onAccount: () => _go(const MdNavState(MdNav.account)),
+              onSettings: _openSettings,
+              onPeerRemoved: () => _go(const MdNavState(MdNav.allDevices)),
+            ),
           ),
         ),
-        const Divider(height: 1, thickness: 1, color: MdColors.divider),
+        Divider(
+            height: 1,
+            thickness: 1,
+            color: MdWin.on ? MdWin.chromeLine : MdColors.divider),
         Expanded(child: body),
       ],
+    );
+  }
+}
+
+/// UU (Windows): 16 px logo 17 from the left, 12 px product name.
+class _WinBrand extends StatelessWidget {
+  const _WinBrand();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 48,
+      child: Row(children: [
+        const SizedBox(width: 17),
+        Image.asset('assets/icon.png', width: 16, height: 16),
+        const SizedBox(width: 11),
+        Text(mdAppName,
+            style: const TextStyle(fontSize: 12, color: MdColors.textPrimary)),
+      ]),
     );
   }
 }

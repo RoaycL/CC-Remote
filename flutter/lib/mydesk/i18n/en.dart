@@ -1005,4 +1005,8 @@ const Map<String, String> mdEn = {
       'Remote connection established',
   '显示远控窗口':
       'Show remote window',
+  '被控中':
+      'Being controlled',
+  '本机正在控制{0}':
+      'This computer is controlling {0}',
 };

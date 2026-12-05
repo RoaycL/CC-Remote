@@ -80,6 +80,19 @@ class MdColors {
   static const warning = Color(0xFFF57C2C); // Functional_Ready
 }
 
+/// UU 4.50 Windows main window, measured from a 100 % screenshot: one
+/// blue-grey chrome for sidebar and title bar, near-white content.
+class MdWin {
+  static bool get on => defaultTargetPlatform == TargetPlatform.windows;
+  static const chrome = Color(0xFFF0F5F8);
+  static const chromeLine = Color(0xFFEBEEF0);
+  static const content = Color(0xFFF8FBFD);
+  static const selected = Color(0xFFE4E9EB);
+  static const hover = Color(0xFFE9EEF1);
+  static const cardBorder = Color(0xFFE4E4E4);
+  static const toolSep = Color(0xFFDFE1E3);
+}
+
 class MdSizes {
   // Sizes below follow UU 4.50 (Windows Qt resources / skeleton CSS, macOS asset
   // catalog): sidebar 240 shrinking to 200, content 680, cards radius 8.

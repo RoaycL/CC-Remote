@@ -15,23 +15,31 @@ import '../widgets/incoming_banner.dart' show MdIncomingState;
 import '../widgets/remote_sessions_panel.dart';
 import '../devices/device_groups.dart' show isThisDevice;
 import '../wallpaper/wallpaper_service.dart';
+import '../widgets/top_bar.dart' show MdPeerHeader;
 import '../remote_sessions/remote_sessions.dart';
 
 class DevicePage extends StatelessWidget {
   final Peer peer;
-  const DevicePage({Key? key, required this.peer}) : super(key: key);
+  final VoidCallback? onRemoved;
+  const DevicePage({Key? key, required this.peer, this.onRemoved})
+      : super(key: key);
 
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(
-          MdSizes.pagePadding, 30, MdSizes.pagePadding, 28),
+      // UU (Windows): name row 25 below the title bar, 26 above the cards.
+      padding: EdgeInsets.fromLTRB(
+          MdSizes.pagePadding, MdWin.on ? 23 : 30, MdSizes.pagePadding, 28),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 600),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (MdWin.on) ...[
+                MdPeerHeader(peer: peer, onRemoved: onRemoved),
+                const SizedBox(height: 24),
+              ],
               MdRemoteSessionsPanel(
                   deviceId: peer.id, isSelf: isThisDevice(peer)),
               _PreviewCard(peer: peer),
@@ -52,21 +60,40 @@ class _PreviewCard extends StatelessWidget {
     final actions = MdDeviceActions.instance;
     return Container(
       clipBehavior: Clip.antiAlias,
-      decoration: mdCard(
-        color: Colors.white,
-        boxShadow: const [
-          BoxShadow(
-              color: Color(0x0A000000), blurRadius: 10, offset: Offset(0, 2)),
-        ],
-      ),
+      decoration: MdWin.on
+          // UU (Windows): flat card, 1 px #E4E4E4.
+          ? BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: MdWin.cardBorder),
+            )
+          : mdCard(
+              color: Colors.white,
+              boxShadow: const [
+                BoxShadow(
+                    color: Color(0x0A000000),
+                    blurRadius: 10,
+                    offset: Offset(0, 2)),
+              ],
+            ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           AspectRatio(aspectRatio: 2.5, child: _Hero(peer: peer)),
           const Divider(height: 1, thickness: 1, color: MdColors.cardBorder),
-          // UU: 600×284 card = 240 preview + 1 + 43 tool row.
-          SizedBox(
-            height: 43,
+          // UU: 600×284 card = 240 preview + 1 + 43 tool row (macOS);
+          // Windows: a 50 tool row shading from #F5F4F4 to white.
+          Container(
+            height: MdWin.on ? 50 : 43,
+            decoration: MdWin.on
+                ? const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0xFFF5F4F4), Colors.white],
+                    ),
+                  )
+                : null,
             child: AnimatedBuilder(
               animation: mdToolStateListenable,
               builder: (context, _) {
@@ -505,8 +532,8 @@ class _ActionState extends State<_Action> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(widget.icon, size: 20, color: color),
-                const SizedBox(width: 6),
+                Icon(widget.icon, size: MdWin.on ? 18 : 20, color: color),
+                SizedBox(width: MdWin.on ? 10 : 6),
                 Flexible(
                   child: Text(widget.label,
                       overflow: TextOverflow.ellipsis,
@@ -547,7 +574,7 @@ class _GridButtonState extends State<_GridButton> {
               height: double.infinity,
               color: _hover ? MdColors.sidebarBg : Colors.transparent,
               child: Icon(Icons.grid_view_outlined,
-                  size: 20,
+                  size: MdWin.on ? 18 : 20,
                   color:
                       _hover ? MdColors.textPrimary : MdColors.textSecondary),
             ),
@@ -560,5 +587,8 @@ class _Sep extends StatelessWidget {
   const _Sep();
   @override
   Widget build(BuildContext context) =>
-      Container(width: 1, height: 18, color: MdColors.divider);
+      Container(
+          width: 1,
+          height: 18,
+          color: MdWin.on ? MdWin.toolSep : MdColors.divider);
 }
