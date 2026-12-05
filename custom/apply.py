@@ -2325,6 +2325,27 @@ def patch_ui(overlay, brand):
         remote_page, "MyDesk UI session state import", anchor,
         anchor + "import 'package:flutter_hbb/mydesk/remote/session_state.dart'; // MYDESK_UI\n",
     )
+    terminal_tab = "flutter/lib/desktop/pages/terminal_tab_page.dart"
+    overlay.literal(
+        terminal_tab, "MyDesk UI terminal tab label",
+        "    final tabLabel =\n        alias.isNotEmpty ? '$alias #$terminalId' : '$peerId #$terminalId';",
+        "    // MYDESK_UI: the device name, numbered only from the second shell.\n"
+        + "    final name = alias.isNotEmpty ? alias : myDeskDeviceName(peerId, null);\n"
+        + "    final tabLabel = terminalId > 1 ? '$name #$terminalId' : name;",
+    )
+    overlay.literal(
+        terminal_tab, "MyDesk UI terminal tab label getter",
+        "          labelGetter: DesktopTab.tablabelGetter,",
+        "          labelGetter: (k) => RxString(tabController.state.value.tabs // MYDESK_UI\n"
+        + "                  .firstWhereOrNull((t) => t.key == k)\n"
+        + "                  ?.label ??\n"
+        + "              k),",
+    )
+    anchor2 = "import 'package:flutter_hbb/models/terminal_model.dart';\n"
+    overlay.literal(
+        terminal_tab, "MyDesk UI terminal imports", anchor2,
+        anchor2 + "import 'package:flutter_hbb/mydesk/remote/session_state.dart' show myDeskDeviceName; // MYDESK_UI\n",
+    )
     port_forward = "flutter/lib/desktop/pages/port_forward_page.dart"
     anchor = "    super.build(context);\n    return Scaffold(\n      backgroundColor: Theme.of(context).scaffoldBackgroundColor,\n      body: FutureBuilder(future: () async {\n        if (!widget.isRDP) {"
     overlay.literal(
