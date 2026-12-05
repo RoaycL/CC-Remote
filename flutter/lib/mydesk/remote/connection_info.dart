@@ -1,0 +1,197 @@
+// UU 连接信息 panel, opened from the signal/timer in the session title bar:
+// latency, transport, encryption, fps, bandwidth, codec, quality and both
+// ends' system and version, with 复制全部信息.
+import 'dart:async';
+import 'dart:io' show Platform;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart' show isMacOS, showToast;
+import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+
+import '../i18n/i18n.dart';
+import '../theme.dart';
+import '../widgets/popover.dart';
+import 'network_status.dart' show mdBitrate, mdClock;
+import 'session_state.dart';
+
+Future<void> showMdConnectionInfo(
+        BuildContext anchor, FFI ffi, MyDeskSessionState session) =>
+    showMdPopover<void>(
+      anchor: anchor,
+      alignLeft: true,
+      width: 320,
+      gap: 6,
+      builder: (_) => _ConnectionInfo(ffi: ffi, session: session),
+    );
+
+class _ConnectionInfo extends StatefulWidget {
+  const _ConnectionInfo({required this.ffi, required this.session});
+
+  final FFI ffi;
+  final MyDeskSessionState session;
+
+  @override
+  State<_ConnectionInfo> createState() => _ConnectionInfoState();
+}
+
+class _ConnectionInfoState extends State<_ConnectionInfo> {
+  Timer? _tick;
+  String _localVersion = '';
+  String _quality = '';
+
+  FFI get ffi => widget.ffi;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+    bind.mainGetVersion().then((v) {
+      if (mounted) setState(() => _localVersion = v);
+    });
+    bind.sessionGetImageQuality(sessionId: ffi.sessionId).then((q) {
+      if (mounted) setState(() => _quality = q ?? '');
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  String _transport() {
+    final type = ConnectionTypeState.find(ffi.id);
+    final stream = type.stream_type.value;
+    if (stream.startsWith('LAN')) return tr('局域网直连');
+    return type.direct.value == ConnectionType.strDirect
+        ? tr('直连')
+        : tr('安全中转连接');
+  }
+
+  static String _system(String platform) => switch (platform) {
+        'Mac OS' => 'macOS',
+        '' => tr('未知'),
+        _ => platform,
+      };
+
+  static String _localSystem() {
+    try {
+      if (Platform.isMacOS) return 'macOS';
+      if (Platform.isWindows) return 'Windows';
+      if (Platform.isLinux) return 'Linux';
+    } catch (_) {}
+    return tr('未知');
+  }
+
+  String _qualityLabel() => switch (_quality) {
+        'best' => tr('原画'),
+        'balanced' => tr('自动'),
+        'low' => tr('高清'),
+        'custom' => tr('自定义'),
+        _ => '-',
+      };
+
+  List<(String, String)> _rows() {
+    final data = ffi.qualityMonitorModel.data;
+    final pi = ffi.ffiModel.pi;
+    final type = ConnectionTypeState.find(ffi.id);
+    final fps = (data.fps ?? '').trim();
+    final codec = [
+      if ((data.codecFormat ?? '').isNotEmpty) data.codecFormat!,
+      if ((data.chroma ?? '').isNotEmpty && data.chroma != '-') data.chroma!,
+    ].join(' ');
+    return [
+      (tr('连接时间'), mdClock(widget.session.elapsed.elapsed)),
+      (tr('连接方式'), _transport()),
+      (
+        tr('加密通道'),
+        type.secure.value == ConnectionType.strSecure ? tr('已加密') : tr('未加密')
+      ),
+      (tr('帧率'), fps.isEmpty ? '-' : '$fps fps'),
+      (tr('带宽占用'), mdBitrate(data.speed)),
+      (tr('编解码器'), codec.isEmpty ? '-' : codec),
+      (tr('画质'), _qualityLabel()),
+      (tr('被控端系统'), _system(pi.platform)),
+      (tr('客户端版本'), pi.version.isEmpty ? '-' : pi.version),
+      (tr('控制端系统'), _localSystem()),
+      (tr('控制端版本'), _localVersion.isEmpty ? '-' : _localVersion),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final delay = ffi.qualityMonitorModel.data.delay;
+    final rows = _rows();
+    return MdGlass(
+      glass: mdGlassPlatform,
+      radius: isMacOS ? 14 : 8,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      child: DefaultTextStyle(
+        style: const TextStyle(fontSize: 12, color: MdColors.textPrimary),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(children: [
+              Text(tr('网络延时'),
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w600)),
+              const Spacer(),
+              InkWell(
+                onTap: () {
+                  final text = [
+                    '${tr('网络延时')}: ${delay ?? '-'} ms',
+                    for (final (k, v) in rows) '$k: $v',
+                  ].join('\n');
+                  Clipboard.setData(ClipboardData(text: text));
+                  showToast(tr('已复制'));
+                },
+                child: Text(tr('复制全部信息'),
+                    style:
+                        const TextStyle(fontSize: 12, color: MdColors.accent)),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Text(delay ?? '-',
+                  style: const TextStyle(
+                      fontSize: 26,
+                      height: 1,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: [FontFeature.tabularFigures()])),
+              const SizedBox(width: 4),
+              Text('ms ${tr('当前')}',
+                  style: const TextStyle(
+                      fontSize: 12, color: MdColors.textSecondary)),
+            ]),
+            const SizedBox(height: 10),
+            const Divider(height: 1, color: Color(0x14000000)),
+            const SizedBox(height: 6),
+            for (final (k, v) in rows)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(children: [
+                  SizedBox(
+                    width: 84,
+                    child: Text(k,
+                        style: const TextStyle(color: MdColors.textSecondary)),
+                  ),
+                  Expanded(
+                    child: Text(v,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontFeatures: [FontFeature.tabularFigures()])),
+                  ),
+                ]),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}

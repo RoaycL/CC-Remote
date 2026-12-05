@@ -40,11 +40,6 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
     super.dispose();
   }
 
-  static String _clock(Duration d) {
-    String two(int v) => v.toString().padLeft(2, '0');
-    return '${two(d.inHours)}:${two(d.inMinutes % 60)}:${two(d.inSeconds % 60)}';
-  }
-
   static String _resolution(int w, int h) {
     final long = w > h ? w : h;
     if (long >= 3840) return '4K';
@@ -52,29 +47,6 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
     if (long >= 1920) return '1080P';
     if (long >= 1280) return '720P';
     return w > 0 ? '$w×$h' : '-';
-  }
-
-  /// RustDesk reports e.g. "97.24kB/s"; UU shows bits per second.
-  static String _bitrate(String? speed) {
-    if (speed == null || speed.isEmpty) return '-';
-    final match =
-        RegExp(r'([\d.]+)\s*([kKmMgG]?)B/s').firstMatch(speed.trim());
-    if (match == null) return speed;
-    var kbps = (double.tryParse(match.group(1)!) ?? 0) * 8;
-    switch (match.group(2)!.toLowerCase()) {
-      case '':
-        kbps /= 1024;
-        break;
-      case 'm':
-        kbps *= 1024;
-        break;
-      case 'g':
-        kbps *= 1024 * 1024;
-        break;
-    }
-    return kbps >= 1024
-        ? '${(kbps / 1024).toStringAsFixed(1)} Mbps'
-        : '${kbps.toStringAsFixed(1)} Kbps';
   }
 
   String _transport() {
@@ -85,9 +57,8 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
       'UDP' || 'TCP' => stream.toUpperCase(),
       _ => stream.isEmpty ? '' : stream,
     };
-    final path = type.direct.value == ConnectionType.strDirect
-        ? tr('直连')
-        : tr('中继');
+    final path =
+        type.direct.value == ConnectionType.strDirect ? tr('直连') : tr('中继');
     return [proto, path].where((s) => s.isNotEmpty).join(' ');
   }
 
@@ -111,13 +82,15 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
             // Obx: rebuild when the transport changes mid-session.
             child: Obx(() {
               final lines = <String>[
-                _clock(DateTime.now().difference(_started[widget.ffi]!)),
+                mdClock(DateTime.now().difference(_started[widget.ffi]!)),
                 _transport(),
                 '${fps.isEmpty ? '-' : fps} fps',
-                _bitrate(data.speed),
+                mdBitrate(data.speed),
                 '${data.delay == null ? '-' : (idle ? 0 : data.delay)} ms',
                 if ((data.codecFormat ?? '').isNotEmpty) data.codecFormat!,
-                display == null ? '-' : _resolution(display.width, display.height),
+                display == null
+                    ? '-'
+                    : _resolution(display.width, display.height),
               ];
               return Text(
                 lines.join('\n'),
@@ -134,4 +107,31 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
       }),
     );
   }
+}
+
+String mdClock(Duration d) {
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${two(d.inHours)}:${two(d.inMinutes % 60)}:${two(d.inSeconds % 60)}';
+}
+
+/// RustDesk reports e.g. "97.24kB/s"; UU shows bits per second.
+String mdBitrate(String? speed) {
+  if (speed == null || speed.isEmpty) return '-';
+  final match = RegExp(r'([\d.]+)\s*([kKmMgG]?)B/s').firstMatch(speed.trim());
+  if (match == null) return speed;
+  var kbps = (double.tryParse(match.group(1)!) ?? 0) * 8;
+  switch (match.group(2)!.toLowerCase()) {
+    case '':
+      kbps /= 1024;
+      break;
+    case 'm':
+      kbps *= 1024;
+      break;
+    case 'g':
+      kbps *= 1024 * 1024;
+      break;
+  }
+  return kbps >= 1024
+      ? '${(kbps / 1024).toStringAsFixed(1)} Mbps'
+      : '${kbps.toStringAsFixed(1)} Kbps';
 }

@@ -153,8 +153,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           fit: StackFit.expand,
           children: [
             pageView,
-            Positioned(
-              top: 8, right: 12,
+            Positioned.fill(
               child: MyDeskSessionControls(
                 controller: tabController, floating: true,
               ),

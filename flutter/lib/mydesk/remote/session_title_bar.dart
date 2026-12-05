@@ -11,7 +11,9 @@ import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 
+import 'connection_info.dart';
 import 'control_center_menu.dart';
+import 'floating_ball.dart';
 import 'security_panel.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
@@ -287,7 +289,7 @@ class MyDeskSessionControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Obx(() {
+    final controls = Obx(() {
       final state = controller.state.value;
       if (state.tabs.isEmpty ||
           (floating &&
@@ -302,47 +304,24 @@ class MyDeskSessionControls extends StatelessWidget {
       if (floating && stateGlobal.relativeMouseModeState[page.id] == true) {
         return const SizedBox.shrink();
       }
-      final button = MyDeskControlCenterButton(
-        key: ValueKey(session),
-        session: session,
-        onExit: tab.onTabCloseButton,
-        floating: floating,
+      if (!floating) {
+        return MyDeskControlCenterButton(
+          key: ValueKey(session),
+          session: session,
+          onExit: tab.onTabCloseButton,
+        );
+      }
+      return MdFloatingBallHost(
+        builder: (dock) => MyDeskControlCenterButton(
+          key: ValueKey(session),
+          session: session,
+          onExit: tab.onTabCloseButton,
+          floating: true,
+          dock: dock,
+        ),
       );
-      return floating ? _DraggableBall(child: button) : button;
     });
-  }
-}
-
-/// Lets the fullscreen ball be dragged anywhere in the window (UU 悬浮球).
-class _DraggableBall extends StatefulWidget {
-  const _DraggableBall({required this.child});
-
-  final Widget child;
-
-  @override
-  State<_DraggableBall> createState() => _DraggableBallState();
-}
-
-class _DraggableBallState extends State<_DraggableBall> {
-  static Offset _offset = Offset.zero;
-
-  @override
-  Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    return Transform.translate(
-      offset: _offset,
-      child: GestureDetector(
-        behavior: HitTestBehavior.deferToChild,
-        onPanUpdate: (details) => setState(() {
-          // The ball sits 8 from the top and 12 from the right.
-          _offset = Offset(
-            (_offset.dx + details.delta.dx).clamp(-(size.width - 60), 0),
-            (_offset.dy + details.delta.dy).clamp(0, size.height - 52),
-          );
-        }),
-        child: widget.child,
-      ),
-    );
+    return floating ? MdFloatingBallShortcut(child: controls) : controls;
   }
 }
 
@@ -392,7 +371,24 @@ class _SessionStatusState extends State<_SessionStatus> {
     final time = '${digits(elapsed.inHours)}:'
         '${digits(elapsed.inMinutes % 60)}:${digits(elapsed.inSeconds % 60)}';
     final network = widget.ffi?.qualityMonitorModel;
+    final ffi = widget.ffi;
 
+    // UU: the signal opens the 连接信息 panel.
+    return MouseRegion(
+      cursor: ffi == null ? MouseCursor.defer : SystemMouseCursors.click,
+      child: Builder(
+        builder: (anchor) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: ffi == null || ffi.closed
+              ? null
+              : () => showMdConnectionInfo(anchor, ffi, widget.session),
+          child: _statusRow(network, time),
+        ),
+      ),
+    );
+  }
+
+  Widget _statusRow(QualityMonitorModel? network, String time) {
     return Padding(
       padding: const EdgeInsets.only(left: 4, right: 8),
       child: Row(

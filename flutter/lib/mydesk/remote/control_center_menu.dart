@@ -13,6 +13,7 @@ import 'package:flutter_hbb/utils/scale.dart';
 
 import 'auto_unlock.dart';
 import 'auto_unlock_ui.dart';
+import 'floating_ball.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
 
@@ -63,11 +64,13 @@ class MyDeskControlCenterButton extends StatefulWidget {
     required this.session,
     required this.onExit,
     this.floating = false,
+    this.dock = MdBallDock.none,
   });
 
   final MyDeskSessionState session;
   final VoidCallback? onExit;
   final bool floating;
+  final MdBallDock dock;
 
   @override
   State<MyDeskControlCenterButton> createState() =>
@@ -162,30 +165,17 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
         // floating (fullscreen) and macOS variants keep the filled pill.
         final flat = isWindows && !widget.floating;
         if (widget.floating) {
-          // UU fullscreen: a round floating ball that opens the menu.
-          return Material(
-            color: const Color(0xeef7f8fa),
-            shape: const CircleBorder(
-                side: BorderSide(color: Color(0x1F000000))),
-            elevation: 3,
-            child: InkWell(
-              focusNode: _focusNode,
-              customBorder: const CircleBorder(),
-              onTap: _loading
-                  ? null
-                  : () => controller.isOpen
-                      ? controller.close()
-                      : _open(controller),
-              child: Tooltip(
-                message: tr('控制中心'),
-                child: const SizedBox(
-                  width: 36,
-                  height: 36,
-                  child: Icon(Icons.tune_rounded,
-                      size: 18, color: Color(0xff232933)),
-                ),
-              ),
-            ),
+          // UU fullscreen: the floating ball (docks to an edge as a tab).
+          return MdFloatingBall(
+            dock: widget.dock,
+            focusNode: _focusNode,
+            open: controller.isOpen,
+            tooltip: tr('控制中心'),
+            onTap: _loading
+                ? null
+                : () => controller.isOpen
+                    ? controller.close()
+                    : _open(controller),
           );
         }
         return TextButton(
@@ -445,6 +435,7 @@ class _SessionMenu {
         _item(
           tr('全屏状态隐藏悬浮球'),
           checked: myDeskHideFloatingBall.value,
+          hint: mdFloatingBallShortcut,
           onPressed: () => setMyDeskHideFloatingBall(
               !myDeskHideFloatingBall.value),
         ),
