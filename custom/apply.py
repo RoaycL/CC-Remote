@@ -2325,6 +2325,21 @@ def patch_ui(overlay, brand):
         remote_page, "MyDesk UI session state import", anchor,
         anchor + "import 'package:flutter_hbb/mydesk/remote/session_state.dart'; // MYDESK_UI\n",
     )
+    port_forward = "flutter/lib/desktop/pages/port_forward_page.dart"
+    anchor = "    super.build(context);\n    return Scaffold(\n      backgroundColor: Theme.of(context).scaffoldBackgroundColor,\n      body: FutureBuilder(future: () async {\n        if (!widget.isRDP) {"
+    overlay.literal(
+        port_forward, "MyDesk UI port forward page", anchor,
+        "    super.build(context);\n"
+        + "    if (!widget.isRDP) { // MYDESK_UI\n"
+        + "      return Material(child: MdPortForwardView(ffi: _ffi, id: widget.id));\n"
+        + "    }\n"
+        + anchor.split("\n", 1)[1],
+    )
+    anchor = "import 'package:flutter_hbb/models/platform_model.dart';\n"
+    overlay.literal(
+        port_forward, "MyDesk UI port forward import", anchor,
+        anchor + "import 'package:flutter_hbb/mydesk/tools/port_forward_view.dart'; // MYDESK_UI\n",
+    )
     overlay.literal(
         remote_page, "MyDesk UI network status overlay",
         "            QualityMonitor(_ffi.qualityMonitorModel), null, null),",

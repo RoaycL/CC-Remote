@@ -1,0 +1,399 @@
+// 端口映射 window body in UU's layout: the device name with its connection
+// state, then a 映射列表 card (名称 / 本地端口 / 目标地址 / 目标端口 /
+// 映射状态 / 操作) with an empty state and an 添加 dialog.
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:get/get.dart';
+
+import '../i18n/i18n.dart';
+import '../remote/session_state.dart' show myDeskDeviceName;
+import '../theme.dart';
+import '../widgets/md_dialog.dart';
+
+const _kNames = 'mydesk-port-forward-names';
+const _border = Color(0xFFE4E4E4);
+const _pageBg = Color(0xFFF2F4F8);
+
+class _Rule {
+  _Rule(this.localPort, this.host, this.remotePort);
+  final int localPort;
+  final String host;
+  final int remotePort;
+}
+
+class MdPortForwardView extends StatefulWidget {
+  const MdPortForwardView({super.key, required this.ffi, required this.id});
+
+  final FFI ffi;
+  final String id;
+
+  @override
+  State<MdPortForwardView> createState() => _MdPortForwardViewState();
+}
+
+class _MdPortForwardViewState extends State<MdPortForwardView> {
+  List<_Rule> _rules = [];
+  Map<String, String> _names = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  void _reload() {
+    final rules = <_Rule>[];
+    try {
+      final config = jsonDecode(bind.mainGetPeerSync(id: widget.id));
+      for (final e in (config['port_forwards'] as List? ?? const [])) {
+        rules.add(_Rule(e[0] as int, e[1] as String, e[2] as int));
+      }
+    } catch (_) {}
+    var names = <String, String>{};
+    try {
+      final raw = bind.mainGetPeerOptionSync(id: widget.id, key: _kNames);
+      if (raw.isNotEmpty) names = Map<String, String>.from(jsonDecode(raw));
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        _rules = rules;
+        _names = names;
+      });
+    }
+  }
+
+  Future<void> _saveName(int port, String? name) async {
+    final names = Map<String, String>.from(_names);
+    if (name == null || name.isEmpty) {
+      names.remove('$port');
+    } else {
+      names['$port'] = name;
+    }
+    await bind.mainSetPeerOption(
+        id: widget.id, key: _kNames, value: jsonEncode(names));
+  }
+
+  Future<void> _add() async {
+    final rule = await showMdDialog<(String, _Rule)>(
+      context,
+      builder: (_) => _AddRuleDialog(
+          taken: {for (final r in _rules) r.localPort}),
+    );
+    if (rule == null) return;
+    await bind.sessionAddPortForward(
+      sessionId: widget.ffi.sessionId,
+      localPort: rule.$2.localPort,
+      remoteHost: rule.$2.host,
+      remotePort: rule.$2.remotePort,
+    );
+    await _saveName(rule.$2.localPort, rule.$1);
+    _reload();
+  }
+
+  Future<void> _remove(_Rule rule) async {
+    await bind.sessionRemovePortForward(
+        sessionId: widget.ffi.sessionId, localPort: rule.localPort);
+    await _saveName(rule.localPort, null);
+    _reload();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ColoredBox(
+      color: _pageBg,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 18, 24, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(children: [
+              Flexible(
+                child: Text(
+                  myDeskDeviceName(widget.id, widget.ffi),
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w700,
+                      color: MdColors.textPrimary),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Obx(() {
+                final ok = ConnectionTypeState.find(widget.id).isValid();
+                return Row(mainAxisSize: MainAxisSize.min, children: [
+                  CircleAvatar(
+                      radius: 4,
+                      backgroundColor:
+                          ok ? const Color(0xFF1FC479) : MdColors.textMuted),
+                  const SizedBox(width: 6),
+                  Text(ok ? tr('已连接') : tr('就绪'),
+                      style: const TextStyle(
+                          fontSize: 13, color: MdColors.textSecondary)),
+                ]);
+              }),
+              const Spacer(),
+              if (_rules.isNotEmpty)
+                MdButton(
+                  label: tr('添加'),
+                  icon: Icons.add,
+                  kind: MdButtonKind.primary,
+                  onTap: _add,
+                ),
+            ]),
+            const SizedBox(height: 18),
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF9FAFC),
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: _border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                      child: Text(tr('映射列表'),
+                          style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: MdColors.textPrimary)),
+                    ),
+                    const Divider(height: 1, thickness: 1, color: _border),
+                    _row([
+                      tr('名称'),
+                      tr('本地端口'),
+                      tr('目标地址'),
+                      tr('目标端口'),
+                      tr('映射状态'),
+                      tr('操作'),
+                    ], header: true),
+                    Expanded(
+                      child: _rules.isEmpty
+                          ? _empty()
+                          : ListView(children: [
+                              for (final rule in _rules)
+                                _row(
+                                  [
+                                    _names['${rule.localPort}'] ??
+                                        '${rule.host}:${rule.remotePort}',
+                                    '${rule.localPort}',
+                                    rule.host,
+                                    '${rule.remotePort}',
+                                    tr('映射中'),
+                                  ],
+                                  action: _RemoveLink(
+                                      onTap: () => _remove(rule)),
+                                ),
+                            ]),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static const _flex = [5, 3, 4, 3, 3, 2];
+
+  Widget _row(List<String> cells, {bool header = false, Widget? action}) {
+    final style = TextStyle(
+      fontSize: 13,
+      color: header ? MdColors.textSecondary : MdColors.textPrimary,
+    );
+    return Container(
+      height: header ? 30 : 40,
+      decoration: header
+          ? null
+          : const BoxDecoration(
+              border: Border(bottom: BorderSide(color: Color(0xFFEFEFEF)))),
+      child: Row(children: [
+        for (var i = 0; i < _flex.length; i++)
+          Expanded(
+            flex: _flex[i],
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              decoration: header && i > 0
+                  ? const BoxDecoration(
+                      border: Border(left: BorderSide(color: _border)))
+                  : null,
+              alignment: Alignment.centerLeft,
+              child: i < cells.length
+                  ? Text(
+                      cells[i],
+                      overflow: TextOverflow.ellipsis,
+                      style: !header && i == 4
+                          ? style.copyWith(color: const Color(0xFF1FC479))
+                          : style,
+                    )
+                  : (action ?? const SizedBox.shrink()),
+            ),
+          ),
+      ]),
+    );
+  }
+
+  Widget _empty() => Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.inventory_2_outlined,
+              size: 56, color: MdColors.accent.mdAlpha(0.35)),
+          const SizedBox(height: 10),
+          Text(tr('暂无映射规则'),
+              style: const TextStyle(
+                  fontSize: 13, color: MdColors.textSecondary)),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: 108,
+            child: OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(108, 28),
+                foregroundColor: MdColors.textPrimary,
+                side: const BorderSide(color: Color(0xFFD0D0D0)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(4)),
+              ),
+              onPressed: _add,
+              child: Text(tr('添加'), style: const TextStyle(fontSize: 13)),
+            ),
+          ),
+        ]),
+      );
+}
+
+class _RemoveLink extends StatelessWidget {
+  const _RemoveLink({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+        onTap: onTap,
+        child: Text(tr('删除'),
+            style: const TextStyle(fontSize: 13, color: MdColors.accent)),
+      );
+}
+
+class _AddRuleDialog extends StatefulWidget {
+  const _AddRuleDialog({required this.taken});
+  final Set<int> taken;
+
+  @override
+  State<_AddRuleDialog> createState() => _AddRuleDialogState();
+}
+
+class _AddRuleDialogState extends State<_AddRuleDialog> {
+  final _name = TextEditingController();
+  final _local = TextEditingController();
+  final _host = TextEditingController(text: 'localhost');
+  final _remote = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    for (final c in [_name, _local, _host, _remote]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  static int? _port(String text) {
+    final v = int.tryParse(text.trim());
+    return v != null && v > 0 && v < 65536 ? v : null;
+  }
+
+  void _submit() {
+    final local = _port(_local.text);
+    final remote = _port(_remote.text);
+    final host = _host.text.trim().isEmpty ? 'localhost' : _host.text.trim();
+    final error = local == null || remote == null
+        ? tr('请输入 1-65535 之间的端口')
+        : widget.taken.contains(local)
+            ? tr('本地端口已被占用')
+            : host.contains(RegExp(r'\s'))
+                ? tr('目标地址格式不正确')
+                : null;
+    if (error != null) {
+      setState(() => _error = error);
+      return;
+    }
+    Navigator.of(context)
+        .pop((_name.text.trim(), _Rule(local!, host, remote!)));
+  }
+
+  Widget _field(String label, TextEditingController c,
+      {bool port = false, String? hint}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(children: [
+        SizedBox(
+          width: 72,
+          child: Text(label,
+              style: const TextStyle(
+                  fontSize: 13, color: MdColors.textSecondary)),
+        ),
+        Expanded(
+          child: SizedBox(
+            height: 32,
+            child: TextField(
+              controller: c,
+              style: const TextStyle(fontSize: 13),
+              inputFormatters: port
+                  ? [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(5)
+                    ]
+                  : [LengthLimitingTextInputFormatter(port ? 5 : 64)],
+              onSubmitted: (_) => _submit(),
+              decoration: InputDecoration(
+                hintText: hint,
+                isDense: true,
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(4),
+                    borderSide: const BorderSide(color: Color(0xFFD9D9D9))),
+                enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(4),
+                    borderSide: const BorderSide(color: Color(0xFFD9D9D9))),
+              ),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MdDialogFrame(
+      title: tr('添加映射规则'),
+      width: 400,
+      actions: [
+        MdButton(label: tr('取消'), onTap: () => Navigator.of(context).pop()),
+        MdButton(
+            label: tr('确定'), kind: MdButtonKind.primary, onTap: _submit),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _field(tr('名称'), _name, hint: tr('选填')),
+          _field(tr('本地端口'), _local, port: true, hint: '8080'),
+          _field(tr('目标地址'), _host),
+          _field(tr('目标端口'), _remote, port: true, hint: '80'),
+          if (_error != null)
+            Text(_error!,
+                style:
+                    const TextStyle(fontSize: 12, color: Color(0xFFE63E2A))),
+        ],
+      ),
+    );
+  }
+}

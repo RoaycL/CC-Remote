@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/mydesk/tools/port_forward_view.dart'; // MYDESK_UI
 import 'package:get/get.dart';
 
 const double _kColumn1Width = 30;
@@ -95,6 +96,9 @@ class _PortForwardPageState extends State<PortForwardPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    if (!widget.isRDP) { // MYDESK_UI
+      return Material(child: MdPortForwardView(ffi: _ffi, id: widget.id));
+    }
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: FutureBuilder(future: () async {
