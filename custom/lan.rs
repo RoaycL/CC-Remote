@@ -503,10 +503,17 @@ pub(crate) use host::{hosting, Listener, Replies};
 pub(crate) struct RendezvousIdentity {
     key: Option<PeerKey>,
     finished: bool,
+    intranet: bool,
 }
 
 impl RendezvousIdentity {
-    pub(crate) fn record(tx: &watch::Sender<Self>, id: &str, root: &str, signed: &[u8]) {
+    pub(crate) fn record(
+        tx: &watch::Sender<Self>,
+        id: &str,
+        root: &str,
+        signed: &[u8],
+        intranet: bool,
+    ) {
         if signed.is_empty() {
             return;
         }
@@ -517,11 +524,13 @@ impl RendezvousIdentity {
         };
         if let Some(key) = signed_key(id, root, signed) {
             tx.send_if_modified(|identity| {
-                if identity.key.is_some() {
+                if identity.key.is_some_and(|current| current != key) {
                     return false;
                 }
+                let changed = identity.key.is_none() || intranet && !identity.intranet;
                 identity.key = Some(key);
-                true
+                identity.intranet |= intranet;
+                changed
             });
         }
     }
@@ -833,6 +842,19 @@ pub(crate) async fn race(
             biased;
             candidate = &mut lan => {
                 if let Some((stream, key, trust)) = candidate {
+                    // Let a signed intranet reply finish setup or retry through hbbs so its
+                    // same-account grant can reach the peer on the selected session.
+                    if identity.borrow().intranet && fallback.is_none() {
+                        match normal.await {
+                            Ok(result) => {
+                                let ((stream, ..), ..) = &result;
+                                if stream.is_secured() {
+                                    return cache_normal(Ok(result), identity, cache);
+                                }
+                            }
+                            Err(err) => log::trace!("Rendezvous intranet setup failed: {err}"),
+                        }
+                    }
                     let (pk, kind) = if trust == Trust::Verified {
                         if identity.borrow().key == Some(key) {
                             save_cache(cache, key);
@@ -1022,10 +1044,16 @@ mod tests {
         let root = crate::encode64(root.0);
         let certified = signed(&peer_key.0, &root_secret);
         let (tx, rx) = watch::channel(RendezvousIdentity::default());
-        RendezvousIdentity::record(&tx, "wrong-id", &root, &certified);
-        RendezvousIdentity::record(&tx, "peer42", &root, &signed(&impostor.0, &impostor_secret));
+        RendezvousIdentity::record(&tx, "wrong-id", &root, &certified, false);
+        RendezvousIdentity::record(
+            &tx,
+            "peer42",
+            &root,
+            &signed(&impostor.0, &impostor_secret),
+            false,
+        );
         assert_eq!(rx.borrow().key, None);
-        RendezvousIdentity::record(&tx, "peer42", &root, &certified);
+        RendezvousIdentity::record(&tx, "peer42", &root, &certified, false);
         let current = rx.borrow().key;
         assert_eq!(current, Some(peer_key.0));
         assert_eq!(

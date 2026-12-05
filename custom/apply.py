@@ -3763,11 +3763,11 @@ message PeerDiscovery {
     anchor = "                    Some(rendezvous_message::Union::PunchHoleResponse(ph)) => {"
     overlay.literal(client, "Publish the signed identity from a punch response", anchor,
                     anchor + "\n                        crate::md_lan::RendezvousIdentity::record("
-                    "identity, &peer, &key, &ph.pk);")
+                    "identity, &peer, &key, &ph.pk, ph.is_local());")
     anchor = "                        signed_id_pk = rr.pk().into();"
     overlay.literal(client, "Publish the signed identity from a relay response", anchor,
                     anchor + "\n                        crate::md_lan::RendezvousIdentity::record("
-                    "identity, &peer, &key, &signed_id_pk);")
+                    "identity, &peer, &key, &signed_id_pk, false);")
 
     anchor = "    fn get_lch(&self) -> Arc<RwLock<LoginConfigHandler>>;"
     overlay.literal(client, "Optional LAN session events", anchor,
@@ -3907,6 +3907,66 @@ message PeerDiscovery {
                     anchor.replace("      js.context", "      if (key == 'mydesk-lan-unverified') return Future.value();\n      js.context"))
 
 
+def patch_rendezvous_lan(overlay):
+    anchor = ('mod md_lan {\n'
+              '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/lan.rs"));\n'
+              '}')
+    overlay.literal("src/lib.rs", "MyDesk rendezvous LAN addresses", anchor,
+                    anchor + '\n#[cfg(not(target_os = "ios"))]\n'
+                    'mod md_rendezvous_lan {\n'
+                    '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/rendezvous_lan.rs"));\n'
+                    '}')
+
+    mediator = "src/rendezvous_mediator.rs"
+    anchor = '''        let local_addr = socket.local_addr();
+        // we saw invalid local_addr while using proxy, local_addr.ip() == "::1"
+        let local_addr: SocketAddr =
+            format!("{}:{}", local_addr.ip(), local_addr.port()).parse()?;'''
+    overlay.literal(mediator, "Bind a fresh LAN listener before advertising a replacement address", anchor, '''        let local_addr = socket.local_addr();
+        let listener = crate::md_rendezvous_lan::replacement_listener(local_addr).await?;
+        let local_addr: SocketAddr = if let Some(listener) = &listener {
+            listener.local_addr()?
+        } else {
+            format!("{}:{}", local_addr.ip(), local_addr.port()).parse()?
+        };''')
+    anchor = "        crate::accept_connection(server.clone(), socket, peer_addr, true, meta, slot).await;"
+    overlay.literal(mediator, "Accept the LAN peer on the advertised socket", anchor, '''        if let Some(listener) = listener {
+            drop(socket);
+            match hbb_common::timeout(CONNECT_TIMEOUT, listener.accept()).await {
+                Ok(Ok((stream, addr))) => {
+                    drop(listener);
+                    drop(slot);
+                    accept_punched_connection(server, stream, addr, meta).await;
+                }
+                Ok(Err(err)) => log::trace!("Failed to accept intranet connection from {peer_addr}: {err}"),
+                Err(err) => log::trace!("Timed out accepting intranet connection from {peer_addr}: {err}"),
+            }
+            return Ok(());
+        }
+''' + anchor)
+
+    anchor = '''            let fut = connect_tcp_local(peer, Some(local_addr), connect_timeout);
+            direct_futures.push(
+                async move {
+                    let conn = fut.await?;'''
+    overlay.literal("src/client.rs", "Use the physical source address for an intranet dial", anchor, '''            direct_futures.push(
+                async move {
+                    #[cfg(not(target_os = "ios"))]
+                    let local_addr = if is_local {
+                        crate::md_rendezvous_lan::bind_addr(local_addr).await?
+                    } else {
+                        local_addr
+                    };
+                    let conn = connect_tcp_local(peer, Some(local_addr), connect_timeout).await?;''')
+    anchor = "            if let Ok(local_addr_v6) = socket.local_addr() {"
+    overlay.literal("src/common.rs", "Omit tunnel IPv6 addresses from punch advertisements", anchor,
+                    anchor + '''
+                #[cfg(not(target_os = "ios"))]
+                if !crate::md_rendezvous_lan::usable_ipv6_candidate(local_addr_v6.ip()).await {
+                    return None;
+                }''')
+
+
 def patch_same_account(overlay):
     peer_proto = "libs/base/protos/message.proto"
     for name, field in (("LoginRequest", "bytes same_account_grant"),
@@ -3968,7 +4028,7 @@ def patch_same_account(overlay):
                                 &rendezvous_server, &socket, ph.same_account_grant.clone(),
                             );
 """ + anchor)
-    anchor = "                        crate::md_lan::RendezvousIdentity::record(identity, &peer, &key, &signed_id_pk);"
+    anchor = "                        crate::md_lan::RendezvousIdentity::record(identity, &peer, &key, &signed_id_pk, false);"
     overlay.literal(client, "Read the grant from a relay or WebRTC response", anchor,
                     anchor + """
                         same_account_grant = crate::md_same_account::received_grant(
@@ -4744,6 +4804,7 @@ def main():
             patch_account_gate(overlay)
             patch_relay_handoff(overlay)
             patch_lan(overlay)
+            patch_rendezvous_lan(overlay)
             patch_same_account(overlay)
             patch_auto_unlock(overlay)
         overlay.finish(args.dry_run)
