@@ -1,5 +1,6 @@
 // MyDesk desktop UI — design tokens.
 // Light, airy layout: grey sidebar + white content, blue accent.
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show MyTheme;
 
@@ -54,13 +55,17 @@ class MdColors {
 }
 
 class MdSizes {
+  // Sizes below follow UU 4.50 (Windows Qt resources / skeleton CSS, macOS asset
+  // catalog): sidebar 240 shrinking to 200, content 680, cards radius 8.
   static const sidebarWidth = 240.0;
-  static const topBarHeight = 52.0;
-  static const contentMaxWidth = 620.0;
+  static const sidebarMinWidth = 200.0;
+  // Windows: UU's title bar buttons are 48×48, so the bar is 48 high.
+  static final topBarHeight = (defaultTargetPlatform == TargetPlatform.windows) ? 48.0 : 52.0;
+  static const contentMaxWidth = 680.0;
   // 设备列表随窗口铺开（UU 同款），只在超宽窗口时封顶
   static const listMaxWidth = 1080.0;
   static const pagePadding = 40.0;
-  static const radius = 10.0;
+  static const radius = 8.0;
   static const itemHeight = 36.0;
 }
 

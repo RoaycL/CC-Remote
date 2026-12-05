@@ -1,8 +1,7 @@
 // Shared dialog chrome: frame (glass on macOS, flat card elsewhere), buttons,
 // confirm and single-field input dialogs. Used instead of Material
 // AlertDialog so every popup matches the rest of the UI.
-import 'dart:io' show Platform;
-
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -65,8 +64,8 @@ class MdDialogFrame extends StatelessWidget {
         child: ConstrainedBox(
           constraints: BoxConstraints(maxWidth: width, maxHeight: maxH),
           child: MdGlass(
-            glass: Platform.isMacOS,
-            radius: Platform.isMacOS ? 16 : 10,
+            glass: (defaultTargetPlatform == TargetPlatform.macOS),
+            radius: (defaultTargetPlatform == TargetPlatform.macOS) ? 16 : 10,
             padding: padding,
             child: SizedBox(
               width: width,
@@ -132,10 +131,13 @@ class MdButton extends StatelessWidget {
       MdButtonKind.plain => (Colors.transparent, MdColors.accent),
     };
     final enabled = onTap != null;
+    // UU dialog buttons: 68×32 on Windows, 118×36 on macOS.
+    final mac = (defaultTargetPlatform == TargetPlatform.macOS);
     return SizedBox(
-      height: 30,
+      height: mac ? 36 : 32,
       child: TextButton(
         style: TextButton.styleFrom(
+          minimumSize: Size(mac ? 118 : 68, mac ? 36 : 32),
           padding: const EdgeInsets.symmetric(horizontal: 14),
           backgroundColor: enabled ? bg : bg.mdAlpha(0.5),
           foregroundColor: fg,

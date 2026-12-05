@@ -30,6 +30,7 @@ class MdCaptionButton extends StatefulWidget {
     required this.kind,
     this.onTap,
     this.height = 32,
+    this.width = kMdCaptionWidth,
     this.onDark = false,
     this.tooltip,
   });
@@ -37,6 +38,7 @@ class MdCaptionButton extends StatefulWidget {
   final MdCaption kind;
   final VoidCallback? onTap;
   final double height;
+  final double width;
 
   /// White glyph for coloured / dark title bars (e.g. the setup banner).
   final bool onDark;
@@ -80,7 +82,7 @@ class _MdCaptionButtonState extends State<MdCaptionButton> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 90),
-          width: kMdCaptionWidth,
+          width: widget.width,
           height: widget.height,
           color: bg,
           alignment: Alignment.center,
@@ -111,11 +113,13 @@ class _MdCaptionButtonState extends State<MdCaptionButton> {
 /// Minimize / maximize-restore / close for the frameless main window on
 /// Windows and Linux. macOS keeps its traffic lights.
 class MdWindowCaptions extends StatefulWidget {
-  const MdWindowCaptions({super.key, this.height = 32});
-  final double height;
+  const MdWindowCaptions({super.key});
 
   static bool get shown => !Platform.isMacOS;
-  static const width = kMdCaptionWidth * 3;
+  // UU's main window title bar buttons are 48×48 on Windows.
+  static double get buttonSize => Platform.isWindows ? 48 : kMdCaptionWidth;
+  static double get height => Platform.isWindows ? 48 : 32;
+  static double get width => buttonSize * 3;
 
   @override
   State<MdWindowCaptions> createState() => _MdWindowCaptionsState();
@@ -158,17 +162,20 @@ class _MdWindowCaptionsState extends State<MdWindowCaptions>
     return Row(mainAxisSize: MainAxisSize.min, children: [
       MdCaptionButton(
           kind: MdCaption.minimize,
-          height: widget.height,
+          height: MdWindowCaptions.height,
+          width: MdWindowCaptions.buttonSize,
           tooltip: tr('最小化'),
           onTap: () => windowManager.minimize()),
       MdCaptionButton(
           kind: _maximized ? MdCaption.restore : MdCaption.maximize,
-          height: widget.height,
+          height: MdWindowCaptions.height,
+          width: MdWindowCaptions.buttonSize,
           tooltip: _maximized ? tr('向下还原') : tr('最大化'),
           onTap: _toggle),
       MdCaptionButton(
           kind: MdCaption.close,
-          height: widget.height,
+          height: MdWindowCaptions.height,
+          width: MdWindowCaptions.buttonSize,
           tooltip: tr('关闭'),
           onTap: () => windowManager.close()),
     ]);

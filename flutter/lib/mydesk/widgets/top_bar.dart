@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
@@ -335,12 +336,9 @@ class _AccountButton extends StatelessWidget {
             child: Text(tr('退出登录'), style: MdText.body),
           ),
         ],
-        child: SizedBox(
-          width: 36,
-          height: 28,
-          child: Center(
-            child: MdAccountAvatar(size: 22),
-          ),
+        child: const _MdToolTarget(
+          hover: false,
+          child: MdAccountAvatar(size: 22),
         ),
       );
     });
@@ -375,19 +373,38 @@ class _ToolButtonState extends State<_ToolButton> {
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
           onTap: widget.onTap,
-          child: Container(
-            width: 36,
-            height: 28,
-            decoration: BoxDecoration(
-              color: _hover ? MdColors.sidebarSelected : Colors.transparent,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Center(
-              child: Icon(widget.icon, size: 18, color: MdColors.textSecondary),
-            ),
+          child: _MdToolTarget(
+            hover: _hover,
+            child: Icon(widget.icon, size: 18, color: MdColors.textSecondary),
           ),
         ),
       ),
     );
+  }
+}
+
+/// Hit target of a top-bar tool button, sized like UU's: 48×48 on Windows
+/// (the whole title-bar height) and a 34×22 pill on macOS.
+class _MdToolTarget extends StatelessWidget {
+  const _MdToolTarget({required this.hover, required this.child});
+
+  final bool hover;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final windows = defaultTargetPlatform == TargetPlatform.windows;
+    final pill = Container(
+      width: windows ? 36 : 34,
+      height: windows ? 32 : 22,
+      decoration: BoxDecoration(
+        color: hover ? MdColors.sidebarSelected : Colors.transparent,
+        borderRadius: BorderRadius.circular(windows ? 6 : 11),
+      ),
+      alignment: Alignment.center,
+      child: child,
+    );
+    if (!windows) return pill;
+    return SizedBox(width: 48, height: 48, child: Center(child: pill));
   }
 }

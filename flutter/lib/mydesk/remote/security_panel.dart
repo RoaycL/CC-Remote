@@ -2,6 +2,7 @@
 // Shows how the connection is protected and the three protections a user most
 // often wants at hand (privacy mode, mute, lock when the session ends).
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart' show isWindows;
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -262,7 +263,10 @@ class _Row extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 7),
       child: Row(
         children: [
-          Icon(icon, size: 18, color: iconColor ?? MdColors.textSecondary),
+          // UU: 24 px panel icons on Windows, 20 pt on macOS.
+          Icon(icon,
+              size: isWindows ? 24 : 20,
+              color: iconColor ?? MdColors.textSecondary),
           const SizedBox(width: 10),
           Expanded(
             child: Column(

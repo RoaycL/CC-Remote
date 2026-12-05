@@ -224,7 +224,7 @@ class _NavItemState extends State<_NavItem> {
                 child: widget.dot == true
                     ? const Center(
                         child: CircleAvatar(
-                            radius: 2.5, backgroundColor: MdColors.online))
+                            radius: 4, backgroundColor: MdColors.online))
                     : null,
               ),
               widget.leading,
@@ -252,14 +252,15 @@ class _TileIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 22,
-      height: 22,
+      // UU: 20 px platform icons.
+      width: 20,
+      height: 20,
       decoration: BoxDecoration(
         color: multi ? null : MdColors.accent,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(5),
       ),
       child: Icon(icon,
-          size: multi ? 21 : 14, color: multi ? MdColors.accent : Colors.white),
+          size: multi ? 19 : 13, color: multi ? MdColors.accent : Colors.white),
     );
   }
 }
@@ -271,13 +272,14 @@ class _DeviceIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 22,
-      height: 22,
+      // UU: 20 px platform icons.
+      width: 20,
+      height: 20,
       decoration: BoxDecoration(
         color: peer.online ? MdColors.accent : MdColors.offlineTile,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(5),
       ),
-      child: Icon(mdPlatformIcon(peer), size: 14, color: Colors.white),
+      child: Icon(mdPlatformIcon(peer), size: 13, color: Colors.white),
     );
   }
 }

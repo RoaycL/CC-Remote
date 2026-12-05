@@ -121,7 +121,10 @@ class _MyDeskHomeState extends State<MyDeskHome> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 SizedBox(
-                  width: MdSizes.sidebarWidth,
+                  // UU: 240 wide, shrinking to 200 in narrow windows.
+                  width: MediaQuery.sizeOf(context).width < 880
+                      ? MdSizes.sidebarMinWidth
+                      : MdSizes.sidebarWidth,
                   child: Container(
                     color: MdColors.sidebarBg,
                     child: Column(

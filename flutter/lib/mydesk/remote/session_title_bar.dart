@@ -19,11 +19,11 @@ import '../i18n/i18n.dart';
 const myDeskSessionBarColor = Color(0xffe9ecf1);
 const _titleColor = Color(0xff28313d);
 
-// Windows uses a taller bar (36 px, see kDesktopRemoteTabBarHeight), so text and
+// Windows uses a taller bar (40 px, like UU, see kDesktopRemoteTabBarHeight), so text and
 // tabs scale up with it; macOS keeps the compact bar beside the traffic lights.
-final double _font = isWindows ? 13 : 12;
+final double _font = isWindows ? 14 : 12;
 final double _smallFont = isWindows ? 12 : 11;
-final double _tabHeight = isWindows ? 30 : 24;
+final double _tabHeight = isWindows ? 32 : 24;
 
 class MyDeskSessionTitleBar extends StatelessWidget {
   const MyDeskSessionTitleBar({
@@ -49,9 +49,10 @@ class MyDeskSessionTitleBar extends StatelessWidget {
         child: Row(
           children: [
             if (!isMacOS)
-              Padding(
-                padding: const EdgeInsets.only(left: 10),
-                child: loadIcon(isWindows ? 18 : 16),
+              // UU: a 46-wide logo cell, the same width as a caption button.
+              SizedBox(
+                width: isWindows ? 46 : 36,
+                child: Center(child: loadIcon(isWindows ? 20 : 16)),
               ),
             if (tabs.length > 1)
               Expanded(flex: 2, child: peerTabs)
@@ -249,7 +250,7 @@ class _MonitorTabsState extends State<_MonitorTabs> {
                   child: Row(
                     children: [
                       Icon(Icons.monitor_outlined,
-                          size: isWindows ? 15 : 13, color: _titleColor),
+                          size: isWindows ? 18 : 13, color: _titleColor),
                       const SizedBox(width: 6),
                       Text(
                         label,

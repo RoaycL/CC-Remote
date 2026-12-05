@@ -14,6 +14,9 @@ import 'auto_unlock_ui.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
 
+// UU: menu icons are 20 px on Windows and 18 pt on macOS.
+final double _menuIcon = isWindows ? 20 : 18;
+
 const _menuStyle = MenuStyle(
   backgroundColor: WidgetStatePropertyAll(Color(0xeef7f8fa)),
   surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
@@ -212,10 +215,10 @@ Widget _item(
   style: _itemStyle,
   leadingIcon: checked == true
       ? SizedBox(
-          width: 15,
+          width: _menuIcon,
           child: Text(isMacOS ? '✓' : '•', textAlign: TextAlign.center),
         )
-      : Icon(checked == null ? icon : null, size: 15, color: color),
+      : Icon(checked == null ? icon : null, size: _menuIcon, color: color),
   trailingIcon: hint == null
       ? null
       : Text(hint, style: const TextStyle(color: Color(0xff626a75))),
@@ -227,7 +230,7 @@ Widget _submenu(String label, IconData icon, List<Widget> children) =>
     SubmenuButton(
       style: _itemStyle,
       menuStyle: _menuStyle,
-      leadingIcon: Icon(icon, size: 16),
+      leadingIcon: Icon(icon, size: _menuIcon),
       menuChildren: children,
       child: Text(label),
     );
