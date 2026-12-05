@@ -4788,6 +4788,116 @@ pub fn dispatch_cc_update_worker(args: &[String]) {{
                     anchor + "\n      expect(model.silentInstall, isFalse);")
 
 
+def patch_windows_setup(overlay):
+    overlay.literal("libs/portable/src/main.rs", "click setup executable suffixes",
+                    '    let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");', '''    let exe_name = arg_exe.to_lowercase();
+    let legacy_click_setup = args.is_empty() && exe_name.ends_with("install.exe");
+    let click_setup = legacy_click_setup || (args.is_empty() && exe_name.ends_with("setup.exe"));''')
+    overlay.literal("libs/portable/src/main.rs", "retain the setup payload while its MSI is in use",
+                    '        click_setup || args.contains(&"--silent-install".to_owned()),', '''        legacy_click_setup || args.contains(&"--silent-install".to_owned()),''')
+    overlay.literal("libs/portable/build.rs", "setup resource build inputs",
+                    '        use std::io::Write;', '''        use std::io::Write;
+        use winres::VersionInfo;
+
+        println!("cargo:rerun-if-env-changed=MYDESK_SETUP_FILENAME");
+        println!("cargo:rerun-if-env-changed=CC_REMOTE_VERSION");
+        println!("cargo:rerun-if-changed=../../res/icon.ico");
+        println!("cargo:rerun-if-changed=../../res/manifest.xml");
+        println!("cargo:rerun-if-changed=Cargo.toml");''')
+    overlay.literal("libs/portable/build.rs", "setup release version resources",
+                    '            .set_manifest_file("../../res/manifest.xml");', '''            .set_manifest_file("../../res/manifest.xml");
+        if let Ok(filename) = std::env::var("MYDESK_SETUP_FILENAME") {
+            let release = std::env::var("CC_REMOTE_VERSION").unwrap_or_default();
+            let version = release.replace('+', ".");
+            let parts: Result<Vec<u32>, _> = version.split('.').map(str::parse).collect();
+            let fixed_version = match parts.as_deref() {
+                Ok([major, minor, patch, build]) => [major, minor, patch, build]
+                    .into_iter()
+                    .fold(0, |value, part| (value << 16) | u64::from((*part).min(65535))),
+                _ => {
+                    eprintln!("Expected a release version in CC_REMOTE_VERSION");
+                    std::process::exit(1);
+                }
+            };
+            res.set("OriginalFilename", &filename)
+                .set("ProductVersion", &release)
+                .set("FileVersion", &version)
+                .set_version_info(VersionInfo::PRODUCTVERSION, fixed_version)
+                .set_version_info(VersionInfo::FILEVERSION, fixed_version);
+        }''')
+
+    windows = "mod msi_registry;"
+    overlay.literal("src/platform/windows.rs", "Windows MSI setup backend", windows, windows + """
+#[cfg(feature = "flutter")]
+pub(crate) mod md_setup {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/windows_setup.rs"));
+}""")
+
+    ffi = "pub fn main_get_version() -> String {"
+    overlay.literal("src/flutter_ffi.rs", "MyDesk setup bridge", ffi, """
+pub fn main_md_setup_info() -> SyncReturn<String> {
+    #[cfg(windows)]
+    return SyncReturn(crate::platform::md_setup::info());
+    #[cfg(not(windows))]
+    SyncReturn(r#"{"version":"","defaultPath":"","installedVersion":"","installedPath":"","msiFound":false}"#.to_owned())
+}
+
+pub fn main_md_setup_start(path: String, desktop_shortcut: bool, start_menu: bool) -> String {
+    #[cfg(windows)]
+    return crate::platform::md_setup::start(path, desktop_shortcut, start_menu);
+    #[cfg(not(windows))]
+    {
+        let _ = (path, desktop_shortcut, start_menu);
+        "unsupported".to_owned()
+    }
+}
+
+pub fn main_md_setup_progress() -> SyncReturn<String> {
+    #[cfg(windows)]
+    return SyncReturn(crate::platform::md_setup::progress());
+    #[cfg(not(windows))]
+    SyncReturn(r#"{"state":"idle","percent":0,"error":""}"#.to_owned())
+}
+
+pub fn main_md_setup_launch() -> bool {
+    #[cfg(windows)]
+    return crate::platform::md_setup::launch();
+    #[cfg(not(windows))]
+    false
+}
+
+""" + ffi)
+
+    web = "  Future<String> mainGetVersion({dynamic hint}) {"
+    overlay.literal("flutter/lib/web/bridge.dart", "MyDesk setup bridge defaults on Web", web, """
+  String mainMdSetupInfo({dynamic hint}) =>
+      '{"version":"","defaultPath":"","installedVersion":"","installedPath":"","msiFound":false}';
+
+  Future<String> mainMdSetupStart({
+    required String path,
+    required bool desktopShortcut,
+    required bool startMenu,
+    dynamic hint,
+  }) async => 'unsupported';
+
+  String mainMdSetupProgress({dynamic hint}) =>
+      '{"state":"idle","percent":0,"error":""}';
+
+  Future<bool> mainMdSetupLaunch({dynamic hint}) async => false;
+
+""" + web)
+
+    # INSTALLFOLDER historically accepts a parent. A setup page selection or an
+    # existing MSI's registered location instead names the final directory.
+    folders = "\t\t<!-- INSTALLFOLDER_INNER is defined for compatibility"
+    overlay.literal("res/msi/Package/Components/Folders.wxs", "exact MSI setup directory", folders, """
+\t\t<Property Id="MDSETUPINSTALLFOLDER" Secure="yes" />
+\t\t<SetProperty Action="UseRegisteredInstallFolder" Id="INSTALLFOLDER_INNER" Value="[INSTALLFOLDER]" Before="CostFinalize" Sequence="first" Condition="INSTALLFOLDER AND NOT SavedInstallFolderCmdLineValue AND NOT MDSETUPINSTALLFOLDER AND NOT (INSTALLFOLDER ~&gt;&gt; &quot;\\$(var.Product)\\&quot; OR INSTALLFOLDER ~&gt;&gt; &quot;\\$(var.Product)&quot;)" />
+\t\t<SetProperty Action="UseSetupInstallFolder" Id="INSTALLFOLDER_INNER" Value="[MDSETUPINSTALLFOLDER]" Before="CostFinalize" Sequence="execute" Condition="MDSETUPINSTALLFOLDER AND NOT Installed" />
+
+""" + folders)
+
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -4816,6 +4926,7 @@ def main():
         patch_ui(overlay, brand)
         patch_md_legacy_dialogs(overlay)
         patch_windows(overlay, brand)
+        patch_windows_setup(overlay)
         patch_linux(overlay, brand)
         patch_updater(overlay)
         patch_macos_silent_update(overlay, brand)

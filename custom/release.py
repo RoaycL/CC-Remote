@@ -30,6 +30,7 @@ ASSETS = {
     "macos-arm64": f"{ARTIFACT_NAME}-{{stem}}-aarch64.dmg",
     "linux-x64": f"{ARTIFACT_NAME}-{{stem}}-x86_64-linux.deb",
 }
+SETUP_ASSET = f"{ARTIFACT_NAME}-{{stem}}-x86_64-windows-setup.exe"
 
 
 def version_key(version):
@@ -94,7 +95,7 @@ def stage_assets(version, artifacts, output, notes):
     stem = version.replace("+", "-")
     assets = {}
     output.mkdir(exist_ok=True)
-    for platform, pattern in ASSETS.items():
+    for platform, pattern in (*ASSETS.items(), (None, SETUP_ASSET)):
         filename = pattern.format(stem=stem)
         matches = list(artifacts.glob(f"*/{filename}"))
         if len(matches) != 1:
@@ -105,10 +106,17 @@ def stage_assets(version, artifacts, output, notes):
             raise ValueError(f"Invalid installer size for {filename}: {size}")
         with source.open("rb") as artifact:
             sha256 = hashlib.file_digest(artifact, "sha256").hexdigest()
+        checksum = f"{sha256}  {filename}\n"
+        if platform is None and source.with_name(f"{filename}.sha256").read_text(
+            encoding="utf-8"
+        ) != checksum:
+            raise ValueError(f"CI checksum mismatch for {filename}")
         shutil.copyfile(source, output / filename)
         (output / f"{filename}.sha256").write_text(
-            f"{sha256}  {filename}\n", encoding="utf-8"
+            checksum, encoding="utf-8"
         )
+        if platform is None:
+            continue
         assets[platform] = {
             "url": f"https://github.com/{REPOSITORY}/releases/download/{release_tag(version)}/{filename}",
             "sha256": sha256,
@@ -154,7 +162,7 @@ def publish(artifacts, output):
     notes_file.write_text(notes + "\n", encoding="utf-8")
     names = [
         pattern.format(stem=version.replace("+", "-")) + suffix
-        for pattern in ASSETS.values() for suffix in ("", ".sha256")
+        for pattern in (*ASSETS.values(), SETUP_ASSET) for suffix in ("", ".sha256")
     ]
     lookup = subprocess.run(
         ["gh", "release", "view", tag, "--json", "isDraft"], capture_output=True, text=True,
