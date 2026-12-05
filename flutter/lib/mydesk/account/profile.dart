@@ -39,6 +39,54 @@ class MdProfile {
   static Future<void> removeAvatar() =>
       _save('avatar', () async => {'avatar': ''});
 
+  static DateTime? _lastSync;
+
+  /// Pulls the nickname and avatar from /api/currentUser so a change made on
+  /// another device shows up here (UU syncs the profile across devices).
+  /// Throttled; failures are silent and keep the cached profile.
+  static Future<void> sync({bool force = false}) async {
+    final now = DateTime.now();
+    if (!force &&
+        _lastSync != null &&
+        now.difference(_lastSync!) < const Duration(seconds: 60)) {
+      return;
+    }
+    _lastSync = now;
+    try {
+      final headers = getHttpHeaders();
+      final user = gFFI.userModel;
+      final username = user.userName.value;
+      if (headers['Authorization'] == 'Bearer ' || username.isEmpty) return;
+      final server = await bind.mainGetApiServer();
+      if (server.isEmpty) return;
+      final base = server.replaceFirst(RegExp(r'/+$'), '');
+      final response = await http.post(
+        Uri.parse('$base/api/currentUser'),
+        headers: {...headers, 'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'id': await bind.mainGetMyId(),
+          'uuid': await bind.mainGetUuid(),
+        }),
+      );
+      if (response.statusCode != 200) return;
+      final result = jsonDecode(decode_http_response(response));
+      if (result is! Map<String, dynamic> || result['error'] != null) return;
+      final payload = UserPayload.fromJson(result);
+      if (payload.name != username ||
+          headers['Authorization'] != getHttpHeaders()['Authorization']) {
+        return;
+      }
+      if (user.displayName.value == payload.displayName &&
+          user.avatar.value == payload.avatar) {
+        return;
+      }
+      user.displayName.value = payload.displayName;
+      user.avatar.value = payload.avatar;
+      await bind.mainSetLocalOption(
+          key: 'user_info', value: jsonEncode(payload));
+    } catch (_) {}
+  }
+
   static Future<void> _save(
     String path,
     Future<Map<String, String>> Function() body,

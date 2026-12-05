@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../account.dart';
+import '../account/profile.dart' show MdProfile;
 import '../account/profile_ui.dart';
 import '../devices.dart';
 import '../devices/device_actions.dart' show mdPeerOnline;
@@ -33,6 +34,12 @@ class MdAccountPage extends StatefulWidget {
 
 class _MdAccountPageState extends State<MdAccountPage> {
   late Future<String> _email = fetchMdAccountEmail(widget.username);
+
+  @override
+  void initState() {
+    super.initState();
+    MdProfile.sync(force: true);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -76,23 +83,6 @@ class _MdAccountPageState extends State<MdAccountPage> {
                       child: Text(tr('暂无账号设备'), style: MdText.caption),
                     ),
                   for (final peer in devices) _DeviceRow(peer: peer),
-                ],
-              ),
-              _Section(
-                title: tr('账号管理'),
-                children: [
-                  _ListRow(
-                    icon: Icons.devices_other_rounded,
-                    label: tr('登录中的设备'),
-                    detail: tr('查看登录会话和强制下线需要管理员权限'),
-                    onTap: openMdAccountCenter,
-                  ),
-                  _ListRow(
-                    icon: Icons.history_rounded,
-                    label: tr('远控记录'),
-                    detail: tr('查看远控记录需要管理员权限'),
-                    onTap: openMdAccountCenter,
-                  ),
                 ],
               ),
             ],
@@ -386,7 +376,6 @@ class _Glyph extends StatelessWidget {
 class _ListRow extends StatefulWidget {
   final IconData icon;
   final String label;
-  final String? detail;
   final String? value;
   final VoidCallback onTap;
 
@@ -394,7 +383,6 @@ class _ListRow extends StatefulWidget {
     required this.icon,
     required this.label,
     required this.onTap,
-    this.detail,
     this.value,
   });
 
@@ -429,12 +417,6 @@ class _ListRowState extends State<_ListRow> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(widget.label, style: MdText.item),
-                    if (widget.detail != null) ...[
-                      const SizedBox(height: 2),
-                      Text(widget.detail!,
-                          style: const TextStyle(
-                              fontSize: 12, color: MdColors.textTertiary)),
-                    ],
                   ],
                 ),
               ),

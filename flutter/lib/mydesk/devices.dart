@@ -9,6 +9,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/hbbs/hbbs.dart' show RequestException;
 import 'package:flutter_hbb/models/platform_model.dart';
 
+import 'account/profile.dart' show MdProfile;
 import 'account_devices.dart';
 import 'i18n/i18n.dart';
 export 'devices/device_groups.dart' show MdDeviceKind, mdKindOf;
@@ -121,6 +122,7 @@ class MdDevices extends ChangeNotifier {
       final peers = await fetchMdAccountDevices(
           apiServer: server, username: username, headers: headers);
       if (!isCurrentSession()) return;
+      unawaited(MdProfile.sync());
       if (peers.length == _accountPeers.length &&
           peers.values.every((p) => _accountPeers[p.id]?.equal(p) == true)) {
         return;
