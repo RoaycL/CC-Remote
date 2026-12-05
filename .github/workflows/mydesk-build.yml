@@ -525,11 +525,37 @@ jobs:
           mv -- "${installers[0]}" "$RUNNER_TEMP/mydesk-artifact/$stem.msi"
           echo "stem=$stem" >> "$GITHUB_OUTPUT"
 
-      - name: Upload the installer
+      - name: Package the Windows setup EXE
+        env:
+          STEM: ${{ steps.package.outputs.stem }}
+        run: |
+          printf '%s\n' 'Brotli==1.2.0 --hash=sha256:b35c13ce241abdd44cb8ca70683f20c0c079728a36a996297adb5334adfc1c44' > "$RUNNER_TEMP/setup-requirements.txt"
+          python3 -m pip install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/setup-requirements.txt"
+
+          artifact="$RUNNER_TEMP/mydesk-artifact"
+          payload="$RUNNER_TEMP/mydesk-setup-payload"
+          target=x86_64-pc-windows-msvc
+          ui="CC-Remote-${CC_REMOTE_VERSION/+/-}-setup-ui.exe"
+          cp -R "$WINDOWS_DIST" "$payload"
+          mv "$payload/CC-Remote.exe" "$payload/$ui"
+          cp "$artifact/$STEM.msi" "$payload/cc-remote.msi"
+          MSYS2_ARG_CONV_EXCL='link-arg=' rustc --edition 2021 --target "$target" -C opt-level=2 -C target-feature=+crt-static \
+            -C link-arg=/DEPENDENTLOADFLAG:0x800 custom/windows_setup_worker.rs \
+            -o "$payload/cc-remote-msi-worker.exe"
+          export MYDESK_SETUP_FILENAME="$STEM-setup.exe"
+          export CARGO_TARGET_DIR="$(cygpath -m "$RUNNER_TEMP/mydesk-setup-target")"
+          python3 libs/portable/generate.py -f "$(cygpath -m "$payload")" -o libs/portable \
+            -e "$ui" -t "$target" -l 5
+          mv "$CARGO_TARGET_DIR/$target/release/rustdesk-portable-packer.exe" "$artifact/$MYDESK_SETUP_FILENAME"
+          cd "$artifact"
+          digest=$(sha256sum --binary "$MYDESK_SETUP_FILENAME")
+          printf '%s  %s\n' "${digest%% *}" "$MYDESK_SETUP_FILENAME" > "$MYDESK_SETUP_FILENAME.sha256"
+
+      - name: Upload the Windows installers
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.package.outputs.stem }}
-          path: ${{ runner.temp }}/mydesk-artifact/${{ steps.package.outputs.stem }}.msi
+          path: ${{ runner.temp }}/mydesk-artifact/
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -729,7 +755,7 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - name: Download the three installers
+      - name: Download the installers
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: CC-Remote-*
