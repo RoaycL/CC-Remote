@@ -308,18 +308,21 @@ class _ConnectedOverlay extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // UU: an outlined screen with signal arcs above it.
+        // UU desktop_connected.svg (80×80): outlined screen, signal arcs.
         SizedBox(
-          width: 72,
-          height: 66,
+          width: 80,
+          height: 80,
           child: Stack(alignment: Alignment.topCenter, children: [
-            Icon(Icons.wifi_rounded,
-                size: 30, color: Colors.white.mdAlpha(0.82)),
             Positioned(
-              top: 24,
+              top: 6,
+              child: Icon(Icons.wifi_rounded,
+                  size: 32, color: Colors.white.mdAlpha(0.82)),
+            ),
+            Positioned(
+              top: 34,
               child: Container(
-                width: 66,
-                height: 38,
+                width: 68,
+                height: 40,
                 decoration: BoxDecoration(
                   border:
                       Border.all(color: Colors.white.mdAlpha(0.82), width: 3),

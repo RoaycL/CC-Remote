@@ -969,4 +969,7 @@ const Map<String, String> mdEn = {
   '丢包': 'Loss',
   '平均': 'Avg',
   '最高': 'Max',
+  '当前有 {0} 台外部设备正在控制{1}': '{0} external devices are controlling {1}',
+  '当前有 {0} 台设备正在控制{1}': '{0} devices are controlling {1}',
+  '外部设备': 'External devices',
 };

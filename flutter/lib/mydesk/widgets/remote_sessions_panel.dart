@@ -127,9 +127,13 @@ class _MdRemoteSessionsPanelState extends State<MdRemoteSessionsPanel> {
         final controllers = mine.map((s) => s.controllerId).toSet().length;
         // UU says 「此电脑」 for every computer, not only this one.
         final target = tr('此电脑');
-        final headline = controllers > 0
+        // UU 4.50 (GameViewer.exe strings): 本账号设备 / 外部设备 / 设备.
+        final external = others.map((s) => s.controllerId).toSet().length;
+        final headline = external == 0
             ? tr('当前有 {0} 台本账号设备正在控制{1}', [controllers, target])
-            : tr('当前有 {0} 个远程连接正在控制{1}', [sessions.length, target]);
+            : controllers == 0
+                ? tr('当前有 {0} 台外部设备正在控制{1}', [external, target])
+                : tr('当前有 {0} 台设备正在控制{1}', [controllers + external, target]);
         // UU: 「被控中 | 本机正在控制此电脑」 when this computer is the controller.
         final selfId = MdDevices.instance.selfId;
         final byMe = selfId.isNotEmpty &&
@@ -175,7 +179,7 @@ class _MdRemoteSessionsPanelState extends State<MdRemoteSessionsPanel> {
                                 ),
                             ],
                             if (others.isNotEmpty) ...[
-                              _GroupLabel(tr('其他设备')),
+                              _GroupLabel(tr('外部设备')),
                               for (final s in others)
                                 _SessionRow(
                                   session: s,
@@ -373,7 +377,8 @@ class _SessionRow extends StatelessWidget {
           const SizedBox(width: 12),
           mdRemoteConfigGuard(_OutlineButton(
             label: busy ? tr('正在断开…') : tr('断开远控'),
-            minWidth: 96,
+            // UU disconnect_btn_normal.svg: 80×28.
+            minWidth: 80,
             onTap: busy ? null : onDisconnect,
           )),
         ],
