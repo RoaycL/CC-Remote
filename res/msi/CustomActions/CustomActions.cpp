@@ -496,34 +496,6 @@ LExit:
 }
 
 void TryCreateStartServiceByShell(LPWSTR svcName, LPWSTR svcBinary, LPWSTR szSvcDisplayName);
-static bool ChangeCcUpdateService(LPCWSTR name, LPCWSTR binary, LPCWSTR display, bool start)
-{
-    for (int attempt = 0; attempt < 30; ++attempt) {
-        SERVICE_STATUS_PROCESS status = {};
-        if (!QueryServiceStatusExW(name, &status)) {
-            if (!start) {
-                return true;
-            }
-            MyCreateServiceW(name, display, binary);
-            MyStartServiceW(name);
-        } else if (start) {
-            if (status.dwCurrentState == SERVICE_RUNNING) {
-                return true;
-            }
-            if (status.dwCurrentState == SERVICE_STOPPED) {
-                MyStartServiceW(name);
-            }
-        } else if (status.dwCurrentState == SERVICE_STOPPED) {
-            return true;
-        } else if (status.dwCurrentState != SERVICE_STOP_PENDING) {
-            MyStopServiceW(name);
-        }
-        Sleep(1000);
-    }
-    WcaLog(LOGMSG_STANDARD, "Timed out waiting for CC update service: %ls", name);
-    return false;
-}
-
 UINT __stdcall CreateStartService(__in MSIHANDLE hInstall)
 {
     HRESULT hr = S_OK;
@@ -560,13 +532,6 @@ UINT __stdcall CreateStartService(__in MSIHANDLE hInstall)
 
     hr = StringCchPrintfW(szSvcDisplayName, cchSvcDisplayName, L"%ls Service", svcName);
     ExitOnFailure(hr, "Failed to compose a resource identifier string");
-    if (svcName[0] == L'+' || svcName[0] == L'-') {
-        bool start = svcName[0] == L'+';
-        hr = StringCchPrintfW(szSvcDisplayName, cchSvcDisplayName, L"%ls Service", svcName + 1);
-        ExitOnFailure(hr, "Failed to compose CC service display name");
-        hr = ChangeCcUpdateService(svcName + 1, svcBinary, szSvcDisplayName, start) ? S_OK : E_FAIL;
-        goto LExit;
-    }
     if (MyCreateServiceW(svcName, szSvcDisplayName, svcBinary)) {
         WcaLog(LOGMSG_STANDARD, "Service \"%ls\" is created.", svcName);
         if (MyStartServiceW(svcName)) {
@@ -745,26 +710,6 @@ UINT __stdcall SetPropertyFromConfig(__in MSIHANDLE hInstall)
     WcaLog(LOGMSG_STANDARD, "Try read configuration, property name : \"%ls\"", szPropertyName);
 
     configValue = ReadConfig(szConfigFile, szConfigKey);
-    if (configValue.empty() && GetFileAttributesW(szConfigFile) == INVALID_FILE_ATTRIBUTES) {
-        const DWORD error = GetLastError();
-        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
-            const auto has_identity = [](const wchar_t* options_file) {
-                std::wstring identity(options_file);
-                const auto suffix = identity.rfind(L"2.toml");
-                if (suffix == std::wstring::npos || suffix + 6 != identity.size()) {
-                    return false;
-                }
-                identity.erase(suffix, 1);
-                return GetFileAttributesW(identity.c_str()) != INVALID_FILE_ATTRIBUTES;
-            };
-            DWORD length = _countof(szConfigFile);
-            if (!has_identity(szConfigFile)
-                    && MsiGetPropertyW(hInstall, L"LegacyConfigFile", szConfigFile, &length) == ERROR_SUCCESS
-                    && has_identity(szConfigFile)) {
-                configValue = ReadConfig(szConfigFile, szConfigKey);
-            }
-        }
-    }
     MsiSetPropertyW(hInstall, szPropertyName, configValue.c_str());
 
 LExit:

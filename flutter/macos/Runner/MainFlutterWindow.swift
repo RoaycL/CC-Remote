@@ -35,46 +35,6 @@ class RelativeMouseState {
     private init() {}
 }
 
-// MYDESK_UI: traffic lights centred in the custom title bars.
-enum MdTrafficLights {
-    static let observers: [NSObjectProtocol] = [
-        NSWindow.didBecomeKeyNotification,
-        NSWindow.didBecomeMainNotification,
-        NSWindow.didResizeNotification,
-        NSWindow.didExitFullScreenNotification,
-    ].map { name in
-        NotificationCenter.default.addObserver(
-            forName: name, object: nil, queue: .main
-        ) { notification in
-            if let window = notification.object as? NSWindow {
-                MdTrafficLights.layout(window)
-            }
-        }
-    }
-
-    static func layout(_ window: NSWindow) {
-        guard window.styleMask.contains(.fullSizeContentView),
-              !window.styleMask.contains(.fullScreen),
-              let close = window.standardWindowButton(.closeButton),
-              let mini = window.standardWindowButton(.miniaturizeButton),
-              let zoom = window.standardWindowButton(.zoomButton),
-              let container = close.superview?.superview else {
-            return
-        }
-        let main = window is MainFlutterWindow
-        let bar: CGFloat = main ? 52 : 40
-        let spacing: CGFloat = main ? 23 : 20
-        let top = ((bar - close.frame.height) / 2).rounded()
-        var frame = container.frame
-        frame.size.height = close.frame.height + top
-        frame.origin.y = window.frame.height - frame.size.height
-        container.frame = frame
-        for (i, button) in [close, mini, zoom].enumerated() {
-            button.setFrameOrigin(NSPoint(x: 18 + CGFloat(i) * spacing, y: 0))
-        }
-    }
-}
-
 class MainFlutterWindow: NSWindow {
     private static let fullscreenWorkAreaSizes = NSMapTable<NSWindow, NSValue>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -98,7 +58,6 @@ class MainFlutterWindow: NSWindow {
     override func awakeFromNib() {
         rustdesk_core_main();
         _ = MainFlutterWindow.fullscreenObserver
-        _ = MdTrafficLights.observers // MYDESK_UI
         let flutterViewController = FlutterViewController.init()
         let windowFrame = self.frame
         self.contentViewController = flutterViewController

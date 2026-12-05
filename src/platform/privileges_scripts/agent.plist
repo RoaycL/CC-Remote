@@ -3,10 +3,10 @@
 <plist version="1.0">
     <dict>
         <key>Label</key>
-        <string>com.mydesk.CC-Remote_server</string>
+        <string>com.carriez.RustDesk_server</string>
 
 	<key>AssociatedBundleIdentifiers</key>
-	<string>com.mydesk.mydesk</string>
+	<string>com.carriez.rustdesk</string>
     
         <key>LimitLoadToSessionType</key>
         <array>
@@ -26,11 +26,11 @@
         <true />
         <key>ProgramArguments</key>
         <array>
-            <string>/Applications/CC-Remote.app/Contents/MacOS/CC-Remote</string>
+            <string>/Applications/RustDesk.app/Contents/MacOS/RustDesk</string>
             <string>--server</string>
         </array>
         <key>WorkingDirectory</key>
-        <string>/Applications/CC-Remote.app/Contents/MacOS/</string>
+        <string>/Applications/RustDesk.app/Contents/MacOS/</string>
         <key>ProcessType</key>
         <string>Interactive</string>
     </dict>

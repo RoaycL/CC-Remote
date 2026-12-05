@@ -8,9 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
-import 'package:flutter_hbb/mydesk/home.dart' show ensureMyDeskMinSize; // MYDESK_UI
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
-import 'package:flutter_hbb/mydesk/setup/setup_page.dart'; // MYDESK_UI
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_file_transfer_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_view_camera_screen.dart';
@@ -27,13 +25,10 @@ import 'package:window_manager/window_manager.dart';
 
 import 'common.dart';
 import 'consts.dart';
-import 'mydesk/updater/update_model.dart';
 import 'mobile/pages/home_page.dart';
 import 'mobile/pages/server_page.dart';
 import 'mobile/widgets/deploy_dialog.dart';
-import 'mydesk/wake/wake_model.dart';
 import 'models/platform_model.dart';
-import 'package:flutter_hbb/mydesk/server_config.dart'; // MYDESK_UI
 
 /// Basic window and launch properties.
 int? kWindowId;
@@ -138,17 +133,15 @@ Future<void> initEnv(String appType) async {
 void runMainApp(bool startService) async {
   // register uni links
   await initEnv(kAppTypeMain);
-  MdUpdateModel.instance.startAutoCheck();
+  checkUpdate();
   // trigger connection status updater
   await bind.mainCheckConnectStatus();
-  MdWakeAgent.instance.start();
   if (startService) {
     gFFI.serverModel.startService();
   }
   await Future.wait([gFFI.abModel.loadCache(), gFFI.groupModel.loadCache()]);
   gFFI.userModel.refreshCurrentUser();
   runApp(App());
-  if (!bind.isIncomingOnly()) MdServerSettings.instance.start(); // MYDESK_UI
 
   bool? alwaysOnTop;
   if (isDesktop) {
@@ -162,9 +155,6 @@ void runMainApp(bool startService) async {
   windowManager.waitUntilReadyToShow(windowOptions, () async {
     // Restore the location of the main window before window hide or show.
     await restoreWindowPosition(WindowType.Main);
-    if (!bind.isIncomingOnly()) { // MYDESK_UI
-      await ensureMyDeskMinSize();
-    }
     // Check the startup argument, if we successfully handle the argument, we keep the main window hidden.
     final handledByUniLinks = await initUniLinks();
     debugPrint("handled by uni links: $handledByUniLinks");
@@ -397,15 +387,14 @@ void _runApp(
 void runInstallPage() async {
   await windowManager.ensureInitialized();
   await initEnv(kAppTypeMain);
-  _runApp('', const MdSetupPage(), ThemeMode.light); // MYDESK_UI
+  _runApp('', const InstallPage(), MyTheme.currentThemeMode());
   WindowOptions windowOptions =
-      getHiddenTitleBarWindowOptions(size: kMdSetupWindowSize, center: true);
+      getHiddenTitleBarWindowOptions(size: Size(800, 600), center: true);
   windowManager.waitUntilReadyToShow(windowOptions, () async {
     windowManager.show();
     windowManager.focus();
     windowManager.setOpacity(1);
     windowManager.setAlignment(Alignment.center); // ensure
-    windowManager.setResizable(false); // MYDESK_UI
   });
 }
 

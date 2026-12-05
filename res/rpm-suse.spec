@@ -1,4 +1,4 @@
-Name:       cc-remote
+Name:       rustdesk
 Version:    1.1.9
 Release:    0
 Summary:    RPM package
@@ -21,26 +21,26 @@ The best open-source remote desktop client software, written in Rust.
 
 %install
 mkdir -p %{buildroot}/usr/bin/
-mkdir -p %{buildroot}/usr/share/cc-remote/
-mkdir -p %{buildroot}/usr/share/cc-remote/files/
+mkdir -p %{buildroot}/usr/share/rustdesk/
+mkdir -p %{buildroot}/usr/share/rustdesk/files/
 mkdir -p %{buildroot}/usr/share/icons/hicolor/256x256/apps/
 mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps/
-install -m 755 $HBB/target/release/rustdesk %{buildroot}/usr/bin/cc-remote
-install $HBB/libsciter-gtk.so %{buildroot}/usr/share/cc-remote/libsciter-gtk.so
-install $HBB/res/rustdesk.service %{buildroot}/usr/share/cc-remote/files/
-install $HBB/res/linux-icon.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/cc-remote.png
-install $HBB/res/scalable.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/cc-remote.svg
-install $HBB/res/rustdesk.desktop %{buildroot}/usr/share/cc-remote/files/
-install $HBB/res/rustdesk-link.desktop %{buildroot}/usr/share/cc-remote/files/
+install -m 755 $HBB/target/release/rustdesk %{buildroot}/usr/bin/rustdesk
+install $HBB/libsciter-gtk.so %{buildroot}/usr/share/rustdesk/libsciter-gtk.so
+install $HBB/res/rustdesk.service %{buildroot}/usr/share/rustdesk/files/
+install $HBB/res/128x128@2x.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/rustdesk.png
+install $HBB/res/scalable.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/rustdesk.svg
+install $HBB/res/rustdesk.desktop %{buildroot}/usr/share/rustdesk/files/
+install $HBB/res/rustdesk-link.desktop %{buildroot}/usr/share/rustdesk/files/
 
 %files
-/usr/bin/cc-remote
-/usr/share/cc-remote/libsciter-gtk.so
-/usr/share/cc-remote/files/rustdesk.service
-/usr/share/icons/hicolor/256x256/apps/cc-remote.png
-/usr/share/icons/hicolor/scalable/apps/cc-remote.svg
-/usr/share/cc-remote/files/rustdesk.desktop
-/usr/share/cc-remote/files/rustdesk-link.desktop
+/usr/bin/rustdesk
+/usr/share/rustdesk/libsciter-gtk.so
+/usr/share/rustdesk/files/rustdesk.service
+/usr/share/icons/hicolor/256x256/apps/rustdesk.png
+/usr/share/icons/hicolor/scalable/apps/rustdesk.svg
+/usr/share/rustdesk/files/rustdesk.desktop
+/usr/share/rustdesk/files/rustdesk-link.desktop
 
 %changelog
 # let's skip this for now
@@ -53,26 +53,26 @@ case "$1" in
   ;;
   2)
     # for upgrade
-    systemctl stop cc-remote || true
+    systemctl stop rustdesk || true
   ;;
 esac
 
 %post
-cp /usr/share/cc-remote/files/rustdesk.service /etc/systemd/system/cc-remote.service
-cp /usr/share/cc-remote/files/rustdesk.desktop /usr/share/applications/cc-remote.desktop
-cp /usr/share/cc-remote/files/rustdesk-link.desktop /usr/share/applications/cc-remote-link.desktop
+cp /usr/share/rustdesk/files/rustdesk.service /etc/systemd/system/rustdesk.service
+cp /usr/share/rustdesk/files/rustdesk.desktop /usr/share/applications/
+cp /usr/share/rustdesk/files/rustdesk-link.desktop /usr/share/applications/
 systemctl daemon-reload
-systemctl enable cc-remote
-systemctl start cc-remote
+systemctl enable rustdesk
+systemctl start rustdesk
 update-desktop-database
 
 %preun
 case "$1" in
   0)
     # for uninstall
-    systemctl stop cc-remote || true
-    systemctl disable cc-remote || true
-    rm /etc/systemd/system/cc-remote.service || true
+    systemctl stop rustdesk || true
+    systemctl disable rustdesk || true
+    rm /etc/systemd/system/rustdesk.service || true
   ;;
   1)
     # for upgrade
@@ -83,8 +83,8 @@ esac
 case "$1" in
   0)
     # for uninstall
-    rm /usr/share/applications/cc-remote.desktop || true
-    rm /usr/share/applications/cc-remote-link.desktop || true
+    rm /usr/share/applications/rustdesk.desktop || true
+    rm /usr/share/applications/rustdesk-link.desktop || true
     update-desktop-database
   ;;
   1)

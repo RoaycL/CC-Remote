@@ -124,12 +124,6 @@ winapi = { version = "0.3", features = [
     "cguid",
     "cfgmgr32",
     "ioapiset",
-    "jobapi2",
-    "netioapi",
-    "processthreadsapi",
-    "userenv",
-    "wtsapi32",
-    "winsock2",
     "winspool",
 ] }
 windows = { version = "0.61", features = [
@@ -141,11 +135,8 @@ windows = { version = "0.61", features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System",
-    "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_Com",
-    "Win32_System_RemoteDesktop",
     "Win32_System_Diagnostics",
-    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment",
     "Win32_System_IO",
@@ -171,7 +162,7 @@ objc = "0.2"
 cocoa = "0.24"
 dispatch = "0.2"
 core-foundation = "0.9"
-core-graphics = { version = "0.22", features = ["elcapitan"] }
+core-graphics = "0.22"
 include_dir = "0.7"
 fruitbasket = "0.10"
 objc_id = "0.1"
@@ -288,10 +279,10 @@ docopt = "1.1"
 tokio = { version = "1.44", features = ["test-util"] }
 
 [package.metadata.bundle]
-name = "CC-Remote"
-identifier = "com.mydesk.mydesk"
+name = "RustDesk"
+identifier = "com.carriez.rustdesk"
 icon = ["res/32x32.png", "res/128x128.png", "res/128x128@2x.png"]
-osx_minimum_system_version = "12.3"
+osx_minimum_system_version = "10.14"
 # View Camera needs NSCameraUsageDescription or macOS kills the process at the
 # camera permission prompt; the Flutter bundle gets it via its own Info.plist.
 osx_info_plist_exts = ["res/osx_camera_info.plist"]

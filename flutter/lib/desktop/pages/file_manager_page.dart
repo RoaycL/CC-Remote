@@ -15,7 +15,6 @@ import 'package:flutter_hbb/desktop/widgets/list_search_action_listener.dart';
 import 'package:flutter_hbb/desktop/widgets/menu_button.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/file_model.dart';
-import 'package:flutter_hbb/mydesk/tools/file_transfer_chrome.dart'; // MYDESK_UI
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:flutter_hbb/web/dummy.dart'
@@ -168,44 +167,7 @@ class _FileManagerPageState extends State<FileManagerPage>
       OverlayEntry(builder: (_) {
         return willPopScope(Scaffold(
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          body: !isWeb // MYDESK_UI: UU layout (header, two panes, 传输列表)
-              ? ColoredBox(
-                  color: mdTransferPageBg,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        MdTransferHeader(ffi: _ffi, id: widget.id),
-                        const SizedBox(height: 10),
-                        Expanded(
-                          flex: 3,
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Expanded(
-                                  child: dropArea(FileManagerView(
-                                      model.localController,
-                                      _ffi,
-                                      _mouseFocusScope))),
-                              const SizedBox(width: 24),
-                              Expanded(
-                                  child: dropArea(FileManagerView(
-                                      model.remoteController,
-                                      _ffi,
-                                      _mouseFocusScope))),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 22),
-                        Expanded(
-                            flex: 2,
-                            child: MdTransferList(jobs: jobController)),
-                      ],
-                    ),
-                  ),
-                )
-              : Row(
+          body: Row(
             children: [
               if (!isWeb)
                 Flexible(

@@ -300,7 +300,6 @@ pub struct RendezvousMediator {
     addr: TargetAddr<'static>,
     host: String,
     host_prefix: String,
-    account_gate_error: String,
     keep_alive: i32,
 }
 
@@ -337,16 +336,11 @@ impl RendezvousMediator {
         let start_lan_listening = true;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let start_lan_listening = crate::platform::is_installed();
-        std::thread::spawn(move || {
-            loop {
-                if let Err(err) = super::lan::start_listening(start_lan_listening) {
-                    hbb_common::throttled_log!(
-                        std::time::Duration::from_secs(60), warn, "LAN discovery listener: {err}"
-                    );
-                }
-                std::thread::sleep(std::time::Duration::from_secs(1));
-            }
-        });
+        if start_lan_listening {
+            std::thread::spawn(move || {
+                allow_err!(super::lan::start_listening());
+            });
+        }
         scrap::codec::test_av1();
         *LAST_NOT_DEPLOYED_REGISTER.lock().await = None;
         loop {
@@ -421,12 +415,10 @@ impl RendezvousMediator {
         let host = check_port(&host, RENDEZVOUS_PORT);
         log::info!("start udp: {host}");
         let (mut socket, mut addr) = new_udp_for(&host, CONNECT_TIMEOUT).await?;
-        let check_source = crate::md_account_gate::configured(&host);
         let mut rz = Self {
             addr: addr.clone(),
             host: host.clone(),
             host_prefix: Self::get_host_prefix(&host),
-            account_gate_error: String::new(),
             keep_alive: crate::DEFAULT_KEEP_ALIVE,
         };
 
@@ -474,10 +466,7 @@ impl RendezvousMediator {
             select! {
                 n = socket.next() => {
                     match n {
-                        Some(Ok((bytes, source))) => {
-                            if check_source && !crate::md_account_gate::is_udp_server_reply(&addr, &source) {
-                                continue;
-                            }
+                        Some(Ok((bytes, _))) => {
                             if let Ok(msg) = Message::parse_from_bytes(&bytes) {
                                 rz.handle_resp(msg.union, Sink::Framed(&mut socket, &addr), &server, &mut update_latency).await?;
                             } else {
@@ -551,32 +540,7 @@ impl RendezvousMediator {
         update_latency: &mut impl FnMut(),
     ) -> ResultType<()> {
         match msg {
-            Some(rendezvous_message::Union::AccountGateResponse(reply))
-                if crate::md_account_gate::configured(&self.host) =>
-            {
-                if let Err(err) = crate::md_account_gate::check_response(&reply, &self.host) {
-                    update_latency();
-                    Config::update_latency(&self.host, -1);
-                    let code = err.to_string();
-                    if self.account_gate_error != code
-                        && crate::md_account_gate::notify_registration_rejected(&self.host, &code)
-                    {
-                        self.account_gate_error = code;
-                    }
-                } else if !reply.challenge.is_empty() {
-                    let result = if reply.register_pk {
-                        self.register_pk_with_challenge(sink, &reply.challenge).await
-                    } else {
-                        self.register_peer_with_challenge(sink, &reply.challenge).await
-                    };
-                    if let Err(err) = result {
-                        log::trace!("Account registration challenge failed: {err}");
-                    }
-                }
-            }
             Some(rendezvous_message::Union::RegisterPeerResponse(rpr)) => {
-                self.account_gate_error.clear();
-                if crate::md_account_gate::configured(&self.host) { crate::md_account_gate::publish_state(&self.host, ""); }
                 update_latency();
                 if rpr.request_pk {
                     log::info!("request_pk received from {}", self.host);
@@ -587,8 +551,6 @@ impl RendezvousMediator {
                 update_latency();
                 match rpr.result.enum_value() {
                     Ok(register_pk_response::Result::OK) => {
-                        self.account_gate_error.clear();
-                        if crate::md_account_gate::configured(&self.host) { crate::md_account_gate::publish_state(&self.host, ""); }
                         Config::set_key_confirmed(true);
                         Config::set_host_key_confirmed(&self.host_prefix, true);
                         *SOLVING_PK_MISMATCH.lock().await = "".to_owned();
@@ -622,43 +584,23 @@ impl RendezvousMediator {
                 }
             }
             Some(rendezvous_message::Union::PunchHole(ph)) => {
-                if crate::md_account_gate::configured(&self.host)
-                    && !crate::md_account_gate::logged_in()
-                {
-                    return Ok(());
-                }
                 let rz = self.clone();
                 let server = server.clone();
                 tokio::spawn(async move {
-                    crate::md_same_account::remember(&rz.host, &ph.same_account_attestation);
                     allow_err!(rz.handle_punch_hole(ph, server).await);
                 });
             }
             Some(rendezvous_message::Union::RequestRelay(rr)) => {
-                if crate::md_account_gate::configured(&self.host)
-                    && !crate::md_account_gate::logged_in()
-                {
-                    return Ok(());
-                }
                 let rz = self.clone();
                 let server = server.clone();
                 tokio::spawn(async move {
-                    if rr.relay_grant.is_empty() {
-                        crate::md_same_account::remember(&rz.host, &rr.same_account_attestation);
-                    }
                     allow_err!(rz.handle_request_relay(rr, server).await);
                 });
             }
             Some(rendezvous_message::Union::FetchLocalAddr(fla)) => {
-                if crate::md_account_gate::configured(&self.host)
-                    && !crate::md_account_gate::logged_in()
-                {
-                    return Ok(());
-                }
                 let rz = self.clone();
                 let server = server.clone();
                 tokio::spawn(async move {
-                    crate::md_same_account::remember(&rz.host, &fla.same_account_attestation);
                     allow_err!(rz.handle_intranet(fla, server).await);
                 });
             }
@@ -695,13 +637,12 @@ impl RendezvousMediator {
         let host = check_port(&host, RENDEZVOUS_PORT);
         log::info!("start tcp: {}", hbb_common::websocket::check_ws(&host));
         let mut conn = connect_tcp(host.clone(), CONNECT_TIMEOUT).await?;
-        let key = crate::md_account_gate::rendezvous_key(&host, crate::get_key(true).await);
+        let key = crate::get_key(true).await;
         crate::secure_tcp(&mut conn, &key).await?;
         let mut rz = Self {
             addr: conn.local_addr().into_target_addr()?,
             host: host.clone(),
             host_prefix: Self::get_host_prefix(&host),
-            account_gate_error: String::new(),
             keep_alive: crate::DEFAULT_KEEP_ALIVE,
         };
         let mut timer = crate::rustdesk_interval(interval(crate::TIMER_OUT));
@@ -765,15 +706,6 @@ impl RendezvousMediator {
     }
 
     async fn handle_request_relay(&self, rr: RequestRelay, server: ServerPtr) -> ResultType<()> {
-        if !rr.relay_grant.is_empty() {
-            if let Err(err) = crate::md_relay_handoff::accept(&self.host, rr, server).await {
-                hbb_common::throttled_log!(PUNCH_LOG_INTERVAL, warn, "Relay hand-off failed: {}", err);
-            }
-            return Ok(());
-        }
-        if rr.relay_offer.is_some() {
-            return Ok(());
-        }
         if let Err(err) = self.check_relay_request(&rr, Instant::now()) {
             hbb_common::throttled_log!(PUNCH_LOG_INTERVAL, warn, "Ignored relay request: {}", err);
             return Ok(());
@@ -797,7 +729,6 @@ impl RendezvousMediator {
             server,
             rr.secure,
             false,
-            false,
             Default::default(),
             String::new(),
             meta,
@@ -813,7 +744,6 @@ impl RendezvousMediator {
         server: ServerPtr,
         secure: bool,
         initiate: bool,
-        defer_handoff: bool,
         socket_addr_v6: bytes::Bytes,
         webrtc_sdp_answer: String,
         meta: ConnectionMeta,
@@ -847,7 +777,6 @@ impl RendezvousMediator {
         let mut rr = RelayResponse {
             socket_addr: socket_addr.into(),
             version: crate::VERSION.to_owned(),
-            relay_handoff: defer_handoff,
             socket_addr_v6,
             webrtc_sdp_answer,
             ..Default::default()
@@ -859,9 +788,6 @@ impl RendezvousMediator {
         }
         msg_out.set_relay_response(rr);
         socket.send(&msg_out).await?;
-        if defer_handoff || relay_server.is_empty() {
-            return Ok(());
-        }
         crate::create_relay_connection(
             server,
             relay_server,
@@ -875,9 +801,7 @@ impl RendezvousMediator {
         Ok(())
     }
 
-    async fn handle_intranet(&self, mut fla: FetchLocalAddr, server: ServerPtr) -> ResultType<()> {
-        fla.relay_handoff = fla.relay_handoff
-            && crate::md_relay_handoff::remember_pending(&self.host, &fla.relay_handoff_uuid);
+    async fn handle_intranet(&self, fla: FetchLocalAddr, server: ServerPtr) -> ResultType<()> {
         let addr = AddrMangle::decode(&fla.socket_addr);
         let last = *LAST_MSG.lock().await;
         *LAST_MSG.lock().await = (addr, Instant::now());
@@ -887,9 +811,7 @@ impl RendezvousMediator {
         }
         let peer_addr_v6 = hbb_common::AddrMangle::decode(&fla.socket_addr_v6);
         let relay_server = self.get_relay_server(fla.relay_server.clone());
-        if !relay_server.is_empty() {
-            remember_reported_relay(&relay_server, Instant::now());
-        }
+        remember_reported_relay(&relay_server, Instant::now());
         let relay = use_ws() || Config::is_proxy();
         let mut socket_addr_v6 = Default::default();
         let meta = connection_meta(
@@ -930,7 +852,6 @@ impl RendezvousMediator {
             server,
             true,
             true,
-            fla.relay_handoff && crate::md_account_gate::configured(&self.host),
             socket_addr_v6,
             String::new(),
             meta,
@@ -961,15 +882,11 @@ impl RendezvousMediator {
         };
         let mut socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
         let local_addr = socket.local_addr();
-        let listener = crate::md_rendezvous_lan::replacement_listener(local_addr).await?;
-        let local_addr: SocketAddr = if let Some(listener) = &listener {
-            listener.local_addr()?
-        } else {
-            format!("{}:{}", local_addr.ip(), local_addr.port()).parse()?
-        };
+        // we saw invalid local_addr while using proxy, local_addr.ip() == "::1"
+        let local_addr: SocketAddr =
+            format!("{}:{}", local_addr.ip(), local_addr.port()).parse()?;
         let mut msg_out = Message::new();
         msg_out.set_local_addr(LocalAddr {
-            relay_handoff: fla.relay_handoff && crate::md_account_gate::configured(&self.host),
             id: Config::get_id(),
             socket_addr: AddrMangle::encode(peer_addr).into(),
             local_addr: AddrMangle::encode(local_addr).into(),
@@ -980,19 +897,6 @@ impl RendezvousMediator {
         });
         let bytes = msg_out.write_to_bytes()?;
         socket.send_raw(bytes).await?;
-        if let Some(listener) = listener {
-            drop(socket);
-            match hbb_common::timeout(CONNECT_TIMEOUT, listener.accept()).await {
-                Ok(Ok((stream, addr))) => {
-                    drop(listener);
-                    drop(slot);
-                    accept_punched_connection(server, stream, addr, meta).await;
-                }
-                Ok(Err(err)) => log::trace!("Failed to accept intranet connection from {peer_addr}: {err}"),
-                Err(err) => log::trace!("Timed out accepting intranet connection from {peer_addr}: {err}"),
-            }
-            return Ok(());
-        }
         crate::accept_connection(server.clone(), socket, peer_addr, true, meta, slot).await;
         Ok(())
     }
@@ -1187,9 +1091,7 @@ impl RendezvousMediator {
         Ok(answer)
     }
 
-    async fn handle_punch_hole(&self, mut ph: PunchHole, server: ServerPtr) -> ResultType<()> {
-        ph.relay_handoff = ph.relay_handoff
-            && crate::md_relay_handoff::remember_pending(&self.host, &ph.relay_handoff_uuid);
+    async fn handle_punch_hole(&self, ph: PunchHole, server: ServerPtr) -> ResultType<()> {
         let mut peer_addr = AddrMangle::decode(&ph.socket_addr);
         let last = *LAST_MSG.lock().await;
         *LAST_MSG.lock().await = (peer_addr, Instant::now());
@@ -1258,9 +1160,7 @@ impl RendezvousMediator {
             .await;
         }
         let relay_server = self.get_relay_server(ph.relay_server);
-        if !relay_server.is_empty() {
-            remember_reported_relay(&relay_server, Instant::now());
-        }
+        remember_reported_relay(&relay_server, Instant::now());
         // for ensure, websocket go relay directly
         // A symmetric NAT relays the legacy transports but deliberately not WebRTC: the answer
         // built above rides along on the relay request, and ICE probes the candidate pairs rather
@@ -1277,7 +1177,6 @@ impl RendezvousMediator {
                     server,
                     true,
                     true,
-                    ph.relay_handoff && crate::md_account_gate::configured(&self.host),
                     socket_addr_v6.clone(),
                     webrtc_sdp_answer.clone(),
                     meta,
@@ -1287,7 +1186,6 @@ impl RendezvousMediator {
         use hbb_common::protobuf::Enum;
         let nat_type = NatType::from_i32(Config::get_nat_type()).unwrap_or(NatType::UNKNOWN_NAT);
         let msg_punch = PunchHoleSent {
-            relay_handoff: ph.relay_handoff && crate::md_account_gate::configured(&self.host),
             socket_addr: ph.socket_addr,
             id: Config::get_id(),
             relay_server,
@@ -1397,12 +1295,6 @@ impl RendezvousMediator {
     }
 
     async fn register_pk(&mut self, socket: Sink<'_>) -> ResultType<()> {
-        self.register_pk_with_challenge(socket, &[]).await
-    }
-
-    async fn register_pk_with_challenge(
-        &mut self, socket: Sink<'_>, challenge: &[u8],
-    ) -> ResultType<()> {
         // Throttle register_pk when the device is awaiting deployment: server
         // already told us we're not in its db; sending more often than every
         // DEPLOY_RETRY_INTERVAL ms is wasted traffic until the operator runs
@@ -1429,7 +1321,6 @@ impl RendezvousMediator {
             no_register_device: Config::no_register_device(),
             ..Default::default()
         });
-        crate::md_account_gate::prepare(&mut msg_out, &self.host, challenge)?;
         socket.send(&msg_out).await?;
         SENT_REGISTER_PK.store(true, Ordering::SeqCst);
         Ok(())
@@ -1451,12 +1342,6 @@ impl RendezvousMediator {
     }
 
     async fn register_peer(&mut self, socket: Sink<'_>) -> ResultType<()> {
-        self.register_peer_with_challenge(socket, &[]).await
-    }
-
-    async fn register_peer_with_challenge(
-        &mut self, socket: Sink<'_>, challenge: &[u8],
-    ) -> ResultType<()> {
         let solving = SOLVING_PK_MISMATCH.lock().await;
         if !(solving.is_empty() || *solving == self.host) {
             return Ok(());
@@ -1467,7 +1352,7 @@ impl RendezvousMediator {
                 "register_pk of {} due to key not confirmed",
                 self.host_prefix
             );
-            return self.register_pk_with_challenge(socket, challenge).await;
+            return self.register_pk(socket).await;
         }
         let id = Config::get_id();
         log::trace!(
@@ -1482,7 +1367,6 @@ impl RendezvousMediator {
             serial,
             ..Default::default()
         });
-        crate::md_account_gate::prepare(&mut msg_out, &self.host, challenge)?;
         socket.send(&msg_out).await?;
         Ok(())
     }
@@ -1492,7 +1376,7 @@ impl RendezvousMediator {
         if relay_server.is_empty() {
             relay_server = provided_by_rendezvous_server;
         }
-        if relay_server.is_empty() && !crate::md_relay::public_id_server(&self.host) {
+        if relay_server.is_empty() {
             relay_server = crate::increase_port(&self.host, 1);
         }
         relay_server
@@ -1500,9 +1384,6 @@ impl RendezvousMediator {
 
     fn check_relay_request(&self, rr: &RequestRelay, now: Instant) -> ResultType<()> {
         crate::common::check_relay_uuid(&rr.uuid)?;
-        if rr.relay_server.trim().is_empty() {
-            bail!("missing relay server");
-        }
         if !is_reported_relay(&rr.relay_server, now)
             && check_port(&rr.relay_server, config::RELAY_PORT)
                 != check_port(self.get_relay_server(String::new()), config::RELAY_PORT)
@@ -1527,7 +1408,6 @@ fn get_direct_port() -> i32 {
 }
 
 async fn direct_server(server: ServerPtr) {
-    let mut lan = crate::md_lan::Listener::default();
     let mut listener = None;
     let mut port = 0;
     loop {
@@ -1535,12 +1415,6 @@ async fn direct_server(server: ServerPtr) {
             OPTION_DIRECT_SERVER,
             &Config::get_option(OPTION_DIRECT_SERVER),
         ) || option2bool("stop-service", &Config::get_option("stop-service"));
-        lan.update(
-            &server,
-            (!disabled).then(|| get_direct_port() as u16),
-            listener.as_ref().map(|_| port as u16),
-        )
-        .await;
         if !disabled && listener.is_none() {
             port = get_direct_port();
             match hbb_common::tcp::listen_any(port as _).await {
@@ -1559,13 +1433,9 @@ async fn direct_server(server: ServerPtr) {
                         err
                     );
                     loop {
-                        if port != get_direct_port()
-                            || !option2bool(OPTION_DIRECT_SERVER, &Config::get_option(OPTION_DIRECT_SERVER))
-                            || option2bool("stop-service", &Config::get_option("stop-service"))
-                        {
+                        if port != get_direct_port() {
                             break;
                         }
-                        lan.update(&server, Some(port as u16), None).await;
                         sleep(1.).await;
                     }
                 }
@@ -1969,7 +1839,6 @@ mod tests {
             addr: host.into_target_addr().unwrap(),
             host: host.to_string(),
             host_prefix: String::new(),
-            account_gate_error: String::new(),
             keep_alive: 0,
         };
         let msg_punch = PunchHoleSent {
@@ -2036,7 +1905,6 @@ mod tests {
             addr: host.into_target_addr().unwrap(),
             host: host.to_string(),
             host_prefix: String::new(),
-            account_gate_error: String::new(),
             keep_alive: 0,
         };
         let now = Instant::now();

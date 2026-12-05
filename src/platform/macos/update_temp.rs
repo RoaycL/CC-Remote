@@ -19,7 +19,7 @@ fn get_update_temp_dir() -> PathBuf {
 fn new_update_temp_dir() -> PathBuf {
     let euid = unsafe { hbb_common::libc::geteuid() };
     Path::new("/tmp").join(format!(
-        ".cc-remoteupdate-{}-{}-{}",
+        ".rustdeskupdate-{}-{}-{}",
         euid,
         std::process::id(),
         hbb_common::rand::random::<u64>()
@@ -28,12 +28,12 @@ fn new_update_temp_dir() -> PathBuf {
 
 fn legacy_update_temp_dir() -> PathBuf {
     let euid = unsafe { hbb_common::libc::geteuid() };
-    Path::new("/tmp").join(format!(".cc-remoteupdate-{}", euid))
+    Path::new("/tmp").join(format!(".rustdeskupdate-{}", euid))
 }
 
 fn stale_update_temp_dir_prefix() -> String {
     let euid = unsafe { hbb_common::libc::geteuid() };
-    format!(".cc-remoteupdate-{}-", euid)
+    format!(".rustdeskupdate-{}-", euid)
 }
 
 fn is_stale_update_temp_dir_name(name: &str) -> bool {

@@ -384,12 +384,6 @@ pub enum Data {
     SAS,
     UserSid(Option<u32>),
     OnlineStatus(Option<(i64, bool)>),
-    #[cfg(target_os = "macos")]
-    MyDeskAgentRestart(Option<bool>),
-    #[cfg(target_os = "macos")]
-    MyDeskUpdateRequest(crate::platform::macos::silent_update::Request),
-    #[cfg(target_os = "macos")]
-    MyDeskUpdateReply(crate::platform::macos::silent_update::Reply),
     Config((String, Option<String>)),
     Options(Option<HashMap<String, String>>),
     NatType(Option<i32>),
@@ -508,17 +502,6 @@ pub enum Data {
     CheckHwcodec,
     #[cfg(feature = "flutter")]
     VideoConnCount(Option<usize>),
-    #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
-    MyDeskIncomingRequest(Option<(String, Option<i32>)>),
-    #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    MyDeskIncomingSessions(crate::server::mydesk_incoming::Snapshot),
-    #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    MyDeskAccountSessionsRequest(String, [u8; 32]),
-    #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    MyDeskAccountSessionsDisconnect(String, String, Vec<i32>),
-    #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    #[serde(skip)]
-    MyDeskCloseIncoming,
     // Although the key is not necessary, it is used to avoid hardcoding the key.
     WaylandScreencastRestoreToken((String, String)),
     HwCodecConfig(Option<String>),
@@ -537,10 +520,6 @@ pub enum Data {
     TerminalSessionCount(usize),
     #[cfg(target_os = "windows")]
     PortForwardSessionCount(Option<usize>),
-    #[cfg(target_os = "windows")]
-    CcWindowsUpdateRequest(crate::updater::cc::windows_validation::Request),
-    #[cfg(target_os = "windows")]
-    CcWindowsUpdateReply(crate::updater::cc::windows_validation::Reply),
     SocksWs(Option<Box<(Option<config::Socks5Server>, String)>>),
     #[cfg(target_os = "macos")]
     HasNoActiveConns(Option<bool>),
@@ -659,16 +638,8 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                 Ok(stream) => {
                     let mut stream = Connection::new(stream);
                     let postfix = postfix.to_owned();
-                    #[cfg(target_os = "macos")]
-                    let macos_update_only = postfix == crate::POSTFIX_SERVICE
-                        && crate::platform::macos::silent_update::may_request(stream.peer_uid())
-                        && ipc_auth::ensure_peer_executable_matches_current_by_pid_opt(
-                            stream.peer_pid(), &postfix,
-                        ).is_err();
-                    #[cfg(target_os = "linux")]
-                    let macos_update_only = false;
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    if config::is_service_ipc_postfix(&postfix) && !macos_update_only {
+                    if config::is_service_ipc_postfix(&postfix) {
                         if !authorize_service_scoped_ipc_connection(&stream, &postfix) {
                             continue;
                         }
@@ -689,23 +660,14 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                     }
                     tokio::spawn(async move {
                         loop {
-                            #[cfg(target_os = "macos")]
-                            let next = if macos_update_only {
-                                stream.inner.codec_mut().set_max_packet_length(8192);
-                                stream.next_timeout(2000).await
-                            } else {
-                                stream.next().await
-                            };
-                            #[cfg(not(target_os = "macos"))]
-                            let next = stream.next().await;
-                            match next {
+                            match stream.next().await {
                                 Err(err) => {
                                     log::trace!("ipc '{}' connection closed: {}", postfix, err);
                                     break;
                                 }
                                 Ok(Some(data)) => {
-                                    // On Linux/macOS, the protected `_service` channel handles config sync and
-                                    // the separately authorized macOS install protocol.
+                                    // On Linux/macOS, the protected `_service` channel is used only for
+                                    // syncing config between root service and the active user process.
                                     //
                                     // NOTE: `is_service_ipc_postfix()` also includes `_uinput_*`, but those
                                     // channels are handled by the dedicated uinput listener/protocol in
@@ -715,21 +677,8 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                                     //
                                     // Keep this explicit branch to avoid policy drift between `_service` and
                                     // uinput IPC paths while still minimizing exposed message surface here.
-                                    #[cfg(target_os = "macos")]
-                                    if postfix.is_empty() && matches!(&data, Data::MyDeskAgentRestart(None)) {
-                                        crate::platform::macos::service_recovery::reserve_restart(&mut stream).await;
-                                        break;
-                                    }
                                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                                     if postfix == crate::POSTFIX_SERVICE {
-                                        #[cfg(target_os = "macos")]
-                                        if let Data::MyDeskUpdateRequest(request) = data {
-                                            crate::platform::macos::silent_update::handle(&mut stream, request).await;
-                                            break;
-                                        }
-                                        if macos_update_only {
-                                            break;
-                                        }
                                         if matches!(&data, Data::SyncConfig(_)) {
                                             if let Err(err) = unix_credentials::verify_sync_client(&stream).await {
                                                 ipc_auth::log_rejected_sync_client(err);
@@ -748,39 +697,6 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                                             break;
                                         }
                                         continue;
-                                    }
-                                    #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
-                                    if let Data::MyDeskIncomingRequest(target) = &data {
-                                        if postfix.is_empty() {
-                                            if let Some((instance, id)) = target {
-                                                crate::server::mydesk_incoming::disconnect(instance, *id);
-                                            } else {
-                                                let snapshot = crate::server::mydesk_incoming::snapshot();
-                                                if let Err(err) = stream.send(&Data::MyDeskIncomingSessions(snapshot)).await {
-                                                    log::trace!("Could not send MyDesk incoming sessions: {err}");
-                                                }
-                                            }
-                                        }
-                                        continue;
-                                    }
-                                    #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-                                    match &data {
-                                        Data::MyDeskAccountSessionsRequest(device, token) => {
-                                            if postfix.is_empty() && *device == Config::get_id() {
-                                                let snapshot = crate::server::mydesk_incoming::account_snapshot(*token);
-                                                if let Err(err) = stream.send(&Data::MyDeskIncomingSessions(snapshot)).await {
-                                                    log::trace!("Could not send MyDesk account sessions: {err}");
-                                                }
-                                            }
-                                            continue;
-                                        }
-                                        Data::MyDeskAccountSessionsDisconnect(device, instance, ids) => {
-                                            if postfix.is_empty() && *device == Config::get_id() {
-                                                crate::server::mydesk_incoming::disconnect_sessions(instance, ids);
-                                            }
-                                            continue;
-                                        }
-                                        _ => {}
                                     }
                                     handle(data, &mut stream).await;
                                 }
@@ -861,7 +777,8 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
                 // NOTE: On Linux/macOS, some IPC sockets are intentionally world-connectable
                 // (0666) so the active (non-root) user process can connect. Authorization is
                 // enforced at accept-time for these channels, and the protected `_service`
-                // channel is further restricted by an explicit message allowlist.
+                // channel is further restricted by an explicit message allowlist (SyncConfig
+                // only).
                 let socket_mode = if config::is_service_ipc_postfix(postfix) {
                     0o0666
                 } else {
@@ -940,9 +857,6 @@ impl Drop for CheckIfRestart {
                 hbb_common::tls::reset_tls_cache();
             }
             RendezvousMediator::restart();
-            if self.rendezvous_servers.is_empty() && !Config::get_rendezvous_servers().is_empty() { // MYDESK_UI
-                crate::test_nat_type();
-            }
         }
         if self.audio_input != Config::get_option("audio-input") {
             crate::audio_service::restart();
@@ -1065,20 +979,10 @@ async fn handle(data: Data, stream: &mut Connection) {
                 .count();
             allow_err!(stream.send(&Data::VideoConnCount(Some(n))).await);
         }
-        #[cfg(target_os = "macos")]
-        Data::Config((name, None)) if name == crate::platform::macos::service_recovery::BUILD_QUERY => {
-            let build = crate::platform::macos::service_recovery::started_build().map(str::to_owned);
-            allow_err!(stream.send(&Data::Config((name, build))).await);
-        }
         Data::Config((name, value)) => match value {
             None => {
                 let value;
-                if cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux")) && name == "cc-update-idle" {
-                    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-                    { value = Some(crate::updater::has_no_active_conns().to_string()); }
-                    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-                    { value = None; }
-                } else if name == "id" {
+                if name == "id" {
                     value = Some(Config::get_id());
                 } else if name == "temporary-password" {
                     value = Some(password::temporary_password());
@@ -1099,11 +1003,6 @@ async fn handle(data: Data, stream: &mut Connection) {
                     });
                 } else if name == "salt" {
                     value = Some(Config::get_salt());
-                } else if cfg!(feature = "flutter") && name == "md-account-gate" {
-                    #[cfg(feature = "flutter")]
-                    { value = Some(crate::md_account_gate::local_state()); }
-                    #[cfg(not(feature = "flutter"))]
-                    { value = None; }
                 } else if name == "rendezvous_server" {
                     value = Some(format!(
                         "{},{}",
@@ -1135,26 +1034,6 @@ async fn handle(data: Data, stream: &mut Connection) {
                 allow_err!(stream.send(&Data::Config((name, value))).await);
             }
             Some(value) => {
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                if name == keys::OPTION_VERIFICATION_METHOD {
-                    let reply = if !matches!(
-                        value.as_str(),
-                        "use-temporary-password" | "use-permanent-password" | "use-both-passwords"
-                    ) {
-                        Data::SecurityConfigError("Invalid verification method".into())
-                    } else if value == "use-permanent-password" && !Config::has_permanent_password() {
-                        Data::SecurityConfigError("Set a permanent password first".into())
-                    } else {
-                        Config::set_option(name.clone(), value.clone());
-                        if Config::get_option(&name) == value {
-                            Data::Config((name, Some(value)))
-                        } else {
-                            Data::SecurityConfigError("The verification method is fixed".into())
-                        }
-                    };
-                    allow_err!(stream.send(&reply).await);
-                    return;
-                }
                 let mut updated = true;
                 if name == "id" {
                     // An empty id would wipe the local id and unconfirm the key (cf. #15626).
@@ -1848,11 +1727,6 @@ where
         }
     }
 
-    #[cfg(windows)]
-    pub(crate) fn limit_service_frame(&mut self) {
-        self.inner.codec_mut().set_max_packet_length(4096);
-    }
-
     pub async fn send(&mut self, data: &Data) -> ResultType<()> {
         let v = serde_json::to_vec(data)?;
         self.inner.send(bytes::Bytes::from(v)).await?;
@@ -1976,17 +1850,6 @@ pub async fn set_data(data: &Data) -> ResultType<()> {
 async fn set_data_async(data: &Data) -> ResultType<()> {
     const TIMEOUT_MS: u64 = 1_000;
     let mut c = connect(TIMEOUT_MS, "").await?;
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    if let Data::Config((key, Some(value))) = data {
-        if key == keys::OPTION_VERIFICATION_METHOD {
-            c.send(data).await?;
-            return match c.next_timeout(TIMEOUT_MS).await? {
-                Some(Data::Config((name, Some(saved)))) if &name == key && &saved == value => Ok(()),
-                Some(Data::SecurityConfigError(error)) => bail!(error),
-                _ => bail!("The host did not confirm the verification method"),
-            };
-        }
-    }
     #[cfg(target_os = "macos")]
     if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {
         return c.send_after_main_listener_ready(data, TIMEOUT_MS).await;
@@ -2214,7 +2077,7 @@ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>) {
     if let Ok(Some(v)) = get_config_async("rendezvous_server", ms_timeout).await {
         let mut urls = v.split(",");
         let a = urls.next().unwrap_or_default().to_owned();
-        let b: Vec<String> = urls.filter(|x| !x.is_empty()).map(|x| x.to_owned()).collect(); // MYDESK_UI
+        let b: Vec<String> = urls.map(|x| x.to_owned()).collect();
         (a, b)
     } else {
         (
@@ -2334,7 +2197,7 @@ pub async fn get_nat_type(ms_timeout: u64) -> i32 {
 
 pub async fn get_rendezvous_servers(ms_timeout: u64) -> Vec<String> {
     if let Ok(Some(v)) = get_config_async("rendezvous_servers", ms_timeout).await {
-        return v.split(',').filter(|x| !x.is_empty()).map(|x| x.to_owned()).collect(); // MYDESK_UI
+        return v.split(',').map(|x| x.to_owned()).collect();
     }
     return Config::get_rendezvous_servers();
 }

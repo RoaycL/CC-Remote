@@ -97,7 +97,6 @@ pub struct Remote<T: InvokeUiSession> {
     video_format: CodecFormat,
     elevation_requested: bool,
     peer_info: ParsedPeerInfo,
-    md_unlock_verified_peer: bool,
     video_threads: HashMap<usize, VideoThread>,
     last_auto_fps: Option<usize>,
     chroma: Arc<RwLock<Option<Chroma>>>,
@@ -122,10 +121,6 @@ impl ParsedPeerInfo {
             && self.platform == "Windows"
             && (self.idd_impl == "rustdesk_idd" || self.idd_impl == "amyuni_idd")
     }
-}
-
-mod md_auto_unlock_client {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/auto_unlock_client.rs"));
 }
 
 impl<T: InvokeUiSession> Remote<T> {
@@ -156,7 +151,6 @@ impl<T: InvokeUiSession> Remote<T> {
             voice_call_request_timestamp: None,
             elevation_requested: false,
             peer_info: Default::default(),
-            md_unlock_verified_peer: false,
             video_threads: Default::default(),
             last_auto_fps: None,
             chroma: Default::default(),
@@ -210,14 +204,13 @@ impl<T: InvokeUiSession> Remote<T> {
         )
         .await
         {
-            Ok(((mut peer, direct, pk, kcp, stream_type, same_account_grant), (feedback, rendezvous_server))) => {
+            Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server))) => {
                 self.handler
                     .connection_round_state
                     .lock()
                     .unwrap()
                     .set_connected();
                 let is_secured = peer.is_secured();
-                self.md_unlock_verified_peer = is_secured && pk.is_some();
                 let trust = crate::trusted_devices::client::Session::new(
                     &self.handler.lc.read().unwrap(),
                     is_secured,
@@ -226,7 +219,6 @@ impl<T: InvokeUiSession> Remote<T> {
                 match trust {
                     Ok(trust) => {
                         self.trusted_device = trust;
-                        self.trusted_device.same_account_grant = same_account_grant;
                         self.handler.lc.write().unwrap().enable_trusted_devices = false;
                     }
                     Err(error) => {
@@ -245,14 +237,10 @@ impl<T: InvokeUiSession> Remote<T> {
                 };
                 self.handler
                     .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready
-                let rejected = if stream_type == crate::md_lan::UNVERIFIED {
-                    !crate::md_lan::confirm_unverified(&self.handler, &mut self.receiver).await
-                } else {
-                    !is_secured
-                        && !crate::common::is_direct_ip_access(&self.handler.get_id())
-                        && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
-                };
-                if rejected {
+                if !is_secured
+                    && !crate::common::is_direct_ip_access(&self.handler.get_id())
+                    && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
+                {
                     self.send_close_reason(&mut peer, "").await;
                     if kcp.is_some() {
                         tokio::time::sleep(KCP_CLOSE_REASON_FLUSH_DELAY).await;
@@ -361,8 +349,6 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = status_timer.tick() => {
-                            self.handler.md_auto_unlock.lock().unwrap().expire(Instant::now());
-                            self.md_publish_unlock_state(self.md_can_unlock(&peer));
                             if self.handler.is_restarting_remote_device()
                                 && last_recv_time.elapsed() >= RESTART_REMOTE_DEVICE_NO_DATA_TIMEOUT
                             {
@@ -485,11 +471,6 @@ impl<T: InvokeUiSession> Remote<T> {
             .lock()
             .unwrap()
             .set_disconnected(round);
-
-        if _set_disconnected_ok {
-            self.handler.md_auto_unlock.lock().unwrap().disconnect();
-            self.md_publish_unlock_state(false);
-        }
 
         #[cfg(not(target_os = "ios"))]
         if self.handler.is_default() && _set_disconnected_ok {
@@ -779,7 +760,6 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.send_close_reason(peer, "").await;
                 return false;
             }
-            Data::MdAutoUnlock(password) => self.md_attempt_unlock(peer, password).await,
             Data::Login((os_username, os_password, password, remember)) => {
                 self.handler
                     .handle_login_from_ui(
@@ -2286,9 +2266,6 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 Some(message::Union::Misc(misc)) => match misc.union {
-                    Some(misc::Union::ScreenLockState(screen)) => {
-                        self.md_handle_screen_lock(peer, screen.enum_value_or_default()).await;
-                    }
                     Some(misc::Union::AudioFormat(f)) => {
                         self.audio_sender.send(MediaData::AudioFormat(f)).ok();
                     }

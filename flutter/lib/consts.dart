@@ -9,8 +9,7 @@ export 'common/widgets/keyboard_shortcuts/shortcut_constants.dart';
 const int kMaxVirtualDisplayCount = 4;
 const int kAllVirtualDisplay = -1;
 
-final double kDesktopRemoteTabBarHeight = // MYDESK_UI
-    isLinux ? 28.0 : 40.0;
+const double kDesktopRemoteTabBarHeight = 28.0;
 const int kInvalidWindowId = -1;
 const int kMainWindowId = 0;
 
@@ -304,7 +303,7 @@ const double kDesktopFileTransferHeaderHeight = 25.0;
 
 const double kMinFps = 5;
 const double kDefaultFps = 30;
-const double kMaxFps = 144; // MYDESK_UI
+const double kMaxFps = 120;
 
 const double kMinQuality = 10;
 const double kDefaultQuality = 50;

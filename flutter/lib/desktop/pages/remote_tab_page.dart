@@ -8,9 +8,6 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
-import 'package:flutter_hbb/mydesk/remote/exit_confirm_dialog.dart'; // MYDESK_UI
-import 'package:flutter_hbb/mydesk/remote/session_state.dart';
-import 'package:flutter_hbb/mydesk/remote/session_title_bar.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
@@ -84,8 +81,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         selectedIcon: selectedIcon,
         unselectedIcon: unselectedIcon,
         onTabCloseButton: () async {
-          if (!await canCloseMyDeskSession( // MYDESK_UI
-              context, tabController, peerId!)) {
+          if (await desktopTryShowTabAuditDialogCloseCancelled(
+            id: peerId!,
+            tabController: tabController,
+          )) {
             return;
           }
           tabController.closeBy(peerId!);
@@ -99,7 +98,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           displays: displays?.cast<int>(),
           password: params['password'],
           loginMethod: params['loginMethod'] ?? '',
-          toolbarState: MyDeskSessionState(), // MYDESK_UI
+          toolbarState: ToolbarState(),
           tabController: tabController,
           switchUuid: params['switch_uuid'],
           forceRelay: params['forceRelay'],
@@ -137,29 +136,15 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       body: DesktopTab(
         controller: tabController,
         onWindowCloseButton: handleWindowCloseButton,
-        barColor: myDeskSessionBarColor, // MYDESK_UI
-        barContentBuilder: (peerTabs) => MyDeskSessionTitleBar(
-          controller: tabController, peerTabs: peerTabs,
-        ),
         tail: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             _RelativeMouseModeHint(tabController: tabController),
-            MyDeskSessionControls(controller: tabController), // MYDESK_UI
+            const AddButton(),
           ],
         ),
         selectedBorderColor: MyTheme.accent,
-        pageViewBuilder: (pageView) => Stack( // MYDESK_UI
-          fit: StackFit.expand,
-          children: [
-            pageView,
-            Positioned.fill(
-              child: MyDeskSessionControls(
-                controller: tabController, floating: true,
-              ),
-            ),
-          ],
-        ),
+        pageViewBuilder: (pageView) => pageView,
         labelGetter: DesktopTab.tablabelGetter,
         tabBuilder: (key, icon, label, themeConf) => Obx(() {
           final connectionType = ConnectionTypeState.find(key);
@@ -347,12 +332,14 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           style: style,
         ),
         proc: () async {
-          cancelFunc();
-          if (!await canCloseMyDeskSession( // MYDESK_UI
-              context, tabController, key)) {
+          if (await desktopTryShowTabAuditDialogCloseCancelled(
+            id: key,
+            tabController: tabController,
+          )) {
             return;
           }
-          tabController.closeBy(key); // MYDESK_UI
+          tabController.closeBy(key);
+          cancelFunc();
         },
         padding: padding,
       )
@@ -406,10 +393,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   Future<bool> handleWindowCloseButton() async {
     final connLength = tabController.length;
     if (connLength == 1) {
-      final tab = tabController.state.value.tabs.single; // MYDESK_UI
-      if (!await canCloseMyDeskSession(context, tabController, tab.key) ||
-          tabController.length != 1 ||
-          !identical(tabController.state.value.tabs.single, tab)) {
+      if (await desktopTryShowTabAuditDialogCloseCancelled(
+        id: tabController.state.value.tabs[0].key,
+        tabController: tabController,
+      )) {
         return false;
       }
     }
@@ -468,8 +455,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         selectedIcon: selectedIcon,
         unselectedIcon: unselectedIcon,
         onTabCloseButton: () async {
-          if (!await canCloseMyDeskSession( // MYDESK_UI
-              context, tabController, id)) {
+          if (await desktopTryShowTabAuditDialogCloseCancelled(
+            id: id,
+            tabController: tabController,
+          )) {
             return;
           }
           tabController.closeBy(id);
@@ -483,7 +472,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           displays: displays?.cast<int>(),
           password: args['password'],
           loginMethod: args['loginMethod'] ?? '',
-          toolbarState: MyDeskSessionState(), // MYDESK_UI
+          toolbarState: ToolbarState(),
           tabController: tabController,
           switchUuid: switchUuid,
           forceRelay: args['forceRelay'],
