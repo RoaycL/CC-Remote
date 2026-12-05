@@ -55,7 +55,7 @@ Start-Process -FilePath $env:CC_UPDATE_EXE
 exit $index
 "#;
 
-fn encoded(script: &str) -> String {
+pub(in crate::platform::windows) fn encoded(script: &str) -> String {
     use hbb_common::base64::{engine::general_purpose::STANDARD, Engine as _};
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     STANDARD.encode(bytes)

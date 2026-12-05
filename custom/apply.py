@@ -2489,6 +2489,49 @@ UINT __stdcall CreateStartService(__in MSIHANDLE hInstall)""")
     if (MyCreateServiceW(svcName, szSvcDisplayName, svcBinary)) {""")
 
 
+def patch_windows_silent_update(overlay):
+    windows = "src/platform/windows.rs"
+    overlay.literal(windows, "SYSTEM MSI update module", "mod verified_update;",
+                    'mod verified_update;\npub(crate) mod silent_update {\n'
+                    '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/windows_silent_update.rs"));\n}')
+    overlay.literal(windows, "dispatch MSI requests on the authorized service pipe",
+                    "                    if let Ok(Some(data)) = stream.next_timeout(1000).await {\n",
+                    "                    if let Ok(Some(data)) = stream.next_timeout(1000).await {\n"
+                    "                        if let ipc::Data::CcWindowsUpdateRequest(request) = data {\n"
+                    "                            tokio::spawn(silent_update::handle(stream, request));\n"
+                    "                            continue;\n"
+                    "                        }\n")
+    overlay.literal(windows, "bound Windows service IPC frames",
+                    "                    let mut stream = ipc::Connection::new(stream);\n"
+                    "                    // Keep IPC authorization",
+                    "                    let mut stream = ipc::Connection::new(stream);\n"
+                    "                    stream.limit_service_frame();\n"
+                    "                    // Keep IPC authorization")
+    overlay.literal("src/ipc.rs", "Windows service update IPC messages",
+                    "    PortForwardSessionCount(Option<usize>),",
+                    "    PortForwardSessionCount(Option<usize>),\n"
+                    '    #[cfg(target_os = "windows")]\n'
+                    "    CcWindowsUpdateRequest(crate::updater::cc::windows_validation::Request),\n"
+                    '    #[cfg(target_os = "windows")]\n'
+                    "    CcWindowsUpdateReply(crate::updater::cc::windows_validation::Reply),")
+    overlay.literal("src/ipc.rs", "cap the Windows service control protocol",
+                    "    pub async fn send(&mut self, data: &Data) -> ResultType<()> {",
+                    "    #[cfg(windows)]\n"
+                    "    pub(crate) fn limit_service_frame(&mut self) {\n"
+                    "        self.inner.codec_mut().set_max_packet_length(4096);\n"
+                    "    }\n\n"
+                    "    pub async fn send(&mut self, data: &Data) -> ResultType<()> {")
+    overlay.literal("Cargo.toml", "Windows Installer and console-token APIs",
+                    '    "Win32_System_Com",',
+                    '    "Win32_System_ApplicationInstallationAndServicing",\n'
+                    '    "Win32_System_Com",\n'
+                    '    "Win32_System_RemoteDesktop",')
+    overlay.literal("Cargo.toml", "Windows embedded certificate detection",
+                    '    "Win32_System_Diagnostics_ToolHelp",',
+                    '    "Win32_System_Diagnostics_Debug",\n'
+                    '    "Win32_System_Diagnostics_ToolHelp",')
+
+
 def patch_wake(overlay):
     desktop = 'any(target_os = "windows", target_os = "macos", target_os = "linux")'
     overlay.literal(
@@ -4948,6 +4991,7 @@ def main():
         patch_windows_setup(overlay)
         patch_linux(overlay, brand)
         patch_updater(overlay)
+        patch_windows_silent_update(overlay)
         patch_macos_silent_update(overlay, brand)
         patch_wake(overlay)
         patch_wallpaper(overlay)
