@@ -126,6 +126,8 @@ fn wallpaper_path() -> Option<PathBuf> {
     use std::{
         ffi::{CStr, OsStr},
         os::unix::ffi::OsStrExt,
+        sync::mpsc,
+        time::{Duration, Instant},
     };
 
     let query = || {
@@ -155,7 +157,22 @@ fn wallpaper_path() -> Option<PathBuf> {
     if is_main == cocoa::base::YES {
         query()
     } else {
-        dispatch::Queue::main().exec_sync(query)
+        // Tray setup can return before the server's main thread enters the run loop.
+        let timeout = Duration::from_secs(2);
+        let started = Instant::now();
+        let (send, receive) = mpsc::channel();
+        dispatch::Queue::main().exec_async(move || {
+            if started.elapsed() < timeout && send.send(query()).is_err() {
+                hbb_common::log::trace!("Desktop wallpaper query reply timed out");
+            }
+        });
+        match receive.recv_timeout(timeout) {
+            Ok(path) => path,
+            Err(error) => {
+                hbb_common::log::trace!("Desktop wallpaper query unavailable: {error}");
+                None
+            }
+        }
     }
 }
 

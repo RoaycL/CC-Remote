@@ -13,8 +13,8 @@ import 'package:http/io_client.dart';
 import 'package:path_provider/path_provider.dart';
 
 const _shareOption = 'mydesk-share-wallpaper';
-const _captureInterval = Duration(minutes: 10);
-const _refreshInterval = Duration(minutes: 15);
+const _captureInterval = Duration(minutes: 2);
+const _refreshInterval = Duration(minutes: 5);
 const _requestTimeout = Duration(seconds: 15);
 const _maxBytes = 200 * 1024;
 const _jpeg = 'image/jpeg';
@@ -71,9 +71,6 @@ class _WallpaperSession {
   MemoryImage? local;
   String? localHash;
 
-  String get sharingStateOption =>
-      'mydesk-wallpaper-sync-${_scope(['$server', username, deviceId])}';
-
   Future<Directory?> cacheDirectory() => _cacheDirectory ??= _openCache();
 
   Future<Directory?> _openCache() async {
@@ -91,7 +88,6 @@ class _WallpaperSession {
     String method,
     String id, {
     String? etag,
-    Uint8List? jpeg,
   }) async {
     final uri = server!;
     final endpoint = uri.replace(
@@ -108,9 +104,7 @@ class _WallpaperSession {
     request.headers.addAll({
       HttpHeaders.authorizationHeader: 'Bearer $token',
       if (etag != null) HttpHeaders.ifNoneMatchHeader: etag,
-      if (jpeg != null) HttpHeaders.contentTypeHeader: _jpeg,
     });
-    if (jpeg != null) request.bodyBytes = jpeg;
 
     final client = IOClient(HttpClient());
     _clients.add(client);
@@ -164,14 +158,28 @@ class MdWallpapers extends ChangeNotifier {
       if (enabled == shareEnabled) return;
       await bind.mainSetLocalOption(
         key: _shareOption,
-        value: enabled ? 'Y' : 'N',
+        // Keep a re-enable visible even if both changes happen between uploads.
+        value: enabled ? 'Y:${DateTime.now().microsecondsSinceEpoch}' : 'N',
       );
       notifyListeners();
+      final session = _session;
+      if (!enabled &&
+          !shareEnabled &&
+          session != null &&
+          session.server != null &&
+          _isCurrent(session)) {
+        try {
+          final response = await session.request('DELETE', session.deviceId);
+          if (response.statusCode != 204) {
+            debugPrint('Unable to delete the local device wallpaper');
+          }
+        } catch (_) {
+          debugPrint('Unable to delete the local device wallpaper');
+        }
+      }
     });
     _preferenceWrite = write.catchError((Object _) {});
     await write;
-    final session = _session;
-    if (session != null) await _syncLocal(session);
   }
 
   /// Returns the current image and queues a lazy fetch for a remote device.
@@ -209,7 +217,7 @@ class MdWallpapers extends ChangeNotifier {
       _session = session;
       _captureTimer = Timer.periodic(
         _captureInterval,
-        (_) => unawaited(_syncLocal(session, capture: true)),
+        (_) => unawaited(_captureLocal(session)),
       );
       if (server != null) {
         _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
@@ -220,7 +228,7 @@ class MdWallpapers extends ChangeNotifier {
         });
       }
       notifyListeners();
-      unawaited(_syncLocal(session, capture: true));
+      unawaited(_captureLocal(session));
     } catch (_) {
       debugPrint('Unable to initialize the wallpaper service');
     }
@@ -243,34 +251,18 @@ class MdWallpapers extends ChangeNotifier {
   bool _isCurrent(_WallpaperSession session) =>
       identical(_session, session) && _token() == session.token;
 
-  Future<void> _syncLocal(_WallpaperSession session, {bool capture = false}) =>
+  Future<void> _captureLocal(_WallpaperSession session) =>
       session.localWork = session.localWork.then((_) async {
         try {
           if (!_isCurrent(session)) return;
-          if (capture) {
-            final raw = await bind.mainGetCommon(key: 'md-wallpaper:local');
-            if (!_isCurrent(session)) return;
-            final bytes = raw.isEmpty ? null : base64Decode(raw);
-            final hash = bytes == null ? null : _hash(bytes);
-            if (hash != session.localHash) {
-              session.localHash = hash;
-              session.local = bytes == null ? null : MemoryImage(bytes);
-              notifyListeners();
-            }
-          }
-          if (!_isCurrent(session) || session.server == null) return;
-          final enabled = shareEnabled;
-          final state = enabled ? session.localHash : 'deleted';
-          if (state == null) return;
-          final key = session.sharingStateOption;
-          if (state == bind.mainGetLocalOption(key: key)) return;
-          final response = await session.request(
-            enabled ? 'PUT' : 'DELETE',
-            session.deviceId,
-            jpeg: enabled ? session.local?.bytes : null,
-          );
-          if (_isCurrent(session) && response.statusCode == 204) {
-            await bind.mainSetLocalOption(key: key, value: state);
+          final raw = await bind.mainGetCommon(key: 'md-wallpaper:local');
+          if (!_isCurrent(session)) return;
+          final bytes = raw.isEmpty ? null : base64Decode(raw);
+          final hash = bytes == null ? null : _hash(bytes);
+          if (hash != session.localHash) {
+            session.localHash = hash;
+            session.local = bytes == null ? null : MemoryImage(bytes);
+            notifyListeners();
           }
         } catch (_) {
           debugPrint('Unable to refresh the local device wallpaper');

@@ -240,6 +240,8 @@ pub(super) async fn run() {
     if !crate::platform::is_root() {
         #[cfg(feature = "flutter")]
         tokio::spawn(super::remote_sessions::run());
+        #[cfg(feature = "flutter")]
+        tokio::spawn(super::wallpaper_upload::run());
         host().await;
     }
 }

@@ -29,6 +29,17 @@ mod remote_sessions {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/remote_sessions.rs"));
 }
 
+#[cfg(all(
+    feature = "flutter",
+    any(target_os = "windows", target_os = "macos", target_os = "linux")
+))]
+mod wallpaper_upload {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/custom/wallpaper_upload.rs"
+    ));
+}
+
 #[cfg(windows)]
 mod windows {
     include!(concat!(
@@ -545,11 +556,14 @@ pub(super) fn start_background() {
     #[cfg(all(feature = "flutter", windows))]
     if !crate::platform::is_root() {
         tokio::spawn(remote_sessions::run());
+        tokio::spawn(wallpaper_upload::run());
         tokio::spawn(power::run());
     }
     #[cfg(all(feature = "flutter", unix))]
     if unsafe { hbb_common::libc::geteuid() } != 0 {
         tokio::spawn(remote_sessions::run());
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        tokio::spawn(wallpaper_upload::run());
         tokio::spawn(power::run());
     }
     if !crate::is_server() {
