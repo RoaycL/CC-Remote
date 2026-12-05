@@ -3967,6 +3967,28 @@ def patch_rendezvous_lan(overlay):
                 }''')
 
 
+def patch_md_legacy_dialogs(overlay):
+    """Upstream popups (password, 2FA, errors, confirms) use the MyDesk dialog chrome."""
+    common = "flutter/lib/common.dart"
+    imp = "import 'models/platform_model.dart';\n"
+    overlay.literal(common, "MyDesk legacy dialog import", imp,
+                    imp + "import 'package:flutter_hbb/mydesk/widgets/md_legacy_dialog.dart'; // MYDESK_UI\n")
+    anchor = "      child: AlertDialog(\n          scrollable: true,"
+    overlay.literal(common, "CustomAlertDialog uses the MyDesk dialog frame", anchor,
+                    "      child: isDesktop\n"
+                    "          ? MdLegacyDialog(\n"
+                    "              title: title,\n"
+                    "              content: content,\n"
+                    "              actions: actions,\n"
+                    "              contentBoxConstraints: contentBoxConstraints)\n"
+                    "          : AlertDialog(\n          scrollable: true,")
+    anchor = "  if (isDesktop || isWebDesktop) {\n    if (isOutline) {"
+    overlay.literal(common, "dialogButton uses the MyDesk buttons", anchor,
+                    "  if (isDesktop) {\n"
+                    "    return mdLegacyButton(translate(text), onPressed, isOutline, buttonStyle);\n"
+                    "  }\n" + anchor)
+
+
 def patch_same_account(overlay):
     peer_proto = "libs/base/protos/message.proto"
     for name, field in (("LoginRequest", "bytes same_account_grant"),
@@ -4792,6 +4814,7 @@ def main():
         patch_incoming_sessions(overlay)
         patch_audit_success(overlay)
         patch_ui(overlay, brand)
+        patch_md_legacy_dialogs(overlay)
         patch_windows(overlay, brand)
         patch_linux(overlay, brand)
         patch_updater(overlay)
