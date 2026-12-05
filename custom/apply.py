@@ -3967,6 +3967,24 @@ def patch_rendezvous_lan(overlay):
                 }''')
 
 
+def patch_md_setup_page(overlay):
+    """`--install` (CC-Remote-<ver>-setup.exe) opens the MyDesk setup window."""
+    main = "flutter/lib/main.dart"
+    imp = "import 'package:flutter_hbb/desktop/pages/install_page.dart';\n"
+    overlay.literal(main, "MyDesk setup page import", imp,
+                    imp + "import 'package:flutter_hbb/mydesk/setup/setup_page.dart'; // MYDESK_UI\n")
+    old = ("  _runApp('', const InstallPage(), MyTheme.currentThemeMode());\n"
+           "  WindowOptions windowOptions =\n"
+           "      getHiddenTitleBarWindowOptions(size: Size(800, 600), center: true);")
+    overlay.literal(main, "MyDesk setup window", old,
+                    "  _runApp('', const MdSetupPage(), ThemeMode.light); // MYDESK_UI\n"
+                    "  WindowOptions windowOptions =\n"
+                    "      getHiddenTitleBarWindowOptions(size: kMdSetupWindowSize, center: true);")
+    old = "    windowManager.setAlignment(Alignment.center); // ensure\n"
+    overlay.literal(main, "MyDesk setup window is fixed-size", old,
+                    old + "    windowManager.setResizable(false); // MYDESK_UI\n")
+
+
 def patch_md_legacy_dialogs(overlay):
     """Upstream popups (password, 2FA, errors, confirms) use the MyDesk dialog chrome."""
     common = "flutter/lib/common.dart"
@@ -4815,6 +4833,7 @@ def main():
         patch_audit_success(overlay)
         patch_ui(overlay, brand)
         patch_md_legacy_dialogs(overlay)
+        patch_md_setup_page(overlay)
         patch_windows(overlay, brand)
         patch_linux(overlay, brand)
         patch_updater(overlay)
