@@ -85,14 +85,16 @@ const Map<String, String> mdEn = {
   '添加收藏设备': "Add favorite",
   '修改备注': "Edit note",
   '请输入名称': "Enter a name",
-  '点击右上角「添加收藏设备」，把常用设备放在这里': "Use “Add favorite” at the top right to keep devices you use often here",
+  '点击右上角「添加收藏设备」，把常用设备放在这里':
+      "Use “Add favorite” at the top right to keep devices you use often here",
   '设备验证码（可选）': "Device code (optional)",
   '请输入设备验证码': "Enter the device code",
   '备注名称（可选）': "Note (optional)",
   '设备 ID 不正确': "Invalid device ID",
   '添加': "Add",
   '向同账号设备展示本机壁纸': "Show this device's wallpaper to my devices",
-  '在「我的设备」中用本机壁纸作为设备图片，仅同账号可见。': "Uses this device's wallpaper as its picture in My Devices. Only visible to your account.",
+  '在「我的设备」中用本机壁纸作为设备图片，仅同账号可见。':
+      "Uses this device's wallpaper as its picture in My Devices. Only visible to your account.",
   '账号安全': 'Account security',
   '网页账号中心': 'Web account center',
   '{0} 台': '{0} devices',
@@ -114,15 +116,18 @@ const Map<String, String> mdEn = {
   '正在处理上一条指令…': 'Still handling the previous command…',
   '重启「{0}」？': 'Restart "{0}"?',
   '关闭「{0}」？': 'Shut down "{0}"?',
-  '设备会立即重启，正在进行的远程连接会断开，未保存的内容可能丢失。': 'The device restarts right away. Active remote sessions will end and unsaved work may be lost.',
-  '设备会立即关机，未保存的内容可能丢失。之后需要在本地开机或通过远程开机才能再次连接。': 'The device shuts down right away and unsaved work may be lost. To connect again, turn it on locally or with remote power-on.',
+  '设备会立即重启，正在进行的远程连接会断开，未保存的内容可能丢失。':
+      'The device restarts right away. Active remote sessions will end and unsaved work may be lost.',
+  '设备会立即关机，未保存的内容可能丢失。之后需要在本地开机或通过远程开机才能再次连接。':
+      'The device shuts down right away and unsaved work may be lost. To connect again, turn it on locally or with remote power-on.',
   '正在发送重启指令…': 'Sending restart command…',
   '正在发送关机指令…': 'Sending shutdown command…',
   '设备正在重启': 'The device is restarting',
   '设备正在关机': 'The device is shutting down',
   '已发送重启指令': 'Restart command sent',
   '已发送关机指令': 'Shutdown command sent',
-  '对方关闭了「允许同账号设备远程重启/关机」': 'The device has turned off "Allow my devices to restart/shut down remotely"',
+  '对方关闭了「允许同账号设备远程重启/关机」':
+      'The device has turned off "Allow my devices to restart/shut down remotely"',
   '这台设备不支持此操作': 'This device doesn\'t support this',
   '登录已失效，请重新登录': 'Your sign-in has expired. Please sign in again',
   '上一条指令还在执行，请稍候': 'The previous command is still running, please wait',
@@ -130,17 +135,23 @@ const Map<String, String> mdEn = {
   '设备执行失败': 'The device could not do it',
   '发送失败，请稍后重试': 'Could not send. Try again later',
   '允许同账号设备远程重启/关机': 'Allow my devices to restart/shut down remotely',
-  '登录同一账号的设备可以在「更多工具」中让本机重启或关机。': 'Devices signed in to the same account can restart or shut down this device from More tools.',
-  '「{0}」仍处于锁屏状态，锁屏密码可能已经更改。输入新的锁屏密码，保存后会再试一次。': '"{0}" is still locked. Its lock-screen password may have changed. Enter the new one and we\'ll try again.',
+  '登录同一账号的设备可以在「更多工具」中让本机重启或关机。':
+      'Devices signed in to the same account can restart or shut down this device from More tools.',
+  '「{0}」仍处于锁屏状态，锁屏密码可能已经更改。输入新的锁屏密码，保存后会再试一次。':
+      '"{0}" is still locked. Its lock-screen password may have changed. Enter the new one and we\'ll try again.',
   '「{0}」已锁屏': '"{0}" is locked',
   '上次保存的锁屏密码没能解锁': 'The saved lock-screen password didn\'t unlock it',
-  '保存「{0}」的锁屏密码后，连接时如果对方处于锁屏状态，会自动解锁并进入桌面。': 'Save the lock-screen password for "{0}" and it will be unlocked automatically when you connect while it\'s locked.',
+  '保存「{0}」的锁屏密码后，连接时如果对方处于锁屏状态，会自动解锁并进入桌面。':
+      'Save the lock-screen password for "{0}" and it will be unlocked automatically when you connect while it\'s locked.',
   '保存失败，请重试': 'Could not save. Please try again',
   '保存并解锁': 'Save and unlock',
-  '密码加密保存在本机，只在连接时加密发给对方用于解锁，不会上传到服务器。': 'Stored encrypted on this computer. It is only sent, encrypted, to that device to unlock it and never uploaded to the server.',
+  '密码加密保存在本机，只在连接时加密发给对方用于解锁，不会上传到服务器。':
+      'Stored encrypted on this computer. It is only sent, encrypted, to that device to unlock it and never uploaded to the server.',
   '对方电脑的锁屏密码': 'The remote computer\'s lock-screen password',
-  '对方电脑锁屏时，用你为它保存的锁屏密码自动解锁并进入桌面。在设备的「⋯」菜单或远控中的「控制中心」里设置锁屏密码。': 'When the remote computer is locked, unlock it with the lock-screen password you saved for it. Set the password from the device\'s "⋯" menu or the Control Center during a session.',
-  '已保存「{0}」的锁屏密码。连接时如果对方处于锁屏状态，会自动解锁并进入桌面。输入新密码可替换。': 'The lock-screen password for "{0}" is saved and used to unlock it when you connect. Enter a new one to replace it.',
+  '对方电脑锁屏时，用你为它保存的锁屏密码自动解锁并进入桌面。在设备的「⋯」菜单或远控中的「控制中心」里设置锁屏密码。':
+      'When the remote computer is locked, unlock it with the lock-screen password you saved for it. Set the password from the device\'s "⋯" menu or the Control Center during a session.',
+  '已保存「{0}」的锁屏密码。连接时如果对方处于锁屏状态，会自动解锁并进入桌面。输入新密码可替换。':
+      'The lock-screen password for "{0}" is saved and used to unlock it when you connect. Enter a new one to replace it.',
   '已保存锁屏密码': 'Lock-screen password saved',
   '已清除锁屏密码': 'Lock-screen password removed',
   '已自动解锁': 'Unlocked',
@@ -149,17 +160,21 @@ const Map<String, String> mdEn = {
   '自动解锁失败': 'Could not unlock',
   '解锁「{0}」': 'Unlock "{0}"',
   '解锁被控端': 'Unlock remote computer',
-  '输入对方电脑的锁屏密码即可自动解锁并进入桌面。保存后，之后连接这台设备都会自动解锁。': 'Enter the remote computer\'s lock-screen password to unlock it. Once saved, it unlocks automatically every time you connect.',
-  '输入对方电脑的锁屏密码，保存后会自动解锁并进入桌面，之后连接这台设备都会自动解锁。': 'Enter the remote computer\'s lock-screen password. Once saved, it unlocks now and every time you connect.',
+  '输入对方电脑的锁屏密码即可自动解锁并进入桌面。保存后，之后连接这台设备都会自动解锁。':
+      'Enter the remote computer\'s lock-screen password to unlock it. Once saved, it unlocks automatically every time you connect.',
+  '输入对方电脑的锁屏密码，保存后会自动解锁并进入桌面，之后连接这台设备都会自动解锁。':
+      'Enter the remote computer\'s lock-screen password. Once saved, it unlocks now and every time you connect.',
   '连接时自动解锁': 'Unlock automatically when connecting',
   '锁屏密码': 'Lock-screen password',
   '锁屏密码…': 'Lock-screen password…',
   '锁屏密码（已保存）': 'Lock-screen password (saved)',
   '后台服务需要更新': 'Background service needs an update',
-  '刚安装了新版本，后台服务还在运行旧版本。更新后登录界面远控、设置同步等功能才会正常。需要输入一次电脑密码。': 'A new version was installed but the background service is still the old one. Update it so remote control at the login screen and settings sync work. You\'ll be asked for your computer password once.',
+  '刚安装了新版本，后台服务还在运行旧版本。更新后登录界面远控、设置同步等功能才会正常。需要输入一次电脑密码。':
+      'A new version was installed but the background service is still the old one. Update it so remote control at the login screen and settings sync work. You\'ll be asked for your computer password once.',
   '正在更新…': 'Updating…',
   '后台服务已更新': 'Background service updated',
-  '后台服务未更新，可稍后在这里重试': 'Background service wasn\'t updated. You can retry here later',
+  '后台服务未更新，可稍后在这里重试':
+      'Background service wasn\'t updated. You can retry here later',
   '已是最新版本': 'You\'re up to date',
   '好的': 'OK',
   '更新失败': 'Update failed',
@@ -653,166 +668,107 @@ const Map<String, String> mdEn = {
   '没有本地网络权限。请在「系统设置 → 隐私与安全性 → 本地网络」中允许 {0}。':
       'No local network permission. Allow {0} in System Settings → Privacy & Security → Local Network.',
   '登录已过期，请重新登录账号。': 'Your sign-in has expired. Sign in again.',
-  'CC远程':
-      'CC Remote',
-  '不支持按键 {0}':
-      'Key {0} is not supported',
-  '需要包含至少一个修饰键（{0}）':
-      'Include at least one modifier ({0})',
-  '已被「{0}」使用，保存将替换':
-      'Used by "{0}"; saving will replace it',
-  '可以使用':
-      'Available',
-  '按 Esc 取消':
-      'Press Esc to cancel',
-  '设置快捷键':
-      'Set Shortcut',
-  '替换':
-      'Replace',
-  '为「{0}」按下新的组合键':
-      'Press a new key combination for "{0}"',
-  '请按下组合键…':
-      'Press a key combination…',
-  '还没有账号？':
-      'No account?',
-  '注册':
-      'Sign up',
-  '密码':
-      'Password',
-  '正在登录…':
-      'Signing in…',
-  '正在获取登录方式…':
-      'Loading sign-in options…',
-  '无法获取其他登录方式':
-      'Couldn\'t load other sign-in options',
+  'CC远程': 'CC Remote',
+  '不支持按键 {0}': 'Key {0} is not supported',
+  '需要包含至少一个修饰键（{0}）': 'Include at least one modifier ({0})',
+  '已被「{0}」使用，保存将替换': 'Used by "{0}"; saving will replace it',
+  '可以使用': 'Available',
+  '按 Esc 取消': 'Press Esc to cancel',
+  '设置快捷键': 'Set Shortcut',
+  '替换': 'Replace',
+  '为「{0}」按下新的组合键': 'Press a new key combination for "{0}"',
+  '请按下组合键…': 'Press a key combination…',
+  '还没有账号？': 'No account?',
+  '注册': 'Sign up',
+  '密码': 'Password',
+  '正在登录…': 'Signing in…',
+  '正在获取登录方式…': 'Loading sign-in options…',
+  '无法获取其他登录方式': 'Couldn\'t load other sign-in options',
   '账号密码登录已关闭，且没有可用的其他登录方式':
       'Password sign-in is disabled and no other sign-in option is available',
-  '或':
-      'or',
-  '显示密码':
-      'Show password',
-  '隐藏密码':
-      'Hide password',
-  '仅使用临时验证码':
-      'One-time code only',
-  '仅使用自定义验证码':
-      'Custom code only',
-  '修改失败：{0}':
-      'Couldn\'t change: {0}',
-  '立即刷新':
-      'Refresh now',
-  '验证方式：':
-      'Verification: ',
-  '验证码设置':
-      'Code settings',
-  '复制 ID':
-      'Copy ID',
-  '使用你设置的自定义验证码连接本机':
-      'Peers connect with the custom code you set',
-  '启用功能快捷键':
-      'Enable shortcuts',
+  '或': 'or',
+  '显示密码': 'Show password',
+  '隐藏密码': 'Hide password',
+  '仅使用临时验证码': 'One-time code only',
+  '仅使用自定义验证码': 'Custom code only',
+  '修改失败：{0}': 'Couldn\'t change: {0}',
+  '立即刷新': 'Refresh now',
+  '验证方式：': 'Verification: ',
+  '验证码设置': 'Code settings',
+  '复制 ID': 'Copy ID',
+  '使用你设置的自定义验证码连接本机': 'Peers connect with the custom code you set',
+  '启用功能快捷键': 'Enable shortcuts',
   '开启后可在远控时用快捷键操作本机功能。':
       'When on, shortcuts trigger local actions during remote sessions.',
-  '无法连接你的中继服务器':
-      'Can\'t reach your relay server',
-  '这次连接需要中继服务器':
-      'This connection needs a relay server',
-  '检查网络设置':
-      'Check network settings',
-  '查看部署方法':
-      'How to deploy',
+  '无法连接你的中继服务器': 'Can\'t reach your relay server',
+  '这次连接需要中继服务器': 'This connection needs a relay server',
+  '检查网络设置': 'Check network settings',
+  '查看部署方法': 'How to deploy',
   '直连和打洞都没有成功，转而使用你设置的中继服务器时也连接失败。请确认中继服务器正在运行、端口已放行，并且地址填写正确。':
       'A direct connection and NAT traversal both failed, and connecting through your relay server failed too. Make sure the relay is running, its port is open and the address is correct.',
   '两台设备之间无法直接建立连接（常见于运营商网络或公司网络），需要通过中继服务器转发。{0} 不提供公共中继，你可以在自己的服务器上部署一个，只需几分钟。':
       'These two devices can\'t connect directly (common on carrier or corporate networks), so traffic has to go through a relay server. {0} doesn\'t provide a public relay; you can deploy one on your own server in a few minutes.',
-  '部署自己的中继服务器':
-      'Deploy your own relay server',
-  '填写中继地址':
-      'Enter relay address',
+  '部署自己的中继服务器': 'Deploy your own relay server',
+  '填写中继地址': 'Enter relay address',
   '中继只在两台设备无法直连时转发画面，流量走你自己的服务器。需要一台有公网 IP 的 Linux 服务器，并已安装 Docker。':
       'A relay only forwards traffic when two devices can\'t connect directly, and that traffic goes through your own server. You need a Linux server with a public IP and Docker installed.',
-  '创建配置文件':
-      'Create the config file',
+  '创建配置文件': 'Create the config file',
   '在服务器上新建一个目录，保存为 docker-compose.yml：':
       'Create a folder on the server and save this as docker-compose.yml:',
-  '启动中继':
-      'Start the relay',
-  '在该目录下运行：':
-      'In that folder, run:',
-  '放行端口':
-      'Open the port',
+  '启动中继': 'Start the relay',
+  '在该目录下运行：': 'In that folder, run:',
+  '放行端口': 'Open the port',
   '在服务器防火墙和云服务商安全组中放行 TCP 21117 端口。':
       'Allow TCP port 21117 in the server firewall and your cloud provider\'s security group.',
-  '填写到 {0}':
-      'Add it to {0}',
+  '填写到 {0}': 'Add it to {0}',
   '在发起控制和被控制的两台设备上，都打开「设置 → 网络」，在「中继服务器」中填写同一个公网 IP 或域名并保存。只填一端不会生效。':
       'On BOTH devices (the one connecting and the one being controlled), open Settings → Network, enter the same public IP or domain under Relay server, and save. Setting it on only one side won\'t work.',
-  '暂时无法验证账号':
-      'Can\'t verify your account right now',
-  '登录后才能连接':
-      'Sign in to connect',
-  '去登录':
-      'Sign in',
+  '暂时无法验证账号': 'Can\'t verify your account right now',
+  '登录后才能连接': 'Sign in to connect',
+  '去登录': 'Sign in',
   'ID 服务器无法确认你的账号状态，可能是网络波动或服务正在维护。请稍后重新连接。':
       'The ID server couldn\'t confirm your account. The network may be unstable or the service may be under maintenance. Try connecting again later.',
   '{0} 的连接服务仅对已登录用户开放。登录后重新发起连接即可，你的画面和数据仍然在设备之间直接传输。':
       '{0}\'s connection service is available to signed-in users only. Sign in and connect again. Your screen and data still travel directly between your devices.',
-  '登录后才能被远程':
-      'Sign in to be reachable',
+  '登录后才能被远程': 'Sign in to be reachable',
   '登录 {0} 账号后，其他人才能通过设备 ID 连接这台电脑':
       'Others can connect to this computer by its ID after you sign in to your {0} account',
-  '如何部署':
-      'How to set up',
+  '如何部署': 'How to set up',
   '中继设置会自动同步到你登录的其他设备。由你发起连接时，对方也会使用你的中继。':
       'Relay settings sync automatically to your other signed-in devices. When you start a connection, the other device uses your relay too.',
   '只在设备之间无法直连时使用。登录账号后，中继设置会自动同步到你的其他设备。':
       'Used only when devices can\'t connect directly. Sign in to sync relay settings to your other devices automatically.',
-  '中继地址':
-      'Relay address',
-  '中继密钥':
-      'Relay key',
-  '中继服务器的公钥，可留空':
-      'Relay server public key (optional)',
+  '中继地址': 'Relay address',
+  '中继密钥': 'Relay key',
+  '中继服务器的公钥，可留空': 'Relay server public key (optional)',
   '当前使用内置 ID 服务器。如需使用自建服务器，填写地址和公钥后保存。':
       'Using the built-in ID server. To use your own, enter its address and public key, then save.',
-  '留空使用内置服务器':
-      'Leave blank to use the built-in server',
-  '允许通过 IP 地址连接':
-      'Allow connections by IP address',
+  '留空使用内置服务器': 'Leave blank to use the built-in server',
+  '允许通过 IP 地址连接': 'Allow connections by IP address',
   '其他设备可输入本机 IP 地址直接连接。同一局域网内按 ID 连接时会自动直连，无需开启。':
       'Other devices can connect by entering this computer\'s IP address. Connections by ID on the same local network go direct automatically, so you don\'t need this for them.',
-  '使用内置服务器':
-      'Use built-in server',
-  '停用内置服务器':
-      'Stop using built-in server',
+  '使用内置服务器': 'Use built-in server',
+  '停用内置服务器': 'Stop using built-in server',
   '中继只在两台设备无法直连时转发画面，流量走你自己的服务器。需要一台有公网 IPv4 或 IPv6 地址的服务器（Linux，已安装 Docker）。':
       'A relay forwards the session only when two devices can\'t connect directly, and the traffic goes through your own server. You need a Linux server with a public IPv4 or IPv6 address and Docker installed.',
-  '查看中继密钥':
-      'Get the relay key',
+  '查看中继密钥': 'Get the relay key',
   '密钥用于阻止其他人使用你的中继，运行以下命令后复制输出内容：':
       'The key keeps others from using your relay. Run this command and copy the output:',
   '在服务器防火墙和云服务商安全组中放行 TCP 21117 端口。如果改用其他端口，端口号需不小于 1024。':
       'Open TCP port 21117 in the server firewall and your cloud provider\'s security group. If you use another port, it must be 1024 or higher.',
   '打开「设置 → 网络」，填写中继地址和密钥。登录后会自动同步到你的其他设备；由你发起连接时，对方也会使用你的中继，无需在对方设备上设置。':
       'Open Settings → Network and enter the relay address and key. Once you sign in, they sync to your other devices. When you start a connection, the other device uses your relay too, with no setup on its side.',
-  '无法确认对方身份':
-      'Can\'t verify this device',
-  '取消连接':
-      'Cancel',
-  '仍然连接':
-      'Connect anyway',
+  '无法确认对方身份': 'Can\'t verify this device',
+  '取消连接': 'Cancel',
+  '仍然连接': 'Connect anyway',
   '在局域网中找到了设备 {0}，但现在无法通过服务器核实它的身份，也没有与它连接过的记录。':
       'Device {0} answered on your local network, but its identity can\'t be checked with the server right now, and you haven\'t connected to it before.',
   '同一网络里的其他设备可能冒充它。确认这就是你要连接的电脑后再继续；继续之前不会发送密码。':
       'Another device on the same network could be pretending to be it. Continue only if you\'re sure this is the right computer. Your password isn\'t sent until you continue.',
-  '对方身份未经核实':
-      'Device not verified',
-  '局域网直连':
-      'Direct over local network',
-  '局域网':
-      'LAN',
-  '正在启动唤醒代理…':
-      'Starting the wake agent…',
+  '对方身份未经核实': 'Device not verified',
+  '局域网直连': 'Direct over local network',
+  '局域网': 'LAN',
+  '正在启动唤醒代理…': 'Starting the wake agent…',
   '这台设备的唤醒代理正由另一次登录使用，请稍后再试或在那边关闭。':
       'This device\'s wake agent is in use by another sign-in. Try again later or turn it off there.',
   '这个账号的唤醒代理数量已达上限，请先在其他设备上关闭「作为唤醒代理」。':
@@ -823,190 +779,120 @@ const Map<String, String> mdEn = {
       'Too many requests. Paused for a moment; it will resume automatically.',
   '这个账号登记的局域网数量已达上限，请在不再使用的设备上关闭远程开机后重试':
       'This account has reached its limit of registered networks. Turn off remote power-on on devices you no longer use, then try again.',
-  '操作太频繁了，请稍等片刻再试':
-      'Too many attempts. Wait a moment and try again.',
-  '用户名需为 2–32 个字符':
-      'Username must be 2–32 characters',
-  '请填写正确的邮箱':
-      'Enter a valid email address',
-  '邮箱格式不正确，不填也可以':
-      'This email address isn\'t valid (you can leave it empty)',
-  '密码需为 {0}–32 位':
-      'Password must be {0}–32 characters',
-  '两次输入的密码不一致':
-      'The passwords don\'t match',
-  '请输入图中的验证码':
-      'Enter the code shown in the image',
-  '注册成功，请登录':
-      'Account created. Please sign in',
-  '填写的信息有误，请检查后重试':
-      'Some details are incorrect. Check them and try again',
-  '验证码不正确或已过期，已换一张':
-      'The code was wrong or expired. Here\'s a new one',
+  '操作太频繁了，请稍等片刻再试': 'Too many attempts. Wait a moment and try again.',
+  '用户名需为 2–32 个字符': 'Username must be 2–32 characters',
+  '请填写正确的邮箱': 'Enter a valid email address',
+  '邮箱格式不正确，不填也可以': 'This email address isn\'t valid (you can leave it empty)',
+  '密码需为 {0}–32 位': 'Password must be {0}–32 characters',
+  '两次输入的密码不一致': 'The passwords don\'t match',
+  '请输入图中的验证码': 'Enter the code shown in the image',
+  '注册成功，请登录': 'Account created. Please sign in',
+  '填写的信息有误，请检查后重试': 'Some details are incorrect. Check them and try again',
+  '验证码不正确或已过期，已换一张': 'The code was wrong or expired. Here\'s a new one',
   '服务器暂未开放注册，请联系管理员':
       'Sign-up is turned off on this server. Contact your administrator',
-  '操作太频繁了，请 {0} 分钟后再试':
-      'Too many attempts. Try again in {0} min',
+  '操作太频繁了，请 {0} 分钟后再试': 'Too many attempts. Try again in {0} min',
   '暂时连不上账号服务器，请检查网络后重试':
       'Can\'t reach the account server. Check your network and try again',
   '注册没有成功，用户名可能已被占用，换一个试试':
       'Sign-up failed. The username may be taken; try another one',
-  '当前服务器不支持在客户端内注册':
-      'This server doesn\'t support signing up from the app',
-  '注册 {0} 账号':
-      'Create a {0} account',
-  '邮箱（选填）':
-      'Email (optional)',
-  '密码（{0}–32 位）':
-      'Password ({0}–32 characters)',
-  '确认密码':
-      'Confirm password',
-  '验证码':
-      'Code',
-  '正在注册…':
-      'Creating account…',
-  '已有账号？':
-      'Already have an account?',
-  '点击重试':
-      'Tap to retry',
-  '看不清？换一张':
-      'Can\'t read it? Get a new one',
-  '立即安装':
-      'Install now',
-  '重新安装':
-      'Reinstall',
-  '立即升级':
-      'Upgrade now',
-  '请选择安装位置':
-      'Choose an install location',
-  '需要管理员授权才能继续安装':
-      'Administrator permission is required to continue',
-  '安装完成，随时随地连接你的设备':
-      'Installed. Connect to your devices anywhere.',
-  '已安装 {0}，将更新到 {1}':
-      '{0} is installed and will be updated to {1}',
-  '安全、流畅的远程控制':
-      'Secure, smooth remote control',
-  '安装包不完整，请重新下载安装程序':
-      'The installer is incomplete. Please download it again.',
-  '我已阅读并同意':
-      'I have read and agree to the ',
-  '《用户许可协议》':
-      'License Agreement',
-  '收起选项':
-      'Fewer options',
-  '自定义安装':
-      'Custom install',
-  '正在等待管理员授权…':
-      'Waiting for administrator permission…',
-  '请在弹出的窗口中点击「是」':
-      'Click “Yes” in the window that appears',
-  '安装位置：{0}':
-      'Install location: {0}',
-  '安装过程中请勿关闭此窗口':
-      'Please keep this window open during installation',
-  '更新完成':
-      'Update complete',
-  '安装完成':
-      'Installation complete',
-  '立即体验':
-      'Open now',
-  '安装没有完成':
-      'Installation didn\'t finish',
-  '错误代码：{0}':
-      'Error code: {0}',
-  '退出':
-      'Quit',
+  '当前服务器不支持在客户端内注册': 'This server doesn\'t support signing up from the app',
+  '注册 {0} 账号': 'Create a {0} account',
+  '邮箱（选填）': 'Email (optional)',
+  '密码（{0}–32 位）': 'Password ({0}–32 characters)',
+  '确认密码': 'Confirm password',
+  '验证码': 'Code',
+  '正在注册…': 'Creating account…',
+  '已有账号？': 'Already have an account?',
+  '点击重试': 'Tap to retry',
+  '看不清？换一张': 'Can\'t read it? Get a new one',
+  '立即安装': 'Install now',
+  '重新安装': 'Reinstall',
+  '立即升级': 'Upgrade now',
+  '请选择安装位置': 'Choose an install location',
+  '需要管理员授权才能继续安装': 'Administrator permission is required to continue',
+  '安装完成，随时随地连接你的设备': 'Installed. Connect to your devices anywhere.',
+  '已安装 {0}，将更新到 {1}': '{0} is installed and will be updated to {1}',
+  '安全、流畅的远程控制': 'Secure, smooth remote control',
+  '安装包不完整，请重新下载安装程序': 'The installer is incomplete. Please download it again.',
+  '我已阅读并同意': 'I have read and agree to the ',
+  '《用户许可协议》': 'License Agreement',
+  '收起选项': 'Fewer options',
+  '自定义安装': 'Custom install',
+  '正在等待管理员授权…': 'Waiting for administrator permission…',
+  '请在弹出的窗口中点击「是」': 'Click “Yes” in the window that appears',
+  '安装位置：{0}': 'Install location: {0}',
+  '安装过程中请勿关闭此窗口': 'Please keep this window open during installation',
+  '更新完成': 'Update complete',
+  '安装完成': 'Installation complete',
+  '立即体验': 'Open now',
+  '安装没有完成': 'Installation didn\'t finish',
+  '错误代码：{0}': 'Error code: {0}',
+  '退出': 'Quit',
   '另一个程序正在安装，请等它完成后重试':
       'Another installation is in progress. Try again when it finishes.',
   '没有获得管理员权限，请重试并在弹窗中点击「是」':
       'Administrator permission wasn\'t granted. Try again and click “Yes”.',
   '电脑上已安装其他版本的 CC远程，请先在「设置 › 应用」中卸载后重试':
       'Another version of CC Remote is installed. Uninstall it in Settings › Apps, then try again.',
-  '安装位置无效，请换一个文件夹':
-      'That location can\'t be used. Choose another folder.',
-  '此电脑的管理员禁止了安装':
-      'Installation is blocked by this PC\'s administrator',
-  '安装已在进行中':
-      'Installation is already in progress',
+  '安装位置无效，请换一个文件夹': 'That location can\'t be used. Choose another folder.',
+  '此电脑的管理员禁止了安装': 'Installation is blocked by this PC\'s administrator',
+  '安装已在进行中': 'Installation is already in progress',
   '安装失败，请关闭正在运行的 CC远程 后重试':
       'Installation failed. Close CC Remote and try again.',
   '安装没有完成，请关闭正在运行的 CC远程 后重试':
       'Installation didn\'t finish. Close CC Remote and try again.',
-  '安装位置':
-      'Install location',
-  '浏览…':
-      'Browse…',
-  '添加到开始菜单':
-      'Add to Start menu',
-  '更换':
-      'Change',
-  '图片太大，请换一张小一点的图片':
-      'The image is too large. Choose a smaller one.',
-  '无法识别这张图片，请换一张 PNG 或 JPG':
-      'This image can\'t be read. Choose a PNG or JPG.',
-  '网络异常，请稍后重试':
-      'Network error. Please try again later.',
-  '已恢复为用户名':
-      'Reverted to your username',
-  '昵称已更新':
-      'Nickname updated',
+  '安装位置': 'Install location',
+  '浏览…': 'Browse…',
+  '添加到开始菜单': 'Add to Start menu',
+  '更换': 'Change',
+  '图片太大，请换一张小一点的图片': 'The image is too large. Choose a smaller one.',
+  '无法识别这张图片，请换一张 PNG 或 JPG': 'This image can\'t be read. Choose a PNG or JPG.',
+  '网络异常，请稍后重试': 'Network error. Please try again later.',
+  '已恢复为用户名': 'Reverted to your username',
+  '昵称已更新': 'Nickname updated',
   '昵称不能包含换行或特殊控制字符':
       'Nicknames can\'t contain line breaks or control characters',
-  '修改昵称':
-      'Change nickname',
-  '正在保存…':
-      'Saving…',
+  '修改昵称': 'Change nickname',
+  '正在保存…': 'Saving…',
   '昵称会显示在你的设备和网页版里，登录仍使用用户名 {0}。':
       'Your nickname appears on your devices and the web client. You still sign in with the username {0}.',
-  '昵称最多 {0} 个字':
-      'Nicknames can be up to {0} characters',
-  '留空则显示用户名':
-      'Leave empty to show your username',
-  '更换头像…':
-      'Change avatar…',
-  '移除头像':
-      'Remove avatar',
-  '移除后将显示昵称的首字。':
-      'The first letter of your nickname will be shown instead.',
-  '已移除头像':
-      'Avatar removed',
-  '头像已更新':
-      'Avatar updated',
-  '更换头像':
-      'Change avatar',
-  '未设置邮箱':
-      'No email set',
-  '最小化':
-      'Minimize',
-  '最大化':
-      'Maximize',
-  '向下还原':
-      'Restore Down',
-  '安全状态':
-      'Security',
-  '已开启，被控端屏幕不显示操作':
-      'On: the remote screen hides what you do',
-  '未开启，被控端旁人可见':
-      'Off: people at the remote computer can see',
-  '不播放被控端声音':
-      'Remote sound is not played',
-  '播放被控端声音':
-      'Remote sound is played',
-  '断开后自动锁定被控端':
-      'Locks the remote computer when you disconnect',
-  '未开启':
-      'Off',
-  '需关注':
-      'Needs attention',
-  '已保护':
-      'Protected',
-  '已建立远程连接':
-      'Remote connection established',
-  '显示远控窗口':
-      'Show remote window',
-  '被控中':
-      'Being controlled',
-  '本机正在控制{0}':
-      'This computer is controlling {0}',
+  '昵称最多 {0} 个字': 'Nicknames can be up to {0} characters',
+  '留空则显示用户名': 'Leave empty to show your username',
+  '更换头像…': 'Change avatar…',
+  '移除头像': 'Remove avatar',
+  '移除后将显示昵称的首字。': 'The first letter of your nickname will be shown instead.',
+  '已移除头像': 'Avatar removed',
+  '头像已更新': 'Avatar updated',
+  '更换头像': 'Change avatar',
+  '未设置邮箱': 'No email set',
+  '最小化': 'Minimize',
+  '最大化': 'Maximize',
+  '向下还原': 'Restore Down',
+  '安全状态': 'Security',
+  '已开启，被控端屏幕不显示操作': 'On: the remote screen hides what you do',
+  '未开启，被控端旁人可见': 'Off: people at the remote computer can see',
+  '不播放被控端声音': 'Remote sound is not played',
+  '播放被控端声音': 'Remote sound is played',
+  '断开后自动锁定被控端': 'Locks the remote computer when you disconnect',
+  '未开启': 'Off',
+  '需关注': 'Needs attention',
+  '已保护': 'Protected',
+  '已建立远程连接': 'Remote connection established',
+  '显示远控窗口': 'Show remote window',
+  '被控中': 'Being controlled',
+  '本机正在控制{0}': 'This computer is controlling {0}',
+  // Session control center, UU wording.
+  '结束远程自动锁屏': 'Lock when the session ends',
+  '启用观看模式': 'View only',
+  '真彩': 'True color',
+  '帧率上限': 'Frame rate limit',
+  '防窥模式': 'Privacy screen',
+  '被控端屏幕已防护，遮挡屏幕内容': 'Remote screen is covered',
+  '被控端屏幕未防护，旁人可见': 'Remote screen is visible to people nearby',
+  '被控静音': 'Mute remote',
+  '已静音': 'Muted',
+  '已外放': 'Playing out loud',
+  '自动锁屏': 'Auto lock',
+  '已防护': 'Protected',
 };

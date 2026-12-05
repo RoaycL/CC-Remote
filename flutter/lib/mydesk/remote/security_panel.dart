@@ -113,8 +113,8 @@ class _SecurityPanelState extends State<_SecurityPanel> {
         final privacyOn = privacy.value.isNotEmpty;
         final mute = _toggle(kShortcutActionToggleMute);
         final lockAfter = _toggle(kShortcutActionToggleLockAfterSessionEnd);
-        final attention = !security.trusted ||
-            (!privacyOn && lockAfter?.value != true);
+        final attention =
+            !security.trusted || (!privacyOn && lockAfter?.value != true);
 
         return DefaultTextStyle(
           style: const TextStyle(fontSize: 13, color: MdColors.textPrimary),
@@ -147,10 +147,10 @@ class _SecurityPanelState extends State<_SecurityPanel> {
               if (privacyMenus.isNotEmpty)
                 _Row(
                   icon: Icons.visibility_off_outlined,
-                  title: tr('隐私模式'),
-                  subtitle: privacyOn
-                      ? tr('已开启，被控端屏幕不显示操作')
-                      : tr('未开启，被控端旁人可见'),
+                  // UU Control.PrivacySecurity.* wording.
+                  title: tr('防窥模式'),
+                  subtitle:
+                      privacyOn ? tr('被控端屏幕已防护，遮挡屏幕内容') : tr('被控端屏幕未防护，旁人可见'),
                   trailing: _MdSwitch(
                     value: privacyOn,
                     onChanged: (on) {
@@ -167,8 +167,8 @@ class _SecurityPanelState extends State<_SecurityPanel> {
                   icon: mute.value
                       ? Icons.volume_off_outlined
                       : Icons.volume_up_outlined,
-                  title: tr('静音'),
-                  subtitle: mute.value ? tr('不播放被控端声音') : tr('播放被控端声音'),
+                  title: tr('被控静音'),
+                  subtitle: mute.value ? tr('已静音') : tr('已外放'),
                   trailing: _MdSwitch(
                     value: mute.value,
                     onChanged: mute.onChanged == null
@@ -179,10 +179,8 @@ class _SecurityPanelState extends State<_SecurityPanel> {
               if (lockAfter != null)
                 _Row(
                   icon: Icons.lock_clock_outlined,
-                  title: tr('结束后锁屏'),
-                  subtitle: lockAfter.value
-                      ? tr('断开后自动锁定被控端')
-                      : tr('未开启'),
+                  title: tr('自动锁屏'),
+                  subtitle: lockAfter.value ? tr('结束远程自动锁屏') : tr('未开启'),
                   trailing: _MdSwitch(
                     value: lockAfter.value,
                     onChanged: lockAfter.onChanged == null
@@ -233,7 +231,7 @@ class _Badge extends StatelessWidget {
           ),
           const SizedBox(width: 3),
           Text(
-            attention ? tr('需关注') : tr('已保护'),
+            attention ? tr('需关注') : tr('已防护'),
             style: TextStyle(fontSize: 12, color: color, height: 1.2),
           ),
         ],

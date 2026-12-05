@@ -160,45 +160,46 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
         // floating (fullscreen) and macOS variants keep the filled pill.
         final flat = isWindows && !widget.floating;
         return TextButton(
-        focusNode: _focusNode,
-        style: TextButton.styleFrom(
-          foregroundColor: const Color(0xff232933),
-          backgroundColor: flat
-              ? (controller.isOpen ? const Color(0x14000000) : null)
-              : widget.floating
-                  ? const Color(0xeef7f8fa)
-                  : const Color(0xffdfe2e5),
-          minimumSize: flat ? const Size(84, 28) : const Size(74, 22),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          padding: EdgeInsets.symmetric(horizontal: flat ? 10 : 8),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(isMacOS ? 5 : (flat ? 5 : 12)),
+          focusNode: _focusNode,
+          style: TextButton.styleFrom(
+            foregroundColor: const Color(0xff232933),
+            backgroundColor: flat
+                ? (controller.isOpen ? const Color(0x14000000) : null)
+                : widget.floating
+                    ? const Color(0xeef7f8fa)
+                    : const Color(0xffdfe2e5),
+            minimumSize: flat ? const Size(84, 28) : const Size(74, 22),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: EdgeInsets.symmetric(horizontal: flat ? 10 : 8),
+            shape: RoundedRectangleBorder(
+              borderRadius:
+                  BorderRadius.circular(isMacOS ? 5 : (flat ? 5 : 12)),
+            ),
+            textStyle: TextStyle(
+              fontSize: flat ? 13 : 12,
+              fontWeight: flat ? FontWeight.w500 : FontWeight.w600,
+            ),
           ),
-          textStyle: TextStyle(
-            fontSize: flat ? 13 : 12,
-            fontWeight: flat ? FontWeight.w500 : FontWeight.w600,
-          ),
-        ),
-        onPressed: _loading
-            ? null
-            : () {
-                if (controller.isOpen) {
-                  controller.close();
-                } else {
-                  _open(controller);
-                }
-              },
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (flat) ...[
-              const Icon(Icons.tune_rounded, size: 16),
-              const SizedBox(width: 6),
+          onPressed: _loading
+              ? null
+              : () {
+                  if (controller.isOpen) {
+                    controller.close();
+                  } else {
+                    _open(controller);
+                  }
+                },
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (flat) ...[
+                const Icon(Icons.tune_rounded, size: 16),
+                const SizedBox(width: 6),
+              ],
+              Text(tr('控制中心')),
             ],
-            Text(tr('控制中心')),
-          ],
-        ),
-      );
+          ),
+        );
       },
     );
   }
@@ -211,20 +212,21 @@ Widget _item(
   bool? checked,
   Color? color,
   String? hint,
-}) => MenuItemButton(
-  style: _itemStyle,
-  leadingIcon: checked == true
-      ? SizedBox(
-          width: _menuIcon,
-          child: Text(isMacOS ? '✓' : '•', textAlign: TextAlign.center),
-        )
-      : Icon(checked == null ? icon : null, size: _menuIcon, color: color),
-  trailingIcon: hint == null
-      ? null
-      : Text(hint, style: const TextStyle(color: Color(0xff626a75))),
-  onPressed: onPressed,
-  child: Text(label, style: TextStyle(color: color)),
-);
+}) =>
+    MenuItemButton(
+      style: _itemStyle,
+      leadingIcon: checked == true
+          ? SizedBox(
+              width: _menuIcon,
+              child: Text(isMacOS ? '✓' : '•', textAlign: TextAlign.center),
+            )
+          : Icon(checked == null ? icon : null, size: _menuIcon, color: color),
+      trailingIcon: hint == null
+          ? null
+          : Text(hint, style: const TextStyle(color: Color(0xff626a75))),
+      onPressed: onPressed,
+      child: Text(label, style: TextStyle(color: color)),
+    );
 
 Widget _submenu(String label, IconData icon, List<Widget> children) =>
     SubmenuButton(
@@ -236,20 +238,20 @@ Widget _submenu(String label, IconData icon, List<Widget> children) =>
     );
 
 Widget _toggle(String label, TToggleMenu menu) => _item(
-  label,
-  checked: menu.value,
-  onPressed: menu.onChanged == null
-      ? null
-      : () => menu.onChanged?.call(!menu.value),
-);
+      label,
+      checked: menu.value,
+      onPressed: menu.onChanged == null
+          ? null
+          : () => menu.onChanged?.call(!menu.value),
+    );
 
 Widget _radio(String label, TRadioMenu<String> menu) => _item(
-  label,
-  checked: menu.value == menu.groupValue,
-  onPressed: menu.onChanged == null
-      ? null
-      : () => menu.onChanged?.call(menu.value),
-);
+      label,
+      checked: menu.value == menu.groupValue,
+      onPressed: menu.onChanged == null
+          ? null
+          : () => menu.onChanged?.call(menu.value),
+    );
 
 class _SessionMenu {
   _SessionMenu(this.context, this.ffi, this.session);
@@ -296,11 +298,23 @@ class _SessionMenu {
     ];
     final display = pi.tryGetDisplayIfNotAllDisplay();
     final displayIndex = pi.currentDisplay;
-    final sound = _displayToggle(toggles, kShortcutActionToggleMute, tr('静音'));
+    // UU Control.Menu.playVoice: a "play remote sound" check, i.e. not muted.
+    final mute = toggles
+        .where((menu) => menu.actionId == kShortcutActionToggleMute)
+        .firstOrNull;
+    final sound = mute == null
+        ? null
+        : _item(
+            tr('播放被控端声音'),
+            checked: !mute.value,
+            onPressed: mute.onChanged == null
+                ? null
+                : () => mute.onChanged?.call(!mute.value),
+          );
     final lockAfter = _displayToggle(
       toggles,
       kShortcutActionToggleLockAfterSessionEnd,
-      tr('结束后锁屏'),
+      tr('结束远程自动锁屏'),
     );
     final network = _displayToggle(
       toggles,
@@ -363,7 +377,7 @@ class _SessionMenu {
                 ) !=
                 'Y')
           _item(
-            tr('观看模式'),
+            tr('启用观看模式'),
             checked: model.viewOnly,
             onPressed: () =>
                 ffi.shortcutModel.onTriggered(kShortcutActionToggleViewOnly),
@@ -428,8 +442,7 @@ class _SessionMenu {
           for (final size in pi.resolutions)
             _item(
               '${size.width}×${size.height}',
-              checked:
-                  size.width == (display.width / display.scale).round() &&
+              checked: size.width == (display.width / display.scale).round() &&
                   size.height == (display.height / display.scale).round(),
               onPressed: () => change(size.width, size.height),
             ),
@@ -448,7 +461,8 @@ class _SessionMenu {
     final percents = {
       ...[100, 125, 150, 175, 200],
       scale,
-    }.toList()..sort();
+    }.toList()
+      ..sort();
     return [
       ...window,
       _submenu(tr('自定义缩放'), Icons.zoom_in, [
@@ -480,13 +494,14 @@ class _SessionMenu {
     final automaticPreset = isMacOS && preferred != kRemoteImageQualityCustom
         ? preferred
         : kRemoteImageQualityBalanced;
-    final auto =
-        quality.where((menu) => menu.value == automaticPreset).firstOrNull ??
+    final auto = quality
+            .where((menu) => menu.value == automaticPreset)
+            .firstOrNull ??
         quality.firstWhere((menu) => menu.value == kRemoteImageQualityBalanced);
     final trueColor = _displayToggle(
       toggles,
       kShortcutActionToggleTrueColor,
-      tr('真彩 4:4:4'),
+      tr('真彩'),
     );
     final labels = {
       kRemoteImageQualityBest: tr('画质优先'),
@@ -516,7 +531,7 @@ class _SessionMenu {
         _radio(labels[menu.value] ?? _menuLabel(menu.child, menu.value), menu),
       if (fpsItems.isNotEmpty)
         if (isMacOS)
-          _submenu(tr('帧率'), Icons.speed, fpsItems)
+          _submenu(tr('帧率上限'), Icons.speed, fpsItems)
         else ...[
           const Divider(height: 8),
           ...fpsItems,
@@ -542,7 +557,8 @@ class _SessionMenu {
     final locked = switch (unlock.state) {
       MdAutoUnlockState.locked ||
       MdAutoUnlockState.failed ||
-      MdAutoUnlockState.needsPassword => true,
+      MdAutoUnlockState.needsPassword =>
+        true,
       _ => false,
     };
     return [
@@ -550,9 +566,8 @@ class _SessionMenu {
         _item(
           tr('解锁被控端'),
           icon: Icons.lock_open_rounded,
-          onPressed: model.keyboard
-              ? () => mdUnlockSession(context, ffi, name)
-              : null,
+          onPressed:
+              model.keyboard ? () => mdUnlockSession(context, ffi, name) : null,
         ),
       _item(
         unlock.hasSavedPassword ? tr('锁屏密码（已保存）') : tr('锁屏密码…'),
@@ -571,13 +586,13 @@ class _SessionMenu {
     final options = toolbarPrivacyMode(privacy, context, id, ffi);
     return switch (options.length) {
       0 => [],
-      1 => [_toggle(tr('隐私模式'), options.single)],
+      1 => [_toggle(tr('防窥模式'), options.single)],
       _ => [
-        _submenu(tr('隐私模式'), Icons.visibility_off_outlined, [
-          for (final menu in options)
-            _toggle(_menuLabel(menu.child, tr('隐私模式')), menu),
-        ]),
-      ],
+          _submenu(tr('防窥模式'), Icons.visibility_off_outlined, [
+            for (final menu in options)
+              _toggle(_menuLabel(menu.child, tr('防窥模式')), menu),
+          ]),
+        ],
     };
   }
 
@@ -629,6 +644,6 @@ class _SessionMenu {
 }
 
 String _menuLabel(Widget child, String fallback) => switch (child) {
-  Text(data: final String label) => label,
-  _ => fallback,
-};
+      Text(data: final String label) => label,
+      _ => fallback,
+    };
