@@ -17,82 +17,143 @@ import 'floating_ball.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
 
-// UU 4.50 control-center menu, measured 1:1 from the Windows client and its
-// /control/menu/new_menu_*.svg assets (20x20 icons, 6x12 arrow): 276 px wide,
-// #F7F7F7 panel with a 1 px #EAEAEA border and 4 px corners, 32 px rows with
-// a 28 px #E0E0E0 hover band inset 4/2 px, 14 px text, 1 px #EFEFEF
+// Windows: UU 4.50 Windows control-center menu, measured 1:1 from the client
+// and its /control/menu/new_menu_*.svg assets (20x20 icons, 6x12 arrow):
+// 276 px wide, #F7F7F7 panel, 1 px #EAEAEA border, 4 px corners, 32 px rows
+// with a 28 px #E0E0E0 hover band inset 4/2 px, 14 px text, 1 px #EFEFEF
 // full-width separators.
-const double _menuIcon = 20;
-const _menuText = Color(0xff040b18);
-const _menuHint = Color(0xff4d504f);
-const _menuSubtle = Color(0xff606266);
-const _menuArrow = Color(0xff6b6b6b);
-const _menuExit = Color(0xffc94032);
+//
+// macOS: UU Mac builds this menu as a native NSMenu (FloatingBallMenuViewModel
+// + NSMenuDelegate, ✓ marks, "fnF" style shortcuts) in the light Aqua
+// appearance. Metrics measured from a native NSMenu on this macOS: 13 pt menu
+// font in labelColor (black 85%), 24 px rows, a #3478F6 highlight with white
+// text inset 6 px with 6 px corners, ✓ 8 px and text 25 px into the
+// highlight, 11 px separator rows with a black 10% line from the text column
+// to 17 px before the edge, 6x9 chevron and shortcuts in black 50%, 12 px
+// panel corners, no item icons.
+final bool _mac = isMacOS;
+final double _menuIcon = _mac ? 0 : 20;
+final Color _menuText = _mac ? const Color(0xd9000000) : const Color(0xff040b18);
+final Color _menuHint = _mac ? const Color(0x80000000) : const Color(0xff4d504f);
+final Color _menuSubtle =
+    _mac ? const Color(0x80000000) : const Color(0xff606266);
+final Color _menuArrow = _mac ? const Color(0x80000000) : const Color(0xff6b6b6b);
+final Color _menuExit = _mac ? const Color(0xffff3b30) : const Color(0xffc94032);
+const _macHighlight = Color(0xff3478f6);
 
-const _menuStyle = MenuStyle(
-  backgroundColor: WidgetStatePropertyAll(Color(0xfff7f7f7)),
-  surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
-  shadowColor: WidgetStatePropertyAll(Color(0x33000000)),
-  elevation: WidgetStatePropertyAll(2),
-  padding: WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 1)),
+final _menuStyle = MenuStyle(
+  backgroundColor: WidgetStatePropertyAll(
+      _mac ? const Color(0xf5f6f6f6) : const Color(0xfff7f7f7)),
+  surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+  shadowColor: WidgetStatePropertyAll(
+      _mac ? const Color(0x59000000) : const Color(0x33000000)),
+  elevation: WidgetStatePropertyAll(_mac ? 10 : 2),
+  padding: WidgetStatePropertyAll(
+      EdgeInsets.symmetric(vertical: _mac ? 4 : 1)),
   shape: WidgetStatePropertyAll(
     RoundedRectangleBorder(
-      side: BorderSide(color: Color(0xffeaeaea)),
-      borderRadius: BorderRadius.all(Radius.circular(4)),
+      side: BorderSide(
+          color: _mac ? const Color(0x1f000000) : const Color(0xffeaeaea),
+          width: _mac ? 0.5 : 1),
+      borderRadius: BorderRadius.all(Radius.circular(_mac ? 12 : 4)),
     ),
   ),
 );
 
+bool _active(Set<WidgetState> states) =>
+    states.contains(WidgetState.hovered) ||
+    states.contains(WidgetState.focused) ||
+    states.contains(WidgetState.pressed);
+
 final _itemStyle = ButtonStyle(
   foregroundColor: WidgetStateProperty.resolveWith(
     (states) => states.contains(WidgetState.disabled)
-        ? const Color(0xffa8abb2)
-        : _menuText,
+        ? (_mac ? const Color(0x42000000) : const Color(0xffa8abb2))
+        : (_mac && _active(states) ? Colors.white : _menuText),
   ),
   backgroundColor: WidgetStateProperty.resolveWith(
-    (states) => states.contains(WidgetState.hovered) ||
-            states.contains(WidgetState.focused) ||
-            states.contains(WidgetState.pressed)
-        ? const Color(0xffe0e0e0)
+    (states) => !states.contains(WidgetState.disabled) && _active(states)
+        ? (_mac ? _macHighlight : const Color(0xffe0e0e0))
         : Colors.transparent,
   ),
   overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-  minimumSize: const WidgetStatePropertyAll(Size(268, 28)),
-  padding: const WidgetStatePropertyAll(EdgeInsets.only(left: 8, right: 7)),
-  shape: const WidgetStatePropertyAll(
-    RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4))),
-  ),
-  textStyle: const WidgetStatePropertyAll(TextStyle(fontSize: 14)),
+  minimumSize: WidgetStatePropertyAll(_mac ? const Size(0, 24) : const Size(268, 28)),
+  padding: WidgetStatePropertyAll(_mac
+      ? const EdgeInsets.only(left: 8, right: 14)
+      : const EdgeInsets.only(left: 8, right: 7)),
+  shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(Radius.circular(_mac ? 6 : 4)))),
+  textStyle: WidgetStatePropertyAll(TextStyle(fontSize: _mac ? 13 : 14)),
 );
 
-/// 1 px full-width separator (UU: #EFEFEF, no extra margin).
-const Widget _sep = SizedBox(
-  height: 1,
-  child: ColoredBox(color: Color(0xffefefef)),
-);
+/// Separator: Windows 1 px full-width #EFEFEF; macOS an 11 px row with a
+/// 1 px black 10% line from the text column (31 px) to 17 px from the edge.
+final Widget _sep = _mac
+    ? const Padding(
+        padding: EdgeInsets.fromLTRB(31, 5, 17, 5),
+        child: SizedBox(
+            height: 1, child: ColoredBox(color: Color(0x1a000000))),
+      )
+    : const SizedBox(
+        height: 1,
+        child: ColoredBox(color: Color(0xffefefef)),
+      );
 
-/// The 4/2 px inset that turns a 32 px row into UU's 28 px hover band.
-Widget _row(Widget child) =>
-    Padding(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2), child: child);
+/// Windows: 4/2 px inset turns a 32 px row into the 28 px hover band.
+/// macOS: the 24 px highlight is inset 6 px from the panel sides.
+Widget _row(Widget child) => Padding(
+    padding: _mac
+        ? const EdgeInsets.symmetric(horizontal: 6)
+        : const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+    child: child);
 
-/// Leading slot: a 20 px icon box plus 2 px so the 12 px label gap of
-/// MenuItemButton lands the text 42 px into the band, like UU.
-Widget _lead(Widget? child) => SizedBox(
-      width: _menuIcon + 2,
-      height: _menuIcon,
-      child: Align(alignment: Alignment.centerLeft, child: child),
-    );
+/// Leading slot. Windows: a 20 px icon box plus 2 px, so the 12 px label gap
+/// lands the text 42 px into the band. macOS: the ✓ column, 5 px wide so the
+/// text lands 25 px into the highlight.
+Widget _lead(Widget? child) => _mac
+    ? SizedBox(
+        width: 5,
+        height: 16,
+        child: OverflowBox(
+            alignment: Alignment.centerLeft, maxWidth: 14, child: child),
+      )
+    : SizedBox(
+        width: _menuIcon + 2,
+        height: _menuIcon,
+        child: Align(alignment: Alignment.centerLeft, child: child),
+      );
 
-/// UU new_menu_arrow_right.svg: a 6x12 chevron.
+/// Secondary-coloured text that turns white with the macOS highlight.
+class _Hint extends StatelessWidget {
+  const _Hint(this.text);
+  final String text;
+  @override
+  Widget build(BuildContext context) {
+    final fg = DefaultTextStyle.of(context).style.color;
+    return Text(text,
+        style: TextStyle(
+            fontSize: _mac ? 13 : 14,
+            color: _mac && fg == Colors.white ? Colors.white : _menuHint));
+  }
+}
+
+/// Submenu arrow: UU Windows new_menu_arrow_right.svg is 6x12; the native
+/// macOS chevron is 6x9.
 class _Chevron extends StatelessWidget {
   const _Chevron();
   @override
-  Widget build(BuildContext context) =>
-      const CustomPaint(size: Size(6, 12), painter: _ChevronPainter());
+  Widget build(BuildContext context) {
+    final fg = DefaultTextStyle.of(context).style.color;
+    return CustomPaint(
+        size: _mac ? const Size(6, 9) : const Size(6, 12),
+        painter: _ChevronPainter(
+            _mac && fg == Colors.white ? Colors.white : _menuArrow));
+  }
 }
 
 class _ChevronPainter extends CustomPainter {
-  const _ChevronPainter();
+  const _ChevronPainter(this.color);
+  final Color color;
   @override
   void paint(Canvas canvas, Size size) {
     canvas.drawPath(
@@ -101,16 +162,16 @@ class _ChevronPainter extends CustomPainter {
         ..lineTo(size.width - 0.75, size.height / 2)
         ..lineTo(0.75, size.height - 0.75),
       Paint()
-        ..color = _menuArrow
+        ..color = color
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.3
+        ..strokeWidth = _mac ? 1.5 : 1.3
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round,
     );
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(_ChevronPainter old) => old.color != color;
 }
 
 String? _shortcutHint(String action) {
@@ -304,43 +365,48 @@ Widget _item(
   String? hint,
 }) =>
     _row(MenuItemButton(
-      style: _itemStyle,
-      // UU: Windows marks the chosen option with a bullet, macOS with a check.
+      style: color == null || !_mac
+          ? _itemStyle
+          : _itemStyle.copyWith(
+              foregroundColor: WidgetStateProperty.resolveWith((states) =>
+                  _active(states) ? Colors.white : color)),
+      // UU: Windows marks the chosen option with a bullet, macOS (native
+      // NSMenu) with a check; only Windows shows item icons.
       leadingIcon: _lead(checked == true
-          ? SizedBox(
-              width: _menuIcon,
-              child: Text(isMacOS ? '✓' : '•',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 14, color: _menuText)),
-            )
-          : checked == null && icon != null
+          ? Text(_mac ? '✓' : '•',
+              textAlign: _mac ? TextAlign.left : TextAlign.center,
+              style: TextStyle(fontSize: _mac ? 13 : 14))
+          : checked == null && icon != null && !_mac
               ? Icon(icon, size: _menuIcon, color: color ?? _menuText)
               : null),
-      trailingIcon: hint == null
-          ? null
-          : Text(hint,
-              style: const TextStyle(fontSize: 14, color: _menuHint)),
+      trailingIcon: hint == null ? null : _Hint(hint),
       onPressed: onPressed,
-      child: Text(label, style: TextStyle(color: color)),
+      child: Text(label, style: _mac ? null : TextStyle(color: color)),
     ));
 
 Widget _submenu(String label, IconData icon, List<Widget> children) =>
     _row(SubmenuButton(
       style: _itemStyle,
       menuStyle: _menuStyle,
-      alignmentOffset: const Offset(4, -3),
-      leadingIcon: _lead(Icon(icon, size: _menuIcon, color: _menuText)),
+      alignmentOffset: _mac ? const Offset(6, -4) : const Offset(4, -3),
+      leadingIcon: _lead(
+          _mac ? null : Icon(icon, size: _menuIcon, color: _menuText)),
       trailingIcon: const _Chevron(),
       menuChildren: children,
       child: Text(label),
     ));
 
-/// UU section title inside a submenu (键盘 / 鼠标 / 麦克风).
+/// Section title inside a submenu (键盘 / 鼠标 / 麦克风). macOS: a native
+/// section header, 11 pt semibold secondary, in the text column.
 Widget _header(String label) => Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      padding: _mac
+          ? const EdgeInsets.fromLTRB(31, 6, 14, 2)
+          : const EdgeInsets.fromLTRB(12, 8, 12, 4),
       child: Text(label,
-          style: const TextStyle(
-              fontSize: 12, fontWeight: FontWeight.w600, color: _menuSubtle)),
+          style: TextStyle(
+              fontSize: _mac ? 11 : 12,
+              fontWeight: FontWeight.w600,
+              color: _menuSubtle)),
     );
 
 Widget _toggle(String label, TToggleMenu menu) => _item(
@@ -757,9 +823,10 @@ class _SessionMenu {
         _sep,
         _row(MenuItemButton(
           style: _itemStyle.copyWith(
-            minimumSize: const WidgetStatePropertyAll(Size(268, 46)),
-            padding: const WidgetStatePropertyAll(
-                EdgeInsets.only(left: 8, right: 12, top: 5, bottom: 5)),
+            minimumSize: WidgetStatePropertyAll(
+                _mac ? const Size(0, 40) : const Size(268, 46)),
+            padding: WidgetStatePropertyAll(EdgeInsets.only(
+                left: 8, right: _mac ? 14 : 12, top: 4, bottom: 4)),
           ),
           leadingIcon: _lead(null),
           onPressed: () => model.reconnect(ffi.dialogManager, sid, true),
@@ -769,8 +836,17 @@ class _SessionMenu {
             children: [
               Text(tr('使用安全中转连接')),
               const SizedBox(height: 2),
-              Text(tr('画面卡顿时，可提升流畅度，仅本次远控生效。'),
-                  style: const TextStyle(fontSize: 12, color: _menuSubtle)),
+              // macOS: native NSMenuItem subtitle, 11 pt secondary.
+              Builder(
+                builder: (context) => Text(
+                    tr('画面卡顿时，可提升流畅度，仅本次远控生效。'),
+                    style: TextStyle(
+                        fontSize: _mac ? 11 : 12,
+                        color: DefaultTextStyle.of(context).style.color ==
+                                Colors.white
+                            ? Colors.white
+                            : _menuSubtle)),
+              ),
             ],
           ),
         )),

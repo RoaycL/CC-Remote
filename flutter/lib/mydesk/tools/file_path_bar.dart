@@ -69,7 +69,9 @@ class _MenuButtonState extends State<MenuButton> {
     }
     final enabled = widget.onPressed != null;
     final side = mdPathBarHeight;
-    final icon = isWindows ? 16.0 : 14.0;
+    // UU Mac glyphs are small: icon_file_left 6x11, icon_file_parent 11x6,
+    // icon_file_refresh 11x14.
+    final icon = isWindows ? 16.0 : 12.0;
     Widget button = MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hover = true),
