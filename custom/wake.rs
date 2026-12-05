@@ -48,6 +48,11 @@ mod windows {
     ));
 }
 
+#[cfg(any(test, all(feature = "flutter", any(target_os = "macos", windows))))]
+mod update_background {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/update_background.rs"));
+}
+
 #[cfg(windows)]
 pub(super) fn dispatch_worker(args: &[String]) -> bool {
     if args.len() == 1 && args[0] == windows::ARG {
@@ -365,7 +370,7 @@ fn wake_server(api: &str) -> Option<Url> {
 }
 const CONFIG_INTERVAL: Duration = Duration::from_secs(3);
 
-fn try_lock(name: &str) -> io::Result<Option<File>> {
+pub(crate) fn try_lock(name: &str) -> io::Result<Option<File>> {
     let path = Config::path(name);
     let parent = path
         .parent()
@@ -569,9 +574,16 @@ pub(super) fn start_background() {
     if !crate::is_server() {
         return;
     }
+    #[cfg(all(feature = "flutter", target_os = "macos"))]
+    if unsafe { hbb_common::libc::geteuid() } != 0 {
+        tokio::spawn(update_background::run());
+    }
     #[cfg(windows)]
     if crate::platform::is_root() {
         tokio::spawn(windows::supervise());
+    } else {
+        #[cfg(feature = "flutter")]
+        tokio::spawn(update_background::run());
     }
     #[cfg(unix)]
     if unsafe { hbb_common::libc::geteuid() } != 0 {

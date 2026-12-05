@@ -1,6 +1,6 @@
 use super::download::verify_file_sha256;
 use hbb_common::{
-    bail, log,
+    bail, config::Config, log,
     sysinfo::{Pid, System},
     ResultType,
 };
@@ -324,6 +324,19 @@ fn remove_download(path: &Path) {
 }
 
 const CACHE_PREFIX: &str = "mydesk-update-";
+const OPERATION_LOCK: &str = "mydesk-update-operation.lock";
+
+fn cache_root() -> io::Result<PathBuf> {
+    let path = Config::path("mydesk-update-cache");
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "missing update cache directory",
+        ));
+    }
+    fs::create_dir_all(&path)?;
+    Ok(path)
+}
 
 fn new_cache_path(root: &Path, filename: &str) -> io::Result<PathBuf> {
     let directory = root.join(format!(
@@ -354,7 +367,17 @@ fn discard_cache(path: &Path) {
     }
 }
 
-fn cleanup_startup(root: &Path, latest: Option<(&Asset, &str)>) -> io::Result<Option<PathBuf>> {
+enum CacheScan {
+    Legacy,
+    Startup,
+    Reuse,
+}
+
+fn scan_cache(
+    root: &Path,
+    latest: Option<(&Asset, &str)>,
+    scan: CacheScan,
+) -> io::Result<Option<PathBuf>> {
     let entries = fs::read_dir(root)?;
     let mut processes = System::new();
     let mut ready = None;
@@ -367,19 +390,19 @@ fn cleanup_startup(root: &Path, latest: Option<(&Asset, &str)>) -> io::Result<Op
         else {
             continue;
         };
-        let uuid =
+        let (uuid, live) =
             if let Some((pid, uuid)) = name.split_once('-').filter(|(_, uuid)| uuid.len() == 36) {
                 let Ok(pid) = pid.parse::<u32>() else {
                     continue;
                 };
-                if processes.refresh_process(Pid::from_u32(pid)) {
-                    continue;
-                }
-                uuid
+                (uuid, processes.refresh_process(Pid::from_u32(pid)))
             } else {
-                name
+                (name, false)
             };
-        if uuid::Uuid::parse_str(uuid).is_err() || !entry.file_type()?.is_dir() {
+        if (live && matches!(scan, CacheScan::Legacy))
+            || uuid::Uuid::parse_str(uuid).is_err()
+            || !entry.file_type()?.is_dir()
+        {
             continue;
         }
         #[cfg(unix)]
@@ -393,7 +416,22 @@ fn cleanup_startup(root: &Path, latest: Option<(&Asset, &str)>) -> io::Result<Op
             let candidate = entry.path().join(filename);
             if verified(&candidate, asset) {
                 let path = new_cache_path(root, filename)?;
-                match fs::rename(&candidate, &path) {
+                // Keep the original owner's install and cancellation paths valid.
+                let recovered = if live {
+                    fs::hard_link(&candidate, &path).or_else(|_| {
+                        fs::copy(&candidate, &path)?;
+                        if !verified(&path, asset) {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "cached update copy failed verification",
+                            ));
+                        }
+                        Ok(())
+                    })
+                } else {
+                    fs::rename(&candidate, &path)
+                };
+                match recovered {
                     Ok(()) => ready = Some(path),
                     Err(err) => {
                         remove_download(&path);
@@ -402,9 +440,37 @@ fn cleanup_startup(root: &Path, latest: Option<(&Asset, &str)>) -> io::Result<Op
                 }
             }
         }
-        discard_cache(&entry.path());
+        if !live && (!matches!(scan, CacheScan::Reuse) || ready.is_some()) {
+            discard_cache(&entry.path());
+        }
+        if ready.is_some() && matches!(scan, CacheScan::Reuse) {
+            break;
+        }
     }
     Ok(ready)
+}
+
+fn use_cached(
+    path: &mut Option<PathBuf>,
+    root: &Path,
+    asset: &Asset,
+    filename: &str,
+) -> io::Result<bool> {
+    if let Some(path) = path.as_ref() {
+        if verified(path, asset) {
+            return Ok(true);
+        }
+        super::remove_update_file(path);
+    }
+    let Some(cached) = scan_cache(root, Some((asset, filename)), CacheScan::Reuse)? else {
+        return Ok(false);
+    };
+    if let Some(previous) = path.replace(cached) {
+        if let Some(directory) = previous.parent() {
+            discard_cache(directory);
+        }
+    }
+    Ok(true)
 }
 
 fn resume_asset(client: &Client, asset: &Asset, path: &Path, request: u64) -> ResultType<()> {
@@ -604,21 +670,32 @@ impl State {
             bail!("In-place update unavailable or release is no longer new");
         }
         let (asset, filename) = release.asset(std::env::consts::OS, std::env::consts::ARCH)?;
-        let path = match self.cache_path.as_ref() {
-            Some(path) if path.parent().is_some_and(Path::is_dir) => path,
-            _ => self
-                .cache_path
-                .insert(new_cache_path(&std::env::temp_dir(), filename)?),
-        };
-        if !verified(path, asset) {
-            super::remove_update_file(path);
+        let root = cache_root()?;
+        if !use_cached(&mut self.cache_path, &root, asset, filename)? {
+            let path = match self.cache_path.as_ref() {
+                Some(path) if path.parent().is_some_and(Path::is_dir) => path,
+                _ => self.cache_path.insert(new_cache_path(&root, filename)?),
+            };
             resume_asset(&asset_client()?, asset, path, request)?;
         }
-        Ok(json!({"path": path}))
+        Ok(json!({"path": self.cache_path}))
     }
 }
 
+fn should_prefetch(can_install: bool, ready: bool) -> bool {
+    can_install && !ready
+}
+
 pub(crate) fn command(command: &str) -> String {
+    run_command(command, false)
+}
+
+#[cfg(all(feature = "flutter", any(target_os = "macos", windows)))]
+pub(crate) fn background_check() {
+    let _ = run_command("check", true);
+}
+
+fn run_command(command: &str, background: bool) -> String {
     let result = (|| -> ResultType<Value> {
         let (command, request) = command.split_once(':').unwrap_or((command, "0"));
         match command {
@@ -636,18 +713,34 @@ pub(crate) fn command(command: &str) -> String {
             _ => {}
         }
         let Ok(mut state) = STATE.try_lock() else {
+            if background {
+                return Ok(Value::Null);
+            }
             bail!("Another update operation is in progress");
+        };
+        let in_place = can_install();
+        let _operation = if in_place {
+            match crate::md_wake::try_lock(OPERATION_LOCK)? {
+                Some(lock) => Some(lock),
+                None if background => return Ok(Value::Null),
+                None => bail!("Another update operation is in progress"),
+            }
+        } else if background {
+            return Ok(Value::Null);
+        } else {
+            None
         };
         match command {
             "check" => {
+                let root = in_place.then(cache_root).transpose()?;
                 let release = check_release();
-                if !state.cleaned_at_startup {
+                if !state.cleaned_at_startup && (root.is_none() || release.is_ok()) {
                     let latest = release
                         .as_ref()
                         .ok()
                         .and_then(|release| release.as_ref())
                         .filter(|release| {
-                            can_install()
+                            in_place
                                 && release.is_newer_than(current_version()).unwrap_or(false)
                         })
                         .and_then(|release| {
@@ -655,8 +748,16 @@ pub(crate) fn command(command: &str) -> String {
                                 .asset(std::env::consts::OS, std::env::consts::ARCH)
                                 .ok()
                         });
-                    match cleanup_startup(&std::env::temp_dir(), latest) {
-                        Ok(path) => state.cache_path = path,
+                    if let Some(root) = root.as_ref() {
+                        match scan_cache(root, latest, CacheScan::Startup) {
+                            Ok(path) => state.cache_path = path,
+                            Err(err) => log::warn!("Failed to clean shared update cache: {err}"),
+                        }
+                    }
+                    let latest = latest.filter(|_| state.cache_path.is_none());
+                    match scan_cache(&std::env::temp_dir(), latest, CacheScan::Legacy) {
+                        Ok(Some(path)) => state.cache_path = Some(path),
+                        Ok(None) => {}
                         Err(err) => log::warn!("Failed to clean stale update files: {err}"),
                     }
                     state.cleaned_at_startup = true;
@@ -671,7 +772,7 @@ pub(crate) fn command(command: &str) -> String {
                         .asset(std::env::consts::OS, std::env::consts::ARCH)
                         .ok()
                 });
-                let can_install = newer && asset.is_some() && can_install();
+                let can_install = newer && asset.is_some() && in_place;
                 let same_release =
                     state
                         .release
@@ -683,20 +784,23 @@ pub(crate) fn command(command: &str) -> String {
                 if !can_install || (state.release.is_some() && !same_release) {
                     state.discard_cache();
                 }
-                let ready = state
-                    .cache_path
-                    .as_ref()
-                    .zip(asset)
-                    .and_then(|(path, (asset, _))| {
-                        if verified(path, asset) {
-                            return Some(path);
-                        }
-                        super::remove_update_file(path);
-                        None
-                    });
+                let ready = match root.as_ref().zip(asset) {
+                    Some((root, (asset, filename))) if can_install => {
+                        use_cached(&mut state.cache_path, root, asset, filename)?
+                    }
+                    _ => false,
+                };
+                if background {
+                    state.release = release;
+                    return if should_prefetch(can_install, ready) {
+                        state.download(u64::MAX)
+                    } else {
+                        Ok(Value::Null)
+                    };
+                }
                 let result = json!({
                     "newer": newer,
-                    "path": ready,
+                    "path": state.cache_path.as_ref().filter(|_| ready),
                     "version": release.as_ref().map(|r| &r.version),
                     "releasePageUrl": release.as_ref().filter(|_| newer).map(|r| {
                         release_tag(&r.version).map(|tag| format!("https://github.com/RoaycL/CC-Remote/releases/tag/{tag}"))
@@ -751,6 +855,13 @@ pub(crate) fn command(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_download_requires_an_installable_release_without_a_verified_cache() {
+        assert!(should_prefetch(true, false));
+        assert!(!should_prefetch(false, false));
+        assert!(!should_prefetch(true, true));
+    }
 
     fn manifest() -> Value {
         let mut assets = serde_json::Map::new();
@@ -829,6 +940,27 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn reuses_a_verified_installer_without_taking_it_from_its_live_owner() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        let filename = "CC-Remote.dmg";
+        let asset = Asset {
+            url: String::new(),
+            sha256: TEST_SHA.into(),
+            size: 6,
+        };
+        let original = new_cache_path(&root, filename).unwrap();
+        fs::write(&original, b"abcdef").unwrap();
+        let cached = scan_cache(&root, Some((&asset, filename)), CacheScan::Reuse)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read(&original).unwrap(), b"abcdef");
+        remove_download(&original);
+        assert_eq!(fs::read(&cached).unwrap(), b"abcdef");
+        discard_cache(&root);
     }
 
     const TEST_SHA: &str = "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721";
@@ -920,7 +1052,7 @@ mod tests {
             .unwrap()
             .with_file_name(".download");
         fs::write(&live, b"abc").unwrap();
-        let ready = cleanup_startup(&root, Some((&asset, filename)))
+        let ready = scan_cache(&root, Some((&asset, filename)), CacheScan::Legacy)
             .unwrap()
             .unwrap();
         assert_eq!(fs::read(&ready).unwrap(), b"abcdef");
