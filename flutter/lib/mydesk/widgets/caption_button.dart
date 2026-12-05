@@ -119,7 +119,9 @@ class MdWindowCaptions extends StatefulWidget {
   // UU's main window title bar buttons are 48×48 on Windows.
   static double get buttonSize => Platform.isWindows ? 48 : kMdCaptionWidth;
   static double get height => Platform.isWindows ? 48 : 32;
-  static double get width => buttonSize * 3;
+  // UU's Windows main window has only minimize and close.
+  static bool get _maximizable => !Platform.isWindows;
+  static double get width => buttonSize * (_maximizable ? 3 : 2);
 
   @override
   State<MdWindowCaptions> createState() => _MdWindowCaptionsState();
@@ -166,7 +168,8 @@ class _MdWindowCaptionsState extends State<MdWindowCaptions>
           width: MdWindowCaptions.buttonSize,
           tooltip: tr('最小化'),
           onTap: () => windowManager.minimize()),
-      MdCaptionButton(
+      if (MdWindowCaptions._maximizable)
+        MdCaptionButton(
           kind: _maximized ? MdCaption.restore : MdCaption.maximize,
           height: MdWindowCaptions.height,
           width: MdWindowCaptions.buttonSize,

@@ -1,4 +1,6 @@
 // Device detail: preview card (进入桌面 / 远程开机) with the pinned tool strip.
+import 'dart:ui' show ImageFilter;
+
 import '../wake/wake_model.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
@@ -13,6 +15,7 @@ import '../widgets/incoming_banner.dart' show MdIncomingState;
 import '../widgets/remote_sessions_panel.dart';
 import '../devices/device_groups.dart' show isThisDevice;
 import '../wallpaper/wallpaper_service.dart';
+import '../remote_sessions/remote_sessions.dart';
 
 class DevicePage extends StatelessWidget {
   final Peer peer;
@@ -111,7 +114,11 @@ class _HeroState extends State<_Hero> {
   Widget build(BuildContext context) {
     final p = widget.peer;
     return AnimatedBuilder(
-      animation: Listenable.merge([MdWake.instance, MdIncomingState.instance]),
+      animation: Listenable.merge([
+        MdWake.instance,
+        MdIncomingState.instance,
+        MdRemoteSessions.instance,
+      ]),
       builder: (context, _) => _build(context, p, mdPeerOnline(p)),
     );
   }
@@ -120,6 +127,15 @@ class _HeroState extends State<_Hero> {
     // 本机只展示信息，不能远程控制自己
     final isSelf = p.id == MdDevices.instance.selfId;
     final online = deviceOnline && !isSelf;
+    // UU: when this computer already controls the device, the preview is
+    // blurred with 「已建立远程连接」 and a button back to the session window.
+    final selfId = MdDevices.instance.selfId;
+    final connected = online &&
+        selfId.isNotEmpty &&
+        MdRemoteSessions.instance.sessionsOf(p.id).any((s) =>
+            s.controllerId == selfId &&
+            (s.type == 'remote' || s.type == 'view'));
+    final hover = _hover && !connected;
     final canWake = !isSelf && mdCanWake(p);
     final wakeState = MdWake.instance.stateOf(p.id);
     final waking = wakeState == MdWakeState.sending ||
@@ -134,9 +150,11 @@ class _HeroState extends State<_Hero> {
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
-      cursor: online ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      cursor: online && !connected
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
       child: GestureDetector(
-        onTap: online ? () => mdConnect(context, p.id) : null,
+        onTap: online && !connected ? () => mdConnect(context, p.id) : null,
         child: AnimatedBuilder(
           animation: MdWallpapers.instance,
           builder: (context, _) {
@@ -165,7 +183,7 @@ class _HeroState extends State<_Hero> {
                 if (online)
                   AnimatedContainer(
                     duration: const Duration(milliseconds: 150),
-                    color: _hover
+                    color: hover
                         ? Colors.black.mdAlpha(0.10)
                         : Colors.transparent,
                   ),
@@ -175,10 +193,10 @@ class _HeroState extends State<_Hero> {
                     // 和 UU 一样：平时只显示画面，悬停才出现「进入桌面」
                     child: AnimatedOpacity(
                       duration: const Duration(milliseconds: 150),
-                      opacity: _hover ? 1 : 0,
+                      opacity: hover ? 1 : 0,
                       child: AnimatedSlide(
                         duration: const Duration(milliseconds: 150),
-                        offset: Offset(_hover ? 0.03 : 0, 0),
+                        offset: Offset(hover ? 0.03 : 0, 0),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -200,6 +218,20 @@ class _HeroState extends State<_Hero> {
                       ),
                     ),
                   ),
+                if (connected) ...[
+                  Positioned.fill(
+                    child: ClipRect(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                        child: ColoredBox(color: Colors.black.mdAlpha(0.42)),
+                      ),
+                    ),
+                  ),
+                  Center(
+                    child: _ConnectedOverlay(
+                        onShow: () => mdConnect(context, p.id)),
+                  ),
+                ],
                 if (canWake)
                   Center(
                     child: _PowerButton(
@@ -241,6 +273,79 @@ class _HeroState extends State<_Hero> {
               ]),
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+/// UU 4.50: 80-pt glyph, 12 gap, caption, 24 gap, 120×30 button.
+class _ConnectedOverlay extends StatelessWidget {
+  final VoidCallback onShow;
+  const _ConnectedOverlay({required this.onShow});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.connected_tv_outlined,
+            size: 76, color: Colors.white.mdAlpha(0.78)),
+        const SizedBox(height: 10),
+        Text(
+          tr('已建立远程连接'),
+          style: TextStyle(fontSize: 13, color: Colors.white.mdAlpha(0.78)),
+        ),
+        const SizedBox(height: 22),
+        _ShowWindowButton(onTap: onShow),
+      ],
+    );
+  }
+}
+
+class _ShowWindowButton extends StatefulWidget {
+  final VoidCallback onTap;
+  const _ShowWindowButton({required this.onTap});
+
+  @override
+  State<_ShowWindowButton> createState() => _ShowWindowButtonState();
+}
+
+class _ShowWindowButtonState extends State<_ShowWindowButton> {
+  bool _hover = false;
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = _down
+        ? MdColors.accentPressed
+        : (_hover ? MdColors.accentHover : MdColors.accent);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() {
+        _hover = false;
+        _down = false;
+      }),
+      child: GestureDetector(
+        onTapDown: (_) => setState(() => _down = true),
+        onTapCancel: () => setState(() => _down = false),
+        onTapUp: (_) => setState(() => _down = false),
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 90),
+          constraints: const BoxConstraints(minWidth: 120),
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Text(
+            tr('显示远控窗口'),
+            style: const TextStyle(fontSize: 14, color: Colors.white),
+          ),
         ),
       ),
     );

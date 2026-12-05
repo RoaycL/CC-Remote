@@ -102,12 +102,15 @@ class _MenuIconButtonState extends State<_MenuIconButton> {
           waitDuration: const Duration(milliseconds: 600),
           child: MdToolTarget(
             hover: _hover,
-            child: const Stack(
+            child: Stack(
               alignment: Alignment.center,
               children: [
                 Icon(Icons.menu_rounded,
-                    size: 18, color: MdColors.textSecondary),
-                Positioned(top: 3, right: 3, child: MdUpdateDot()),
+                    size: 18,
+                    color: Platform.isWindows
+                        ? MdColors.textPrimary
+                        : MdColors.textSecondary),
+                const Positioned(top: 3, right: 3, child: MdUpdateDot()),
               ],
             ),
           ),

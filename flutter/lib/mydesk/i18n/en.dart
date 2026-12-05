@@ -1001,4 +1001,8 @@ const Map<String, String> mdEn = {
       'Needs attention',
   '已保护':
       'Protected',
+  '已建立远程连接':
+      'Remote connection established',
+  '显示远控窗口':
+      'Show remote window',
 };

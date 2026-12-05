@@ -71,6 +71,18 @@ class MdTopBar extends StatelessWidget {
             ),
           ),
           _ToolCluster(onAccount: onAccount, onSettings: onSettings),
+          // UU (Windows): a 1×20 rule in an 8-wide slot before min/close.
+          if (isWindows)
+            const SizedBox(
+              width: 8,
+              child: Center(
+                child: SizedBox(
+                  width: 1,
+                  height: 20,
+                  child: ColoredBox(color: Color(0x17000000)),
+                ),
+              ),
+            ),
           // Leave the top-right corner to the window caption buttons.
           SizedBox(
               width: MdWindowCaptions.shown ? MdWindowCaptions.width : 8),
@@ -383,7 +395,12 @@ class _ToolButtonState extends State<_ToolButton> {
           onTap: widget.onTap,
           child: MdToolTarget(
             hover: _hover,
-            child: Icon(widget.icon, size: 18, color: MdColors.textSecondary),
+            // UU draws its Windows title-bar icons near-black.
+            child: Icon(widget.icon,
+                size: 18,
+                color: isWindows
+                    ? MdColors.textPrimary
+                    : MdColors.textSecondary),
           ),
         ),
       ),
