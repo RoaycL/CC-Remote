@@ -10,14 +10,17 @@ use hbb_common::{
     ResultType,
 };
 use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Once, OnceLock,
+        Mutex, Once, OnceLock,
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 const STOP_SERVICE: &str = "stop-service";
@@ -118,83 +121,72 @@ pub(crate) fn started_build() -> Option<&'static str> {
         .as_deref()
 }
 
-fn bsd_start_time(pid: u32) -> Option<Duration> {
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    let result = unsafe {
-        libc::proc_pidinfo(
-            pid as libc::c_int,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size,
-        )
-    };
-    if result != size {
-        return None;
-    }
-    let info = unsafe { info.assume_init() };
-    Some(Duration::new(
-        info.pbi_start_tvsec,
-        info.pbi_start_tvusec as u32 * 1_000,
-    ))
+fn parse_cdhash(output: &[u8]) -> Option<&str> {
+    std::str::from_utf8(output).ok()?.lines().find_map(|line| {
+        let hash = line.strip_prefix("CDHash=")?;
+        (matches!(hash.len(), 40 | 64) && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then_some(hash)
+    })
 }
 
-fn parse_elapsed(output: &[u8]) -> Option<Duration> {
-    let elapsed = std::str::from_utf8(output).ok()?.trim();
-    let (days, clock) = elapsed.split_once('-').unwrap_or(("0", elapsed));
-    let mut fields = clock.rsplit(':').map(str::parse::<u64>);
-    let seconds = fields.next()?.ok()?;
-    let minutes = fields.next()?.ok()?;
-    let hours = fields.next().transpose().ok()?.unwrap_or_default();
-    if fields.next().is_some() {
-        return None;
-    }
-    Some(Duration::from_secs(
-        days.parse::<u64>().ok()? * 86_400 + hours * 3_600 + minutes * 60 + seconds,
-    ))
-}
-
-async fn process_start_time(pid: u32) -> Option<Duration> {
-    if let Some(started) = bsd_start_time(pid) {
-        return Some(started);
-    }
-    // BSD task info requires matching UIDs. ps exposes elapsed time for the root daemon.
-    let output = timeout(
-        Duration::from_secs(1),
-        tokio::process::Command::new("/bin/ps")
-            .args(["-p", &pid.to_string(), "-o", "etime="])
+async fn read_cdhash(target: &OsStr) -> Option<String> {
+    let result = timeout(
+        Duration::from_secs(2),
+        tokio::process::Command::new("/usr/bin/codesign")
+            .arg("-dvvv")
+            .arg(target)
+            .env_clear()
+            .current_dir("/")
+            .stdin(Stdio::null())
             .kill_on_drop(true)
             .output(),
     )
-    .await
-    .ok()?
-    .ok()?;
-    if !output.status.success() {
-        return None;
+    .await;
+    match result {
+        Ok(Ok(output)) if output.status.success() => {
+            parse_cdhash(&output.stderr).map(str::to_ascii_lowercase)
+        }
+        Ok(Ok(output)) => {
+            log::trace!("codesign failed for {target:?}: {}", output.status);
+            None
+        }
+        Ok(Err(err)) => {
+            log::trace!("Could not run codesign for {target:?}: {err}");
+            None
+        }
+        Err(_) => {
+            log::trace!("codesign timed out for {target:?}");
+            None
+        }
     }
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .ok()?
-        .checked_sub(parse_elapsed(&output.stdout)?)
 }
 
-// DMG copies can preserve mtime, and a same-volume rename can preserve the file inode.
-async fn predates_install(pid: u32, exe: &Path, library: Option<PathBuf>) -> Option<bool> {
-    let started = process_start_time(pid).await?;
-    let started = (started.as_secs() as i64, started.subsec_nanos() as i64);
-    let changed = |file: fs::Metadata| (file.ctime(), file.ctime_nsec());
-    let executable = changed(fs::metadata(exe).ok()?);
-    let bundle_change = changed(fs::metadata(bundle()).ok()?);
-    let library = library
-        .and_then(|path| fs::metadata(path).ok())
-        .map(changed);
-    Some(
-        started
-            < executable
-                .max(bundle_change)
-                .max(library.unwrap_or(executable)),
-    )
+async fn installed_cdhash(exe: &Path) -> Option<String> {
+    type CachedCdHash = ((i64, i64), String);
+    static CACHE: Mutex<BTreeMap<PathBuf, CachedCdHash>> = Mutex::new(BTreeMap::new());
+
+    let file = fs::metadata(exe).ok()?;
+    // Extended attribute changes invalidate the cache but do not change the code identity.
+    let ctime = (file.ctime(), file.ctime_nsec());
+    if let Some((_, hash)) = CACHE
+        .lock()
+        .unwrap()
+        .get(exe)
+        .filter(|(cached_ctime, _)| *cached_ctime == ctime)
+    {
+        return Some(hash.clone());
+    }
+    let hash = read_cdhash(exe.as_os_str()).await?;
+    CACHE
+        .lock()
+        .unwrap()
+        .insert(exe.to_path_buf(), (ctime, hash.clone()));
+    Some(hash)
+}
+
+async fn code_is_current(pid: u32, exe: &Path) -> Option<bool> {
+    let running = read_cdhash(OsStr::new(&format!("+{pid}"))).await?;
+    Some(running == installed_cdhash(exe).await?)
 }
 
 pub(crate) fn installed() -> bool {
@@ -253,7 +245,7 @@ async fn check_agent(recovery: &mut Recovery) {
     let mismatch = if current.is_some() && started_build() == current.as_deref() {
         match &build {
             Some(build) => Some(build.as_str()) != current.as_deref(),
-            None => predates_install(pid, &exe, core_library(&exe)).await == Some(true),
+            None => code_is_current(pid, &exe).await == Some(false),
         }
     } else {
         false
@@ -433,13 +425,13 @@ async fn root_needs_reload() -> bool {
     if !exe.is_file() {
         return false;
     }
-    root_is_current(&exe).await != Some(true)
+    root_is_current(&exe).await == Some(false)
 }
 
 async fn root_is_current(exe: &Path) -> Option<bool> {
     let peer = ipc::connect_root_service(IPC_TIMEOUT_MS).await.ok()?;
     let (_, pid) = peer.macos_peer_process()?;
-    predates_install(pid, exe, None).await.map(|older| !older)
+    code_is_current(pid, exe).await
 }
 
 // The existing update transaction uses these same system/GUI domains and plist paths.
@@ -575,12 +567,31 @@ mod tests {
     }
 
     #[test]
-    fn reads_elapsed_time_for_daemons_owned_by_root() {
-        assert_eq!(parse_elapsed(b"   01:42\n"), Some(Duration::from_secs(102)));
+    fn parses_codesign_cdhash() {
         assert_eq!(
-            parse_elapsed(b"2-03:04:05\n"),
-            Some(Duration::from_secs(183_845))
+            parse_cdhash(
+                b"Executable=/tmp/service\nCandidateCDHash sha256=0123456789abcdef0123456789abcdef01234567\nCDHash=abcdef0123456789abcdef0123456789abcdef01\n"
+            ),
+            Some("abcdef0123456789abcdef0123456789abcdef01")
         );
-        assert_eq!(parse_elapsed(b""), None);
+        assert_eq!(
+            parse_cdhash(
+                b"CDHash=0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF\n"
+            ),
+            Some("0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF")
+        );
+    }
+
+    #[test]
+    fn rejects_missing_or_invalid_cdhash() {
+        assert_eq!(
+            parse_cdhash(b"CandidateCDHash sha256=0123456789abcdef0123456789abcdef01234567\n"),
+            None
+        );
+        assert_eq!(parse_cdhash(b"CDHash=0123456789abcdef\n"), None);
+        assert_eq!(
+            parse_cdhash(b"CDHash=0123456789abcdef0123456789abcdef0123456z\n"),
+            None
+        );
     }
 }
