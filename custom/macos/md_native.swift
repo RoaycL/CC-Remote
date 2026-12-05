@@ -32,6 +32,18 @@ enum MdNative {
                     window.performZoom(nil)
                 }
                 result(window.isZoomed)
+            case "alert":
+                guard let args = call.arguments as? [String: Any],
+                      let window = registrar.view?.window else {
+                    result(nil)
+                    return
+                }
+                MdNativeAlert.show(args, on: window) { result($0) }
+            case "dismissAlerts":
+                if let window = registrar.view?.window {
+                    MdNativeAlert.dismiss(on: window)
+                }
+                result(nil)
             default:
                 result(FlutterMethodNotImplemented)
             }
@@ -191,6 +203,98 @@ final class MdNativeMenu: NSObject {
 
     private func width(_ text: String, _ font: NSFont) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: font]).width)
+    }
+}
+/// A window-modal NSAlert sheet: buttons (first = default/Return), optional
+/// checkbox, text field and a countdown on one button. Replies
+/// {"button": index (-1 when dismissed programmatically), "text", "checked"}.
+final class MdNativeAlert: NSObject {
+    private static var live: [ObjectIdentifier: MdNativeAlert] = [:]
+    private let alert = NSAlert()
+    private var field: NSTextField?
+    private var timer: Timer?
+
+    static func show(_ args: [String: Any], on window: NSWindow,
+                     done: @escaping ([String: Any]) -> Void) {
+        dismiss(on: window)
+        let sheet = MdNativeAlert()
+        sheet.configure(args)
+        let key = ObjectIdentifier(window)
+        live[key] = sheet
+        sheet.alert.beginSheetModal(for: window) { response in
+            sheet.timer?.invalidate()
+            if live[key] === sheet { live[key] = nil }
+            let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            let count = sheet.alert.buttons.count
+            done([
+                "button": index >= 0 && index < count ? index : -1,
+                "text": sheet.field?.stringValue ?? "",
+                "checked": sheet.alert.suppressionButton?.state == .on,
+            ])
+        }
+        if let field = sheet.field {
+            sheet.alert.window.makeFirstResponder(field)
+        }
+    }
+
+    static func dismiss(on window: NSWindow) {
+        guard let sheet = live.removeValue(forKey: ObjectIdentifier(window)) else { return }
+        sheet.timer?.invalidate()
+        window.endSheet(sheet.alert.window, returnCode: .abort)
+    }
+
+    private func configure(_ args: [String: Any]) {
+        alert.messageText = args["title"] as? String ?? ""
+        alert.informativeText = args["message"] as? String ?? ""
+        switch args["style"] as? String {
+        case "warning": alert.alertStyle = .warning
+        case "critical": alert.alertStyle = .critical
+        default: alert.alertStyle = .informational
+        }
+        let titles = args["buttons"] as? [String] ?? ["OK"]
+        for title in titles { alert.addButton(withTitle: title) }
+        if let cancel = args["cancel"] as? Int, cancel < alert.buttons.count {
+            alert.buttons[cancel].keyEquivalent = "\u{1b}"
+        }
+        if let destructive = args["destructive"] as? Int, destructive < alert.buttons.count,
+           #available(macOS 11.0, *) {
+            alert.buttons[destructive].hasDestructiveAction = true
+        }
+        if let checkbox = args["checkbox"] as? String {
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = checkbox
+            alert.suppressionButton?.state = args["checked"] as? Bool == true ? .on : .off
+        }
+        if let input = args["input"] as? [String: Any] {
+            let secure = input["secure"] as? Bool == true
+            let field = secure
+                ? NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 22))
+                : NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 22))
+            field.placeholderString = input["placeholder"] as? String
+            field.stringValue = input["value"] as? String ?? ""
+            alert.accessoryView = field
+            self.field = field
+        }
+        if let countdown = args["countdown"] as? [String: Any],
+           let index = countdown["index"] as? Int, index < titles.count,
+           var seconds = countdown["seconds"] as? Int, seconds > 0 {
+            let button = alert.buttons[index]
+            let auto = countdown["auto"] as? Bool == true
+            button.title = "\(titles[index]) (\(seconds))"
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self, weak button] timer in
+                guard let button = button else { timer.invalidate(); return }
+                seconds -= 1
+                if seconds > 0 {
+                    button.title = "\(titles[index]) (\(seconds))"
+                    return
+                }
+                timer.invalidate()
+                button.title = titles[index]
+                if auto, self != nil { button.performClick(nil) }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
+        }
     }
 }
 // MYDESK_NATIVE_END

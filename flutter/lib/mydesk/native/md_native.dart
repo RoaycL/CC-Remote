@@ -24,3 +24,60 @@ Future<T?> mdNativeCall<T>(String method, [Object? arguments]) async {
 /// minimise or nothing). Returns the new zoomed state, or null to fall back.
 Future<bool?> mdTitleBarDoubleClick() =>
     mdNativeCall<bool>('titleBarDoubleClick');
+
+class MdAlertReply {
+  const MdAlertReply(this.button, this.text, this.checked);
+
+  /// Index into the buttons, or -1 when the sheet was dismissed by code.
+  final int button;
+  final String text;
+  final bool checked;
+}
+
+/// macOS: a native alert sheet on this window (NSAlert). [buttons] are in
+/// AppKit order: the first is the default (Return) and sits rightmost.
+/// Returns null when the native side is unavailable (fall back to Flutter).
+Future<MdAlertReply?> mdNativeAlert({
+  required String title,
+  String message = '',
+  required List<String> buttons,
+  String style = 'info',
+  int? cancel,
+  int? destructive,
+  String? checkbox,
+  bool checked = false,
+  ({bool secure, String placeholder, String value})? input,
+  ({int index, int seconds, bool auto})? countdown,
+}) async {
+  final reply = await mdNativeCall<Map<Object?, Object?>>('alert', {
+    'title': title,
+    'message': message,
+    'buttons': buttons,
+    'style': style,
+    if (cancel != null) 'cancel': cancel,
+    if (destructive != null) 'destructive': destructive,
+    if (checkbox != null) 'checkbox': checkbox,
+    'checked': checked,
+    if (input != null)
+      'input': {
+        'secure': input.secure,
+        'placeholder': input.placeholder,
+        'value': input.value,
+      },
+    if (countdown != null)
+      'countdown': {
+        'index': countdown.index,
+        'seconds': countdown.seconds,
+        'auto': countdown.auto,
+      },
+  });
+  if (reply == null) return null;
+  return MdAlertReply(
+    reply['button'] as int? ?? -1,
+    reply['text'] as String? ?? '',
+    reply['checked'] == true,
+  );
+}
+
+/// Closes this window's native alert sheet, if any (its reply is -1).
+Future<void> mdNativeDismissAlerts() => mdNativeCall<void>('dismissAlerts');
