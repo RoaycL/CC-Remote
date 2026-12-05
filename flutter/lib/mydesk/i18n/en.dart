@@ -962,4 +962,11 @@ const Map<String, String> mdEn = {
   '控制端版本': 'Local version',
   '安全中转连接': 'Secure relay',
   '未知': 'Unknown',
+  '硬解': 'HW decode',
+  '软解': 'SW decode',
+  '帧延时': 'Frame delay',
+  '丢包率': 'Packet loss',
+  '丢包': 'Loss',
+  '平均': 'Avg',
+  '最高': 'Max',
 };

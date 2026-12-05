@@ -5206,6 +5206,224 @@ pub fn main_md_setup_launch() -> bool {
 
 """ + folders)
 
+def patch_connection_stats(overlay):
+    client = "src/client.rs"
+    loop = "src/client/io_loop.rs"
+    flutter = "src/flutter.rs"
+    model = "flutter/lib/models/model.dart"
+    decoder = "libs/scrap/src/common/codec.rs"
+
+    anchor = "pub mod io_loop;"
+    overlay.literal(client, "Include the connection stats helpers", anchor, anchor + '''
+mod md_quality_stats {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/quality_stats.rs"));
+}''')
+    anchor = "    pub chroma: Option<String>,"
+    overlay.literal("src/client/helper.rs", "Add a periodic connection stats snapshot",
+                    anchor, anchor + "\n    pub(crate) connection_stats: Option<super::md_quality_stats::Snapshot>,")
+
+    anchor = "/// Media data.\npub enum MediaData {"
+    overlay.literal(client, "Carry the receive timestamp with each frame", anchor,
+                    "pub type ReceivedVideoFrame = (VideoFrame, std::time::Instant);\n\n" + anchor)
+    overlay.literal(client, "Carry the receive timestamp for key frames",
+                    "    VideoFrame(Box<VideoFrame>),", "    VideoFrame(Box<ReceivedVideoFrame>),")
+    anchor = "    video_queue: Arc<RwLock<ArrayQueue<VideoFrame>>>,"
+    timed_queue = anchor.replace("ArrayQueue<VideoFrame>", "ArrayQueue<ReceivedVideoFrame>")
+    overlay.literal(client, "Carry the receive timestamp through the decode queue", anchor, timed_queue)
+    overlay.literal(loop, "Carry the receive timestamp through the receive queue", anchor,
+                    timed_queue.replace("ReceivedVideoFrame", "client::ReceivedVideoFrame"))
+    overlay.literal(client, "Pass frame timing and backend to the render handoff",
+                    "    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) + Send,", '''    F: 'static
+        + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool, std::time::Instant, Option<&'static str>)
+        + Send,''')
+    overlay.literal(client, "Read the original receive timestamp on both video paths",
+                    "                        let vf = match data {",
+                    "                        let (vf, received_at) = match data {")
+    anchor = "                                        pixelbuffer,\n                                    );"
+    overlay.literal(client, "Pass the active decoder and receive time to the handoff", anchor,
+                    '''                                        pixelbuffer,
+                                        received_at,
+                                        handler.decoder.backend_kind(),
+                                    );''')
+
+    anchor = "    // rgb [in/out] fmt and stride must be set in ImageRgb\n    pub fn handle_video_frame("
+    overlay.literal(decoder, "Read the instantiated decoder backend", anchor, '''    pub fn backend_kind(&self) -> Option<&'static str> {
+        #[cfg(feature = "vram")]
+        if self.h264_vram.is_some() || self.h265_vram.is_some() {
+            return Some("hw");
+        }
+        #[cfg(feature = "hwcodec")]
+        if let Some(decoder) = self.h264_ram.as_ref().or(self.h265_ram.as_ref()) {
+            return Some(if matches!(
+                decoder.info.hwdevice,
+                ::hwcodec::ffmpeg::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE
+            ) {
+                "sw"
+            } else {
+                "hw"
+            });
+        }
+        if self.vp8.is_some() || self.vp9.is_some() || self.av1.is_some() {
+            return Some("sw");
+        }
+        // The MediaCodec decoder is selected by MIME type and exposes no acceleration flag here.
+        None
+    }
+
+''' + anchor)
+
+    anchor = "    video_threads: HashMap<usize, VideoThread>,"
+    overlay.literal(loop, "Keep stats with the connection round", anchor, anchor + '''
+    md_network_stats: client::md_quality_stats::NetworkStats,
+    md_video_stats: Arc<RwLock<client::md_quality_stats::VideoStats>>,''')
+    anchor = "            video_threads: Default::default(),"
+    overlay.literal(loop, "Start each round with empty stats", anchor, anchor + '''
+            md_network_stats: Default::default(),
+            md_video_stats: Default::default(),''')
+    anchor = "                Some(message::Union::VideoFrame(vf)) => {"
+    overlay.literal(loop, "Timestamp the encoded frame before processing or queueing", anchor,
+                    anchor + "\n                    let received_at = std::time::Instant::now();")
+    overlay.literal(loop, "Keep the timestamp on the key-frame path",
+                    "                            .send(MediaData::VideoFrame(Box::new(vf)))",
+                    "                            .send(MediaData::VideoFrame(Box::new((vf, received_at))))")
+    overlay.literal(loop, "Keep the timestamp on the queued-frame path",
+                    "                        if video_queue.force_push(vf).is_some() {",
+                    "                        if video_queue.force_push((vf, received_at)).is_some() {")
+    anchor = "        let handler = self.handler.ui_handler.clone();\n        crate::client::start_video_thread("
+    overlay.literal(loop, "Share video stats with the handoff callback", anchor,
+                    "        let video_stats = self.md_video_stats.clone();\n" + anchor)
+    anchor = "                  pixelbuffer: bool| {"
+    overlay.literal(loop, "Receive timing and backend in the handoff callback", anchor,
+                    '''                  pixelbuffer: bool,
+                  received_at: std::time::Instant,
+                  decoder: Option<&'static str>| {''')
+    anchor = "                    handler.on_texture(display, _texture);\n                }\n            },"
+    overlay.literal(loop, "Record frames that reached the render handoff", anchor, '''                    handler.on_texture(display, _texture);
+                }
+                let elapsed = received_at.elapsed();
+                video_stats.write().unwrap().frame_ready(elapsed, decoder);
+            },''')
+
+    anchor = "                    self.handler.handle_test_delay(t, peer).await;"
+    overlay.literal(loop, "Collect the peer RTT and match client probe echoes", anchor, '''                    if t.from_client {
+                        self.md_network_stats.probes.reply(t.time, std::time::Instant::now());
+                    } else {
+                        self.md_network_stats.record_peer_delay(t.last_delay);
+                        self.handler.handle_test_delay(t, peer).await;
+                    }''')
+    anchor = """                            self.handler.update_quality_status(QualityStatus {
+                                speed: Some(speed),
+                                fps,
+                                chroma,
+                                codec_format,
+                                ..Default::default()
+                            });"""
+    overlay.literal(loop, "Publish and sample connection stats on the existing status tick", anchor, '''                            let now = std::time::Instant::now();
+                            self.md_network_stats.probes.expire(now);
+                            let connection_stats = self.md_network_stats.snapshot(&self.md_video_stats.read().unwrap());
+                            self.handler.update_quality_status(QualityStatus {
+                                speed: Some(speed),
+                                fps,
+                                chroma,
+                                codec_format,
+                                connection_stats: Some(connection_stats),
+                                ..Default::default()
+                            });
+                            if cfg!(feature = "flutter")
+                                && self.is_connected
+                                && (self.handler.is_default() || self.handler.is_view_camera())
+                            {
+                                self.md_send_quality_probe(&mut peer).await;
+                            }''')
+    anchor = "    async fn handle_msg_from_peer(&mut self, data: &[u8], peer: &mut Stream) -> bool {"
+    overlay.literal(loop, "Use the peer's existing TestDelay echo support", anchor, '''    async fn md_send_quality_probe(&mut self, peer: &mut Stream) {
+        let Some(time) = self.md_network_stats.probes.start(std::time::Instant::now()) else {
+            return;
+        };
+        let mut msg = Message::new();
+        msg.set_test_delay(TestDelay {
+            time,
+            from_client: true,
+            ..Default::default()
+        });
+        if let Err(err) = peer.send(&msg).await {
+            self.md_network_stats.probes.send_failed();
+            log::trace!("Connection quality probe send failed: {err}");
+        }
+    }
+
+''' + anchor)
+
+    overlay.literal(flutter, "Serialize snapshots with the existing quality event", '''    fn update_quality_status(&self, status: QualityStatus) {
+        const NULL: String = String::new();
+        self.push_event(
+            "update_quality_status",
+            &[
+                ("speed", &status.speed.map_or(NULL, |it| it)),
+                (
+                    "fps",
+                    &serde_json::ser::to_string(&status.fps).unwrap_or(NULL.to_owned()),
+                ),
+                ("delay", &status.delay.map_or(NULL, |it| it.to_string())),
+                (
+                    "target_bitrate",
+                    &status.target_bitrate.map_or(NULL, |it| it.to_string()),
+                ),
+                (
+                    "codec_format",
+                    &status.codec_format.map_or(NULL, |it| it.to_string()),
+                ),
+                ("chroma", &status.chroma.map_or(NULL, |it| it.to_string())),
+            ],
+            &[],
+        );
+    }''', '''    fn update_quality_status(&self, status: QualityStatus) {
+        let mut fields = vec![
+            ("speed", status.speed.unwrap_or_default()),
+            ("fps", serde_json::ser::to_string(&status.fps).unwrap_or_default()),
+            ("delay", status.delay.map(|it| it.to_string()).unwrap_or_default()),
+            ("target_bitrate", status.target_bitrate.map(|it| it.to_string()).unwrap_or_default()),
+            ("codec_format", status.codec_format.map(|it| it.to_string()).unwrap_or_default()),
+            ("chroma", status.chroma.unwrap_or_default()),
+        ];
+        if let Some(stats) = status.connection_stats {
+            fields.extend([
+                ("delay_avg", stats.delay_avg.map(|it| format!("{it:.1}")).unwrap_or_default()),
+                ("delay_max", stats.delay_max.map(|it| it.to_string()).unwrap_or_default()),
+                ("packet_loss", stats.packet_loss.map(|it| format!("{it:.1}%")).unwrap_or_default()),
+                ("frame_delay", stats.frame_delay.map(|it| format!("{it:.1}")).unwrap_or_default()),
+                ("decoder", stats.decoder.unwrap_or_default().to_owned()),
+                // The peer advertises codec support. The active encoder backend is unavailable.
+                ("encoder", String::new()),
+            ]);
+        }
+        self.push_event("update_quality_status", &fields, &[]);
+    }''')
+
+    anchor = "  String? chroma;\n}"
+    overlay.literal(model, "Expose nullable connection stats to Flutter", anchor, '''  String? chroma;
+  String? delayAvg;
+  String? delayMax;
+  String? packetLoss;
+  String? frameDelay;
+  String? decoder;
+  String? encoder;
+}''')
+    anchor = "      if (evt.containsKey('target_bitrate') &&"
+    overlay.literal(model, "Read periodic connection snapshots from the quality event", anchor, '''      String? metric(String key, String? current) {
+        if (!evt.containsKey(key)) return current;
+        final value = evt[key];
+        return value is String && value.isNotEmpty ? value : null;
+      }
+
+      _data.delayAvg = metric('delay_avg', _data.delayAvg);
+      _data.delayMax = metric('delay_max', _data.delayMax);
+      _data.packetLoss = metric('packet_loss', _data.packetLoss);
+      _data.frameDelay = metric('frame_delay', _data.frameDelay);
+      _data.decoder = metric('decoder', _data.decoder);
+      _data.encoder = metric('encoder', _data.encoder);
+''' + anchor)
+
 
 def main():
     if sys.platform == "win32":
@@ -5253,6 +5471,7 @@ def main():
             patch_rendezvous_lan(overlay)
             patch_same_account(overlay)
             patch_auto_unlock(overlay)
+            patch_connection_stats(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

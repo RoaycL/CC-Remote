@@ -96,6 +96,41 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
         _ => '-',
       };
 
+  /// "23.4" → "23 ms"; empty or missing → "-".
+  static String _ms(String? v, {bool unit = true}) {
+    final n = double.tryParse(v ?? '');
+    if (n == null) return '-';
+    return unit ? '${n.round()} ms' : '${n.round()}';
+  }
+
+  static Widget _latency(String value, String label, {bool big = false}) =>
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(value,
+                  style: TextStyle(
+                      fontSize: big ? 26 : 18,
+                      height: 1,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()])),
+              const SizedBox(width: 3),
+              const Text('ms',
+                  style:
+                      TextStyle(fontSize: 11, color: MdColors.textSecondary)),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(label,
+              style:
+                  const TextStyle(fontSize: 11, color: MdColors.textSecondary)),
+        ],
+      );
+
   List<(String, String)> _rows() {
     final data = ffi.qualityMonitorModel.data;
     final pi = ffi.ffiModel.pi;
@@ -104,7 +139,10 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
     final codec = [
       if ((data.codecFormat ?? '').isNotEmpty) data.codecFormat!,
       if ((data.chroma ?? '').isNotEmpty && data.chroma != '-') data.chroma!,
+      if (data.decoder == 'hw') tr('硬解'),
+      if (data.decoder == 'sw') tr('软解'),
     ].join(' ');
+    final frameDelay = double.tryParse(data.frameDelay ?? '');
     return [
       (tr('连接时间'), mdClock(widget.session.elapsed.elapsed)),
       (tr('连接方式'), _transport()),
@@ -113,6 +151,11 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
         type.secure.value == ConnectionType.strSecure ? tr('已加密') : tr('未加密')
       ),
       (tr('帧率'), fps.isEmpty ? '-' : '$fps fps'),
+      (
+        tr('帧延时'),
+        frameDelay == null ? '-' : '${frameDelay.toStringAsFixed(0)} ms'
+      ),
+      (tr('丢包率'), data.packetLoss ?? '-'),
       (tr('带宽占用'), mdBitrate(data.speed)),
       (tr('编解码器'), codec.isEmpty ? '-' : codec),
       (tr('画质'), _qualityLabel()),
@@ -125,7 +168,8 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
 
   @override
   Widget build(BuildContext context) {
-    final delay = ffi.qualityMonitorModel.data.delay;
+    final data = ffi.qualityMonitorModel.data;
+    final delay = data.delay;
     final rows = _rows();
     return MdGlass(
       glass: mdGlassPlatform,
@@ -145,7 +189,9 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
               InkWell(
                 onTap: () {
                   final text = [
-                    '${tr('网络延时')}: ${delay ?? '-'} ms',
+                    '${tr('网络延时')}: ${delay ?? '-'} ms '
+                        '(${tr('平均')} ${_ms(data.delayAvg)}, '
+                        '${tr('最高')} ${_ms(data.delayMax)})',
                     for (final (k, v) in rows) '$k: $v',
                   ].join('\n');
                   Clipboard.setData(ClipboardData(text: text));
@@ -158,16 +204,11 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
             ]),
             const SizedBox(height: 8),
             Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text(delay ?? '-',
-                  style: const TextStyle(
-                      fontSize: 26,
-                      height: 1,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: [FontFeature.tabularFigures()])),
-              const SizedBox(width: 4),
-              Text('ms ${tr('当前')}',
-                  style: const TextStyle(
-                      fontSize: 12, color: MdColors.textSecondary)),
+              _latency(delay ?? '-', tr('当前'), big: true),
+              const SizedBox(width: 18),
+              _latency(_ms(data.delayAvg, unit: false), tr('平均')),
+              const SizedBox(width: 18),
+              _latency(_ms(data.delayMax, unit: false), tr('最高')),
             ]),
             const SizedBox(height: 10),
             const Divider(height: 1, color: Color(0x14000000)),

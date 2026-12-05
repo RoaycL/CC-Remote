@@ -87,7 +87,14 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
                 '${fps.isEmpty ? '-' : fps} fps',
                 mdBitrate(data.speed),
                 '${data.delay == null ? '-' : (idle ? 0 : data.delay)} ms',
-                if ((data.codecFormat ?? '').isNotEmpty) data.codecFormat!,
+                if ((data.packetLoss ?? '').isNotEmpty)
+                  '${tr('丢包')} ${data.packetLoss}',
+                if ((data.codecFormat ?? '').isNotEmpty)
+                  [
+                    data.codecFormat!,
+                    if (data.decoder == 'hw') tr('硬解'),
+                    if (data.decoder == 'sw') tr('软解'),
+                  ].join(' '),
                 display == null
                     ? '-'
                     : _resolution(display.width, display.height),
