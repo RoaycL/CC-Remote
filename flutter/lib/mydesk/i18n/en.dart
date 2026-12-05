@@ -945,4 +945,7 @@ const Map<String, String> mdEn = {
   '常规色彩': 'Standard color',
   '使用安全中转连接': 'Use secure relay',
   '画面卡顿时，可提升流畅度': 'Can smooth out stutter',
+  '远程结束后，被控端自动锁屏': 'Lock remote when the session ends',
+  '被控端防窥模式': 'Remote privacy mode',
+  '鼠标': 'Mouse',
 };

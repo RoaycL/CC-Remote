@@ -266,6 +266,16 @@ Widget _submenu(String label, IconData icon, List<Widget> children) =>
       child: Text(label),
     );
 
+/// UU section title inside a submenu (键盘 / 鼠标 / 麦克风).
+Widget _header(String label) => Padding(
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 2),
+      child: Text(label,
+          style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: Color(0xff242931))),
+    );
+
 Widget _toggle(String label, TToggleMenu menu) => _item(
       label,
       checked: menu.value,
@@ -345,7 +355,7 @@ class _SessionMenu {
     final lockAfter = _displayToggle(
       toggles,
       kShortcutActionToggleLockAfterSessionEnd,
-      tr('结束远程自动锁屏'),
+      tr('远程结束后，被控端自动锁屏'),
     );
     final network = _displayToggle(
       toggles,
@@ -354,11 +364,16 @@ class _SessionMenu {
     );
     final lock = _control(controls, kShortcutActionInsertLock);
     final sas = _control(controls, kShortcutActionSendCtrlAltDel);
+    // UU 安全: unlock, then the session-end protections, then 防窥.
+    final unlockItems = _unlockItems();
+    final privacy = _privacy();
     final security = <Widget>[
-      if (lock != null) _item(tr('锁定被控端'), onPressed: lock),
+      ...unlockItems,
+      if (unlockItems.isNotEmpty && (lockAfter != null || lock != null))
+        const Divider(height: 8),
       if (lockAfter != null) lockAfter,
-      ..._privacy(),
-      ..._unlockItems(),
+      if (lock != null) _item(tr('锁定被控端'), onPressed: lock),
+      if (privacy.isNotEmpty) ...[const Divider(height: 8), ...privacy],
     ];
     final peripherals = _peripherals(keyboard, sas);
     final transfer = controls
@@ -736,9 +751,9 @@ class _SessionMenu {
     final options = toolbarPrivacyMode(privacy, context, id, ffi);
     return switch (options.length) {
       0 => [],
-      1 => [_toggle(tr('防窥模式'), options.single)],
+      1 => [_toggle(tr('被控端防窥模式'), options.single)],
       _ => [
-          _submenu(tr('防窥模式'), Icons.visibility_off_outlined, [
+          _submenu(tr('被控端防窥模式'), Icons.visibility_off_outlined, [
             for (final menu in options)
               _toggle(_menuLabel(menu.child, tr('防窥模式')), menu),
           ]),
@@ -767,6 +782,8 @@ class _SessionMenu {
     }
     final mouse = toolbarKeyboardToggles(ffi);
     return [
+      if ((model.keyboard && modes.isNotEmpty) || sas != null)
+        _header(tr('键盘')),
       if (model.keyboard && modes.isNotEmpty)
         _submenu(tr('键盘模式'), Icons.keyboard_outlined, [
           for (final mode in modes)
@@ -787,6 +804,10 @@ class _SessionMenu {
             ),
         ]),
       if (sas != null) _item(tr('发送 Ctrl+Alt+Del'), onPressed: sas),
+      if (mouse.isNotEmpty) ...[
+        const Divider(height: 8),
+        _header(tr('鼠标')),
+      ],
       for (final menu in mouse)
         _toggle(_menuLabel(menu.child, tr('鼠标选项')), menu),
     ];
