@@ -161,6 +161,33 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
         // Windows title bar: flat icon + label like the native/UU chrome; the
         // floating (fullscreen) and macOS variants keep the filled pill.
         final flat = isWindows && !widget.floating;
+        if (widget.floating) {
+          // UU fullscreen: a round floating ball that opens the menu.
+          return Material(
+            color: const Color(0xeef7f8fa),
+            shape: const CircleBorder(
+                side: BorderSide(color: Color(0x1F000000))),
+            elevation: 3,
+            child: InkWell(
+              focusNode: _focusNode,
+              customBorder: const CircleBorder(),
+              onTap: _loading
+                  ? null
+                  : () => controller.isOpen
+                      ? controller.close()
+                      : _open(controller),
+              child: Tooltip(
+                message: tr('控制中心'),
+                child: const SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: Icon(Icons.tune_rounded,
+                      size: 18, color: Color(0xff232933)),
+                ),
+              ),
+            ),
+          );
+        }
         return TextButton(
           focusNode: _focusNode,
           style: TextButton.styleFrom(
@@ -392,13 +419,21 @@ class _SessionMenu {
                 ffi.shortcutModel.onTriggered(kShortcutActionToggleViewOnly),
           ),
         _item(
-          tr('显示原工具栏'),
+          tr('显示工具栏'),
           checked: !session.hide.value,
           hint: _shortcutHint(kShortcutActionToggleToolbar),
           onPressed: () => session.switchHide(sid),
         ),
       ]),
-      if (network != null) _submenu(tr('更多'), Icons.more_horiz, [network]),
+      _submenu(tr('更多'), Icons.more_horiz, [
+        if (network != null) network,
+        _item(
+          tr('全屏状态隐藏悬浮球'),
+          checked: myDeskHideFloatingBall.value,
+          onPressed: () => setMyDeskHideFloatingBall(
+              !myDeskHideFloatingBall.value),
+        ),
+      ]),
     ];
   }
 

@@ -909,4 +909,6 @@ const Map<String, String> mdEn = {
   '跟随被控端': 'Match remote',
   '因系统限制，非 Mac 内建屏部分分辨率无法设置。':
       'macOS limits some resolutions on non-built-in displays.',
+  '全屏状态隐藏悬浮球': 'Hide floating ball in full screen',
+  '显示工具栏': 'Show toolbar',
 };

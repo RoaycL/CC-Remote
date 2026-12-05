@@ -292,7 +292,8 @@ class MyDeskSessionControls extends StatelessWidget {
       if (state.tabs.isEmpty ||
           (floating &&
               (!stateGlobal.fullscreen.value ||
-                  stateGlobal.showTabBar.value))) {
+                  stateGlobal.showTabBar.value ||
+                  myDeskHideFloatingBall.value))) {
         return const SizedBox.shrink();
       }
       final tab = state.selectedTabInfo;
@@ -301,13 +302,47 @@ class MyDeskSessionControls extends StatelessWidget {
       if (floating && stateGlobal.relativeMouseModeState[page.id] == true) {
         return const SizedBox.shrink();
       }
-      return MyDeskControlCenterButton(
+      final button = MyDeskControlCenterButton(
         key: ValueKey(session),
         session: session,
         onExit: tab.onTabCloseButton,
         floating: floating,
       );
+      return floating ? _DraggableBall(child: button) : button;
     });
+  }
+}
+
+/// Lets the fullscreen ball be dragged anywhere in the window (UU 悬浮球).
+class _DraggableBall extends StatefulWidget {
+  const _DraggableBall({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_DraggableBall> createState() => _DraggableBallState();
+}
+
+class _DraggableBallState extends State<_DraggableBall> {
+  static Offset _offset = Offset.zero;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    return Transform.translate(
+      offset: _offset,
+      child: GestureDetector(
+        behavior: HitTestBehavior.deferToChild,
+        onPanUpdate: (details) => setState(() {
+          // The ball sits 8 from the top and 12 from the right.
+          _offset = Offset(
+            (_offset.dx + details.delta.dx).clamp(-(size.width - 60), 0),
+            (_offset.dy + details.delta.dy).clamp(0, size.height - 52),
+          );
+        }),
+        child: widget.child,
+      ),
+    );
   }
 }
 

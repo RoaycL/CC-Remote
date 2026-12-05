@@ -90,3 +90,15 @@ void myDeskSwitchDisplay(FFI ffi, int index) {
     openMonitorInTheSameTab(index, ffi, pi, updateCursorPos: false);
   }
 }
+
+
+/// UU 更多 › 全屏状态隐藏悬浮球: hide the floating control-center ball while
+/// the session is fullscreen (persisted for all sessions).
+const _kHideFloatingBall = 'mydesk-hide-floating-ball';
+final myDeskHideFloatingBall =
+    (bind.mainGetLocalOption(key: _kHideFloatingBall) == 'Y').obs;
+
+void setMyDeskHideFloatingBall(bool hide) {
+  myDeskHideFloatingBall.value = hide;
+  bind.mainSetLocalOption(key: _kHideFloatingBall, value: hide ? 'Y' : '');
+}

@@ -8,6 +8,7 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/mydesk/remote/session_state.dart'; // MYDESK_UI
+import 'package:flutter_hbb/mydesk/remote/network_status.dart';
 
 import '../../consts.dart';
 import '../../common/widgets/overlay.dart';
@@ -1013,7 +1014,7 @@ class _RemotePageState extends State<RemotePage>
         top: 10,
         right: 10,
         child: _buildRawTouchAndPointerRegion(
-            QualityMonitor(_ffi.qualityMonitorModel), null, null),
+            MdNetworkStatus(ffi: _ffi), null, null), // MYDESK_UI
       ),
     );
     return Stack(

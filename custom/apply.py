@@ -2325,6 +2325,16 @@ def patch_ui(overlay, brand):
         remote_page, "MyDesk UI session state import", anchor,
         anchor + "import 'package:flutter_hbb/mydesk/remote/session_state.dart'; // MYDESK_UI\n",
     )
+    overlay.literal(
+        remote_page, "MyDesk UI network status overlay",
+        "            QualityMonitor(_ffi.qualityMonitorModel), null, null),",
+        "            MdNetworkStatus(ffi: _ffi), null, null), // MYDESK_UI",
+    )
+    anchor = "import 'package:flutter_hbb/mydesk/remote/session_state.dart'; // MYDESK_UI\n"
+    overlay.literal(
+        remote_page, "MyDesk UI network status import", anchor,
+        anchor + "import 'package:flutter_hbb/mydesk/remote/network_status.dart';\n",
+    )
     anchor = "        registerToolbarShortcuts(context, widget.id, _ffi);\n"
     overlay.literal(
         remote_page, "MyDesk UI first-image session state", anchor,
