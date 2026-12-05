@@ -11,6 +11,8 @@ import 'package:flutter_hbb/common.dart' show MyTheme;
 ThemeData mdThemeData() {
   final base = MyTheme.lightTheme;
   return base.copyWith(
+    textTheme: _evenLeading(base.textTheme),
+    primaryTextTheme: _evenLeading(base.primaryTextTheme),
     colorScheme: base.colorScheme.copyWith(
       primary: MdColors.accent,
       surface: MdColors.contentBg,
@@ -55,6 +57,31 @@ ThemeData mdThemeData() {
       selectionColor: MdColors.accent.mdAlpha(0.22),
       selectionHandleColor: MdColors.accent,
     ),
+  );
+}
+
+/// Material's text styles carry line heights (1.25–1.5) with proportional
+/// leading, which pushes PingFang/Microsoft YaHei glyphs ~1 px below centre in
+/// pills and buttons. UU centres them, so split the extra leading evenly.
+TextTheme _evenLeading(TextTheme t) {
+  TextStyle? e(TextStyle? s) =>
+      s?.copyWith(leadingDistribution: TextLeadingDistribution.even);
+  return t.copyWith(
+    displayLarge: e(t.displayLarge),
+    displayMedium: e(t.displayMedium),
+    displaySmall: e(t.displaySmall),
+    headlineLarge: e(t.headlineLarge),
+    headlineMedium: e(t.headlineMedium),
+    headlineSmall: e(t.headlineSmall),
+    titleLarge: e(t.titleLarge),
+    titleMedium: e(t.titleMedium),
+    titleSmall: e(t.titleSmall),
+    bodyLarge: e(t.bodyLarge),
+    bodyMedium: e(t.bodyMedium),
+    bodySmall: e(t.bodySmall),
+    labelLarge: e(t.labelLarge),
+    labelMedium: e(t.labelMedium),
+    labelSmall: e(t.labelSmall),
   );
 }
 

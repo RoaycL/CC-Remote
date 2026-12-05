@@ -5470,6 +5470,49 @@ def patch_file_pane_uu(overlay):
                     "      margin: EdgeInsets.all(isWeb ? 16.0 : 0), // MYDESK_UI\n      padding: EdgeInsets.all(isWeb ? 8.0 : 12.0),\n      child: Column(\n        crossAxisAlignment: CrossAxisAlignment.start,\n        children: [\n          headTools(),")
 
 
+def patch_even_leading(overlay):
+    # The theme's body styles use height 1.25 with Flutter's default
+    # proportional leading, which hands most of the extra space to the top of
+    # PingFang's tall ascent: Chinese labels sat ~1 px low in every pill and
+    # button. Split it evenly so text is centred like UU.
+    common = "flutter/lib/common.dart"
+    ev = ", leadingDistribution: TextLeadingDistribution.even"
+    overlay.literal(common, "even leading: light bodySmall",
+                    "bodySmall: TextStyle(fontSize: 12, color: Colors.black87, height: 1.25),",
+                    f"bodySmall: TextStyle(fontSize: 12, color: Colors.black87, height: 1.25{ev}), // MYDESK_UI")
+    overlay.literal(common, "even leading: light bodyMedium",
+                    "            TextStyle(fontSize: 14, color: Colors.black87, height: 1.25),",
+                    f"            TextStyle(fontSize: 14, color: Colors.black87, height: 1.25{ev}), // MYDESK_UI")
+    overlay.literal(common, "even leading: dark bodySmall",
+                    "      bodySmall: TextStyle(fontSize: 12, height: 1.25),",
+                    f"      bodySmall: TextStyle(fontSize: 12, height: 1.25{ev}), // MYDESK_UI")
+    overlay.literal(common, "even leading: dark bodyMedium",
+                    "      bodyMedium: TextStyle(fontSize: 14, height: 1.25),",
+                    f"      bodyMedium: TextStyle(fontSize: 14, height: 1.25{ev}), // MYDESK_UI")
+
+
+def patch_file_path_bar_uu(overlay):
+    # UU path bar and row icons: flat 36x36 (Windows) / 28x28 (macOS) path
+    # buttons, a white 4 px path box, a small chevron between crumbs, the
+    # 此电脑 icon and per-type file icons in UU's colours.
+    fm = "flutter/lib/desktop/pages/file_manager_page.dart"
+    overlay.literal(fm, "UU path bar buttons",
+                    "import 'package:flutter_hbb/desktop/widgets/menu_button.dart';\n",
+                    "import 'package:flutter_hbb/mydesk/tools/file_path_bar.dart'; // MYDESK_UI: UU path bar buttons and file icons\n")
+    overlay.literal(fm, "UU path box",
+                    "                    decoration: BoxDecoration(\n                      color: Theme.of(context).cardColor,\n                      borderRadius: BorderRadius.all(\n                        Radius.circular(8.0),\n                      ),\n                    ),\n                    child: Padding(\n                      padding: EdgeInsets.symmetric(vertical: 2.5),",
+                    "                    height: isWeb ? null : mdPathBarHeight, // MYDESK_UI: UU path box\n                    decoration: isWeb\n                        ? BoxDecoration(\n                            color: Theme.of(context).cardColor,\n                            borderRadius: BorderRadius.all(\n                              Radius.circular(8.0),\n                            ),\n                          )\n                        : mdPathBoxDecoration(),\n                    child: Padding(\n                      padding: EdgeInsets.symmetric(vertical: isWeb ? 2.5 : 0),")
+    overlay.literal(fm, "UU crumb chevron",
+                    "                      divider: const Icon(Icons.keyboard_arrow_right_rounded),",
+                    "                      divider: isWeb // MYDESK_UI\n                          ? const Icon(Icons.keyboard_arrow_right_rounded)\n                          : mdPathChevron(),")
+    overlay.literal(fm, "UU this PC",
+                    "  final color = Theme.of(context).iconTheme.color?.withOpacity(0.7);\n  return Row(children: [",
+                    "  if (!isWeb) return mdThisPcLabel(translate('This PC'), textStyle); // MYDESK_UI\n  final color = Theme.of(context).iconTheme.color?.withOpacity(0.7);\n  return Row(children: [")
+    overlay.literal(fm, "UU file row icons",
+                    "                                      child: Row(children: [\n                                        entry.isDrive\n",
+                    "                                      child: Row(children: [\n                                        if (!isWeb) // MYDESK_UI: UU file type icons\n                                          MdFileIcon(\n                                                  name: entry.name,\n                                                  isFile: entry.isFile,\n                                                  isDrive: entry.isDrive)\n                                              .marginOnly(left: 4, right: 8)\n                                        else\n                                        entry.isDrive\n")
+
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -5521,6 +5564,8 @@ def main():
             patch_fast_presence(overlay)
             patch_light_only(overlay)
             patch_file_pane_uu(overlay)
+            patch_even_leading(overlay)
+            patch_file_path_bar_uu(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

@@ -972,4 +972,5 @@ const Map<String, String> mdEn = {
   '当前有 {0} 台外部设备正在控制{1}': '{0} external devices are controlling {1}',
   '当前有 {0} 台设备正在控制{1}': '{0} devices are controlling {1}',
   '外部设备': 'External devices',
+  '画面卡顿时，可提升流畅度，仅本次远控生效。': 'Can smooth out stutter. Applies to this session only.',
 };

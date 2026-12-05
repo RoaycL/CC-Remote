@@ -17,30 +17,101 @@ import 'floating_ball.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
 
-// UU: menu icons are 20 px on Windows and 18 pt on macOS.
-final double _menuIcon = isWindows ? 20 : 18;
+// UU 4.50 control-center menu, measured 1:1 from the Windows client and its
+// /control/menu/new_menu_*.svg assets (20x20 icons, 6x12 arrow): 276 px wide,
+// #F7F7F7 panel with a 1 px #EAEAEA border and 4 px corners, 32 px rows with
+// a 28 px #E0E0E0 hover band inset 4/2 px, 14 px text, 1 px #EFEFEF
+// full-width separators.
+const double _menuIcon = 20;
+const _menuText = Color(0xff040b18);
+const _menuHint = Color(0xff4d504f);
+const _menuSubtle = Color(0xff606266);
+const _menuArrow = Color(0xff6b6b6b);
+const _menuExit = Color(0xffc94032);
 
 const _menuStyle = MenuStyle(
-  backgroundColor: WidgetStatePropertyAll(Color(0xeef7f8fa)),
+  backgroundColor: WidgetStatePropertyAll(Color(0xfff7f7f7)),
   surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
-  elevation: WidgetStatePropertyAll(8),
-  padding: WidgetStatePropertyAll(EdgeInsets.all(4)),
+  shadowColor: WidgetStatePropertyAll(Color(0x33000000)),
+  elevation: WidgetStatePropertyAll(2),
+  padding: WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 1)),
   shape: WidgetStatePropertyAll(
-    RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(9))),
+    RoundedRectangleBorder(
+      side: BorderSide(color: Color(0xffeaeaea)),
+      borderRadius: BorderRadius.all(Radius.circular(4)),
+    ),
   ),
 );
 
 final _itemStyle = ButtonStyle(
   foregroundColor: WidgetStateProperty.resolveWith(
     (states) => states.contains(WidgetState.disabled)
-        ? const Color(0xff82878f)
-        : const Color(0xff242931),
+        ? const Color(0xffa8abb2)
+        : _menuText,
   ),
-  overlayColor: const WidgetStatePropertyAll(Color(0x252877f5)),
-  minimumSize: const WidgetStatePropertyAll(Size(168, 28)),
-  padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 8)),
-  textStyle: const WidgetStatePropertyAll(TextStyle(fontSize: 12)),
+  backgroundColor: WidgetStateProperty.resolveWith(
+    (states) => states.contains(WidgetState.hovered) ||
+            states.contains(WidgetState.focused) ||
+            states.contains(WidgetState.pressed)
+        ? const Color(0xffe0e0e0)
+        : Colors.transparent,
+  ),
+  overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+  minimumSize: const WidgetStatePropertyAll(Size(268, 28)),
+  padding: const WidgetStatePropertyAll(EdgeInsets.only(left: 8, right: 7)),
+  shape: const WidgetStatePropertyAll(
+    RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4))),
+  ),
+  textStyle: const WidgetStatePropertyAll(TextStyle(fontSize: 14)),
 );
+
+/// 1 px full-width separator (UU: #EFEFEF, no extra margin).
+const Widget _sep = SizedBox(
+  height: 1,
+  child: ColoredBox(color: Color(0xffefefef)),
+);
+
+/// The 4/2 px inset that turns a 32 px row into UU's 28 px hover band.
+Widget _row(Widget child) =>
+    Padding(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2), child: child);
+
+/// Leading slot: a 20 px icon box plus 2 px so the 12 px label gap of
+/// MenuItemButton lands the text 42 px into the band, like UU.
+Widget _lead(Widget? child) => SizedBox(
+      width: _menuIcon + 2,
+      height: _menuIcon,
+      child: Align(alignment: Alignment.centerLeft, child: child),
+    );
+
+/// UU new_menu_arrow_right.svg: a 6x12 chevron.
+class _Chevron extends StatelessWidget {
+  const _Chevron();
+  @override
+  Widget build(BuildContext context) =>
+      const CustomPaint(size: Size(6, 12), painter: _ChevronPainter());
+}
+
+class _ChevronPainter extends CustomPainter {
+  const _ChevronPainter();
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawPath(
+      Path()
+        ..moveTo(0.75, 0.75)
+        ..lineTo(size.width - 0.75, size.height / 2)
+        ..lineTo(0.75, size.height - 0.75),
+      Paint()
+        ..color = _menuArrow
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.3
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
 
 String? _shortcutHint(String action) {
   final shortcut = ShortcutDisplay.formatFor(action);
@@ -144,7 +215,7 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
       alignmentOffset: const Offset(0, 3),
       menuChildren: [
         ..._sessionItems,
-        if (_sessionItems.isNotEmpty) const Divider(height: 8),
+        if (_sessionItems.isNotEmpty) _sep,
         _item(
           fullscreen ? tr('退出全屏') : (isMacOS ? tr('进入全屏幕') : tr('全屏')),
           icon: fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
@@ -156,7 +227,7 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
         _item(
           tr('退出远控'),
           icon: Icons.logout,
-          color: const Color(0xffbd353d),
+          color: _menuExit,
           onPressed: widget.onExit,
         ),
       ],
@@ -232,38 +303,44 @@ Widget _item(
   Color? color,
   String? hint,
 }) =>
-    MenuItemButton(
+    _row(MenuItemButton(
       style: _itemStyle,
-      leadingIcon: checked == true
+      // UU: Windows marks the chosen option with a bullet, macOS with a check.
+      leadingIcon: _lead(checked == true
           ? SizedBox(
               width: _menuIcon,
-              child: Text(isMacOS ? '✓' : '•', textAlign: TextAlign.center),
+              child: Text(isMacOS ? '✓' : '•',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 14, color: _menuText)),
             )
-          : Icon(checked == null ? icon : null, size: _menuIcon, color: color),
+          : checked == null && icon != null
+              ? Icon(icon, size: _menuIcon, color: color ?? _menuText)
+              : null),
       trailingIcon: hint == null
           ? null
-          : Text(hint, style: const TextStyle(color: Color(0xff626a75))),
+          : Text(hint,
+              style: const TextStyle(fontSize: 14, color: _menuHint)),
       onPressed: onPressed,
       child: Text(label, style: TextStyle(color: color)),
-    );
+    ));
 
 Widget _submenu(String label, IconData icon, List<Widget> children) =>
-    SubmenuButton(
+    _row(SubmenuButton(
       style: _itemStyle,
       menuStyle: _menuStyle,
-      leadingIcon: Icon(icon, size: _menuIcon),
+      alignmentOffset: const Offset(4, -3),
+      leadingIcon: _lead(Icon(icon, size: _menuIcon, color: _menuText)),
+      trailingIcon: const _Chevron(),
       menuChildren: children,
       child: Text(label),
-    );
+    ));
 
 /// UU section title inside a submenu (键盘 / 鼠标 / 麦克风).
 Widget _header(String label) => Padding(
-      padding: const EdgeInsets.fromLTRB(10, 6, 10, 2),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
       child: Text(label,
           style: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: Color(0xff242931))),
+              fontSize: 12, fontWeight: FontWeight.w600, color: _menuSubtle)),
     );
 
 Widget _toggle(String label, TToggleMenu menu) => _item(
@@ -360,10 +437,10 @@ class _SessionMenu {
     final security = <Widget>[
       ...unlockItems,
       if (unlockItems.isNotEmpty && (lockAfter != null || lock != null))
-        const Divider(height: 8),
+        _sep,
       if (lockAfter != null) lockAfter,
       if (lock != null) _item(tr('锁定被控端'), onPressed: lock),
-      if (privacy.isNotEmpty) ...[const Divider(height: 8), ...privacy],
+      if (privacy.isNotEmpty) ...[_sep, ...privacy],
     ];
     final peripherals = _peripherals(keyboard, sas);
     final transfer = controls
@@ -385,7 +462,7 @@ class _SessionMenu {
         // UU: resolutions live inside the display submenu, then zoom.
         [
           ...resolutions,
-          if (resolutions.isNotEmpty) const Divider(height: 8),
+          if (resolutions.isNotEmpty) _sep,
           _submenu(tr('缩放'), Icons.zoom_in, _scale(views, window, scale)),
         ],
       ),
@@ -655,12 +732,12 @@ class _SessionMenu {
         ]),
       // UU: frame rates sit inline, highest first, between dividers.
       if (fpsItems.isNotEmpty) ...[
-        const Divider(height: 8),
+        _sep,
         ...fpsItems.reversed,
       ],
       // UU: 真彩 / 常规色彩 as a radio pair.
       if (trueColor != null) ...[
-        const Divider(height: 8),
+        _sep,
         _item(
           tr('真彩'),
           checked: trueColor.value,
@@ -677,13 +754,14 @@ class _SessionMenu {
         ),
       ],
       if (direct) ...[
-        const Divider(height: 8),
-        MenuItemButton(
+        _sep,
+        _row(MenuItemButton(
           style: _itemStyle.copyWith(
+            minimumSize: const WidgetStatePropertyAll(Size(268, 46)),
             padding: const WidgetStatePropertyAll(
-                EdgeInsets.symmetric(horizontal: 8, vertical: 5)),
+                EdgeInsets.only(left: 8, right: 12, top: 5, bottom: 5)),
           ),
-          leadingIcon: SizedBox(width: _menuIcon),
+          leadingIcon: _lead(null),
           onPressed: () => model.reconnect(ffi.dialogManager, sid, true),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -691,12 +769,11 @@ class _SessionMenu {
             children: [
               Text(tr('使用安全中转连接')),
               const SizedBox(height: 2),
-              Text(tr('画面卡顿时，可提升流畅度'),
-                  style: const TextStyle(
-                      fontSize: 11, color: Color(0xff82878f))),
+              Text(tr('画面卡顿时，可提升流畅度，仅本次远控生效。'),
+                  style: const TextStyle(fontSize: 12, color: _menuSubtle)),
             ],
           ),
-        ),
+        )),
       ],
     ];
   }
@@ -796,7 +873,7 @@ class _SessionMenu {
         ]),
       if (sas != null) _item(tr('发送 Ctrl+Alt+Del'), onPressed: sas),
       if (mouse.isNotEmpty) ...[
-        const Divider(height: 8),
+        _sep,
         _header(tr('鼠标')),
       ],
       for (final menu in mouse)
