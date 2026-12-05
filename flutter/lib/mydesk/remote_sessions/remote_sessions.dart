@@ -51,7 +51,11 @@ class MdRemoteSessions extends ChangeNotifier {
   static final instance = MdRemoteSessions._();
 
   static const _pollInterval = Duration(seconds: 5);
-  static const _timeout = Duration(seconds: 4);
+  static const _timeout = Duration(seconds: 8);
+  // One keep-alive client: a fresh TLS handshake per poll costs ~1 s on
+  // cross-border paths and made polls time out.
+  static final _client =
+      IOClient(HttpClient()..idleTimeout = const Duration(seconds: 30));
 
   Timer? _timer;
   int _watchers = 0;
@@ -121,16 +125,11 @@ class MdRemoteSessions extends ChangeNotifier {
       request.headers[HttpHeaders.contentTypeHeader] = 'application/json';
       request.body = jsonEncode(body);
     }
-    final client = IOClient(HttpClient());
-    try {
-      final response = await client
-          .send(request)
-          .then(http.Response.fromStream)
-          .timeout(_timeout);
-      return account == await _account() ? response : null;
-    } finally {
-      client.close();
-    }
+    final response = await _client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(_timeout);
+    return account == await _account() ? response : null;
   }
 
   Future<void> _poll() async {

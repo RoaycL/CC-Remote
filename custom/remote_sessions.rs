@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_secs(2);
 const HEARTBEAT: Duration = Duration::from_secs(30);
-const REQUEST_TIMEOUT: Duration = Duration::from_millis(1700);
+// Cross-border paths to the API often take 1-2 s; a shorter timeout dropped
+// most reports, so 被控中 appeared late or not at all.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 
 #[derive(Deserialize)]
 struct Reply {

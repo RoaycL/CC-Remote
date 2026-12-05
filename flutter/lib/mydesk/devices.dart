@@ -77,9 +77,11 @@ class MdDevices extends ChangeNotifier {
     if (!isWeb && !isTest) bind.mainLoadLanPeers();
     _queryOnlines();
     unawaited(refreshAccount());
-    _onlineTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+    // Online state every 5 s (UU-like latency); the account list every 20 s.
+    var ticks = 0;
+    _onlineTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       _queryOnlines();
-      unawaited(refreshAccount());
+      if (++ticks % 4 == 0) unawaited(refreshAccount());
     });
   }
 

@@ -195,10 +195,10 @@ class _HeroState extends State<_Hero> {
                     : DecorationImage(image: wallpaper, fit: BoxFit.cover),
               ),
               child: Stack(children: [
-                // 离线 / 本机：整张图蒙一层白，和 UU 的离线样式一致
+                // 离线 / 本机：UU 只在壁纸上蒙一层很淡的白
                 if (!online)
                   Positioned.fill(
-                      child: ColoredBox(color: Colors.white.mdAlpha(0.55))),
+                      child: ColoredBox(color: Colors.white.mdAlpha(0.22))),
                 if (!canWake && wallpaper == null)
                   Center(
                     child: Icon(
@@ -210,9 +210,8 @@ class _HeroState extends State<_Hero> {
                 if (online)
                   AnimatedContainer(
                     duration: const Duration(milliseconds: 150),
-                    color: hover
-                        ? Colors.black.mdAlpha(0.10)
-                        : Colors.transparent,
+                    color:
+                        hover ? Colors.black.mdAlpha(0.10) : Colors.transparent,
                   ),
                 if (online)
                   Align(
@@ -290,13 +289,6 @@ class _HeroState extends State<_Hero> {
                         style:
                             TextStyle(fontSize: 12, color: MdColors.textMuted)),
                   ),
-                if (!online && !canWake && !isSelf)
-                  Align(
-                    alignment: Alignment(0, 0.62),
-                    child: Text(tr('设备离线，开机后会自动显示为在线'),
-                        style:
-                            TextStyle(fontSize: 12, color: MdColors.textMuted)),
-                  ),
               ]),
             );
           },
@@ -316,8 +308,27 @@ class _ConnectedOverlay extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(Icons.connected_tv_outlined,
-            size: 76, color: Colors.white.mdAlpha(0.78)),
+        // UU: an outlined screen with signal arcs above it.
+        SizedBox(
+          width: 72,
+          height: 66,
+          child: Stack(alignment: Alignment.topCenter, children: [
+            Icon(Icons.wifi_rounded,
+                size: 30, color: Colors.white.mdAlpha(0.82)),
+            Positioned(
+              top: 24,
+              child: Container(
+                width: 66,
+                height: 38,
+                decoration: BoxDecoration(
+                  border:
+                      Border.all(color: Colors.white.mdAlpha(0.82), width: 3),
+                  borderRadius: BorderRadius.circular(7),
+                ),
+              ),
+            ),
+          ]),
+        ),
         const SizedBox(height: 10),
         Text(
           tr('已建立远程连接'),
@@ -347,7 +358,10 @@ class _ShowWindowButtonState extends State<_ShowWindowButton> {
     final color = _down
         ? MdColors.accentPressed
         : (_hover ? MdColors.accentHover : MdColors.accent);
-    return MouseRegion(
+    // IntrinsicWidth: inside the centred Column the aligned container would
+    // otherwise stretch to the full card width.
+    return IntrinsicWidth(
+        child: MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() {
@@ -361,7 +375,7 @@ class _ShowWindowButtonState extends State<_ShowWindowButton> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 90),
-          constraints: const BoxConstraints(minWidth: 120),
+          constraints: const BoxConstraints(minWidth: 124),
           height: 30,
           padding: const EdgeInsets.symmetric(horizontal: 16),
           alignment: Alignment.center,
@@ -375,7 +389,7 @@ class _ShowWindowButtonState extends State<_ShowWindowButton> {
           ),
         ),
       ),
-    );
+    ));
   }
 }
 
@@ -586,9 +600,6 @@ class _GridButtonState extends State<_GridButton> {
 class _Sep extends StatelessWidget {
   const _Sep();
   @override
-  Widget build(BuildContext context) =>
-      Container(
-          width: 1,
-          height: 18,
-          color: MdWin.on ? MdWin.toolSep : MdColors.divider);
+  Widget build(BuildContext context) => Container(
+      width: 1, height: 18, color: MdWin.on ? MdWin.toolSep : MdColors.divider);
 }

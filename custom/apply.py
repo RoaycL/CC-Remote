@@ -5425,6 +5425,24 @@ mod md_quality_stats {
 ''' + anchor)
 
 
+def patch_crash_restart(overlay):
+    # The crash handler exited with 0, so launchd (KeepAlive SuccessfulExit
+    # = false) and other supervisors treated a segfault as a clean quit and
+    # never restarted the server: the device stayed offline until reboot.
+    overlay.literal("libs/base/src/platform/mod.rs", "exit non-zero after a crash so supervisors restart the server",
+                    "            callback()\n        }\n    }\n    exit(0);",
+                    "            callback()\n        }\n    }\n    exit(1);")
+
+
+def patch_fast_presence(overlay):
+    # hbbs reports a peer online while its last registration is under 30 s
+    # old. Registering every 5 s instead of 15 s makes 上线 appear sooner and,
+    # once every device runs this, lets hbbs drop its offline window.
+    overlay.literal(CONFIG, "register with hbbs every 5 s",
+                    "pub const REG_INTERVAL: i64 = 15_000;",
+                    "pub const REG_INTERVAL: i64 = 5_000;")
+
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -5472,6 +5490,8 @@ def main():
             patch_same_account(overlay)
             patch_auto_unlock(overlay)
             patch_connection_stats(overlay)
+            patch_crash_restart(overlay)
+            patch_fast_presence(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

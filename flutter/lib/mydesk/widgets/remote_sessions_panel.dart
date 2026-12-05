@@ -125,7 +125,8 @@ class _MdRemoteSessionsPanelState extends State<MdRemoteSessionsPanel> {
         final mine = sessions.where((s) => s.sameAccount).toList();
         final others = sessions.where((s) => !s.sameAccount).toList();
         final controllers = mine.map((s) => s.controllerId).toSet().length;
-        final target = widget.isSelf ? tr('此电脑') : tr('此设备');
+        // UU says 「此电脑」 for every computer, not only this one.
+        final target = tr('此电脑');
         final headline = controllers > 0
             ? tr('当前有 {0} 台本账号设备正在控制{1}', [controllers, target])
             : tr('当前有 {0} 个远程连接正在控制{1}', [sessions.length, target]);
@@ -139,8 +140,7 @@ class _MdRemoteSessionsPanelState extends State<MdRemoteSessionsPanel> {
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius:
-                BorderRadius.circular(MdWin.on ? 4 : MdSizes.radius),
+            borderRadius: BorderRadius.circular(MdWin.on ? 4 : MdSizes.radius),
             border: Border.all(color: _kBarBorder),
           ),
           child: Column(
@@ -297,24 +297,44 @@ class _SessionRow extends StatelessWidget {
     return '$h:$m:$s';
   }
 
+  static Widget _tag(String text, {required bool filled}) => Container(
+        height: 18,
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: filled ? MdColors.accentSoft : null,
+          border: filled ? null : Border.all(color: const Color(0xFFC9CDD4)),
+          borderRadius: BorderRadius.circular(2),
+        ),
+        child: Text(text,
+            style: TextStyle(
+                fontSize: 11,
+                height: 1.1,
+                color: filled ? MdColors.accent : MdColors.textSecondary)),
+      );
+
   @override
   Widget build(BuildContext context) {
     final name = session.controllerName.isNotEmpty
         ? session.controllerName
         : session.controllerId;
+    final selfId = MdDevices.instance.selfId;
+    final isMe = selfId.isNotEmpty && session.controllerId == selfId;
+    // UU: 40 px solid platform tile; name with a 「本机」 tag when this
+    // computer is the controller; outlined type tag and 连接时长 below.
     return SizedBox(
-      height: 52,
+      height: 58,
       child: Row(
         children: [
           Container(
-            width: 30,
-            height: 30,
+            width: 40,
+            height: 40,
             decoration: BoxDecoration(
-              color: MdColors.accentSoft,
-              borderRadius: BorderRadius.circular(8),
+              color: MdColors.accent,
+              borderRadius: BorderRadius.circular(4),
             ),
             child: Icon(mdRemotePlatformIcon(session.platform),
-                size: 16, color: MdColors.accent),
+                size: 24, color: Colors.white),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -322,25 +342,38 @@ class _SessionRow extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: MdText.item),
-                const SizedBox(height: 2),
-                Text(
-                  '${mdRemoteSessionType(session.type)} · '
-                  '${tr('已连接 {0}', [_elapsed(session.startedAt)])}',
-                  style: const TextStyle(
-                      fontSize: 12,
-                      color: MdColors.textTertiary,
-                      fontFeatures: [FontFeature.tabularFigures()]),
-                ),
+                Row(children: [
+                  Flexible(
+                    child: Text(name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 15, color: MdColors.textPrimary)),
+                  ),
+                  if (isMe) ...[
+                    const SizedBox(width: 6),
+                    _tag(tr('本机'), filled: true),
+                  ],
+                ]),
+                const SizedBox(height: 4),
+                Row(children: [
+                  _tag(mdRemoteSessionType(session.type), filled: false),
+                  const SizedBox(width: 6),
+                  Text(
+                    tr('连接时长 {0}', [_elapsed(session.startedAt)]),
+                    style: const TextStyle(
+                        fontSize: 12,
+                        color: MdColors.textSecondary,
+                        fontFeatures: [FontFeature.tabularFigures()]),
+                  ),
+                ]),
               ],
             ),
           ),
           const SizedBox(width: 12),
           mdRemoteConfigGuard(_OutlineButton(
             label: busy ? tr('正在断开…') : tr('断开远控'),
+            minWidth: 96,
             onTap: busy ? null : onDisconnect,
           )),
         ],
@@ -353,7 +386,9 @@ class _OutlineButton extends StatefulWidget {
   final String label;
   final VoidCallback? onTap;
   final double height;
-  const _OutlineButton({required this.label, this.onTap, this.height = 28});
+  final double minWidth;
+  const _OutlineButton(
+      {required this.label, this.onTap, this.height = 28, this.minWidth = 0});
 
   @override
   State<_OutlineButton> createState() => _OutlineButtonState();
@@ -374,17 +409,20 @@ class _OutlineButtonState extends State<_OutlineButton> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
           height: widget.height,
-          padding: EdgeInsets.symmetric(horizontal: widget.height < 28 ? 8 : 12),
+          constraints: BoxConstraints(minWidth: widget.minWidth),
+          padding:
+              EdgeInsets.symmetric(horizontal: widget.height < 28 ? 8 : 12),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: _hover && enabled ? const Color(0xFFF5F8FF) : Colors.white,
             borderRadius: BorderRadius.circular(MdWin.on ? 4 : 6),
             border: Border.all(
-                color: _hover && enabled ? _kBarBorder : MdColors.cardBorder),
+                color:
+                    _hover && enabled ? _kBarBorder : const Color(0xFFC3C8D0)),
           ),
           child: Text(widget.label,
               style: TextStyle(
-                  fontSize: widget.height < 28 ? 14 : 12.5,
+                  fontSize: widget.height < 28 ? 13 : 13,
                   color:
                       enabled ? MdColors.textPrimary : MdColors.textTertiary)),
         ),
