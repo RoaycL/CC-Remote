@@ -48,6 +48,7 @@ class MdUpdateModel extends ChangeNotifier {
   int? _totalBytes;
   String? _downloadedPath;
   bool _canInstallInPlace = false;
+  bool _silentInstall = false;
   bool _hasActiveSessions = false;
   int _downloadRequest = 0;
   bool _readingProgress = false;
@@ -64,6 +65,7 @@ class MdUpdateModel extends ChangeNotifier {
   int? get totalBytes => _totalBytes;
   String? get error => _error;
   bool get canInstallInPlace => _canInstallInPlace;
+  bool get silentInstall => _silentInstall;
   bool get manualOnly => _latestVersion != null && !_canInstallInPlace;
   String? get releasePageUrl => _releasePageUrl;
   bool get hasActiveSessions => _hasActiveSessions;
@@ -136,6 +138,7 @@ class MdUpdateModel extends ChangeNotifier {
       _publishedAt = DateTime.tryParse(result['publishedAt'] as String? ?? '');
       _totalBytes = result['total'] as int?;
       _canInstallInPlace = result['canInstall'] == true;
+      _silentInstall = result['silent'] == true;
       _downloadedPath = _canInstallInPlace ? result['path'] as String? : null;
       _downloadedBytes = _downloadedPath == null ? null : _totalBytes;
       _failedAction = null;

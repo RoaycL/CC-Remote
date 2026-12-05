@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../theme.dart';
+import '../widgets/caption_button.dart';
 import '../i18n/i18n.dart';
 import 'setup_backend.dart';
 
@@ -454,8 +455,10 @@ class _Banner extends StatelessWidget {
           right: 0,
           top: 0,
           child: Row(children: [
-            _CaptionButton(glyph: '', onTap: onMinimize),
-            _CaptionButton(glyph: '', onTap: onClose, close: true),
+            MdCaptionButton(
+                kind: MdCaption.minimize, onTap: onMinimize, onDark: true),
+            MdCaptionButton(
+                kind: MdCaption.close, onTap: onClose, onDark: true),
           ]),
         ),
       ]),
@@ -479,50 +482,6 @@ class _Ring extends StatelessWidget {
           ),
         ),
       );
-}
-
-/// Windows-native caption glyph (Segoe Fluent Icons / MDL2) on the banner.
-class _CaptionButton extends StatefulWidget {
-  const _CaptionButton({required this.glyph, this.onTap, this.close = false});
-  final String glyph;
-  final VoidCallback? onTap;
-  final bool close;
-
-  @override
-  State<_CaptionButton> createState() => _CaptionButtonState();
-}
-
-class _CaptionButtonState extends State<_CaptionButton> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = widget.onTap != null;
-    final bg = !_hover || !enabled
-        ? Colors.transparent
-        : widget.close
-            ? const Color(0xFFC42B1C)
-            : Colors.white.mdAlpha(0.16);
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Container(
-          width: 46,
-          height: 32,
-          color: bg,
-          alignment: Alignment.center,
-          child: Text(widget.glyph,
-              style: TextStyle(
-                  fontFamily: 'Segoe Fluent Icons',
-                  fontFamilyFallback: const ['Segoe MDL2 Assets'],
-                  fontSize: 10,
-                  color: Colors.white.mdAlpha(enabled ? 1 : 0.4))),
-        ),
-      ),
-    );
-  }
 }
 
 class _BigButton extends StatefulWidget {

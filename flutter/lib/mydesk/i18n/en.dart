@@ -977,4 +977,10 @@ const Map<String, String> mdEn = {
       'Change avatar',
   '未设置邮箱':
       'No email set',
+  '最小化':
+      'Minimize',
+  '最大化':
+      'Maximize',
+  '向下还原':
+      'Restore Down',
 };

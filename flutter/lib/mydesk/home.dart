@@ -28,6 +28,7 @@ import 'widgets/top_bar.dart';
 import 'update.dart';
 import 'updater/update_model.dart';
 import 'i18n/i18n.dart';
+import 'widgets/caption_button.dart' show MdWindowCaptions;
 import 'widgets/drag_area.dart';
 
 /// 主窗口固定 920×680（与 UU 一致，不可拉伸）。名字沿用旧的以免改动上游 main.dart 的调用。
@@ -111,7 +112,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
         color: MdColors.contentBg,
         child: AnimatedBuilder(
           animation: Listenable.merge([incoming, MdAppLock.instance]),
-          builder: (_, __) {
+          builder: (_, __) => _withCaptions(() {
             if (MdAppLock.instance.locked) return const MdLockView();
             if (incoming.expanded && incoming.count > 0) {
               return const BeingControlledView();
@@ -150,10 +151,21 @@ class _MyDeskHomeState extends State<MyDeskHome> {
                 ),
               ],
             );
-          },
+          }),
         ),
       ),
     );
+  }
+
+  /// Windows / Linux: native caption buttons pinned to the top-right corner
+  /// over every home state (devices, lock screen, being-controlled view).
+  Widget _withCaptions(Widget Function() build) {
+    final child = build();
+    if (!MdWindowCaptions.shown) return child;
+    return Stack(fit: StackFit.expand, children: [
+      child,
+      const Positioned(top: 0, right: 0, child: MdWindowCaptions()),
+    ]);
   }
 
   void _openSettings([MdSettingsTab tab = MdSettingsTab.general]) {

@@ -2182,6 +2182,43 @@ def patch_ui(overlay, brand):
         + "                          return widget.barContentBuilder?.call(peerTabs) ?? peerTabs; // MYDESK_UI\n"
         + "                        })),",
     )
+    # Windows: native-looking caption buttons (Segoe Fluent glyphs, 46 px wide,
+    # system hover colours) instead of RustDesk's drawn min/max/close icons.
+    imp = "import '../../utils/multi_window_manager.dart';\n"
+    overlay.literal(
+        TAB_BAR, "MyDesk UI caption buttons import", imp,
+        imp + "import '../../mydesk/widgets/caption_button.dart'; // MYDESK_UI\n",
+    )
+    anchor = (
+        "class _ActionIconState extends State<ActionIcon> {\n"
+        "  final hover = false.obs;\n\n"
+        "  @override\n"
+        "  Widget build(BuildContext context) {\n"
+    )
+    overlay.literal(
+        TAB_BAR, "MyDesk UI native caption buttons", anchor,
+        anchor
+        + "    final caption = !isWindows ? null // MYDESK_UI\n"
+        + "        : widget.icon == IconFont.min ? MdCaption.minimize\n"
+        + "        : widget.icon == IconFont.max ? MdCaption.maximize\n"
+        + "        : widget.icon == IconFont.restore ? MdCaption.restore\n"
+        + "        : widget.icon == IconFont.close ? MdCaption.close\n"
+        + "        : null;\n"
+        + "    if (caption != null) {\n"
+        + "      return MdCaptionButton(\n"
+        + "        kind: caption,\n"
+        + "        onTap: widget.onTap,\n"
+        + "        height: widget.boxSize,\n"
+        + "        tooltip: widget.message == null ? null : translate(widget.message!),\n"
+        + "      );\n"
+        + "    }\n",
+    )
+    # The caption buttons sit flush with the window edge, like native ones.
+    overlay.literal(
+        TAB_BAR, "MyDesk UI flush caption buttons",
+        "          labelGetter: labelGetter,\n        ).paddingOnly(left: 10)",
+        "          labelGetter: labelGetter,\n        ).paddingOnly(left: isWindows ? 4 : 10) /* MYDESK_UI */",
+    )
 
     anchor = "import 'package:flutter_hbb/models/state_model.dart';\n"
     overlay.literal(

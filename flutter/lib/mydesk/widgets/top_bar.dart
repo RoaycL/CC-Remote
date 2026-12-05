@@ -9,6 +9,7 @@ import '../devices.dart';
 import '../pages/server_settings_page.dart';
 import '../theme.dart';
 import '../account/profile_ui.dart' show MdAccountAvatar;
+import 'caption_button.dart' show MdWindowCaptions;
 import 'popover.dart';
 import 'device_sheets.dart';
 import '../devices/device_actions.dart';
@@ -68,7 +69,9 @@ class MdTopBar extends StatelessWidget {
             ),
           ),
           _ToolCluster(onAccount: onAccount, onSettings: onSettings),
-          const SizedBox(width: 16),
+          // Leave the top-right corner to the window caption buttons.
+          SizedBox(
+              width: MdWindowCaptions.shown ? MdWindowCaptions.width + 8 : 16),
         ],
       ),
     );
