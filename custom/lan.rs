@@ -504,9 +504,21 @@ pub(crate) struct RendezvousIdentity {
     key: Option<PeerKey>,
     finished: bool,
     intranet: bool,
+    pub(crate) https_key: Option<PeerKey>,
+    pub(crate) https_pending: bool,
 }
 
 impl RendezvousIdentity {
+    fn key(&self) -> Option<PeerKey> {
+        self.key.or(self.https_key)
+    }
+
+    pub(crate) async fn https_key(tx: &watch::Sender<Self>) -> Option<PeerKey> {
+        let mut rx = tx.subscribe();
+        let status = rx.wait_for(|status| !status.https_pending).await.ok()?;
+        status.https_key
+    }
+
     pub(crate) fn record(
         tx: &watch::Sender<Self>,
         id: &str,
@@ -750,19 +762,24 @@ async fn lan_leg(
     let mut identity_deadline: Option<Instant> = None;
     loop {
         let status = *identity.borrow_and_update();
+        let key = status.key();
         if let Some(index) = candidates
             .iter()
-            .position(|(_, key)| trust(*key, status.key, cached) == Trust::Verified)
+            .position(|(_, candidate)| {
+                (key.is_some() || !status.https_pending)
+                    && trust(*candidate, key, cached) == Trust::Verified
+            })
         {
             let (stream, key) = candidates.swap_remove(index);
             return Some((stream, key, Trust::Verified));
         }
-        if status.key.is_some() || status.finished && cached.is_some() {
+        if key.is_some() || status.finished && cached.is_some() && !status.https_pending {
             candidates.clear();
         }
         if !candidates.is_empty()
             && cached.is_none()
-            && status.key.is_none()
+            && key.is_none()
+            && !status.https_pending
             && (status.finished
                 || identity_deadline.is_some_and(|deadline| Instant::now() >= deadline))
         {
@@ -777,13 +794,13 @@ async fn lan_leg(
                 if let Some(deadline) = identity_deadline {
                     time::sleep_until(deadline).await;
                 }
-            }, if identity_deadline.is_some() && !candidates.is_empty() => {}
-            change = identity.changed(), if !status.finished => {
+            }, if identity_deadline.is_some() && !candidates.is_empty() && !status.https_pending => {}
+            change = identity.changed(), if !status.finished || status.https_pending => {
                 if change.is_err() { return None }
             }
             endpoint = rx.recv(), if probing => {
                 if let Some(endpoint) = endpoint {
-                    if status.key.map_or(true, |key| key == endpoint.key)
+                    if key.map_or(true, |key| key == endpoint.key)
                         && seen.insert(endpoint.addr.ip())
                     {
                         dialing.store(true, Ordering::Relaxed);
@@ -816,7 +833,7 @@ pub(crate) type StartResult = ResultType<(
         Option<Vec<u8>>,
         Option<crate::kcp_stream::KcpStream>,
         &'static str,
-        hbb_common::bytes::Bytes,
+        crate::md_same_account::https::Grants,
     ),
     (i32, String),
     bool,
@@ -844,19 +861,28 @@ pub(crate) async fn race(
                 if let Some((stream, key, trust)) = candidate {
                     // Let a signed intranet reply finish setup or retry through hbbs so its
                     // same-account grant can reach the peer on the selected session.
-                    if identity.borrow().intranet && fallback.is_none() {
-                        match normal.await {
-                            Ok(result) => {
+                    let status = *identity.borrow();
+                    if status.intranet && status.https_key != Some(key) && fallback.is_none() {
+                        let result = tokio::select! {
+                            biased;
+                            https_key = RendezvousIdentity::https_key(identity), if status.https_pending => {
+                                if https_key == Some(key) { None } else { Some(normal.await) }
+                            }
+                            result = &mut normal => Some(result),
+                        };
+                        match result {
+                            Some(Ok(result)) => {
                                 let ((stream, ..), ..) = &result;
                                 if stream.is_secured() {
                                     return cache_normal(Ok(result), identity, cache);
                                 }
                             }
-                            Err(err) => log::trace!("Rendezvous intranet setup failed: {err}"),
+                            Some(Err(err)) => log::trace!("Rendezvous intranet setup failed: {err}"),
+                            None => {}
                         }
                     }
                     let (pk, kind) = if trust == Trust::Verified {
-                        if identity.borrow().key == Some(key) {
+                        if identity.borrow().key() == Some(key) {
                             save_cache(cache, key);
                         }
                         (Some(key.to_vec()), VERIFIED)
@@ -897,7 +923,7 @@ fn cache_normal(
 ) -> StartResult {
     if let Ok(connection) = &result {
         let ((stream, _, pk, _, _, _), _, _) = connection;
-        if let Some(key) = identity.borrow().key {
+        if let Some(key) = identity.borrow().key() {
             if stream.is_secured() && pk.as_deref() == Some(key.as_slice()) {
                 save_cache(cache, key);
             }
