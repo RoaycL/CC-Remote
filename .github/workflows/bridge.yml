@@ -9,6 +9,11 @@ on:
       use-cache:
         type: boolean
         default: true
+      # MyDesk: generate the bridge from the overlaid sources so custom FFI (e.g. the setup
+      # wizard's main_md_setup_*) exists in the Windows/Linux bridge too.
+      mydesk-overlay:
+        type: boolean
+        default: false
 
 env:
   CARGO_EXPAND_VERSION: "1.0.95"
@@ -95,6 +100,21 @@ jobs:
           channel: "stable"
           flutter-version: ${{ matrix.job.flutter-version }}
           cache: ${{ inputs.use-cache }}
+
+      - name: Install Python for the MyDesk overlay
+        if: ${{ inputs.mydesk-overlay }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Apply the MyDesk overlay (no server defaults)
+        if: ${{ inputs.mydesk-overlay }}
+        shell: bash
+        run: |
+          python3 custom/apply.py --brand custom/brand.toml
+          # Only the Rust FFI surface matters for codegen; keep the pubspec state the
+          # per-version lock patches below expect.
+          git checkout -- flutter/pubspec.yaml flutter/pubspec.lock
 
       - name: Install flutter rust bridge deps
         shell: bash

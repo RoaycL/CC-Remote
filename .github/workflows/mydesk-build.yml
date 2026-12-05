@@ -302,6 +302,7 @@ jobs:
     uses: ./.github/workflows/bridge.yml
     with:
       use-cache: false
+      mydesk-overlay: true
 
   build-topmost-window:
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml

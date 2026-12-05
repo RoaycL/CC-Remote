@@ -160,8 +160,8 @@ ThemeData mdLegacyDialogTheme(ThemeData base) {
       errorStyle: const TextStyle(fontSize: 11.5, color: _kDanger),
       prefixIconColor: MdColors.textTertiary,
       suffixIconColor: MdColors.textTertiary,
-      prefixIconConstraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-      suffixIconConstraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+      // No prefix/suffixIconConstraints here: InputDecorationTheme only gained them after
+      // Flutter 3.24, which the Windows/Linux builds still use.
       border: _border(Colors.black.mdAlpha(0.12)),
       enabledBorder: _border(Colors.black.mdAlpha(0.12)),
       focusedBorder: _border(MdColors.accent, 1.5),
