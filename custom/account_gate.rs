@@ -198,9 +198,11 @@ fn seal_request_for_domain(
     match inner.union.as_mut() {
         Some(Union::RegisterPeer(reg)) => {
             reg.same_account_registration = crate::md_same_account::registration_binding(token);
+            reg.same_account_https_supported = true;
         }
         Some(Union::RegisterPk(reg)) => {
             reg.same_account_registration = crate::md_same_account::registration_binding(token);
+            reg.same_account_https_supported = true;
         }
         _ => {}
     }
@@ -432,6 +434,7 @@ mod tests {
         assert!(wrapped.register_peer().same_account_registration.is_empty());
         msg.mut_register_peer().same_account_registration =
             crate::md_same_account::registration_binding("token");
+        msg.mut_register_peer().same_account_https_supported = true;
         let expected = [
             &cookie[..],
             &[0, 5],

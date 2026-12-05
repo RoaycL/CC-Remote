@@ -11,6 +11,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) mod https {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/same_account_grant.rs"));
+}
+
 const DOMAIN: &[u8] = b"cc-remote/hbbs/same-account/v1\0";
 const OPTION: &str = "mydesk-allow-same-account";
 const TTL_SECS: u64 = 60;
