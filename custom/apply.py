@@ -2928,6 +2928,17 @@ def patch_macos_native(overlay):
     anchor = "    public func setMethodHandler(registrar: FlutterPluginRegistrar) {\n"
     overlay.literal(swift, "MyDesk native bridge registration", anchor,
                     anchor + "        MdNative.register(registrar) // MYDESK_UI\n")
+    tabbar = "flutter/lib/desktop/widgets/tabbar_widget.dart"
+    anchor = "import '../../mydesk/widgets/caption_button.dart'; // MYDESK_UI\n"
+    overlay.literal(tabbar, "MyDesk native title bar import", anchor,
+                    anchor + "import '../../mydesk/native/md_native.dart'; // MYDESK_UI\n")
+    # macOS: a title-bar double click follows the system setting.
+    overlay.literal(tabbar, "MyDesk native title bar double click",
+                    "                          toggleMaximize(isMainWindow)\n"
+                    "                              .then((value) => stateGlobal.setMaximized(value));",
+                    "                          mdTitleBarDoubleClick() // MYDESK_UI\n"
+                    "                              .then((zoomed) async => zoomed ?? await toggleMaximize(isMainWindow))\n"
+                    "                              .then((value) => stateGlobal.setMaximized(value));")
 
 
 def patch_wallpaper(overlay):

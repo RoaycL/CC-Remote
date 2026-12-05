@@ -17,6 +17,21 @@ enum MdNative {
                 DispatchQueue.main.async {
                     result(MdNativeMenu.popUp(args, in: view))
                 }
+            case "titleBarDoubleClick":
+                guard let window = registrar.view?.window else {
+                    result(nil)
+                    return
+                }
+                // System Settings > Desktop & Dock > double-click a title bar.
+                switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+                case "Minimize":
+                    window.performMiniaturize(nil)
+                case "None":
+                    break
+                default: // "Maximize" (zoom) and macOS 15's "Fill"
+                    window.performZoom(nil)
+                }
+                result(window.isZoomed)
             default:
                 result(FlutterMethodNotImplemented)
             }
