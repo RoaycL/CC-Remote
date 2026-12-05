@@ -6,6 +6,7 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../connect.dart';
+import '../devices/device_actions.dart';
 import '../devices.dart';
 import '../i18n/i18n.dart';
 import '../theme.dart';
@@ -107,7 +108,9 @@ class _FavoriteRowState extends State<_FavoriteRow> {
           initial: widget.peer.alias,
           hint: tr('请输入名称'),
         );
-        if (name != null) await devices.renamePeer(widget.peer.id, name.trim());
+        if (name != null) {
+          await MdDeviceActions.instance.setAlias(widget.peer, name);
+        }
       case 'remove':
         await devices.toggleFavorite(widget.peer.id);
         bind.mainSetPeerOptionSync(
@@ -339,7 +342,7 @@ class _AddFavoriteDialogState extends State<_AddFavoriteDialog> {
     bind.mainSetPeerOptionSync(
         id: id, key: mdFavCodeKey, value: _code.text.trim());
     if (_name.text.trim().isNotEmpty) {
-      await devices.renamePeer(id, _name.text.trim());
+      await MdDeviceActions.instance.setAliasById(id, _name.text);
     }
     if (!devices.isFavorite(id)) await devices.toggleFavorite(id);
     if (mounted) Navigator.of(context).pop();

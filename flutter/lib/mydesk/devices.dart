@@ -11,6 +11,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 
 import 'account/profile.dart' show MdProfile;
 import 'account_devices.dart';
+import 'devices/device_names.dart';
 import 'i18n/i18n.dart';
 export 'devices/device_groups.dart' show MdDeviceKind, mdKindOf;
 
@@ -54,9 +55,11 @@ class MdDevices extends ChangeNotifier {
     gFFI.favoritePeersModel.addListener(_changed);
     gFFI.abModel.peersModel.addListener(_changed);
     gFFI.lanPeersModel.addListener(_changed);
+    MdDeviceNames.instance.addListener(_changed);
     _accountSub = gFFI.userModel.userName.listen((username) {
       _accountRetry?.cancel();
       _accountPeers.clear();
+      MdDeviceNames.instance.resetAccount();
       _changed();
       if (username.isEmpty) return;
       if (bind.mainGetLocalOption(key: 'access_token').isEmpty) {
@@ -102,7 +105,9 @@ class MdDevices extends ChangeNotifier {
   }
 
   Future<void> refreshAccount() async {
-    if (!_started || !gFFI.userModel.isLogin) return;
+    if (!_started) return;
+    unawaited(MdDeviceNames.instance.pull());
+    if (!gFFI.userModel.isLogin) return;
     if (_pullingAccount) {
       _pendingAccountRefresh = true;
       return;
@@ -169,6 +174,11 @@ class MdDevices extends ChangeNotifier {
 
   void _changed() => notifyListeners();
 
+  Peer _withAlias(Peer peer, [String? fallback]) {
+    final alias = MdDeviceNames.instance.nameOf(peer.id) ?? fallback;
+    return alias == null ? peer : (Peer.copy(peer)..alias = alias);
+  }
+
   Iterable<Peer> get accountPeers {
     final username = gFFI.userModel.userName.value;
     final peers =
@@ -186,10 +196,7 @@ class MdDevices extends ChangeNotifier {
         }
       }
     }
-    return peers.map((peer) {
-      final alias = aliases[peer.id];
-      return alias == null ? peer : (Peer.copy(peer)..alias = alias);
-    });
+    return peers.map((peer) => _withAlias(peer, aliases[peer.id]));
   }
 
   void _queryOnlines() {
@@ -205,7 +212,7 @@ class MdDevices extends ChangeNotifier {
       for (final p in list) {
         if (p.id.isEmpty || seen.contains(p.id)) continue;
         seen.add(p.id);
-        out.add(p);
+        out.add(_withAlias(p));
       }
     }
 
@@ -228,7 +235,8 @@ class MdDevices extends ChangeNotifier {
     ];
   }
 
-  List<Peer> get favorites => gFFI.favoritePeersModel.peers.toList();
+  List<Peer> get favorites =>
+      gFFI.favoritePeersModel.peers.map(_withAlias).toList();
 
   bool isFavorite(String id) =>
       gFFI.favoritePeersModel.peers.any((p) => p.id == id);
@@ -245,11 +253,6 @@ class MdDevices extends ChangeNotifier {
     await bind.mainLoadFavPeers();
     notifyListeners();
     return added;
-  }
-
-  Future<void> renamePeer(String id, String alias) async {
-    await bind.mainSetPeerAlias(id: id, alias: alias);
-    refresh();
   }
 
   Future<void> removePeer(String id) async {
@@ -303,14 +306,14 @@ class MdDevices extends ChangeNotifier {
       note: '',
     );
     p.online = true;
-    return p;
+    return _withAlias(p);
   }
 
   Peer? byId(String id) {
     for (final p in all) {
       if (p.id == id) return p;
     }
-    return null;
+    return id == selfId ? selfPeer() : null;
   }
 
   void stop() {
@@ -324,6 +327,8 @@ class MdDevices extends ChangeNotifier {
     _accountSub?.cancel();
     _accountSub = null;
     platformFFI.unregisterEventHandler(_onlineEvent, _onlineListener);
+    MdDeviceNames.instance.removeListener(_changed);
+    MdDeviceNames.instance.resetAccount();
     gFFI.abModel.peersModel.removeListener(_changed);
     gFFI.lanPeersModel.removeListener(_changed);
     gFFI.serverModel.removeListener(_onServerChanged);

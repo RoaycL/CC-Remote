@@ -11,6 +11,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../devices.dart';
 import 'device_groups.dart';
+import 'device_names.dart';
 import '../widgets/incoming_banner.dart' show MdIncomingState;
 import '../i18n/i18n.dart';
 import '../power/power_model.dart';
@@ -396,9 +397,10 @@ class MdDeviceActions extends ChangeNotifier {
     if (loginMethod != 'request-approval' &&
         gFFI.userModel.isLogin &&
         gFFI.abModel.idContainByCurrent(id)) {
-      if (p.alias.isNotEmpty &&
+      final abAlias = gFFI.abModel.find(id)?.alias ?? '';
+      if (abAlias.isNotEmpty &&
           (await bind.mainGetPeerOption(id: id, key: 'alias')).isEmpty) {
-        await bind.mainSetPeerAlias(id: id, alias: p.alias);
+        await bind.mainSetPeerAlias(id: id, alias: abAlias);
       }
       if (!gFFI.abModel.current.isPersonal()) {
         if (p.password.isNotEmpty) {
@@ -541,19 +543,7 @@ class MdDeviceActions extends ChangeNotifier {
   Future<void> rename(BuildContext ctx, Peer p) async {
     final id = p.id.trim();
     if (id.isEmpty || !ctx.mounted) return;
-    final inWritableAb = gFFI.userModel.isLogin &&
-        gFFI.abModel.idContainByCurrent(id) &&
-        gFFI.abModel.current.canWrite();
-    String oldName = '';
-    if (inWritableAb) {
-      oldName = gFFI.abModel.find(id)?.alias ?? '';
-    }
-    if (oldName.isEmpty) {
-      oldName = await bind.mainGetPeerOption(id: id, key: 'alias');
-    }
-    if (oldName.isEmpty) {
-      oldName = p.alias;
-    }
+    final oldName = await currentAlias(p);
     if (!ctx.mounted) return;
 
     Future<void>? saveTask;
@@ -562,7 +552,7 @@ class MdDeviceActions extends ChangeNotifier {
         oldName: oldName,
         onSubmit: (String newName) {
           if (newName == oldName) return;
-          saveTask = _applyRename(id, newName, inWritableAb: inWritableAb);
+          saveTask = setAliasById(id, newName);
         },
       );
     });
@@ -576,10 +566,11 @@ class MdDeviceActions extends ChangeNotifier {
       gFFI.abModel.idContainByCurrent(id) &&
       gFFI.abModel.current.canWrite();
 
-  /// Current alias as [rename] would pre-fill it (address book first, then
-  /// the local peer option, then the in-memory peer).
+  /// Current alias as [rename] would pre-fill it.
   Future<String> currentAlias(Peer p) async {
     final id = p.id.trim();
+    final synced = MdDeviceNames.instance.nameOf(id);
+    if (synced != null) return synced;
     var name = _inWritableAb(id) ? (gFFI.abModel.find(id)?.alias ?? '') : '';
     if (name.isEmpty) name = await bind.mainGetPeerOption(id: id, key: 'alias');
     if (name.isEmpty) name = p.alias;
@@ -587,20 +578,27 @@ class MdDeviceActions extends ChangeNotifier {
   }
 
   /// Saves [alias] the same way [rename] does, without upstream's dialog.
-  Future<void> setAlias(Peer p, String alias) {
-    final id = p.id.trim();
-    return _applyRename(id, alias, inWritableAb: _inWritableAb(id));
-  }
+  Future<void> setAlias(Peer p, String alias) => setAliasById(p.id, alias);
 
-  Future<void> _applyRename(
-    String id,
-    String newName, {
-    required bool inWritableAb,
-  }) async {
-    if (inWritableAb) {
+  Future<void> setAliasById(String id, String alias) =>
+      _applyRename(id.trim(), alias.trim());
+
+  Future<void> _applyRename(String id, String newName) async {
+    if (id.isEmpty) return;
+    final username = gFFI.userModel.userName.value;
+    final token = bind.mainGetLocalOption(key: 'access_token');
+    if (_inWritableAb(id)) {
       await gFFI.abModel.changeAlias(id: id, alias: newName);
     }
-    await MdDevices.instance.renamePeer(id, newName);
+    await bind.mainSetPeerAlias(id: id, alias: newName);
+    final push = username.isNotEmpty &&
+            token.isNotEmpty &&
+            username == gFFI.userModel.userName.value &&
+            token == bind.mainGetLocalOption(key: 'access_token')
+        ? MdDeviceNames.instance.push(id, newName)
+        : null;
+    MdDevices.instance.refresh();
+    await push;
   }
 
   Future<bool> delete(Peer p) async {
