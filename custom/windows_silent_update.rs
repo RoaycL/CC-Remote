@@ -24,7 +24,7 @@ use std::{
     path::{Component, Path, PathBuf, Prefix},
     process::{Child, Command, Stdio},
     sync::Mutex,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use windows::{
     core::{w, HSTRING, PCWSTR, PWSTR},
@@ -224,7 +224,9 @@ fn prepare(
     let installed_exe = std::env::current_exe().map_err(Error::from)?;
     let installed = installed_product(&installed_exe)?;
     let system = get_system_executable("")?;
-    let stage = Stage::new(&system)?;
+    let root = system.join(r"config\systemprofile");
+    sweep_stale_stages(&root, 1, Duration::from_secs(60 * 60));
+    let stage = Stage::new(&root)?;
     let package = stage.path.join(PACKAGE);
     download_windows_asset(version, &package)?;
     let candidate = read_identity(&package)?;
@@ -373,9 +375,8 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(system: &Path) -> ResultType<Self> {
-        let root = system.join(r"config\systemprofile");
-        let _parents = plain_directories(&root)?;
+    fn new(root: &Path) -> ResultType<Self> {
+        let _parents = plain_directories(root)?;
         let path = root.join(format!(
             "{}-update-{}",
             crate::get_app_name(),
@@ -408,6 +409,121 @@ impl Drop for Stage {
             log::warn!("Failed to remove Windows update staging directory: {err}");
         }
     }
+}
+
+fn sweep_stale_stages(root: &Path, keep_newest: usize, min_age: Duration) {
+    #[cfg(windows)]
+    let _parents = match plain_directories(root) {
+        Ok(parents) => parents,
+        Err(err) => {
+            log::warn!(
+                "Failed to check Windows update staging root {}: {err}",
+                root.display()
+            );
+            return;
+        }
+    };
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(err) => {
+            log::warn!(
+                "Failed to read Windows update staging root {}: {err}",
+                root.display()
+            );
+            return;
+        }
+    };
+    let now = SystemTime::now();
+    let prefix = format!("{}-update-", crate::get_app_name());
+    let mut stages = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                hbb_common::throttled_log!(
+                    RATE_LIMIT,
+                    warn,
+                    "Failed to read Windows update staging entry: {err}"
+                );
+                continue;
+            }
+        };
+        if !entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix))
+            .is_some_and(|uuid| uuid.len() == 36 && uuid::Uuid::parse_str(uuid).is_ok())
+        {
+            continue;
+        }
+        let path = entry.path();
+        match stage_modified(&path) {
+            Ok(Some(modified)) if now.duration_since(modified).is_ok_and(|age| age > min_age) => {
+                stages.push((modified, path));
+            }
+            Ok(_) => {}
+            Err(err) => hbb_common::throttled_log!(
+                RATE_LIMIT,
+                warn,
+                "Failed to inspect Windows update staging directory {}: {err}",
+                path.display()
+            ),
+        }
+    }
+    stages.sort_unstable_by(|a, b| b.cmp(a));
+    for (modified, path) in stages.into_iter().skip(keep_newest) {
+        if let Err(err) = remove_stale_stage(&path, modified) {
+            hbb_common::throttled_log!(
+                RATE_LIMIT,
+                warn,
+                "Failed to clean Windows update staging directory {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
+fn stage_modified(path: &Path) -> io::Result<Option<SystemTime>> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_dir() && !is_stage_link(&metadata) {
+        return metadata.modified().map(Some);
+    }
+    Ok(None)
+}
+
+fn is_stage_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn remove_stale_stage(path: &Path, modified: SystemTime) -> ResultType<()> {
+    {
+        // Keep the directory from being replaced while opening paths inside it.
+        #[cfg(windows)]
+        let _directory = plain_directories(path)?;
+        if stage_modified(path)? != Some(modified) {
+            return Ok(());
+        }
+        for name in [PACKAGE, RESULT] {
+            let file = path.join(name);
+            match fs::symlink_metadata(&file) {
+                Ok(metadata) if metadata.is_file() && !is_stage_link(&metadata) => {
+                    fs::remove_file(file)?;
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+    }
+    fs::remove_dir(path)?;
+    Ok(())
 }
 
 fn plain_directories(path: &Path) -> ResultType<Vec<File>> {
@@ -828,6 +944,115 @@ $directory = [IO.Path]::GetDirectoryName($exe)
 Start-Process -FilePath $exe -WorkingDirectory $directory -ArgumentList '--tray'
 Start-Process -FilePath $exe -WorkingDirectory $directory
 "#;
+
+#[cfg(test)]
+mod stage_sweep_tests {
+    use super::*;
+
+    fn temp_root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("cc-update-sweep-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+
+    fn stage_name() -> String {
+        format!("{}-update-{}", crate::get_app_name(), uuid::Uuid::new_v4())
+    }
+
+    fn stage(root: &Path, age: Duration) -> PathBuf {
+        let path = root.join(stage_name());
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join(PACKAGE), b"msi").unwrap();
+        fs::write(path.join(RESULT), b"result").unwrap();
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        options
+            .access_mode(windows::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
+        options
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(SystemTime::now() - age))
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn keeps_the_newest_stale_stage_and_young_stages() {
+        let root = temp_root();
+        let hour = Duration::from_secs(60 * 60);
+        let newest_stale = stage(&root, hour * 2);
+        let oldest = stage(&root, hour * 3);
+        let young = stage(&root, Duration::ZERO);
+
+        sweep_stale_stages(&root, 1, hour);
+
+        assert!(!oldest.exists());
+        for kept in [newest_stale, young] {
+            assert!(kept.join(PACKAGE).is_file());
+            assert!(kept.join(RESULT).is_file());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn leaves_unrelated_entries_and_unexpected_contents() {
+        let root = temp_root();
+        let non_uuid = root.join(format!(
+            "{}-update-zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz",
+            crate::get_app_name()
+        ));
+        let suffixed = root.join(format!("{}-extra", stage_name()));
+        let other_app = root.join(format!("other-app-update-{}", uuid::Uuid::new_v4()));
+        for path in [&non_uuid, &suffixed, &other_app] {
+            fs::create_dir(path).unwrap();
+        }
+        let file = root.join(stage_name());
+        fs::write(&file, b"other file").unwrap();
+        let clean = stage(&root, Duration::from_secs(10));
+        let mixed = stage(&root, Duration::from_secs(10));
+        let extra = mixed.join("unexpected");
+        fs::write(&extra, b"keep").unwrap();
+
+        sweep_stale_stages(&root, 0, Duration::ZERO);
+
+        assert!(!clean.exists());
+        assert!(non_uuid.is_dir());
+        assert!(suffixed.is_dir());
+        assert!(other_app.is_dir());
+        assert!(file.is_file());
+        assert_eq!(fs::read(extra).unwrap(), b"keep");
+        assert!(!mixed.join(PACKAGE).exists());
+        assert!(!mixed.join(RESULT).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlinked_stages_and_files() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_root();
+        let target = root.join("unrelated");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join(PACKAGE), b"keep").unwrap();
+        let linked_stage = root.join(stage_name());
+        symlink(&target, &linked_stage).unwrap();
+        let stage = stage(&root, Duration::from_secs(10));
+        let linked_file = stage.join(PACKAGE);
+        fs::remove_file(&linked_file).unwrap();
+        symlink(target.join(PACKAGE), &linked_file).unwrap();
+
+        sweep_stale_stages(&root, 0, Duration::ZERO);
+
+        assert_eq!(fs::read_link(linked_stage).unwrap(), target);
+        assert_eq!(fs::read_link(linked_file).unwrap(), target.join(PACKAGE));
+        assert_eq!(fs::read(target.join(PACKAGE)).unwrap(), b"keep");
+        assert!(!stage.join(RESULT).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
 
 #[cfg(test)]
 mod tests {
