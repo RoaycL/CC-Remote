@@ -19,6 +19,7 @@ import 'incoming_banner.dart' show MdIncomingState;
 import '../remote/auto_unlock.dart' show mdHasSavedOsPassword;
 import '../remote/auto_unlock_ui.dart';
 import '../i18n/i18n.dart';
+import 'remote_config_guard.dart';
 
 class MdTopBar extends StatelessWidget {
   final String title;
@@ -312,9 +313,9 @@ class _ToolCluster extends StatelessWidget {
           onTap: () => MdDevices.instance.refresh(),
         ),
         gap,
-        _AccountButton(onAccount: onAccount),
+        mdRemoteConfigGuard(_AccountButton(onAccount: onAccount)),
         gap,
-        MdSettingsMenu(onSettings: onSettings),
+        mdRemoteConfigGuard(MdSettingsMenu(onSettings: onSettings)),
       ],
     );
     // Windows: plain 48×48 title-bar buttons, like UU's.

@@ -13,6 +13,7 @@ import '../settings/settings_model.dart';
 import '../widgets/popover.dart';
 import '../widgets/setup_cards.dart';
 import '../i18n/i18n.dart';
+import '../widgets/remote_config_guard.dart';
 
 class AssistPage extends StatelessWidget {
   const AssistPage({Key? key}) : super(key: key);
@@ -30,7 +31,7 @@ class AssistPage extends StatelessWidget {
               const SetupCards(),
               ChangeNotifierProvider.value(
                 value: gFFI.serverModel,
-                child: const _ThisDeviceCard(),
+                child: mdRemoteConfigGuard(const _ThisDeviceCard()),
               ),
               const SizedBox(height: 18),
               const _PartnerCard(),

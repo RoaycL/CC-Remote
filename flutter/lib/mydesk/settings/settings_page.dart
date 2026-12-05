@@ -21,6 +21,7 @@ import '../remote/auto_unlock.dart'
     show mdAutoUnlockEnabled, mdSetAutoUnlockEnabled;
 import '../i18n/i18n.dart';
 import '../wallpaper/wallpaper_service.dart';
+import '../widgets/remote_config_guard.dart';
 
 enum MdSettingsTab { general, security, keyboard, network }
 
@@ -49,7 +50,8 @@ Future<void> showMdSettings(BuildContext context,
     barrierColor: Colors.black.mdAlpha(0.18),
     transitionDuration: const Duration(milliseconds: 160),
     pageBuilder: (_, __, ___) =>
-        mdThemed(Center(child: _MacSettingsWindow(initial: tab))),
+        mdThemed(Center(
+            child: mdRemoteConfigGuard(_MacSettingsWindow(initial: tab)))),
     transitionBuilder: (_, a, __, child) {
       final c = CurvedAnimation(parent: a, curve: Curves.easeOutCubic);
       return FadeTransition(

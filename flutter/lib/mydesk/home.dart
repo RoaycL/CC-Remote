@@ -31,6 +31,7 @@ import 'i18n/i18n.dart';
 import 'widgets/caption_button.dart' show MdWindowCaptions;
 import 'widgets/drag_area.dart';
 import 'brand.dart';
+import 'widgets/remote_config_guard.dart';
 
 /// 主窗口固定 920×680（与 UU 一致，不可拉伸）。名字沿用旧的以免改动上游 main.dart 的调用。
 const mdMainWindowSize = Size(920, 680);
@@ -243,14 +244,14 @@ class _MyDeskHomeState extends State<MyDeskHome> {
         body = const MdServerSetupGate(child: AssistPage());
         break;
       case MdNav.settings:
-        body = const MdSettingsPage();
+        body = mdRemoteConfigGuard(const MdSettingsPage());
         break;
       case MdNav.account:
-        body = MdAccountPage(
+        body = mdRemoteConfigGuard(MdAccountPage(
           key: ValueKey(username),
           username: username,
           devices: devices.accountPeers,
-        );
+        ));
         break;
     }
     return Column(

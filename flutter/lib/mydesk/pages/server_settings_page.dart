@@ -15,11 +15,12 @@ import '../widgets/popover.dart';
 import '../widgets/tool_target.dart';
 import '../brand.dart';
 import '../i18n/i18n.dart';
+import '../widgets/remote_config_guard.dart';
 
 void showMdServerSettings(BuildContext context) {
   Navigator.of(
     context,
-  ).push(MaterialPageRoute<void>(builder: (_) => const MdServerSettingsPage()));
+  ).push(MaterialPageRoute<void>(builder: (_) => mdRemoteConfigGuard(const MdServerSettingsPage())));
 }
 
 class MdSettingsMenu extends StatelessWidget {

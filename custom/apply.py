@@ -1944,7 +1944,9 @@ def patch_ui(overlay, brand):
         HOME_PAGE, "MyDesk UI build hook", head + tail,
         head
         + "    if (!isIncomingOnly) {\n"
-        + "      return _buildBlock(child: const MyDeskHome()); // MYDESK_UI\n"
+        # MyDesk guards only the configuration surfaces (mdRemoteConfigGuard),
+        # so a controller can use the rest of the window, like UU.
+        + "      return const MyDeskHome(); // MYDESK_UI\n"
         + "    }\n"
         + tail,
     )

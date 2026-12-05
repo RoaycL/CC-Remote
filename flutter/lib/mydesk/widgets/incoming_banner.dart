@@ -12,6 +12,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import '../theme.dart';
 import '../i18n/i18n.dart';
 import 'drag_area.dart';
+import 'remote_config_guard.dart';
 
 class _IncomingSession {
   const _IncomingSession(this.id, this.peerId, this.name, this.type);
@@ -540,12 +541,12 @@ class _BeingControlledViewState extends State<BeingControlledView> {
             Positioned(
               right: _gutter,
               bottom: 38,
-              child: _Pill(
+              child: mdRemoteConfigGuard(_Pill(
                 label: tr('断开所有远控'),
                 background: Colors.white,
                 hover: const Color(0xFFF2F5FA),
                 onTap: disconnecting ? null : () => incoming._disconnect(),
-              ),
+              )),
             ),
         ],
       ),
@@ -647,12 +648,12 @@ class _SessionCard extends StatelessWidget {
                 style:
                     const TextStyle(fontSize: 12, color: MdColors.textTertiary))
           else
-            _Pill(
+            mdRemoteConfigGuard(_Pill(
               label: tr('断开远控'),
               background: const Color(0xFFEBEDF0),
               hover: const Color(0xFFE1E4E8),
               onTap: onDisconnect,
-            ),
+            )),
         ],
       ),
     );

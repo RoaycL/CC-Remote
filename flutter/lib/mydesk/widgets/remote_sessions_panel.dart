@@ -9,6 +9,7 @@ import '../i18n/i18n.dart';
 import '../remote_sessions/remote_sessions.dart';
 import '../theme.dart';
 import '../devices.dart';
+import 'remote_config_guard.dart';
 
 // UU 4.50: #DEF0FF bar, #D6EDFF border.
 const _kBar = Color(0xFFDEF0FF);
@@ -241,11 +242,11 @@ class _Bar extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 14, color: _kBlue)),
               ),
-              _OutlineButton(
+              mdRemoteConfigGuard(_OutlineButton(
                 label: busy ? tr('正在断开…') : tr('断开所有远控'),
                 height: 24,
                 onTap: busy ? null : onDisconnectAll,
-              ),
+              )),
               const SizedBox(width: 8),
               AnimatedRotation(
                 turns: expanded ? 0.5 : 0,
@@ -338,10 +339,10 @@ class _SessionRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 12),
-          _OutlineButton(
+          mdRemoteConfigGuard(_OutlineButton(
             label: busy ? tr('正在断开…') : tr('断开远控'),
             onTap: busy ? null : onDisconnect,
-          ),
+          )),
         ],
       ),
     );
