@@ -197,7 +197,11 @@ fn asset_client() -> ResultType<Client> {
 }
 
 fn check_release() -> ResultType<Option<Release>> {
-    let response = client_builder()
+    fetch_release(client_builder())
+}
+
+fn fetch_release(builder: ClientBuilder) -> ResultType<Option<Release>> {
+    let response = builder
         .build()?
         .get(LATEST)
         .timeout(Duration::from_secs(20))
@@ -214,6 +218,67 @@ fn check_release() -> ResultType<Option<Release>> {
         bail!("Release manifest is too large");
     }
     Ok(Some(Release::parse(&bytes)?))
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) mod windows_validation {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/windows_update_validation.rs"));
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn write_windows_asset(reader: impl Read, asset: &Asset, path: &Path) -> ResultType<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let copied = io::copy(&mut reader.take(asset.size + 1), &mut file)?;
+    drop(file);
+    if copied != asset.size || !verified(path, asset) {
+        bail!("Update size or SHA256 mismatch");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn download_windows_asset(requested: &str, path: &Path) -> ResultType<()> {
+    struct TimedDownload(reqwest::blocking::Response, std::time::Instant);
+
+    impl Read for TimedDownload {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            if std::time::Instant::now() >= self.1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Windows update download",
+                ));
+            }
+            self.0.read(bytes)
+        }
+    }
+
+    let release = fetch_release(client_builder().no_proxy())?
+        .ok_or_else(|| hbb_common::anyhow::anyhow!("No Windows release available"))?;
+    if release.version != requested || !release.is_newer_than(current_version())? {
+        bail!("The requested release is no longer the latest newer build");
+    }
+    let (asset, _) = release.asset("windows", "x86_64")?;
+    let response = client_builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(30))
+        .no_gzip()
+        .no_zstd()
+        .build()?
+        .get(&asset.url)
+        .header(header::ACCEPT_ENCODING, "identity")
+        .send()?;
+    if response.status() != StatusCode::OK
+        || response
+            .content_length()
+            .is_some_and(|len| len != asset.size)
+    {
+        bail!("Unexpected Windows update response");
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    write_windows_asset(TimedDownload(response, deadline), asset, path)
 }
 
 #[derive(Default)]
@@ -433,7 +498,9 @@ fn resume_asset(client: &Client, asset: &Asset, path: &Path, request: u64) -> Re
 fn silent_available() -> bool {
     #[cfg(target_os = "macos")]
     return crate::platform::macos::silent_update::available();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return crate::platform::silent_update::available();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     false
 }
 
@@ -502,7 +569,13 @@ fn install(state: &State, confirmed: bool) -> ResultType<()> {
             confirmed,
         );
         #[cfg(target_os = "windows")]
-        return crate::platform::install_cc_update(path, &asset.sha256, confirmed);
+        {
+            if crate::platform::silent_update::try_install(&release.version, confirmed)? {
+                crate::platform::quit_gui();
+                return Ok(());
+            }
+            return crate::platform::install_cc_update(path, &asset.sha256, confirmed);
+        }
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -759,6 +832,24 @@ mod tests {
     }
 
     const TEST_SHA: &str = "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721";
+
+    #[test]
+    fn checks_system_download_length_digest_and_exclusive_destination() {
+        let mut manifest = manifest();
+        manifest["assets"]["windows-x64"]["size"] = json!(6);
+        manifest["assets"]["windows-x64"]["sha256"] = json!(TEST_SHA);
+        let release = Release::parse(&serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let (asset, filename) = release.asset("windows", "x86_64").unwrap();
+        let path = new_cache_path(&std::env::temp_dir(), filename).unwrap();
+        for bytes in [b"abcde".as_slice(), b"abcdefg", b"abcdeg"] {
+            assert!(write_windows_asset(bytes, asset, &path).is_err());
+            fs::remove_file(&path).unwrap();
+        }
+        write_windows_asset(b"abcdef".as_slice(), asset, &path).unwrap();
+        assert!(write_windows_asset(b"abcdeg".as_slice(), asset, &path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"abcdef");
+        remove_download(&path);
+    }
 
     #[test]
     fn resumes_interrupted_asset_or_restarts_if_range_is_ignored() {
