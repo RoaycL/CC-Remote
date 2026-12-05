@@ -2225,7 +2225,7 @@ def patch_ui(overlay, brand):
         "flutter/lib/consts.dart", "MyDesk UI Windows tab bar height",
         "const double kDesktopRemoteTabBarHeight = 28.0;",
         "final double kDesktopRemoteTabBarHeight = // MYDESK_UI\n"
-        "    defaultTargetPlatform == TargetPlatform.windows ? 36.0 : 28.0;",
+        "    isWindows ? 36.0 : 28.0;",
     )
     overlay.literal(
         TAB_BAR, "MyDesk UI tab bar height not const",
