@@ -895,4 +895,12 @@ const Map<String, String> mdEn = {
   '已外放': 'Playing out loud',
   '自动锁屏': 'Auto lock',
   '已防护': 'Protected',
+  // Session quality tiers, UU wording.
+  '自动': 'Auto',
+  '原画': 'Original',
+  '蓝光': 'Blu-ray',
+  '超清': 'Ultra HD',
+  '高清': 'HD',
+  '省流': 'Data saver',
+  '推荐': 'Recommended',
 };

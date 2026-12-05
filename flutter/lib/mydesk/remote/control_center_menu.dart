@@ -275,6 +275,7 @@ class _SessionMenu {
       keyboard,
       fpsOption,
       publicServer,
+      customQuality,
     ) = await (
       toolbarViewStyle(context, id, ffi),
       toolbarImageQuality(context, id, ffi),
@@ -283,6 +284,7 @@ class _SessionMenu {
       bind.sessionGetKeyboardMode(sessionId: sid),
       bind.sessionGetOption(sessionId: sid, arg: 'custom-fps'),
       bind.mainIsUsingPublicServer(),
+      bind.sessionGetCustomImageQuality(sessionId: sid),
     ).wait;
     final fps = int.tryParse(fpsOption ?? '') ?? kDefaultFps.toInt();
     if (!context.mounted || ffi.closed) return [];
@@ -360,7 +362,8 @@ class _SessionMenu {
       _submenu(
         tr('画质'),
         Icons.image_outlined,
-        _quality(quality, toggles, fps, publicServer, direct),
+        _quality(quality, toggles, fps, publicServer, direct,
+            customQuality?.firstOrNull),
       ),
       _submenu(tr('窗口'), Icons.crop_square, window),
       if (sound != null) _submenu(tr('声音'), Icons.volume_up_outlined, [sound]),
@@ -489,6 +492,7 @@ class _SessionMenu {
     int fps,
     bool publicServer,
     bool direct,
+    int? customValue,
   ) {
     final preferred = bind.mainGetUserDefaultOption(key: kOptionImageQuality);
     final automaticPreset = isMacOS && preferred != kRemoteImageQualityCustom
@@ -498,44 +502,81 @@ class _SessionMenu {
             .where((menu) => menu.value == automaticPreset)
             .firstOrNull ??
         quality.firstWhere((menu) => menu.value == kRemoteImageQualityBalanced);
+    final custom = quality
+        .where((menu) => menu.value == kRemoteImageQualityCustom)
+        .firstOrNull;
+    final group = quality.firstOrNull?.groupValue;
+    final isCustom = group == kRemoteImageQualityCustom;
     final trueColor = _displayToggle(
       toggles,
       kShortcutActionToggleTrueColor,
       tr('真彩'),
     );
-    final labels = {
-      kRemoteImageQualityBest: tr('画质优先'),
-      kRemoteImageQualityBalanced: tr('均衡'),
-      kRemoteImageQualityLow: tr('速度优先'),
-      kRemoteImageQualityCustom: tr('自定义…'),
-    };
+    final fpsAllowed =
+        (!publicServer || direct) && versionCmp(pi.version, '1.2.0') >= 0;
+    // Bitrate above 100 % needs a 1.2.2+ peer off the public server.
+    final allowMore =
+        (!publicServer || direct) && versionCmp(pi.version, '1.2.2') >= 0;
 
+    // UU Control.Menu.Quality.*: 原画 / 蓝光 / 超清 / 高清 / 省流 map onto
+    // custom bitrate ratios (custom quality q → ratio q/50); 自动 keeps the
+    // adaptive preset. Resolution caps come from the controlled side later.
+    final tiers = <(String, int)>[
+      (tr('原画'), allowMore ? 150 : 100),
+      (tr('蓝光'), allowMore ? 100 : 75),
+      (tr('超清'), allowMore ? 75 : 50),
+      (tr('高清'), allowMore ? 50 : 35),
+      (tr('省流'), allowMore ? 25 : 20),
+    ];
+    Future<void> keepFps() async {
+      // A non-custom preset resets the peer to 30 fps; re-send the choice.
+      if (fpsAllowed && fps != kDefaultFps.toInt()) {
+        await bind.sessionSetCustomFps(sessionId: sid, fps: fps);
+      }
+    }
+
+    Future<void> pickTier(int value) async {
+      await bind.sessionSetCustomImageQuality(sessionId: sid, value: value);
+      await bind.sessionSetImageQuality(
+          sessionId: sid, value: kRemoteImageQualityCustom);
+      await keepFps();
+    }
+
+    final known = tiers.any((t) => t.$2 == customValue);
     final fpsItems = [
-      if (quality.any((menu) => menu.groupValue == kRemoteImageQualityCustom) &&
-          (!publicServer || direct) &&
-          versionCmp(pi.version, '1.2.0') >= 0)
-        for (final value in [120, 90, 60, 30])
+      if (fpsAllowed)
+        // UU Control.Menu.FrameLimit: 30 / 60 (推荐) / 90 / top.
+        for (final value in [30, 60, 90, 120])
           _item(
             tr('{0} 帧', [value]),
             checked: value == fps,
+            hint: value == 60 ? tr('推荐') : null,
             onPressed: () =>
                 bind.sessionSetCustomFps(sessionId: sid, fps: value),
           ),
     ];
     return [
       _item(
-        isMacOS ? tr('自动（使用默认画质）') : tr('自动（高清）'),
-        onPressed: () => auto.onChanged?.call(auto.value),
+        tr('自动'),
+        checked: !isCustom,
+        onPressed: () async {
+          await bind.sessionSetImageQuality(sessionId: sid, value: auto.value);
+          await keepFps();
+        },
       ),
-      for (final menu in quality)
-        _radio(labels[menu.value] ?? _menuLabel(menu.child, menu.value), menu),
-      if (fpsItems.isNotEmpty)
-        if (isMacOS)
-          _submenu(tr('帧率上限'), Icons.speed, fpsItems)
-        else ...[
-          const Divider(height: 8),
-          ...fpsItems,
-        ],
+      for (final (label, value) in tiers)
+        _item(
+          label,
+          checked: isCustom && customValue == value,
+          onPressed: () => pickTier(value),
+        ),
+      if (custom != null)
+        _item(
+          tr('自定义…'),
+          checked: isCustom && !known,
+          onPressed: () => custom.onChanged?.call(custom.value),
+        ),
+      if (fpsItems.isNotEmpty) _submenu(tr('帧率上限'), Icons.speed, fpsItems),
       if (trueColor != null) trueColor,
       if (isMacOS && direct)
         _item(
