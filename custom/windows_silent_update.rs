@@ -112,7 +112,7 @@ pub(super) async fn handle(mut stream: ipc::Connection, request: Request) {
         return;
     };
     if !cfg!(target_arch = "x86_64")
-        || !unsafe { is_local_system() }
+        || unsafe { is_local_system() } == 0
         || !matches!(request, Request::Probe)
     {
         reply(&mut stream, Reply::Rejected).await;
@@ -571,7 +571,7 @@ fn msi_result(code: u32, action: &str) -> ResultType<()> {
 }
 
 fn read_identity(path: &Path) -> ResultType<MsiIdentity> {
-    let mut database = 0;
+    let mut database = MSIHANDLE::default();
     msi_result(
         unsafe { MsiOpenDatabaseW(&HSTRING::from(path), MSIDBOPEN_READONLY, &mut database) },
         "open the MSI database",
@@ -598,17 +598,17 @@ fn read_identity(path: &Path) -> ResultType<MsiIdentity> {
 }
 
 fn msi_property(database: &MsiHandle, query: PCWSTR) -> ResultType<String> {
-    let mut view = 0;
+    let mut view = MSIHANDLE::default();
     msi_result(
         unsafe { MsiDatabaseOpenViewW(database.0, query, &mut view) },
         "open an MSI property view",
     )?;
     let view = MsiHandle(view);
     msi_result(
-        unsafe { MsiViewExecute(view.0, 0) },
+        unsafe { MsiViewExecute(view.0, MSIHANDLE::default()) },
         "query an MSI property",
     )?;
-    let mut record = 0;
+    let mut record = MSIHANDLE::default();
     msi_result(
         unsafe { MsiViewFetch(view.0, &mut record) },
         "read an MSI property",
@@ -838,7 +838,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("cc-update-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         let path = root.join("fixture.msi");
-        let mut database = 0;
+        let mut database = MSIHANDLE::default();
         assert_eq!(
             unsafe {
                 MsiOpenDatabaseW(

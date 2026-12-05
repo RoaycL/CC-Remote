@@ -52,15 +52,20 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+// `slice::split_at_checked` needs Rust 1.80; Windows/Linux CI builds with 1.75.
+fn split_checked(bytes: &[u8], mid: usize) -> Option<(&[u8], &[u8])> {
+    (mid <= bytes.len()).then(|| bytes.split_at(mid))
+}
+
 fn take<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
-    let (field, rest) = bytes.split_at_checked(N)?;
+    let (field, rest) = split_checked(*bytes, N)?;
     *bytes = rest;
     field.try_into().ok()
 }
 
 fn take_id<'a>(bytes: &mut &'a [u8]) -> Option<&'a str> {
     let [len] = take(bytes)?;
-    let (field, rest) = bytes.split_at_checked(len.into())?;
+    let (field, rest) = split_checked(*bytes, len.into())?;
     *bytes = rest;
     let id = std::str::from_utf8(field).ok()?;
     valid_id(id).then_some(id)
@@ -78,7 +83,7 @@ fn verify(
         return None;
     }
     let payload = sign::verify(signed, root).ok()?;
-    let (body, tag) = payload.split_at_checked(payload.len().checked_sub(auth::TAGBYTES)?)?;
+    let (body, tag) = split_checked(&payload, payload.len().checked_sub(auth::TAGBYTES)?)?;
     let mut fields = body.strip_prefix(DOMAIN)?;
     if take(&mut fields)? != [VERSION] {
         return None;
