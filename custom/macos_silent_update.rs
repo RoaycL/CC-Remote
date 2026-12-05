@@ -444,8 +444,25 @@ fn verify_candidate(
         fs::metadata(&leaf)?.len() > 0,
         "Missing installed signer certificate"
     );
+    // codesign cannot test a requirement against a running process (`-R` with
+    // `+pid` fails with EINVAL), so check the daemon's dynamic signature, then
+    // compare its leaf certificate with the installed app's byte for byte.
+    let daemon = PathBuf::from(format!("+{daemon_pid}"));
+    codesign(&["--verify"], &daemon)?;
+    let daemon_prefix = stage.0.join("daemon-");
+    codesign(
+        &[
+            "--display",
+            &format!("--extract-certificates={}", daemon_prefix.display()),
+        ],
+        &daemon,
+    )?;
+    let installed_leaf = fs::read(&leaf)?;
+    ensure!(
+        !installed_leaf.is_empty() && fs::read(stage.0.join("daemon-0"))? == installed_leaf,
+        "Running service is not signed by the installed app's certificate"
+    );
     let leaf = format!("-R=certificate leaf = \"{}\"", leaf.display());
-    codesign(&["--verify", &leaf], Path::new(&format!("+{daemon_pid}")))?;
     codesign(&["--verify", &leaf], &candidate)?;
     codesign(&["--verify", "--strict", &leaf], &service(&candidate))?;
 
