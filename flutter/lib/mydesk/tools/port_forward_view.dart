@@ -43,6 +43,15 @@ class _MdPortForwardViewState extends State<MdPortForwardView> {
   @override
   void initState() {
     super.initState();
+    // Only the remote / camera windows register the connection type; without
+    // this, find() threw and the whole page rendered as a grey error box.
+    ConnectionTypeState.init(widget.id);
+    final model = widget.ffi.ffiModel;
+    if (model.secure != null && model.direct != null) {
+      final type = ConnectionTypeState.find(widget.id);
+      type.setSecure(model.secure!);
+      type.setDirect(model.direct!);
+    }
     _reload();
   }
 
@@ -81,8 +90,8 @@ class _MdPortForwardViewState extends State<MdPortForwardView> {
   Future<void> _add() async {
     final rule = await showMdDialog<(String, _Rule)>(
       context,
-      builder: (_) => _AddRuleDialog(
-          taken: {for (final r in _rules) r.localPort}),
+      builder: (_) =>
+          _AddRuleDialog(taken: {for (final r in _rules) r.localPort}),
     );
     if (rule == null) return;
     await bind.sessionAddPortForward(
@@ -187,8 +196,8 @@ class _MdPortForwardViewState extends State<MdPortForwardView> {
                                     '${rule.remotePort}',
                                     tr('映射中'),
                                   ],
-                                  action: _RemoveLink(
-                                      onTap: () => _remove(rule)),
+                                  action:
+                                      _RemoveLink(onTap: () => _remove(rule)),
                                 ),
                             ]),
                     ),
@@ -247,8 +256,8 @@ class _MdPortForwardViewState extends State<MdPortForwardView> {
               size: 56, color: MdColors.accent.mdAlpha(0.35)),
           const SizedBox(height: 10),
           Text(tr('暂无映射规则'),
-              style: const TextStyle(
-                  fontSize: 13, color: MdColors.textSecondary)),
+              style:
+                  const TextStyle(fontSize: 13, color: MdColors.textSecondary)),
           const SizedBox(height: 10),
           SizedBox(
             width: 108,
@@ -335,8 +344,8 @@ class _AddRuleDialogState extends State<_AddRuleDialog> {
         SizedBox(
           width: 72,
           child: Text(label,
-              style: const TextStyle(
-                  fontSize: 13, color: MdColors.textSecondary)),
+              style:
+                  const TextStyle(fontSize: 13, color: MdColors.textSecondary)),
         ),
         Expanded(
           child: SizedBox(
@@ -377,8 +386,7 @@ class _AddRuleDialogState extends State<_AddRuleDialog> {
       width: 400,
       actions: [
         MdButton(label: tr('取消'), onTap: () => Navigator.of(context).pop()),
-        MdButton(
-            label: tr('确定'), kind: MdButtonKind.primary, onTap: _submit),
+        MdButton(label: tr('确定'), kind: MdButtonKind.primary, onTap: _submit),
       ],
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -390,8 +398,7 @@ class _AddRuleDialogState extends State<_AddRuleDialog> {
           _field(tr('目标端口'), _remote, port: true, hint: '80'),
           if (_error != null)
             Text(_error!,
-                style:
-                    const TextStyle(fontSize: 12, color: Color(0xFFE63E2A))),
+                style: const TextStyle(fontSize: 12, color: Color(0xFFE63E2A))),
         ],
       ),
     );

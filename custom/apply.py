@@ -2335,7 +2335,7 @@ def patch_ui(overlay, brand):
     overlay.literal(
         file_manager, "MyDesk UI file transfer layout",
         '          body: Row(\n            children: [\n              if (!isWeb)\n                Flexible(\n                    flex: 3,\n                    child: dropArea(FileManagerView(\n                        model.localController, _ffi, _mouseFocusScope))),\n              Flexible(\n                  flex: 3,\n                  child: dropArea(FileManagerView(\n                      model.remoteController, _ffi, _mouseFocusScope))),\n              Flexible(flex: 2, child: statusList())\n            ],\n          ),',
-        '          body: !isWeb // MYDESK_UI: UU layout (header, two panes, 传输列表)\n              ? ColoredBox(\n                  color: mdTransferPageBg,\n                  child: Padding(\n                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),\n                    child: Column(\n                      crossAxisAlignment: CrossAxisAlignment.stretch,\n                      children: [\n                        MdTransferHeader(ffi: _ffi, id: widget.id),\n                        const SizedBox(height: 10),\n                        Expanded(\n                          flex: 3,\n                          child: Row(\n                            crossAxisAlignment: CrossAxisAlignment.stretch,\n                            children: [\n                              Expanded(\n                                  child: dropArea(FileManagerView(\n                                      model.localController,\n                                      _ffi,\n                                      _mouseFocusScope))),\n                              const SizedBox(width: 24),\n                              Expanded(\n                                  child: dropArea(FileManagerView(\n                                      model.remoteController,\n                                      _ffi,\n                                      _mouseFocusScope))),\n                            ],\n                          ),\n                        ),\n                        const SizedBox(height: 22),\n                        Expanded(\n                            flex: 2,\n                            child: MdTransferList(jobs: jobController)),\n                      ],\n                    ),\n                  ),\n                )\n              : Row(\n            children: [\n              if (!isWeb)\n                Flexible(\n                    flex: 3,\n                    child: dropArea(FileManagerView(\n                        model.localController, _ffi, _mouseFocusScope))),\n              Flexible(\n                  flex: 3,\n                  child: dropArea(FileManagerView(\n                      model.remoteController, _ffi, _mouseFocusScope))),\n              Flexible(flex: 2, child: statusList())\n            ],\n          ),',
+        '          body: !isWeb // MYDESK_UI: UU layout (header, two panes, 传输列表)\n              ? ColoredBox(\n                  color: mdTransferPageBg,\n                  child: Padding(\n                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),\n                    child: Column(\n                      crossAxisAlignment: CrossAxisAlignment.stretch,\n                      children: [\n                        MdTransferHeader(ffi: _ffi, id: widget.id),\n                        const SizedBox(height: 10),\n                        Expanded(\n                          flex: 3,\n                          child: Row(\n                            crossAxisAlignment: CrossAxisAlignment.stretch,\n                            children: [\n                              Expanded(\n                                  child: MdFilePane(\n                                      child: dropArea(FileManagerView(\n                                          model.localController,\n                                          _ffi,\n                                          _mouseFocusScope)))),\n                              const SizedBox(width: 24),\n                              Expanded(\n                                  child: MdFilePane(\n                                      child: dropArea(FileManagerView(\n                                          model.remoteController,\n                                          _ffi,\n                                          _mouseFocusScope)))),\n                            ],\n                          ),\n                        ),\n                        const SizedBox(height: 22),\n                        Expanded(\n                            flex: 2,\n                            child: MdTransferList(jobs: jobController)),\n                      ],\n                    ),\n                  ),\n                )\n              : Row(\n            children: [\n              if (!isWeb)\n                Flexible(\n                    flex: 3,\n                    child: dropArea(FileManagerView(\n                        model.localController, _ffi, _mouseFocusScope))),\n              Flexible(\n                  flex: 3,\n                  child: dropArea(FileManagerView(\n                      model.remoteController, _ffi, _mouseFocusScope))),\n              Flexible(flex: 2, child: statusList())\n            ],\n          ),',
     )
     anchor = "import 'package:flutter_hbb/models/file_model.dart';\n"
     overlay.literal(
@@ -5443,6 +5443,33 @@ def patch_fast_presence(overlay):
                     "pub const REG_INTERVAL: i64 = 5_000;")
 
 
+def patch_light_only(overlay):
+    # UU has no dark mode (no 深色/浅色/外观 strings on Windows or macOS).
+    # MyDesk surfaces are light-only, so a dark system theme only turned the
+    # upstream parts of the file transfer / port forward / terminal windows
+    # dark. Use the light theme for dark mode in every window.
+    main = "flutter/lib/main.dart"
+    for indent in ("      ", "          "):
+        overlay.literal(main, f"light theme in dark mode ({len(indent)})",
+                        f"{indent}theme: MyTheme.lightTheme,\n{indent}darkTheme: MyTheme.darkTheme,",
+                        f"{indent}theme: MyTheme.lightTheme,\n{indent}darkTheme: MyTheme.lightTheme, // MYDESK_UI")
+
+
+def patch_file_pane_uu(overlay):
+    # UU's panes (#widgetFileTransfer) have no platform tile header and no
+    # in-pane send button: names and 发送 live in the window header.
+    fm = "flutter/lib/desktop/pages/file_manager_page.dart"
+    overlay.literal(fm, "UU panes: no platform header",
+                    "          // symbols\n          PreferredSize(",
+                    "          // symbols\n          if (isWeb) // MYDESK_UI: UU panes have no platform header\n          PreferredSize(")
+    overlay.literal(fm, "UU panes: sending lives in the header",
+                    "              Obx(() => ElevatedButton.icon(\n                    style: ButtonStyle(\n                      padding: MaterialStateProperty.all<EdgeInsetsGeometry>(\n                          isLocal",
+                    "              if (isWeb) // MYDESK_UI: sending lives in the header\n              Obx(() => ElevatedButton.icon(\n                    style: ButtonStyle(\n                      padding: MaterialStateProperty.all<EdgeInsetsGeometry>(\n                          isLocal")
+    overlay.literal(fm, "UU panes: card padding",
+                    "      margin: const EdgeInsets.all(16.0),\n      padding: const EdgeInsets.all(8.0),\n      child: Column(\n        crossAxisAlignment: CrossAxisAlignment.start,\n        children: [\n          headTools(),",
+                    "      margin: EdgeInsets.all(isWeb ? 16.0 : 0), // MYDESK_UI\n      padding: EdgeInsets.all(isWeb ? 8.0 : 12.0),\n      child: Column(\n        crossAxisAlignment: CrossAxisAlignment.start,\n        children: [\n          headTools(),")
+
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -5492,6 +5519,8 @@ def main():
             patch_connection_stats(overlay)
             patch_crash_restart(overlay)
             patch_fast_presence(overlay)
+            patch_light_only(overlay)
+            patch_file_pane_uu(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

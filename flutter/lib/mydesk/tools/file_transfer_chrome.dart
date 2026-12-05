@@ -61,8 +61,8 @@ class MdTransferHeader extends StatelessWidget {
                 enabled ? MdColors.accent : const Color(0xFFD5D8DD),
             foregroundColor: Colors.white,
             disabledForegroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(4)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
           ),
           onPressed: enabled ? () => _send(from, to) : null,
           child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -130,9 +130,7 @@ class MdTransferList extends StatelessWidget {
       case JobState.paused:
         return tr('已暂停');
       case JobState.inProgress:
-        final speed = job.speed > 0
-            ? '  ${readableFileSize(job.speed)}/s'
-            : '';
+        final speed = job.speed > 0 ? '  ${readableFileSize(job.speed)}/s' : '';
         return '${job.percentText}$speed';
       default:
         return tr('等待中');
@@ -167,8 +165,8 @@ class MdTransferList extends StatelessWidget {
         waitDuration: const Duration(milliseconds: 600),
         child: Text(s,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-                fontSize: 12, color: color ?? MdColors.textPrimary)),
+            style:
+                TextStyle(fontSize: 12, color: color ?? MdColors.textPrimary)),
       );
 
   Widget _action(String label, VoidCallback? onTap) => Padding(
@@ -202,8 +200,7 @@ class MdTransferList extends StatelessWidget {
             .toList();
         final paused = table.where((j) => j.state == JobState.paused).toList();
         final finished = table
-            .where((j) =>
-                j.state == JobState.done || j.state == JobState.error)
+            .where((j) => j.state == JobState.done || j.state == JobState.error)
             .toList();
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -253,9 +250,7 @@ class MdTransferList extends StatelessWidget {
               child: ListView(children: [
                 for (final job in table.reversed)
                   _cells([
-                    _text(job.fileName.isNotEmpty
-                        ? job.fileName
-                        : job.jobName),
+                    _text(job.fileName.isNotEmpty ? job.fileName : job.jobName),
                     job.state == JobState.inProgress && job.totalSize > 0
                         ? Row(children: [
                             SizedBox(
@@ -294,8 +289,7 @@ class MdTransferList extends StatelessWidget {
                                 onTap: () => jobs.resumeJob(job.id),
                                 child: Text(tr('继续'),
                                     style: const TextStyle(
-                                        fontSize: 12,
-                                        color: MdColors.accent)),
+                                        fontSize: 12, color: MdColors.accent)),
                               )
                             : const SizedBox.shrink(),
                   ]),
@@ -304,6 +298,35 @@ class MdTransferList extends StatelessWidget {
           ],
         );
       }),
+    );
+  }
+}
+
+/// UU #widgetFileTransfer: a white card, R4, 1 px black 24/255 border. The
+/// theme override flattens upstream's grey row tiles and square buttons into
+/// white rows and icon buttons with a light hover, as in UU's panes.
+class MdFilePane extends StatelessWidget {
+  const MdFilePane({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context);
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: const Color(0x18000000)),
+      ),
+      child: Theme(
+        data: base.copyWith(
+          cardColor: Colors.white,
+          hoverColor: const Color(0xFFF2F4F8),
+        ),
+        child: child,
+      ),
     );
   }
 }

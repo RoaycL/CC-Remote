@@ -49,9 +49,8 @@ Future<void> showMdSettings(BuildContext context,
     barrierLabel: tr('关闭设置'),
     barrierColor: Colors.black.mdAlpha(0.18),
     transitionDuration: const Duration(milliseconds: 160),
-    pageBuilder: (_, __, ___) =>
-        mdThemed(Center(
-            child: mdRemoteConfigGuard(_MacSettingsWindow(initial: tab)))),
+    pageBuilder: (_, __, ___) => mdThemed(
+        Center(child: mdRemoteConfigGuard(_MacSettingsWindow(initial: tab)))),
     transitionBuilder: (_, a, __, child) {
       final c = CurvedAnimation(parent: a, curve: Curves.easeOutCubic);
       return FadeTransition(
@@ -447,19 +446,6 @@ class _TabBody extends StatelessWidget {
             value: s.lang,
             options: [for (final e in s.langs) _Opt(e.key, e.value)],
             onChanged: s.setLang,
-          ),
-        ),
-        _Row(
-          icon: Icons.contrast_rounded,
-          title: tr('外观'),
-          trailing: _Select<MdThemeMode>(
-            value: s.theme,
-            options: [
-              _Opt(MdThemeMode.system, tr('跟随系统')),
-              _Opt(MdThemeMode.light, tr('浅色')),
-              _Opt(MdThemeMode.dark, tr('深色')),
-            ],
-            onChanged: s.setTheme,
           ),
         ),
       ]),
