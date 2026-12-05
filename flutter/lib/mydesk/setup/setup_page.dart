@@ -19,14 +19,20 @@ const _kDanger = Color(0xFFE5484D);
 enum _Phase { welcome, working, done, failed }
 
 class MdSetupPage extends StatefulWidget {
-  const MdSetupPage({super.key});
+  const MdSetupPage({super.key, this.debugInfo, this.debugProgress});
+
+  /// Previews/tests only: fixed setup info and an initial progress state.
+  @visibleForTesting
+  final MdSetupInfo? debugInfo;
+  @visibleForTesting
+  final MdSetupProgress? debugProgress;
 
   @override
   State<MdSetupPage> createState() => _MdSetupPageState();
 }
 
 class _MdSetupPageState extends State<MdSetupPage> {
-  late final MdSetupInfo _info = MdSetupInfo.read();
+  late final MdSetupInfo _info = widget.debugInfo ?? MdSetupInfo.read();
   late final TextEditingController _path = TextEditingController(
       text: _info.installedPath.isNotEmpty
           ? _info.installedPath
@@ -39,6 +45,21 @@ class _MdSetupPageState extends State<MdSetupPage> {
   MdSetupProgress _progress = const MdSetupProgress(MdSetupState.idle, 0, '');
   String? _notice; // shown under the button on the welcome page
   Timer? _poll;
+
+  @override
+  void initState() {
+    super.initState();
+    final p = widget.debugProgress;
+    if (p != null) {
+      _progress = p;
+      _phase = switch (p.state) {
+        MdSetupState.done => _Phase.done,
+        MdSetupState.failed => _Phase.failed,
+        MdSetupState.elevating || MdSetupState.running => _Phase.working,
+        _ => _Phase.welcome,
+      };
+    }
+  }
 
   @override
   void dispose() {
@@ -134,7 +155,7 @@ class _MdSetupPageState extends State<MdSetupPage> {
   Widget build(BuildContext context) {
     return Material(
       color: Colors.white,
-      child: DefaultTextStyle(
+      child: DefaultTextStyle.merge(
         style: const TextStyle(
             fontSize: 13, color: MdColors.textPrimary, height: 1.4),
         child: Column(children: [
@@ -185,9 +206,9 @@ class _MdSetupPageState extends State<MdSetupPage> {
                   onDesktop: (v) => setState(() => _desktop = v),
                   onStartMenu: (v) => setState(() => _startMenu = v),
                 )
-              : const SizedBox(width: double.infinity, height: 34),
+              : const SizedBox(width: double.infinity),
         ),
-        const Spacer(),
+        const Spacer(flex: 3),
         _BigButton(label: _actionLabel, onTap: canStart ? _start : null),
         SizedBox(
           height: 26,
@@ -198,6 +219,7 @@ class _MdSetupPageState extends State<MdSetupPage> {
             ),
           ),
         ),
+        const Spacer(flex: 2),
         Row(children: [
           _Check(
             value: _agreed,
@@ -305,14 +327,18 @@ class _MdSetupPageState extends State<MdSetupPage> {
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         const SizedBox(height: 6),
         Text(
-          _progress.error.isEmpty
-              ? '请关闭正在运行的 CC远程 后重试'
-              : '请关闭正在运行的 CC远程 后重试（${_progress.error}）',
+          _failureText(_progress.error),
           textAlign: TextAlign.center,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 12, color: MdColors.textSecondary),
+          style: const TextStyle(fontSize: 12.5, color: MdColors.textSecondary),
         ),
+        if (_progress.error.isNotEmpty) ...[
+          const SizedBox(height: 2),
+          Text('错误代码：${_progress.error.split(' ').first}',
+              style: const TextStyle(
+                  fontSize: 11, color: MdColors.textTertiary)),
+        ],
         const Spacer(),
         Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           _GhostButton(label: '退出', onTap: _close),
@@ -322,6 +348,23 @@ class _MdSetupPageState extends State<MdSetupPage> {
       ]),
     );
   }
+}
+
+/// Plain-language reason for a setup failure (MSI return code or start error).
+String _failureText(String error) {
+  final code = error.split(' ').first;
+  return switch (code) {
+    '1618' => '另一个程序正在安装，请等它完成后重试',
+    '1619' || '1620' || 'msi_missing' || 'worker_missing' || 'payload_unavailable' =>
+      '安装包不完整，请重新下载安装程序',
+    '5' || '740' => '没有获得管理员权限，请重试并在弹窗中点击「是」',
+    '1638' => '电脑上已安装其他版本的 CC远程，请先在「设置 › 应用」中卸载后重试',
+    'invalid_path' => '安装位置无效，请换一个文件夹',
+    'installation_disabled' => '此电脑的管理员禁止了安装',
+    'install_in_progress' => '安装已在进行中',
+    '1603' => '安装失败，请关闭正在运行的 CC远程 后重试',
+    _ => '安装没有完成，请关闭正在运行的 CC远程 后重试',
+  };
 }
 
 // ── pieces ──────────────────────────────────────────────────────────────
