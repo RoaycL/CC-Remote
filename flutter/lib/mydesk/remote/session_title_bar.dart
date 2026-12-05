@@ -402,9 +402,10 @@ class _SignalBars extends StatelessWidget {
       _ => 1,
     };
     final color = switch (bars) {
-      1 => const Color(0xffbc4850),
-      2 => const Color(0xffa87723),
-      _ => const Color(0xff388462),
+      // UU color-connect-state-low / -mid / -high.
+      1 => const Color(0xffed293a),
+      2 => const Color(0xffe57c00),
+      _ => const Color(0xff00b675),
     };
     return Tooltip(
       message: bars == 0 ? tr('等待延迟数据') : tr('延迟 {0} ms', [delay]),

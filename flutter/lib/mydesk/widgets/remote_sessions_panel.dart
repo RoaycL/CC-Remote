@@ -11,7 +11,7 @@ import '../theme.dart';
 
 const _kBar = Color(0xFFEDF4FF);
 const _kBarBorder = Color(0xFFD5E4FF);
-const _kBlue = Color(0xFF2F7CF6);
+const _kBlue = MdColors.accent;
 
 String mdRemoteSessionType(String type) {
   switch (type) {

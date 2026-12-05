@@ -166,7 +166,7 @@ class _OsPasswordDialogState extends State<_OsPasswordDialog> {
                 contentPadding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
                 enabledBorder: _border(
                   widget.error != null
-                      ? const Color(0xFFE5484D)
+                      ? const Color(0xFFE63E2A)
                       : Colors.black.mdAlpha(0.12),
                 ),
                 focusedBorder: _border(MdColors.accent, 1.5),
@@ -200,7 +200,7 @@ class _OsPasswordDialogState extends State<_OsPasswordDialog> {
                         : Icons.lock_outline_rounded,
                     size: 13,
                     color: widget.error != null
-                        ? const Color(0xFFE5484D)
+                        ? const Color(0xFFE63E2A)
                         : MdColors.textTertiary,
                   ),
                 ),
@@ -212,7 +212,7 @@ class _OsPasswordDialogState extends State<_OsPasswordDialog> {
                       fontSize: 11.5,
                       height: 1.45,
                       color: widget.error != null
-                          ? const Color(0xFFE5484D)
+                          ? const Color(0xFFE63E2A)
                           : MdColors.textTertiary,
                     ),
                   ),

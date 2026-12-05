@@ -251,7 +251,7 @@ class _SignOutButton extends StatefulWidget {
 class _SignOutButtonState extends State<_SignOutButton> {
   bool _hover = false;
 
-  static const _red = Color(0xFFE5484D);
+  static const _red = Color(0xFFE63E2A);
 
   @override
   Widget build(BuildContext context) {

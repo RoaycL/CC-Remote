@@ -10,7 +10,7 @@ import '../theme.dart';
 import 'md_dialog.dart';
 import 'popover.dart';
 
-const _kDanger = Color(0xFFFF3B30);
+const _kDanger = Color(0xFFE63E2A);
 
 /// Desktop replacement for the Material AlertDialog inside CustomAlertDialog.
 class MdLegacyDialog extends StatelessWidget {

@@ -126,7 +126,7 @@ class MdButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final (Color bg, Color fg) = switch (kind) {
       MdButtonKind.primary => (MdColors.accent, Colors.white),
-      MdButtonKind.danger => (const Color(0xFFFF3B30), Colors.white),
+      MdButtonKind.danger => (const Color(0xFFE63E2A), Colors.white),
       MdButtonKind.normal => (Colors.black.mdAlpha(0.06), MdColors.textPrimary),
       MdButtonKind.plain => (Colors.transparent, MdColors.accent),
     };
@@ -279,8 +279,10 @@ class MdTextField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // UU: inputs radius 4 with a black 24/255 border (Windows QSS); focus
+    // ring color-textfield-focus-border-color #7DAAF0 (macOS).
     OutlineInputBorder border(Color c, [double w = 1]) => OutlineInputBorder(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(4),
           borderSide: BorderSide(color: c, width: w),
         );
     return TextField(
@@ -288,18 +290,18 @@ class MdTextField extends StatelessWidget {
       autofocus: autofocus,
       onSubmitted: onSubmitted,
       cursorColor: MdColors.accent,
-      style: const TextStyle(fontSize: 13.5, color: MdColors.textPrimary),
+      style: const TextStyle(fontSize: 14, color: MdColors.textPrimary),
       decoration: InputDecoration(
         isDense: true,
         hintText: hint,
         hintStyle:
-            const TextStyle(fontSize: 13.5, color: MdColors.textTertiary),
+            const TextStyle(fontSize: 14, color: MdColors.textTertiary),
         filled: true,
         fillColor: Colors.white,
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        enabledBorder: border(Colors.black.mdAlpha(0.12)),
-        focusedBorder: border(MdColors.accent, 1.5),
+        enabledBorder: border(const Color(0x18000000)),
+        focusedBorder: border(const Color(0xFF7DAAF0)),
       ),
     );
   }

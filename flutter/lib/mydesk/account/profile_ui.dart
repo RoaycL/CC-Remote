@@ -238,7 +238,7 @@ class _NicknameDialogState extends State<_NicknameDialog> {
                   style: TextStyle(
                       fontSize: 11.5,
                       color: _error != null || over
-                          ? const Color(0xFFE5484D)
+                          ? const Color(0xFFE63E2A)
                           : MdColors.textTertiary),
                 ),
               ),
@@ -247,7 +247,7 @@ class _NicknameDialogState extends State<_NicknameDialog> {
                       fontSize: 11.5,
                       fontFeatures: const [FontFeature.tabularFigures()],
                       color: over
-                          ? const Color(0xFFE5484D)
+                          ? const Color(0xFFE63E2A)
                           : MdColors.textTertiary)),
             ]),
           ],
@@ -289,7 +289,7 @@ Future<void> mdChangeAvatar(
             value: 'remove',
             height: 34,
             child: Text(tr('移除头像'),
-                style: MdText.body.copyWith(color: const Color(0xFFE5484D)))),
+                style: MdText.body.copyWith(color: const Color(0xFFE63E2A)))),
       ],
     );
   }

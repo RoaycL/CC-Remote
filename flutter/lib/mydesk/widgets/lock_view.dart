@@ -111,7 +111,7 @@ class _MdLockViewState extends State<MdLockView> {
                             padding: EdgeInsets.only(top: 12),
                             child: Text(tr('解锁未成功，请重试'),
                                 style: TextStyle(
-                                    fontSize: 12, color: Color(0xFFE5484D))),
+                                    fontSize: 12, color: Color(0xFFE63E2A))),
                           )
                         : null,
                   ),

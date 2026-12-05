@@ -86,7 +86,7 @@ class _MacSettingsWindowState extends State<_MacSettingsWindow> {
         width: 640,
         height: (h - 60).clamp(320.0, 580.0),
         decoration: BoxDecoration(
-          color: const Color(0xFFF5F5F7),
+          color: Colors.white, // UU: white window, light grey cards
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: Colors.black.mdAlpha(0.12), width: 0.5),
           boxShadow: const [
@@ -944,9 +944,9 @@ class _Group extends StatelessWidget {
     if (_mac) {
       body = Container(
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: MdColors.cardBg,
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: Colors.black.mdAlpha(0.07), width: 0.5),
+          border: Border.all(color: MdColors.cardBorder, width: 0.5),
         ),
         child: Column(children: [
           for (var i = 0; i < rows.length; i++) ...[
@@ -965,9 +965,10 @@ class _Group extends StatelessWidget {
           if (i > 0) const SizedBox(height: 8),
           Container(
             decoration: BoxDecoration(
+              // UU Windows settings rows: radius 4, 1 px black 24/255 border.
               color: Colors.white,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFFE6E8EC)),
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: const Color(0x18000000)),
             ),
             child: rows[i],
           ),

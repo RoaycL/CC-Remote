@@ -235,7 +235,7 @@ class _LoginFieldState extends State<_LoginField> {
           borderRadius: BorderRadius.circular(9),
           borderSide: BorderSide(color: c, width: w),
         );
-    const red = Color(0xFFFF3B30);
+    const red = Color(0xFFE63E2A);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -700,7 +700,7 @@ class _RegisterFormState extends State<_RegisterForm> {
                 child: Text(formError,
                     textAlign: TextAlign.center,
                     style: const TextStyle(
-                        fontSize: 12.5, color: Color(0xFFFF3B30))),
+                        fontSize: 12.5, color: Color(0xFFE63E2A))),
               ),
             const SizedBox(height: 16),
             _PrimaryButton(

@@ -210,19 +210,19 @@ class _RecorderState extends State<_Recorder> {
     final (IconData? icon, Color color, String text) = switch (true) {
       _ when _unsupported != null => (
           Icons.error_outline_rounded,
-          const Color(0xFFFF3B30),
+          const Color(0xFFE63E2A),
           tr('不支持按键 {0}', [_unsupported])
         ),
       _ when _key != null && _mods.isEmpty => (
           Icons.error_outline_rounded,
-          const Color(0xFFFF3B30),
+          const Color(0xFFE63E2A),
           tr('需要包含至少一个修饰键（{0}）', [
             _isMac ? '⌘ / ⌃ / ⌥ / ⇧' : 'Ctrl / Alt / Shift'
           ])
         ),
       _ when conflict != null => (
           Icons.warning_amber_rounded,
-          const Color(0xFFFF9500),
+          const Color(0xFFF57C2C),
           tr('已被「{0}」使用，保存将替换', [widget.actionLabelLookup(conflict)])
         ),
       _ when canSave => (

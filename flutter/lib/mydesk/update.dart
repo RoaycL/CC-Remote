@@ -13,8 +13,8 @@ import 'updater/update_model.dart';
 import 'i18n/i18n.dart';
 
 const _kReleasesPage = 'https://github.com/RoaycL/CC-Remote/releases';
-const _kGreen = Color(0xFF34C759);
-const _kOrange = Color(0xFFFF9500);
+const _kGreen = Color(0xFF33DD36); // UU Functional_Online
+const _kOrange = Color(0xFFF57C2C); // UU Functional_Ready
 
 bool _dialogOpen = false;
 
@@ -66,7 +66,7 @@ class MdUpdateDot extends StatelessWidget {
                 width: 7,
                 height: 7,
                 decoration: const BoxDecoration(
-                    color: Color(0xFFFF3B30), shape: BoxShape.circle),
+                    color: Color(0xFFE63E2A), shape: BoxShape.circle),
               )
             : const SizedBox.shrink(),
       );
@@ -78,10 +78,12 @@ class MdUpdateDot extends StatelessWidget {
 // from pale blue to lavender, rocket + title at the top left, release notes in
 // a grey panel, then a divider and small grey buttons at the bottom right.
 
-const _kDialogWidth = 640.0;
-const _kDialogHeight = 480.0;
+// UU 4.50 updater windows: macOS 640×480 (1280×960 @2x background),
+// Windows 682×522 (login_bk_img_upgrade).
+final double _kDialogWidth = Platform.isMacOS ? 640.0 : 682.0;
+final double _kDialogHeight = Platform.isMacOS ? 480.0 : 522.0;
 const _kSide = 40.0;
-const _kText = Color(0xFF1F2329);
+const _kText = MdColors.textPrimary;
 const _kNote = Color(0xFF4E5969);
 
 /// Windows/Linux follow UU's Windows dialog: square-ish card with a border,
@@ -102,8 +104,9 @@ class _UpdateDialog extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(_win ? 8 : 14),
-            border: _win ? Border.all(color: const Color(0xFFD6D9DE)) : null,
+            // UU Windows dialogs: radius 7, 1 px rgba(117,117,117,.45) border.
+            borderRadius: BorderRadius.circular(_win ? 7 : 14),
+            border: _win ? Border.all(color: const Color(0x73757575)) : null,
             boxShadow: [
               BoxShadow(
                 color: Colors.black.mdAlpha(0.18),
@@ -236,7 +239,7 @@ class _Frame extends StatelessWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              SizedBox(width: 64, height: 96, child: Center(child: art)),
+              SizedBox(width: 80, height: 100, child: Center(child: art)),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -299,7 +302,7 @@ class _Frame extends StatelessWidget {
         else ...[
           const Divider(height: 1, thickness: 1, color: Color(0xFFEDEEF0)),
           SizedBox(
-            height: 57,
+            height: 64,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Row(
@@ -467,7 +470,7 @@ class _RocketArt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) =>
-      const CustomPaint(size: Size(64, 96), painter: _RocketPainter());
+      const CustomPaint(size: Size(80, 100), painter: _RocketPainter());
 }
 
 class _RocketPainter extends CustomPainter {
@@ -490,7 +493,7 @@ class _RocketPainter extends CustomPainter {
     );
 
     // Fins.
-    final finPaint = Paint()..color = const Color(0xFF2F7BF5);
+    final finPaint = Paint()..color = const Color(0xFF3A7BFC);
     for (final s in [-1.0, 1.0]) {
       final fin = Path()
         ..moveTo(cx + s * 8, size.height * 0.42)
@@ -534,7 +537,7 @@ class _RocketPainter extends CustomPainter {
     // Window.
     final window = Offset(cx, size.height * 0.30);
     canvas.drawCircle(window, 6.6, Paint()..color = Colors.white);
-    canvas.drawCircle(window, 4.0, Paint()..color = const Color(0xFF2F7BF5));
+    canvas.drawCircle(window, 4.0, Paint()..color = const Color(0xFF3A7BFC));
     canvas.drawCircle(
         window.translate(-1.2, -1.2), 1.2, Paint()..color = Colors.white70);
 
@@ -689,21 +692,25 @@ class _BtnState extends State<_Btn> {
     final enabled = widget.onTap != null;
     final Color bg;
     final Color fg;
-    if (!_win) {
-      bg =
-          _hover && enabled ? const Color(0xFFE1E3E6) : const Color(0xFFEBECEE);
-      fg = enabled ? _kText : MdColors.textTertiary;
-    } else if (widget.primary) {
+    // UU palette: Brand1 #3A7BFC, darkBrand #275BD6 (hover), disableBrand
+    // #8CB8FF; secondary lightBrand #DEEAFF / hoverBrand #B5D3FF (Windows),
+    // Black 6% / 10% (macOS).
+    if (widget.primary) {
       bg = !enabled
-          ? const Color(0xFFA9C6FF)
+          ? const Color(0xFF8CB8FF)
           : _hover
-              ? const Color(0xFF2F6EF0)
-              : const Color(0xFF3D7EFF);
+              ? const Color(0xFF275BD6)
+              : const Color(0xFF3A7BFC);
       fg = Colors.white;
+    } else if (!_win) {
+      bg = _hover && enabled
+          ? const Color(0x1A000000)
+          : const Color(0x0F000000);
+      fg = enabled ? _kText : MdColors.textTertiary;
     } else {
       bg =
-          _hover && enabled ? const Color(0xFFD5E3FF) : const Color(0xFFE2ECFF);
-      fg = enabled ? const Color(0xFF5B7BB8) : const Color(0xFFA9B6CC);
+          _hover && enabled ? const Color(0xFFB5D3FF) : const Color(0xFFDEEAFF);
+      fg = enabled ? const Color(0xFF3A7BFC) : const Color(0xFF8CB8FF);
     }
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
@@ -713,9 +720,10 @@ class _BtnState extends State<_Btn> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
+          // UU macOS update alert buttons are 118×36.
           width: _win ? 200 : null,
-          height: _win ? 40 : 24,
-          constraints: _win ? null : const BoxConstraints(minWidth: 72),
+          height: _win ? 40 : 36,
+          constraints: _win ? null : const BoxConstraints(minWidth: 118),
           padding: const EdgeInsets.symmetric(horizontal: 10),
           alignment: Alignment.center,
           decoration: BoxDecoration(
@@ -725,7 +733,7 @@ class _BtnState extends State<_Btn> {
           child: Text(widget.label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: _win ? 14 : 13, color: fg)),
+              style: TextStyle(fontSize: 14, color: fg)),
         ),
       ),
     );
@@ -834,7 +842,7 @@ class _WinProgress extends StatelessWidget {
             child: LinearProgressIndicator(
               value: p,
               minHeight: 6,
-              color: const Color(0xFF3D7EFF),
+              color: const Color(0xFF3A7BFC),
               backgroundColor: const Color(0xFFE2ECFF),
             ),
           ),
@@ -921,7 +929,7 @@ class _WinUpdating extends StatelessWidget {
                 LinearProgressIndicator(
                   value: p,
                   minHeight: 4,
-                  color: const Color(0xFF3D7EFF),
+                  color: const Color(0xFF3A7BFC),
                   backgroundColor: const Color(0xFFD9DBDF),
                 ),
                 const SizedBox(height: 14),

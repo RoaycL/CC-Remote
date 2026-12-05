@@ -16,7 +16,7 @@ import 'setup_backend.dart';
 
 const Size kMdSetupWindowSize = Size(640, 440);
 const _kLicenseUrl = 'https://github.com/RoaycL/CC-Remote/blob/HEAD/LICENCE';
-const _kDanger = Color(0xFFE5484D);
+const _kDanger = Color(0xFFE63E2A);
 
 enum _Phase { welcome, working, done, failed }
 
@@ -503,7 +503,7 @@ class _BigButtonState extends State<_BigButton> {
     final color = !enabled
         ? MdColors.accent.mdAlpha(0.4)
         : _down
-            ? const Color(0xFF1F67D8)
+            ? const Color(0xFF275BD6)
             : _hover
                 ? const Color(0xFF4A8EFF)
                 : MdColors.accent;
@@ -585,7 +585,7 @@ class _LinkState extends State<_Link> {
 
   @override
   Widget build(BuildContext context) {
-    final color = _hover ? const Color(0xFF1F67D8) : MdColors.accent;
+    final color = _hover ? const Color(0xFF275BD6) : MdColors.accent;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),

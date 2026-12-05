@@ -176,7 +176,7 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
             MdMenuItem(
               icon: Icons.delete_outline_rounded,
               label: tr('删除设备'),
-              color: const Color(0xFFE5484D),
+              color: const Color(0xFFE63E2A),
               onTap: () => pick('delete'),
             ),
           ],

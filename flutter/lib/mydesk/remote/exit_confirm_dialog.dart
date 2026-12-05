@@ -64,7 +64,7 @@ class _ExitConfirmDialogState extends State<_ExitConfirmDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      icon: const Icon(Icons.info_rounded, color: Color(0xff2877f5), size: 38),
+      icon: const Icon(Icons.info_rounded, color: Color(0xFF3A7BFC), size: 38),
       title: Text(tr('退出远程连接')),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -88,7 +88,7 @@ class _ExitConfirmDialogState extends State<_ExitConfirmDialog> {
         ),
         FilledButton(
           style:
-              FilledButton.styleFrom(backgroundColor: const Color(0xff2877f5)),
+              FilledButton.styleFrom(backgroundColor: const Color(0xFF3A7BFC)),
           onPressed: () => Navigator.pop(context, _skip),
           child: Text(tr('确定')),
         ),

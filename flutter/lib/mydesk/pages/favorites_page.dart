@@ -392,7 +392,7 @@ class _AddFavoriteDialogState extends State<_AddFavoriteDialog> {
                   padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
                   child: Text(_error!,
                       style: const TextStyle(
-                          fontSize: 12, color: Color(0xFFE5484D))),
+                          fontSize: 12, color: Color(0xFFE63E2A))),
                 ),
               const Divider(height: 1, thickness: 1, color: Color(0xFFEDEEF0)),
               SizedBox(
