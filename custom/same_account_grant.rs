@@ -1,12 +1,11 @@
 use base::message_proto::{Hash, LoginRequest};
 use hbb_common::{
     bytes::Bytes,
-    config::{Config, LocalConfig},
+    config::Config,
     sodiumoxide::crypto::{auth, hash::sha256, sign},
     tokio::{self, sync::watch, time::timeout},
     Stream,
 };
-use serde::Deserialize;
 use std::{
     collections::HashMap,
     future::Future,
@@ -21,7 +20,7 @@ const VERSION: u8 = 1;
 const ID_LIMIT: usize = 64;
 const TTL: u64 = 60;
 const CLOCK_SKEW: u64 = 5;
-const FETCH_TIMEOUT: Duration = Duration::from_millis(1500);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(7);
 const MAX_SIGNED: usize = sign::SIGNATUREBYTES
     + DOMAIN.len()
     + 1
@@ -166,6 +165,10 @@ impl Grants {
         }
     }
 
+    pub(crate) fn has_legacy(&self, peer: &Stream) -> bool {
+        peer.is_secured() && super::valid_nonce(&self.legacy)
+    }
+
     pub(crate) fn prepare(&mut self, peer: &Stream, hash: &Hash) -> bool {
         if !hash.same_account_supported || !peer.is_secured() {
             self.legacy.clear();
@@ -196,60 +199,9 @@ impl Grants {
     }
 }
 
-#[derive(Deserialize)]
-struct Device {
-    id: String,
-    user_name: String,
-}
-
-#[derive(Deserialize)]
-struct Devices {
-    data: Vec<Device>,
-    total: usize,
-}
-
-async fn in_device_list(
-    client: &reqwest::Client,
-    api: &str,
-    token: &str,
-    name: &str,
-    target: &str,
-) -> reqwest::Result<bool> {
-    let mut seen = 0;
-    for page in 1..=100 {
-        let devices: Devices = client
-            .get(format!("{api}/api/peers"))
-            .bearer_auth(token)
-            .query(&[
-                ("page", page.to_string().as_str()),
-                ("pageSize", "100"),
-                ("status", "1"),
-                ("accessible", ""),
-            ])
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        if devices
-            .data
-            .iter()
-            .any(|device| device.id == target && device.user_name == name)
-        {
-            return Ok(true);
-        }
-        seen += devices.data.len();
-        if devices.data.is_empty() || seen >= devices.total {
-            break;
-        }
-    }
-    Ok(false)
-}
-
 async fn fetch(
     api: &str,
     token: &str,
-    name: &str,
     controller: &str,
     target: &str,
 ) -> Option<(Bytes, VerifiedGrant)> {
@@ -259,12 +211,6 @@ async fn fetch(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()?;
-    if !in_device_list(&client, api, token, name, target)
-        .await
-        .ok()?
-    {
-        return None;
-    }
     let mut response = client
         .post(format!("{api}/api/mydesk/same-account-grant"))
         .bearer_auth(token)
@@ -302,21 +248,16 @@ pub(crate) async fn dial(
         .unwrap_or_default()
         .trim_end_matches('/');
     let controller = Config::get_id();
-    let user = LocalConfig::get_option_from_file("user_info");
-    let user = serde_json::from_str::<serde_json::Value>(&user).ok();
-    let name = user
-        .as_ref()
-        .and_then(|u| u.get("name"))
-        .and_then(|n| n.as_str());
-    let Some(name) =
-        name.filter(|name| !name.is_empty() && !token.is_empty() && valid_id(&controller))
-    else {
+    if token.is_empty() || !valid_id(&controller) {
         return connection.await;
-    };
-    identity.send_modify(|status| status.https_pending = true);
+    }
+    identity.send_modify(|status| {
+        status.https_pending = true;
+        status.https_requested = true;
+    });
     let lookup = async {
         let grant =
-            match timeout(FETCH_TIMEOUT, fetch(api, &token, name, &controller, target)).await {
+            match timeout(FETCH_TIMEOUT, fetch(api, &token, &controller, target)).await {
                 Ok(Some(grant)) => Some(grant),
                 Ok(None) => {
                     hbb_common::log::trace!("No usable HTTPS same-account grant for this session");
@@ -333,8 +274,19 @@ pub(crate) async fn dial(
         });
         grant
     };
-    let (result, grant) = tokio::join!(connection, lookup);
-    let mut result = result?;
+    tokio::pin!(connection, lookup);
+    let (mut result, grant) = tokio::select! {
+        biased;
+        grant = &mut lookup => (connection.await?, grant),
+        result = &mut connection => {
+            let result = result?;
+            let (stream, _, _, _, _, grants) = &result.0;
+            if grants.has_legacy(stream) {
+                return Ok(result);
+            }
+            (result, lookup.await)
+        }
+    };
     let (stream, _, key, _, _, grants) = &mut result.0;
     if let Some((signed, grant)) = grant {
         if stream.is_secured() && key.as_deref() == Some(grant.key.as_slice()) {
@@ -393,6 +345,19 @@ mod tests {
         .is_none());
         signed[0] ^= 1;
         assert!(verify(&signed, &key, CONTROLLER, TARGET, 100, Some(&binding)).is_none());
+    }
+
+    #[tokio::test]
+    async fn legacy_grant_can_skip_https_only_on_a_secured_stream() {
+        use hbb_common::{sodiumoxide::crypto::secretbox, tcp};
+
+        let (io, _peer) = tokio::io::duplex(64);
+        let mut stream = Stream::Tcp(tcp::FramedStream::from(io, ([127, 0, 0, 1], 0).into()));
+        let grants = Grants::legacy(Bytes::from_static(&[7; 32]));
+        assert!(!grants.has_legacy(&stream));
+        stream.set_key(secretbox::Key([0; 32]));
+        assert!(grants.has_legacy(&stream));
+        assert!(!Grants::default().has_legacy(&stream));
     }
 
     #[test]

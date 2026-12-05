@@ -36,6 +36,7 @@ const REPLY: &str = "mydesk-id-reply";
 const DISCOVERY_PORT: u16 = (RENDEZVOUS_PORT + 3) as u16;
 const DISCOVERY_TIME: Duration = Duration::from_millis(300);
 const HBBS_IDENTITY_GRACE: Duration = Duration::from_secs(1);
+const HBBS_GRANT_GRACE: Duration = Duration::from_secs(4);
 pub(crate) const HANDSHAKE_TIME: Duration = Duration::from_secs(2);
 const MAX_PROBE_BYTES: usize = 512;
 const MAX_REPLY_FACTOR: usize = 2;
@@ -506,6 +507,7 @@ pub(crate) struct RendezvousIdentity {
     intranet: bool,
     pub(crate) https_key: Option<PeerKey>,
     pub(crate) https_pending: bool,
+    pub(crate) https_requested: bool,
 }
 
 impl RendezvousIdentity {
@@ -765,10 +767,7 @@ async fn lan_leg(
         let key = status.key();
         if let Some(index) = candidates
             .iter()
-            .position(|(_, candidate)| {
-                (key.is_some() || !status.https_pending)
-                    && trust(*candidate, key, cached) == Trust::Verified
-            })
+            .position(|(_, candidate)| trust(*candidate, key, cached) == Trust::Verified)
         {
             let (stream, key) = candidates.swap_remove(index);
             return Some((stream, key, Trust::Verified));
@@ -839,6 +838,27 @@ pub(crate) type StartResult = ResultType<(
     bool,
 )>;
 
+async fn wait_for_hbbs_grant(
+    normal: impl std::future::Future<Output = StartResult>,
+    identity: &watch::Sender<RendezvousIdentity>,
+    key: PeerKey,
+    trust: Trust,
+) -> Option<StartResult> {
+    let mut updates = identity.subscribe();
+    let status = *updates.borrow();
+    if status.https_key == Some(key)
+        || !(status.intranet || status.https_requested && trust == Trust::Verified)
+    {
+        return None;
+    }
+    tokio::select! {
+        biased;
+        _ = updates.wait_for(|status| status.https_key == Some(key)) => None,
+        _ = time::sleep(HBBS_GRANT_GRACE) => None,
+        result = normal => Some(result),
+    }
+}
+
 pub(crate) async fn race(
     id: &str,
     other_server: &str,
@@ -859,41 +879,40 @@ pub(crate) async fn race(
             biased;
             candidate = &mut lan => {
                 if let Some((stream, key, trust)) = candidate {
-                    // Let a signed intranet reply finish setup or retry through hbbs so its
-                    // same-account grant can reach the peer on the selected session.
-                    let status = *identity.borrow();
-                    if status.intranet && status.https_key != Some(key) && fallback.is_none() {
-                        let result = tokio::select! {
-                            biased;
-                            https_key = RendezvousIdentity::https_key(identity), if status.https_pending => {
-                                if https_key == Some(key) { None } else { Some(normal.await) }
+                    if fallback.is_none() {
+                        if let Some(result) =
+                            wait_for_hbbs_grant(normal.as_mut(), identity, key, trust).await
+                        {
+                            if result.as_ref().is_ok_and(|((stream, _, _, _, _, grants), _, _)| {
+                                grants.has_legacy(stream)
+                            }) {
+                                return cache_normal(result, identity, cache);
                             }
-                            result = &mut normal => Some(result),
-                        };
-                        match result {
-                            Some(Ok(result)) => {
-                                let ((stream, ..), ..) = &result;
-                                if stream.is_secured() {
-                                    return cache_normal(Ok(result), identity, cache);
-                                }
+                            if let Err(err) = &result {
+                                log::trace!("Rendezvous setup during LAN grant wait failed: {err}");
                             }
-                            Some(Err(err)) => log::trace!("Rendezvous intranet setup failed: {err}"),
-                            None => {}
+                            fallback = Some(result);
                         }
                     }
-                    let (pk, kind) = if trust == Trust::Verified {
-                        if identity.borrow().key() == Some(key) {
-                            save_cache(cache, key);
-                        }
-                        (Some(key.to_vec()), VERIFIED)
-                    } else {
-                        (None, UNVERIFIED)
-                    };
-                    return Ok((
-                        (stream, true, pk, None, kind, Default::default()),
-                        (0, String::new()),
-                        false,
-                    ));
+                    // The cache can start the grace period while HTTPS is pending.
+                    // Recheck the authoritative key before committing to the LAN stream.
+                    let https_key = RendezvousIdentity::https_key(identity).await;
+                    let current = identity.borrow().key.or(https_key);
+                    if !current.is_some_and(|current| current != key) {
+                        let (pk, kind) = if trust == Trust::Verified {
+                            if current == Some(key) {
+                                save_cache(cache, key);
+                            }
+                            (Some(key.to_vec()), VERIFIED)
+                        } else {
+                            (None, UNVERIFIED)
+                        };
+                        return Ok((
+                            (stream, true, pk, None, kind, Default::default()),
+                            (0, String::new()),
+                            false,
+                        ));
+                    }
                 }
                 let result = match fallback {
                     Some(result) => result,
@@ -1046,6 +1065,56 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(reply(&legacy, query.len(), "a", 21118, &key).unwrap(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cached_lan_without_https_waits_for_a_legacy_grant() {
+        use crate::md_same_account::https::Grants;
+        use hbb_common::{bytes::Bytes, sodiumoxide::crypto::secretbox};
+
+        let (identity, _) = watch::channel(RendezvousIdentity {
+            https_requested: true,
+            ..Default::default()
+        });
+        let normal = async {
+            time::sleep(Duration::from_secs(2)).await;
+            let (io, _peer) = tokio::io::duplex(64);
+            let mut stream = Stream::Tcp(tcp::FramedStream::from(io, ([127, 0, 0, 1], 0).into()));
+            stream.set_key(secretbox::Key([0; 32]));
+            let grants = Grants::legacy(Bytes::from_static(&[7; 32]));
+            Ok((
+                (stream, false, None, None, "Relay", grants),
+                (0, String::new()),
+                false,
+            ))
+        };
+        let ((stream, _, _, _, _, grants), _, _) =
+            wait_for_hbbs_grant(normal, &identity, [3; 32], Trust::Verified)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(grants.has_legacy(&stream));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cached_lan_grant_wait_is_bounded_even_while_https_is_pending() {
+        let (identity, _) = watch::channel(RendezvousIdentity {
+            https_pending: true,
+            https_requested: true,
+            ..Default::default()
+        });
+        let started = Instant::now();
+        let wait = wait_for_hbbs_grant(
+            std::future::pending(),
+            &identity,
+            [3; 32],
+            Trust::Verified,
+        );
+        assert!(time::timeout(HBBS_GRANT_GRACE + Duration::from_secs(1), wait)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(started.elapsed() >= HBBS_GRANT_GRACE);
     }
 
     #[test]
