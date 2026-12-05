@@ -83,6 +83,15 @@
 				</RegistryKey>
 			</Component>
 
+			<Component Id="Product.Registry.LegacyURLProtocol" Guid="*">
+				<RegistryKey Root="HKCR" Key="mydesk">
+					<RegistryValue Type="string" Name="URL Protocol" Value="" KeyPath="yes" />
+				</RegistryKey>
+				<RegistryKey Root="HKCR" Key="mydesk\shell\open\command">
+					<RegistryValue Type="string" Value='"[INSTALLFOLDER_INNER]$(var.Product).exe" "%1"' />
+				</RegistryKey>
+			</Component>
+
 			<Component Id="Product.Registry.InstallState" Guid="E310003A-C292-4851-AE20-7A9B186060CE">
 				<RegistryKey Root="HKLM" Key="Software\$(var.Product)\InstallState\$(var.Product)" ForceDeleteOnUninstall="yes">
 					<RegistryValue Type="string" Name="BuildDate" Value="$(var.BuildDate)" />

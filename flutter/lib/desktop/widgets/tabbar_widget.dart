@@ -20,8 +20,9 @@ import 'package:window_manager/window_manager.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../utils/multi_window_manager.dart';
+import '../../mydesk/widgets/caption_button.dart'; // MYDESK_UI
 
-const double _kTabBarHeight = kDesktopRemoteTabBarHeight;
+final double _kTabBarHeight = kDesktopRemoteTabBarHeight; // MYDESK_UI
 const double _kIconSize = 18;
 const double _kDividerIndent = 10;
 const double _kActionIconSize = 12;
@@ -252,6 +253,8 @@ class DesktopTab extends StatefulWidget {
   final Color? selectedTabBackgroundColor;
   final Color? unSelectedTabBackgroundColor;
   final Color? selectedBorderColor;
+  final Color? barColor; // MYDESK_UI
+  final Widget Function(Widget peerTabs)? barContentBuilder;
 
   final DesktopTabController controller;
 
@@ -277,6 +280,8 @@ class DesktopTab extends StatefulWidget {
     this.selectedTabBackgroundColor,
     this.unSelectedTabBackgroundColor,
     this.selectedBorderColor,
+    this.barColor, // MYDESK_UI
+    this.barContentBuilder,
   }) : super(key: key);
 
   static RxString tablabelGetter(String peerId) {
@@ -526,7 +531,7 @@ class _DesktopTabState extends State<DesktopTab>
     return Column(children: [
       Obx(() {
         if (stateGlobal.showTabBar.isTrue &&
-            !(kUseCompatibleUiMode && isHideSingleItem())) {
+            !isHideSingleItem() /* MYDESK_UI */) {
           final showBottomDivider = _showTabBarBottomDivider(tabType);
           return SizedBox(
             height: _kTabBarHeight,
@@ -535,7 +540,14 @@ class _DesktopTabState extends State<DesktopTab>
                 SizedBox(
                   height:
                       showBottomDivider ? _kTabBarHeight - 1 : _kTabBarHeight,
-                  child: _buildBar(),
+                  child: widget.barColor == null // MYDESK_UI
+                      ? _buildBar()
+                      : Theme(
+                          data: MyTheme.lightTheme,
+                          child: Material(
+                            color: widget.barColor, child: _buildBar(),
+                          ),
+                        ),
                 ),
                 if (showBottomDivider)
                   const Divider(
@@ -612,6 +624,8 @@ class _DesktopTabState extends State<DesktopTab>
         Expanded(
             child: GestureDetector(
                 // custom double tap handler
+                behavior: widget.barContentBuilder == null // MYDESK_UI
+                    ? null : HitTestBehavior.opaque,
                 onTap: !isIncomingHomePage && showMaximize
                     ? () {
                         final current = DateTime.now().millisecondsSinceEpoch;
@@ -645,7 +659,8 @@ class _DesktopTabState extends State<DesktopTab>
                           width: 78,
                         )),
                     Offstage(
-                      offstage: kUseCompatibleUiMode || isMacOS,
+                      offstage: kUseCompatibleUiMode || isMacOS ||
+                          widget.barContentBuilder != null, // MYDESK_UI
                       child: Row(children: [
                         Offstage(
                           offstage: !showLogo,
@@ -663,7 +678,8 @@ class _DesktopTabState extends State<DesktopTab>
                       ),
                     ),
                     Expanded(
-                        child: Listener(
+                        child: Builder(builder: (_) { // MYDESK_UI
+                          final peerTabs = Listener(
                             // handle mouse wheel
                             onPointerSignal: (e) {
                               if (e is PointerScrollEvent) {
@@ -691,7 +707,9 @@ class _DesktopTabState extends State<DesktopTab>
                               unSelectedTabBackgroundColor:
                                   unSelectedTabBackgroundColor,
                               selectedBorderColor: selectedBorderColor,
-                            ))),
+                            ));
+                          return widget.barContentBuilder?.call(peerTabs) ?? peerTabs; // MYDESK_UI
+                        })),
                   ],
                 ))),
         // hide simulated action buttons when we in compatible ui mode, because of reusing system title bar.
@@ -706,7 +724,7 @@ class _DesktopTabState extends State<DesktopTab>
           showClose: showClose,
           onClose: onWindowCloseButton,
           labelGetter: labelGetter,
-        ).paddingOnly(left: 10)
+        ).paddingOnly(left: isWindows ? 4 : 10) /* MYDESK_UI */
       ],
     );
   }
@@ -1269,6 +1287,7 @@ class ActionIcon extends StatefulWidget {
   final bool isClose;
   final double iconSize;
   final double boxSize;
+  double get box => boxSize < 0 ? _kTabBarHeight - 1 : boxSize; // MYDESK_UI
 
   const ActionIcon(
       {Key? key,
@@ -1278,7 +1297,7 @@ class ActionIcon extends StatefulWidget {
       this.onTapDown,
       this.isClose = false,
       this.iconSize = _kActionIconSize,
-      this.boxSize = _kTabBarHeight - 1})
+      this.boxSize = -1}) // MYDESK_UI: <0 = tab bar height - 1
       : super(key: key);
 
   @override
@@ -1290,6 +1309,20 @@ class _ActionIconState extends State<ActionIcon> {
 
   @override
   Widget build(BuildContext context) {
+    final caption = !isWindows ? null // MYDESK_UI
+        : widget.icon == IconFont.min ? MdCaption.minimize
+        : widget.icon == IconFont.max ? MdCaption.maximize
+        : widget.icon == IconFont.restore ? MdCaption.restore
+        : widget.icon == IconFont.close ? MdCaption.close
+        : null;
+    if (caption != null) {
+      return MdCaptionButton(
+        kind: caption,
+        onTap: widget.onTap,
+        height: widget.box,
+        tooltip: widget.message == null ? null : translate(widget.message!),
+      );
+    }
     return Tooltip(
       message: widget.message != null ? translate(widget.message!) : "",
       waitDuration: const Duration(seconds: 1),
@@ -1301,8 +1334,8 @@ class _ActionIconState extends State<ActionIcon> {
         onTap: widget.onTap,
         onTapDown: widget.onTapDown,
         child: SizedBox(
-          height: widget.boxSize,
-          width: widget.boxSize,
+          height: widget.box,
+          width: widget.box,
           child: widget.onTap == null
               ? Icon(
                   widget.icon,

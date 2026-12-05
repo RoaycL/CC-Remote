@@ -13,6 +13,7 @@ use std::convert::TryInto;
 #[derive(Default)]
 pub struct Session {
     credentials: Option<Credentials>,
+    pub(crate) same_account_grant: crate::md_same_account::https::Grants,
     supported: bool,
     requested: bool,
     legacy: bool,

@@ -227,8 +227,6 @@ class ServerModel with ChangeNotifier {
   updatePasswordModel() async {
     var update = false;
     final temporaryPassword = await bind.mainGetTemporaryPassword();
-    final verificationMethod =
-        await bind.mainGetOption(key: kOptionVerificationMethod);
     final temporaryPasswordLength =
         await bind.mainGetOption(key: "temporary-password-length");
     final approveMode = await bind.mainGetOption(key: kOptionApproveMode);
@@ -247,6 +245,12 @@ class ServerModel with ChangeNotifier {
       update = true;
     }
     var stopped = await mainGetBoolOption(kOptionStopService);
+    final verificationMethod =
+        bind.mainGetOptionSync(key: kOptionVerificationMethod);
+    if (_verificationMethod != verificationMethod) {
+      _verificationMethod = verificationMethod;
+      update = true;
+    }
     final oldPwdText = _serverPasswd.text;
     if (stopped ||
         verificationMethod == kUsePermanentPassword ||
@@ -259,10 +263,6 @@ class ServerModel with ChangeNotifier {
       }
     }
     if (oldPwdText != _serverPasswd.text) {
-      update = true;
-    }
-    if (_verificationMethod != verificationMethod) {
-      _verificationMethod = verificationMethod;
       update = true;
     }
     if (_temporaryPasswordLength != temporaryPasswordLength) {

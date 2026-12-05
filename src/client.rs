@@ -19,6 +19,7 @@ use std::{
     ops::Deref,
     str::FromStr,
     sync::{
+        atomic::AtomicBool,
         mpsc::{self, RecvTimeoutError},
         Arc, Mutex, RwLock,
     },
@@ -274,7 +275,7 @@ async fn race_transports_prefer_webrtc<'a, T: 'a>(
                             // carry the same rendezvous refusal anyway.
                             Some(oe) => {
                                 log::warn!("fallback leg also failed: {}", oe);
-                                return Err(e);
+                                return Err(crate::md_relay::prefer_failure(oe, e));
                             }
                             None if others_fut.is_none() => bail!("WebRTC failed: {}", e),
                             None => webrtc_err = Some(e),
@@ -318,7 +319,7 @@ async fn race_transports_prefer_webrtc<'a, T: 'a>(
                             Some(conn) => return Ok(conn),
                             None => {
                                 log::warn!("WebRTC leg also failed: {}", we);
-                                return Err(e);
+                                return Err(crate::md_relay::prefer_failure(we, e));
                             }
                         },
                         None if webrtc_fut.is_none() => match held.take() {
@@ -384,6 +385,7 @@ impl Client {
             Option<Vec<u8>>,
             Option<KcpStream>,
             &'static str,
+            crate::md_same_account::https::Grants,
         ),
         (i32, String),
     )> {
@@ -429,6 +431,7 @@ impl Client {
             Option<Vec<u8>>,
             Option<KcpStream>,
             &'static str,
+            crate::md_same_account::https::Grants,
         ),
         (i32, String),
         bool,
@@ -446,6 +449,7 @@ impl Client {
                     None,
                     None,
                     "TCP",
+                    Default::default(),
                 ),
                 (0, "".to_owned()),
                 false,
@@ -460,6 +464,7 @@ impl Client {
                     None,
                     None,
                     "TCP",
+                    Default::default(),
                 ),
                 (0, "".to_owned()),
                 false,
@@ -472,6 +477,23 @@ impl Client {
         } else {
             (peer, "", key, token)
         };
+        let (identity, _) = tokio::sync::watch::channel(crate::md_lan::RendezvousIdentity::default());
+        let normal = Self::start_id(peer, other_server, key, token, conn_type, interface, &identity);
+        crate::md_same_account::https::dial(
+            peer, other_server, &identity,
+            crate::md_lan::race(peer, other_server, key, &identity, normal),
+        ).await
+    }
+
+    async fn start_id(
+        peer: &str,
+        other_server: &str,
+        key: &str,
+        token: &str,
+        conn_type: ConnType,
+        interface: impl Interface,
+        identity: &tokio::sync::watch::Sender<crate::md_lan::RendezvousIdentity>,
+    ) -> crate::md_lan::StartResult {
         let (rendezvous_server, servers, contained) = if other_server.is_empty() {
             crate::get_rendezvous_server(1_000).await
         } else {
@@ -488,6 +510,10 @@ impl Client {
                 (check_port(other_server, RENDEZVOUS_PORT), Vec::new(), true)
             }
         };
+
+        if rendezvous_server.is_empty() { // MYDESK_UI
+            bail!("ID server is not configured");
+        }
 
         // Same relay gate as the v6 socket below: under any forced relay the v6 punch cannot
         // be used, so probing v6 reachability is wasted work on every such connection.
@@ -540,6 +566,7 @@ impl Client {
             None
         };
         let has_webrtc_offerer = webrtc_offerer.is_some();
+        let relay_attempt = AtomicBool::new(false);
         let fut = Self::_start_inner(
             peer.to_owned(),
             key.to_owned(),
@@ -549,10 +576,12 @@ impl Client {
             udp.clone(),
             Some(stop_udp_tx),
             ipv6,
+            identity,
             webrtc_offerer,
             rendezvous_server.clone(),
             servers.clone(),
             contained,
+            &relay_attempt,
         );
         // The fallback request exists only to carry a TCP punch, so it is pointless once TCP
         // punch is off — it would reach `connect()` with nothing to try and just open a second
@@ -577,10 +606,12 @@ impl Client {
             (None, None),
             None,
             None,
+            identity,
             None,
             rendezvous_server,
             servers,
             contained,
+            &relay_attempt,
         )
         .boxed();
         if has_webrtc_offerer {
@@ -592,10 +623,16 @@ impl Client {
             )
             .await;
         }
-        let connect_futures = vec![preferred_fut, fallback_fut];
-        match select_ok(connect_futures).await {
-            Ok(conn) => Ok((conn.0 .0, conn.0 .1, conn.0 .2)),
-            Err(e) => Err(e),
+        let (first, remaining) =
+            match hbb_common::futures::future::select(preferred_fut, fallback_fut).await {
+                hbb_common::futures::future::Either::Left(result)
+                | hbb_common::futures::future::Either::Right(result) => result,
+            };
+        match first {
+            Ok(conn) => Ok(conn),
+            Err(first) => remaining
+                .await
+                .map_err(|last| crate::md_relay::prefer_failure(first, last)),
         }
     }
 
@@ -803,10 +840,12 @@ impl Client {
         mut udp: (Option<Arc<UdpSocket>>, Option<Arc<Mutex<u16>>>),
         stop_udp_tx: Option<oneshot::Sender<()>>,
         mut ipv6: Option<(Arc<UdpSocket>, bytes::Bytes)>,
+        identity: &tokio::sync::watch::Sender<crate::md_lan::RendezvousIdentity>,
         webrtc_offerer: Option<WebRTCStream>,
         mut rendezvous_server: String,
         servers: Vec<String>,
         contained: bool,
+        relay_attempt: &AtomicBool,
     ) -> ResultType<(
         (
             Stream,
@@ -814,6 +853,7 @@ impl Client {
             Option<Vec<u8>>,
             Option<KcpStream>,
             &'static str,
+            crate::md_same_account::https::Grants,
         ),
         (i32, String),
         bool,
@@ -845,7 +885,9 @@ impl Client {
         let mut socket = socket?;
         let mut my_addr = socket.local_addr();
         let mut signed_id_pk = Vec::new();
+        let mut same_account_grant = bytes::Bytes::new();
         let mut relay_server = "".to_owned();
+        let mut relay_handoff = None;
         let mut peer_addr = Config::get_any_listen_addr(true);
         let mut peer_nat_type = NatType::UNKNOWN_NAT;
         let my_nat_type = crate::get_nat_type(100).await;
@@ -858,6 +900,12 @@ impl Client {
             NatType::from_i32(my_nat_type).unwrap_or(NatType::UNKNOWN_NAT)
         };
 
+        let key = crate::md_account_gate::rendezvous_key(&rendezvous_server, key);
+        let token = if crate::md_account_gate::configured(&rendezvous_server) {
+            String::new()
+        } else {
+            token
+        };
         let switch_code = interface.get_switch_code();
         let legacy_secure = !key.is_empty() && (!token.is_empty() || !switch_code.is_empty());
         let carries_offer = webrtc_offerer.as_ref().and_then(|g| g.stream()).is_some();
@@ -865,7 +913,14 @@ impl Client {
         // wait rather than replacing it: the test runs beside both.
         let udp_nat_wait_from = Instant::now();
         let mut exchanged = false;
-        if carries_offer {
+        if crate::md_account_gate::configured(&rendezvous_server) {
+            exchanged = crate::md_same_account::secure_hbbs(&mut socket, &key).await;
+            if !exchanged {
+                socket = connect_tcp(&*rendezvous_server, CONNECT_TIMEOUT).await?;
+                my_addr = socket.local_addr();
+            }
+        }
+        if carries_offer && !exchanged {
             // An offer puts both sides' ICE candidates, every interface address of both
             // machines, on this socket, so it goes out only once the server's key exchange has
             // encrypted it. When the server does not complete one, an hbbs from before the
@@ -952,7 +1007,13 @@ impl Client {
         } else {
             transports.join("+")
         };
+        let handoff_uuid = (switch_code.is_empty()
+            && crate::md_account_gate::configured(&rendezvous_server)
+            && crate::md_relay_handoff::offer().is_some())
+            .then(Uuid::new_v4);
         msg_out.set_punch_hole_request(PunchHoleRequest {
+            relay_handoff: handoff_uuid.is_some(),
+            relay_handoff_uuid: handoff_uuid.map(|uuid| uuid.to_string()).unwrap_or_default(),
             id: peer.to_owned(),
             token: token.to_owned(),
             nat_type: nat_type.into(),
@@ -969,6 +1030,8 @@ impl Client {
             webrtc_sdp_offer,
             ..Default::default()
         });
+        crate::md_account_gate::prepare(&mut msg_out, &rendezvous_server, &[])?;
+        let mut account_challenge = None;
         let webrtc_session_key = webrtc_offerer
             .as_ref()
             .and_then(|guard| guard.stream())
@@ -984,7 +1047,13 @@ impl Client {
                 my_addr,
                 peer
             );
-            socket.send(&msg_out).await?;
+            if let Some(challenge) = account_challenge.as_deref() {
+                let mut request = msg_out.clone();
+                crate::md_account_gate::prepare(&mut request, &rendezvous_server, challenge)?;
+                socket.send(&request).await?;
+            } else {
+                socket.send(&msg_out).await?;
+            }
             // below timeout should not bigger than hbbs's connection timeout.
             let attempt_deadline = Instant::now() + Duration::from_millis((i * 3000) as u64);
             loop {
@@ -1001,7 +1070,15 @@ impl Client {
                     break;
                 };
                 match msg_in.union {
+                    Some(rendezvous_message::Union::AccountGateResponse(reply)) => {
+                        if crate::md_account_gate::respond(
+                            &mut socket, &msg_out, &reply, &rendezvous_server,
+                        ).await? {
+                            account_challenge = Some(reply.challenge);
+                        }
+                    }
                     Some(rendezvous_message::Union::PunchHoleResponse(ph)) => {
+                        crate::md_lan::RendezvousIdentity::record(identity, &peer, &key, &ph.pk, ph.is_local());
                         if ph.socket_addr.is_empty() {
                             if !ph.other_failure.is_empty() {
                                 bail!(ph.other_failure);
@@ -1022,10 +1099,14 @@ impl Client {
                                 _ => bail!("other punch hole failure"),
                             }
                         } else {
+                            same_account_grant = crate::md_same_account::received_grant(
+                                &rendezvous_server, &socket, ph.same_account_grant.clone(),
+                            );
                             peer_nat_type = ph.nat_type();
                             is_local = ph.is_local();
                             signed_id_pk = ph.pk.into();
                             relay_server = ph.relay_server;
+                            relay_handoff = handoff_uuid.filter(|_| ph.relay_handoff);
                             peer_addr = AddrMangle::decode(&ph.socket_addr);
                             feedback = ph.feedback;
                             webrtc_sdp_answer = ph.webrtc_sdp_answer;
@@ -1051,12 +1132,16 @@ impl Client {
                         }
                     }
                     Some(rendezvous_message::Union::RelayResponse(rr)) => {
+                        if !rr.refuse_reason.is_empty() {
+                            bail!(rr.refuse_reason);
+                        }
                         log::info!(
                             "relay requested from peer, time used: {:?}, relay_server: {}",
                             start.elapsed(),
                             rr.relay_server
                         );
                         start = Instant::now();
+                        let relay_failure = Mutex::new(None);
                         let mut connect_futures = Vec::new();
                         if let Some(s) = ipv6.0 {
                             let addr = AddrMangle::decode(&rr.socket_addr_v6);
@@ -1074,6 +1159,10 @@ impl Client {
                             }
                         }
                         signed_id_pk = rr.pk().into();
+                        crate::md_lan::RendezvousIdentity::record(identity, &peer, &key, &signed_id_pk, false);
+                        same_account_grant = crate::md_same_account::received_grant(
+                            &rendezvous_server, &socket, rr.same_account_grant.clone(),
+                        );
                         let mut webrtc_bridge_stop = None;
                         let mut webrtc_for_connect = None;
                         if !rr.webrtc_sdp_answer.is_empty() {
@@ -1126,17 +1215,28 @@ impl Client {
                         // coordinates a FRESH uuid via the rendezvous server, so it works even if
                         // the raced create_relay already consumed the original uuid pairing.
                         let relay_server_rr = rr.relay_server.clone();
-                        let fut = Self::create_relay(
-                            &peer,
-                            rr.uuid,
-                            rr.relay_server,
-                            &key,
-                            conn_type,
-                            my_addr.is_ipv4(),
-                        );
+                        let deferred_handoff = handoff_uuid.filter(|_| rr.relay_handoff);
+                        let deferred = deferred_handoff.is_some();
+                        let peer_id = &peer;
+                        let relay_key = &key;
+                        let fut = async move {
+                            if deferred {
+                                bail!("Deferred relay pairing");
+                            }
+                            Self::create_relay(
+                                peer_id, rr.uuid, rr.relay_server, relay_key, conn_type,
+                                my_addr.is_ipv4(),
+                            ).await
+                        };
+                        let failure_slot = &relay_failure;
                         connect_futures.push(
                             async move {
-                                let conn = fut.await?;
+                                let conn = fut.await.map_err(|err| {
+                                    if let Some(failure) = err.downcast_ref::<crate::md_relay::RelayFailure>() {
+                                        *failure_slot.lock().unwrap() = Some(*failure);
+                                    }
+                                    err
+                                })?;
                                 Ok((
                                     conn,
                                     None,
@@ -1194,7 +1294,44 @@ impl Client {
                         }
                         // The ? / secure_connection failures below return early; webrtc_guard stays
                         // in scope and closes the offerer on any such exit (loss, error, cancellation).
-                        let (mut conn, kcp, mut typ, mut direct) = race_result?;
+                        let race_result = race_result.map_err(|err| {
+                            match *relay_failure.lock().unwrap() {
+                                Some(failure) if !err.is::<crate::md_relay::RelayFailure>() => failure.into(),
+                                _ => err,
+                            }
+                        });
+                        let (mut conn, kcp, mut typ, mut direct) = match (race_result, deferred_handoff) {
+                            (Err(_), Some(uuid)) => {
+                                let offer = crate::md_relay_handoff::offer()
+                                    .context(crate::md_relay::RelayFailure::Unreachable)?;
+                                let conn = match crate::md_relay_handoff::request(
+                                    &rendezvous_server, &peer, uuid, relay_server_rr.clone(), offer, conn_type,
+                                    relay_attempt, &mut same_account_grant,
+                                ).await {
+                                    Ok(conn) => conn,
+                                    Err(err) if crate::md_relay_handoff::can_fallback(&err, &relay_server_rr) => {
+                                        Self::request_relay(
+                                            &peer,
+                                            relay_server_rr.clone(),
+                                            &rendezvous_server,
+                                            !signed_id_pk.is_empty()
+                                                || crate::md_lan::RendezvousIdentity::https_key(identity).await.is_some(),
+                                            &key,
+                                            &token,
+                                            conn_type,
+                                            None,
+                                            relay_attempt,
+                                            &mut same_account_grant,
+                                            &interface.get_switch_code(),
+                                        )
+                                        .await?
+                                    }
+                                    Err(err) => return Err(err),
+                                };
+                                (conn, None, "Relay", false)
+                            }
+                            (result, _) => result?,
+                        };
                         feedback = rr.feedback;
                         log::info!("{:?} used to establish {typ} connection", start.elapsed());
                         let pk = match Self::secure_connection(
@@ -1202,11 +1339,17 @@ impl Client {
                             signed_id_pk.clone(),
                             &key,
                             &mut conn,
+                            Some(identity),
                         )
                         .await
                         {
-                            Ok(pk) => pk,
-                            Err(e) if typ == "WebRTC" => {
+                            Ok(pk) => {
+                                crate::md_relay_handoff::require_encryption(
+                                    &conn, deferred && !direct && typ != "WebRTC",
+                                )?;
+                                pk
+                            }
+                            Err(e) if typ == "WebRTC" && (!relay_server_rr.is_empty() || deferred) => {
                                 // WebRTC won the race but identity/DTLS binding failed. Fall back
                                 // to a freshly-coordinated relay (request_relay negotiates a new
                                 // uuid, immune to the raced create_relay having consumed the
@@ -1221,14 +1364,21 @@ impl Client {
                                     &peer,
                                     relay_server_rr,
                                     &rendezvous_server,
-                                    !signed_id_pk.is_empty(),
+                                    !signed_id_pk.is_empty()
+                                        || crate::md_lan::RendezvousIdentity::https_key(identity).await.is_some(),
                                     &key,
                                     &token,
                                     conn_type,
+                                    deferred_handoff,
+                                    relay_attempt,
+                                    &mut same_account_grant,
                                     &interface.get_switch_code(),
                                 )
                                 .await
                                 .map_err(|relay_e| {
+                                    if relay_e.is::<crate::md_relay::RelayFailure>() {
+                                        return relay_e;
+                                    }
                                     anyhow!(
                                         "WebRTC secure failed ({}); relay fallback also failed: {}",
                                         e,
@@ -1240,8 +1390,10 @@ impl Client {
                                     signed_id_pk,
                                     &key,
                                     &mut relay_conn,
+                                    Some(identity),
                                 )
                                 .await?;
+                                crate::md_relay_handoff::require_encryption(&relay_conn, deferred)?;
                                 conn = relay_conn;
                                 typ = if use_ws() { "WebSocket" } else { "Relay" };
                                 // The transport is now a relay: the WebRTC win it replaced must
@@ -1261,7 +1413,7 @@ impl Client {
                             }
                         }
                         return Ok((
-                            (conn, direct, pk, kcp, typ),
+                            (conn, direct, pk, kcp, typ, crate::md_same_account::https::Grants::legacy(same_account_grant)),
                             (feedback, rendezvous_server),
                             false,
                         ));
@@ -1374,6 +1526,9 @@ impl Client {
                 signed_id_pk,
                 &relay_server,
                 &rendezvous_server,
+                relay_handoff,
+                relay_attempt,
+                same_account_grant,
                 time_used,
                 peer_nat_type,
                 my_nat_type,
@@ -1386,6 +1541,7 @@ impl Client {
                 ipv6.0,
                 webrtc_for_connect,
                 webrtc_bridge_stop,
+                identity,
                 allow_tcp_punch,
                 &punch_type,
             )
@@ -1403,6 +1559,9 @@ impl Client {
         signed_id_pk: Vec<u8>,
         relay_server: &str,
         rendezvous_server: &str,
+        relay_handoff: Option<Uuid>,
+        relay_attempt: &AtomicBool,
+        mut same_account_grant: bytes::Bytes,
         punch_time_used: u64,
         peer_nat_type: NatType,
         my_nat_type: i32,
@@ -1415,6 +1574,7 @@ impl Client {
         udp_socket_v6: Option<Arc<UdpSocket>>,
         webrtc_offerer: Option<WebRTCStream>,
         webrtc_bridge_stop: Option<oneshot::Sender<()>>,
+        identity: &tokio::sync::watch::Sender<crate::md_lan::RendezvousIdentity>,
         allow_tcp_punch: bool,
         punch_type: &str,
     ) -> ResultType<(
@@ -1423,6 +1583,7 @@ impl Client {
         Option<Vec<u8>>,
         Option<KcpStream>,
         &'static str,
+        crate::md_same_account::https::Grants,
     )> {
         // Guard the offerer for the whole of connect(): any early return — cancellation during the
         // awaits below, the relay override, or a secure_connection failure — closes its pc via the
@@ -1467,10 +1628,15 @@ impl Client {
         // always direct; WebRTC is direct only when ICE nominated a non-TURN pair.
         let mut direct_futures = Vec::new();
         if allow_tcp_punch {
-            let fut = connect_tcp_local(peer, Some(local_addr), connect_timeout);
             direct_futures.push(
                 async move {
-                    let conn = fut.await?;
+                    #[cfg(not(target_os = "ios"))]
+                    let local_addr = if is_local {
+                        crate::md_rendezvous_lan::bind_addr(local_addr).await?
+                    } else {
+                        local_addr
+                    };
+                    let conn = connect_tcp_local(peer, Some(local_addr), connect_timeout).await?;
                     Ok((conn, None, "TCP", true))
                 }
                 .boxed(),
@@ -1550,28 +1716,35 @@ impl Client {
         // the relay requirement, and under ws-forced relay a direct full-ICE connection is the
         // preferred outcome, not a violation.
         if (interface.is_force_relay() && typ != "WebRTC") || conn.is_err() {
-            if !relay_server.is_empty() {
+            if !relay_server.is_empty() || relay_handoff.is_some() {
                 let switch_code = interface.get_switch_code();
                 conn = Self::request_relay(
                     peer_id,
                     relay_server.to_owned(),
                     rendezvous_server,
-                    !signed_id_pk.is_empty(),
+                    !signed_id_pk.is_empty()
+                        || crate::md_lan::RendezvousIdentity::https_key(identity).await.is_some(),
                     key,
                     token,
                     conn_type,
+                    relay_handoff,
+                    relay_attempt,
+                    &mut same_account_grant,
                     &switch_code,
                 )
                 .await;
                 if let Err(e) = conn {
                     // this direct is mainly used by on_establish_connection_error, so we update it here before bail
                     interface.update_direct(Some(false));
+                    if e.is::<crate::md_relay::RelayFailure>() {
+                        return Err(e);
+                    }
                     bail!("Failed to connect via relay server: {}", e);
                 }
                 typ = "Relay";
                 direct = false;
             } else {
-                bail!("Failed to make direct connection to remote desktop");
+                return Err(crate::md_relay::missing_relay());
             }
         }
         let mut conn = conn?;
@@ -1580,10 +1753,13 @@ impl Client {
             start.elapsed(),
             punch_type
         );
-        let res = Self::secure_connection(peer_id, signed_id_pk.clone(), key, &mut conn).await;
+        let res = Self::secure_connection(peer_id, signed_id_pk.clone(), key, &mut conn, Some(identity)).await;
         let pk: Option<Vec<u8>> = match res {
-            Ok(pk) => pk,
-            Err(e) if typ == "WebRTC" && !relay_server.is_empty() => {
+            Ok(pk) => {
+                crate::md_relay_handoff::require_encryption(&conn, relay_handoff.is_some() && typ == "Relay")?;
+                pk
+            }
+            Err(e) if typ == "WebRTC" && (!relay_server.is_empty() || relay_handoff.is_some()) => {
                 // WebRTC won the race but identity/DTLS binding failed; fall back to a freshly
                 // coordinated relay instead of failing the whole attempt. The guard is dropped
                 // first so the bad pc is closed promptly.
@@ -1593,19 +1769,24 @@ impl Client {
                     peer_id,
                     relay_server.to_owned(),
                     rendezvous_server,
-                    !signed_id_pk.is_empty(),
+                    !signed_id_pk.is_empty()
+                        || crate::md_lan::RendezvousIdentity::https_key(identity).await.is_some(),
                     key,
                     token,
                     conn_type,
+                    relay_handoff,
+                    relay_attempt,
+                    &mut same_account_grant,
                     &interface.get_switch_code(),
                 )
                 .await
                 {
                     Ok(mut relay_conn) => {
-                        match Self::secure_connection(peer_id, signed_id_pk, key, &mut relay_conn)
+                        match Self::secure_connection(peer_id, signed_id_pk, key, &mut relay_conn, Some(identity))
                             .await
                         {
                             Ok(pk) => {
+                                crate::md_relay_handoff::require_encryption(&relay_conn, relay_handoff.is_some())?;
                                 conn = relay_conn;
                                 typ = "Relay";
                                 direct = false;
@@ -1619,6 +1800,9 @@ impl Client {
                     }
                     Err(relay_e) => {
                         interface.update_direct(Some(direct));
+                        if relay_e.is::<crate::md_relay::RelayFailure>() {
+                            return Err(relay_e);
+                        }
                         bail!(
                             "WebRTC secure failed ({}); relay fallback also failed: {}",
                             e,
@@ -1648,7 +1832,7 @@ impl Client {
             }
         }
         log::debug!("{} punch secure_connection ok", punch_type);
-        Ok((conn, direct, pk, kcp, typ))
+        Ok((conn, direct, pk, kcp, typ, crate::md_same_account::https::Grants::legacy(same_account_grant)))
     }
 
     /// Establish secure connection with the server.
@@ -1657,6 +1841,7 @@ impl Client {
         signed_id_pk: Vec<u8>,
         key: &str,
         conn: &mut Stream,
+        identity: Option<&tokio::sync::watch::Sender<crate::md_lan::RendezvousIdentity>>,
     ) -> ResultType<Option<Vec<u8>>> {
         let rs_pk = get_rs_pk(if key.is_empty() {
             config::RS_PUB_KEY
@@ -1685,6 +1870,12 @@ impl Client {
             }
             if sign_pk.is_none() {
                 log::error!("Handshake failed: invalid public key from rendezvous server");
+            }
+        }
+        if let (None, Some(identity)) = (sign_pk.as_ref(), identity) {
+            if let Some(pk) = crate::md_lan::RendezvousIdentity::https_key(identity).await {
+                sign_pk = Some(sign::PublicKey(pk));
+                option_pk = Some(pk.to_vec());
             }
         }
         let sign_pk = match sign_pk {
@@ -1795,8 +1986,31 @@ impl Client {
         key: &str,
         token: &str,
         conn_type: ConnType,
+        relay_handoff: Option<Uuid>,
+        relay_attempt: &AtomicBool,
+        same_account_grant: &mut bytes::Bytes,
         switch_code: &str,
     ) -> ResultType<Stream> {
+        if let Some(uuid) = relay_handoff.filter(|_| switch_code.is_empty()) {
+            if let Some(offer) = crate::md_relay_handoff::offer() {
+                match crate::md_relay_handoff::request(
+                    rendezvous_server, peer, uuid, relay_server.clone(), offer, conn_type, relay_attempt,
+                    same_account_grant,
+                ).await {
+                    Ok(stream) => return Ok(stream),
+                    Err(err) if crate::md_relay_handoff::can_fallback(&err, &relay_server) => {}
+                    Err(err) => return Err(err),
+                }
+            } else if relay_server.is_empty() {
+                return Err(crate::md_relay::missing_relay());
+            }
+        }
+        let token = if crate::md_account_gate::configured(rendezvous_server) {
+            ""
+        } else {
+            token
+        };
+        same_account_grant.clear();
         let mut succeed = false;
         let mut uuid = "".to_owned();
         let mut ipv4 = true;
@@ -1807,7 +2021,14 @@ impl Client {
                 .await
                 .with_context(|| "Failed to connect to rendezvous server")?;
 
-            if !key.is_empty() && (!token.is_empty() || !switch_code.is_empty()) {
+            let mut exchanged = false;
+            if crate::md_account_gate::configured(rendezvous_server) {
+                exchanged = crate::md_same_account::secure_hbbs(&mut socket, key).await;
+                if !exchanged {
+                    socket = connect_tcp(rendezvous_server, CONNECT_TIMEOUT).await?;
+                }
+            }
+            if !exchanged && !key.is_empty() && (!token.is_empty() || !switch_code.is_empty()) {
                 secure_tcp(&mut socket, key).await?;
             }
 
@@ -1831,15 +2052,31 @@ impl Client {
                 switch_code: switch_code.to_owned(),
                 ..Default::default()
             });
+            crate::md_account_gate::prepare(&mut msg_out, rendezvous_server, &[])?;
             socket.send(&msg_out).await?;
 
-            if let Some(msg_in) =
-                crate::get_next_nonkeyexchange_msg(&mut socket, Some(CONNECT_TIMEOUT)).await
-            {
+            let mut reply =
+                crate::get_next_nonkeyexchange_msg(&mut socket, Some(CONNECT_TIMEOUT)).await;
+            if let Some(gate) = reply.as_ref().filter(|msg| msg.has_account_gate_response()) {
+                if crate::md_account_gate::respond(
+                    &mut socket, &msg_out, gate.account_gate_response(), rendezvous_server,
+                ).await? {
+                    reply = crate::get_next_nonkeyexchange_msg(&mut socket, Some(CONNECT_TIMEOUT)).await;
+                }
+            }
+            if let Some(msg_in) = reply {
+                if msg_in.has_account_gate_response() {
+                    crate::md_account_gate::check_response(
+                        msg_in.account_gate_response(), rendezvous_server,
+                    )?;
+                }
                 if let Some(rendezvous_message::Union::RelayResponse(rs)) = msg_in.union {
                     if !rs.refuse_reason.is_empty() {
                         bail!(rs.refuse_reason);
                     }
+                    *same_account_grant = crate::md_same_account::received_grant(
+                        rendezvous_server, &socket, rs.same_account_grant,
+                    );
                     succeed = true;
                     break;
                 }
@@ -1860,19 +2097,23 @@ impl Client {
         conn_type: ConnType,
         ipv4: bool,
     ) -> ResultType<Stream> {
+        if relay_server.trim().is_empty() {
+            return Err(crate::md_relay::missing_relay());
+        }
         crate::common::check_relay_uuid(&uuid)?;
         // The proxy's address family does not constrain the relay target.
         let relay_server = check_port(relay_server, RELAY_PORT);
+        let licence_key = crate::md_relay::relay_key(&relay_server).unwrap_or_else(|| key.to_owned());
         let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
         let mut conn = connect_tcp(
-            ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
+            ipv4_to_ipv6(relay_server.clone(), ipv4 || use_ws_proxy),
             CONNECT_TIMEOUT,
         )
         .await
-        .with_context(|| "Failed to connect to relay server")?;
+        .map_err(|err| crate::md_relay::relay_dial_failed(&relay_server, err))?;
         let mut msg_out = RendezvousMessage::new();
         msg_out.set_request_relay(RequestRelay {
-            licence_key: key.to_owned(),
+            licence_key,
             id: peer.to_owned(),
             uuid,
             conn_type: conn_type.into(),
@@ -3074,6 +3315,12 @@ impl LoginConfigHandler {
     /// * `k` - key of option
     /// * `v` - value of option
     pub fn set_option(&mut self, k: String, v: String) {
+        if k == crate::md_auto_unlock::PASSWORD {
+            if PeerConfig::set_mydesk_os_password(&self.id, &v).is_err() {
+                log::warn!("Could not update the saved OS password");
+            }
+            return;
+        }
         let mut config = self.load_config();
         if v == self.get_option(&k) {
             return;
@@ -4521,7 +4768,28 @@ pub fn handle_login_error(
     err: &str,
     interface: &impl Interface,
 ) -> bool {
-    if err == LOGIN_MSG_PASSWORD_EMPTY {
+    if err == crate::md_same_account::FALLBACK {
+        let (request_approval, terminal_admin) = {
+            let login = lc.read().unwrap();
+            (login.skips_saved_password(), login.is_terminal_admin && login.conn_type == ConnType::TERMINAL)
+        };
+        if terminal_admin {
+            let prompt = if request_approval {
+                "terminal-admin-login-request-approval"
+            } else {
+                "terminal-admin-login-password"
+            };
+            interface.msgbox(prompt, "", "", "");
+        } else if request_approval {
+            interface.msgbox(
+                "wait-remote-accept-nook", "Prompt",
+                "Please wait for the remote side to accept your session request...", "",
+            );
+        } else {
+            interface.msgbox("input-password", "Password Required", "", "");
+        }
+        true
+    } else if err == LOGIN_MSG_PASSWORD_EMPTY {
         lc.write().unwrap().password = Default::default();
         interface.msgbox("input-password", "Password Required", "", "");
         true
@@ -4751,10 +5019,13 @@ pub async fn handle_hash(
 
     let request_approval = lc.read().unwrap().skips_saved_password();
 
+    let trying_same_account = trust.same_account_grant.prepare(peer, &hash);
     let is_terminal_admin = lc.read().unwrap().is_terminal_admin;
     let is_terminal = lc.read().unwrap().conn_type.eq(&ConnType::TERMINAL);
     if is_terminal && is_terminal_admin {
-        if request_approval {
+        if trying_same_account {
+            interface.msgbox("terminal-admin-login", "", "", "");
+        } else if request_approval {
             interface.msgbox("terminal-admin-login-request-approval", "", "", "");
         } else if password.is_empty() {
             interface.msgbox("terminal-admin-login-password", "", "", "");
@@ -4767,7 +5038,7 @@ pub async fn handle_hash(
 
     let password = if password.is_empty() {
         // login without password, the remote side can click accept
-        if !request_approval {
+        if !request_approval && !trying_same_account {
             interface.msgbox("input-password", "Password Required", "", "");
         }
         Vec::new()
@@ -4778,7 +5049,7 @@ pub async fn handle_hash(
         hasher.finalize()[..].into()
     };
 
-    if request_approval {
+    if request_approval && !trying_same_account {
         interface.msgbox(
             "wait-remote-accept-nook",
             "Prompt",
@@ -4850,7 +5121,8 @@ async fn send_login(
         .read()
         .unwrap()
         .create_login_msg(os_username, os_password, password);
-    let msg_out = trust.login(msg_out).await?;
+    let mut msg_out = trust.login(msg_out).await?;
+    trust.same_account_grant.present(peer, &lc.read().unwrap().hash, msg_out.mut_login_request());
     peer.send(&msg_out).await
 }
 
@@ -4958,6 +5230,12 @@ pub trait Interface: Send + Clone + 'static + Sized {
     );
     async fn handle_test_delay(&self, t: TestDelay, peer: &mut Stream);
 
+    fn mydesk_lan_unverified(&self, _request: Uuid) -> bool {
+        false
+    }
+
+    fn mydesk_lan_connection_ready(&self, _stream_type: &str) {}
+
     fn get_lch(&self) -> Arc<RwLock<LoginConfigHandler>>;
 
     fn get_id(&self) -> String {
@@ -5025,6 +5303,12 @@ pub trait Interface: Send + Clone + 'static + Sized {
             }
         }
 
+        if let Some(failure) = crate::md_relay::RelayFailure::from_code(&text) {
+            let msgtype = if cfg!(feature = "flutter") { failure.code() } else { "error" };
+            self.msgbox(msgtype, title, failure.text(), "");
+            return;
+        }
+
         // relay-hint
         if cfg!(feature = "flutter") && relay_hint {
             self.msgbox(relay_hint_type, title, &text, "");
@@ -5039,6 +5323,7 @@ pub trait Interface: Send + Clone + 'static + Sized {
 pub enum Data {
     Close,
     RejectInsecureConnection,
+    MdAutoUnlock(Option<String>),
     Login((String, String, String, bool)),
     Message(Message),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -5065,6 +5350,7 @@ pub enum Data {
     NewVoiceCall,
     CloseVoiceCall,
     ContinueInsecureConnection,
+    MydeskLanDecision(Uuid, bool),
     ResetDecoder(Option<usize>),
     RenameFile((i32, String, String, bool)),
     TakeScreenshot((i32, String)),
@@ -5935,7 +6221,7 @@ mod kx_tests {
         let (host, signed_id_pk, seen) = controlled_stub(advertised, run, rs_sk).await;
         let mut conn = connect_tcp(host, 3000).await.unwrap();
         let pk =
-            Client::secure_connection(PEER_ID, signed_id_pk, &crate::encode64(rs_pk.0), &mut conn)
+            Client::secure_connection(PEER_ID, signed_id_pk, &crate::encode64(rs_pk.0), &mut conn, None)
                 .await
                 .unwrap();
         assert!(pk.is_some() && conn.is_secured());

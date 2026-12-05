@@ -53,6 +53,12 @@ pub fn core_main() -> Option<CoreMainAction> {
         crate::platform::linux::dispatch_wayland_display_probe();
         crate::load_custom_client();
     }
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    if let Err(err) = crate::config_migration::migrate_for_startup() {
+        return Some(CoreMainAction::ExitFailure(
+            hbb_common::anyhow::anyhow!("Could not migrate the MyDesk identity: {err}"),
+        ));
+    }
     if !crate::common::global_init() {
         return None;
     }
@@ -161,6 +167,10 @@ pub fn core_main() -> Option<CoreMainAction> {
         flutter_args.retain(|arg| arg != "--install");
     }
     if args.len() > 0 {
+        #[cfg(windows)]
+        if args[0] == "--cc-update-idle" {
+            std::process::exit(i32::from(crate::updater::cc::has_active_sessions()));
+        }
         if args[0] == "--version" {
             println!("{}", crate::VERSION);
             return None;
@@ -192,10 +202,14 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
     }
     hbb_common::init_log(false, &log_name);
+    #[cfg(windows)]
+    if crate::md_wake::dispatch_worker(&args) {
+        return None;
+    }
 
     // linux uni (url) go here.
     #[cfg(all(target_os = "linux", feature = "flutter"))]
-    if args.len() > 0 && args[0].starts_with(&crate::get_uri_prefix()) {
+    if args.len() > 0 && crate::common::strip_app_uri_prefix(&args[0]).is_some() {
         return try_send_by_dbus(args[0].clone()).map(CoreMainAction::StartUi);
     }
 
@@ -220,6 +234,7 @@ pub fn core_main() -> Option<CoreMainAction> {
         #[cfg(target_os = "macos")]
         {
             crate::platform::macos::try_remove_temp_update_dir(None);
+            crate::platform::macos::service_recovery::start();
         }
 
         #[cfg(windows)]
@@ -835,7 +850,7 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
         use winapi::um::winuser::WM_USER;
         let res = crate::platform::send_message_to_hnwd(
             &crate::platform::FLUTTER_RUNNER_WIN32_WINDOW_CLASS,
-            &crate::get_app_name(),
+            "CC远程",
             (WM_USER + 2) as _, // referred from unilinks desktop pub
             uni_links.as_str(),
             false,

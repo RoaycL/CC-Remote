@@ -24,7 +24,8 @@ use std::{
 type Message = RendezvousMessage;
 
 #[cfg(not(target_os = "ios"))]
-pub(super) fn start_listening() -> ResultType<()> {
+pub(super) fn start_listening(legacy_discovery: bool) -> ResultType<()> {
+    let mut id_replies = crate::md_lan::Replies::default();
     let addr = SocketAddr::from(([0, 0, 0, 0], get_broadcast_port()));
     let socket = std::net::UdpSocket::bind(addr)?;
     socket.set_read_timeout(Some(std::time::Duration::from_millis(1000)))?;
@@ -35,7 +36,13 @@ pub(super) fn start_listening() -> ResultType<()> {
             if let Ok(msg_in) = Message::parse_from_bytes(&buf[0..len]) {
                 match msg_in.union {
                     Some(rendezvous_message::Union::PeerDiscovery(p)) => {
-                        if p.cmd == "ping"
+                        if p.cmd == crate::md_lan::PROBE {
+                            if let Err(err) = id_replies.respond(&socket, addr, &p, len) {
+                                log::trace!("LAN ID discovery reply: {err}");
+                            }
+                            continue;
+                        }
+                        if legacy_discovery && p.cmd == "ping"
                             && config::option2bool(
                                 "enable-lan-discovery",
                                 &Config::get_option("enable-lan-discovery"),

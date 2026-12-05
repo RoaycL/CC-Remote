@@ -12,6 +12,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mydesk/relay/relay_model.dart';
+import 'package:flutter_hbb/mydesk/widgets/relay_guide.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
@@ -39,10 +41,13 @@ import 'package:file_picker/file_picker.dart';
 import 'package:vector_math/vector_math.dart' show Vector2;
 
 import '../common.dart';
+import '../mydesk/lan/session.dart';
+import '../mydesk/widgets/lan_dialog.dart';
 import '../utils/image.dart' as img;
 import '../common/widgets/dialog.dart';
 import 'input_model.dart';
 import 'platform_model.dart';
+import '../mydesk/remote/auto_unlock.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 
 import 'package:flutter_hbb/generated_bridge.dart'
@@ -105,6 +110,7 @@ class CachedPeerData {
 }
 
 class FfiModel with ChangeNotifier {
+  final mydeskLan = MyDeskLanSession();
   CachedPeerData cachedPeerData = CachedPeerData();
   PeerInfo _pi = PeerInfo();
   int? lastUserDisplay;
@@ -248,6 +254,7 @@ class FfiModel with ChangeNotifier {
   bool get keyboard => _permissions['keyboard'] != false;
 
   clear() {
+    mydeskLan.reset();
     _pi = PeerInfo();
     lastUserDisplay = null;
     _cancelPendingMonitorRestore();
@@ -319,6 +326,7 @@ class FfiModel with ChangeNotifier {
       'link': '',
     }, sessionId, peerId);
     updatePrivacyMode(data.updatePrivacyMode, sessionId, peerId);
+    mydeskLan.connectionReady(data.streamType);
     setConnectionType(peerId, data.secure, data.direct, data.streamType);
     await handlePeerInfo(data.peerInfo, peerId, true);
     if (data.lastCursorId.isNotEmpty) {
@@ -337,13 +345,24 @@ class FfiModel with ChangeNotifier {
         handleToast(evt, sessionId, peerId);
       } else if (name == 'set_multiple_windows_session') {
         handleMultipleWindowsSession(evt, sessionId, peerId);
+      } else if (name == mdAutoUnlockEvent) {
+        parent.target?.autoUnlock?.acceptNativeState(evt['state'] as String?);
       } else if (name == 'peer_info') {
         handlePeerInfo(evt, peerId, false);
       } else if (name == 'sync_peer_info') {
         handleSyncPeerInfo(evt, sessionId, peerId);
       } else if (name == 'sync_platform_additions') {
         handlePlatformAdditions(evt, sessionId, peerId);
+      } else if (name == MyDeskLanSession.unverifiedEvent) {
+        mydeskLan.requireConfirmation(evt['request_id'] ?? '', (value) =>
+            bind.sessionSetCommon(sessionId: sessionId,
+                key: MyDeskLanSession.unverifiedEvent, value: value));
+        if (isDesktop) { // MYDESK_UI
+          showMdLanUnverified(
+              parent.target!.dialogManager, mydeskLan, evt['request_id'] ?? '', peerId);
+        }
       } else if (name == 'connection_ready') {
+        mydeskLan.connectionReady(evt['stream_type'] ?? '');
         setConnectionType(peerId, evt['secure'] == 'true',
             evt['direct'] == 'true', evt['stream_type'] ?? '');
         resetRestartReconnectState();
@@ -744,8 +763,7 @@ class FfiModel with ChangeNotifier {
 
   onUrlSchemeReceived(Map<String, dynamic> evt) {
     final url = evt['url'].toString().trim();
-    if (url.startsWith(bind.mainUriPrefixSync()) &&
-        handleUriLink(uriString: url)) {
+    if (isAppUriLink(url) && handleUriLink(uriString: url)) {
       return;
     }
     switch (url) {
@@ -972,7 +990,19 @@ class FfiModel with ChangeNotifier {
       if (!hasRetry) {
         hasRetry = shouldAutoRetryOnOffline(type, title, text);
       }
-      showMsgBox(sessionId, type, title, text, link, hasRetry, dialogManager);
+      if (isDesktop && isRelayFailure(type, text)) { // MYDESK_UI
+        showMdSessionRelayFailure(dialogManager,
+            unreachable: type == relayUnreachable || text == relayUnreachable);
+        return;
+      }
+      if (isDesktop && isAccountGateFailure(type, text)) { // MYDESK_UI
+        showMdSessionAccountGate(sessionId, dialogManager,
+            unavailable: type == accountServiceUnavailable ||
+                text == accountServiceUnavailable);
+        return;
+      }
+      final dialogType = isRelayFailure(type, text) || isAccountGateFailure(type, text) ? "error" : type;
+      showMsgBox(sessionId, dialogType, title, text, link, hasRetry, dialogManager);
     }
   }
 
@@ -4039,6 +4069,9 @@ enum ConnType {
 
 /// Flutter state manager and data communication with the Rust core.
 class FFI {
+  MdAutoUnlock? _autoUnlock;
+  MdAutoUnlock? get autoUnlock => _autoUnlock;
+
   var id = '';
   var version = '';
   var connType = ConnType.defaultConn;
@@ -4245,6 +4278,10 @@ class FFI {
       return;
     }
 
+    if (connType == ConnType.defaultConn) {
+      _autoUnlock?.dispose();
+      _autoUnlock = MdAutoUnlock(sessionId: sessionId, peerId: id);
+    }
     final cb = ffiModel.startEventListener(sessionId, id);
 
     imageModel.updateUserTextureRender();
@@ -4387,6 +4424,8 @@ class FFI {
   /// Close the remote session.
   Future<void> close({bool closeSession = true}) async {
     closed = true;
+    _autoUnlock?.dispose();
+    _autoUnlock = null;
     if (isWeb) {
       platformFFI.clearVideoFrameCallback();
     }

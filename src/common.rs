@@ -748,6 +748,9 @@ async fn test_nat_type_() -> ResultType<bool> {
     log::info!("Testing nat ...");
     let start = std::time::Instant::now();
     let server1 = Config::get_rendezvous_server();
+    if server1.is_empty() { // MYDESK_UI
+        return Ok(true);
+    }
     let server2 = crate::increase_port(&server1, -1);
     let mut msg_out = RendezvousMessage::new();
     let serial = Config::get_serial();
@@ -1186,6 +1189,10 @@ fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
 // Because the url is always `https://api.rustdesk.com/version/latest`.
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    if crate::updater::cc::enabled() {
+        return tokio::task::spawn_blocking(crate::updater::cc::refresh_legacy_check).await?;
+    }
     let (request, url) =
         hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
     let proxy_conf = Config::get_socks();
@@ -1303,21 +1310,8 @@ fn get_api_server_(api: String, custom: String) -> String {
     if !api.is_empty() {
         return api.to_owned();
     }
-    let s0 = get_custom_rendezvous_server(custom);
-    if !s0.is_empty() {
-        let s = crate::increase_port(&s0, -2);
-        if s == s0 {
-            let s = if hbb_common::is_ipv6_str(&s) && !s.starts_with('[') {
-                format!("[{s}]")
-            } else {
-                s
-            };
-            return format!("http://{}:{}", s, config::RENDEZVOUS_PORT - 2);
-        } else {
-            return format!("http://{}", s);
-        }
-    }
-    "https://admin.rustdesk.com".to_owned()
+    let _ = custom; // MYDESK_UI
+    "https://remote.roayc.com".to_owned() // MYDESK_API_SERVER
 }
 
 #[inline]
@@ -1462,7 +1456,11 @@ fn tcp_proxy_log_target(url: &str) -> String {
 
 #[inline]
 fn get_tcp_proxy_addr() -> String {
-    check_port(Config::get_rendezvous_server(), RENDEZVOUS_PORT)
+    let server = Config::get_rendezvous_server(); // MYDESK_UI
+    if server.is_empty() {
+        return server;
+    }
+    check_port(server, RENDEZVOUS_PORT)
 }
 
 /// Send an HTTP request via the rendezvous server's TCP proxy using protobuf.
@@ -2312,7 +2310,7 @@ async fn secure_tcp_impl(conn: &mut Stream, key: &str, log_on_success: bool) -> 
 /// The server's key exchange on `conn`. `Ok(true)` once the stream is encrypted. `Ok(false)`
 /// when the server sent something else first, nothing parseable, or closed: `secure_tcp`
 /// tolerates that for servers from before the exchange, `secure_tcp_required` does not.
-async fn key_exchange(conn: &mut Stream, key: &str, log_on_success: bool) -> ResultType<bool> {
+pub(crate) async fn key_exchange(conn: &mut Stream, key: &str, log_on_success: bool) -> ResultType<bool> {
     let rs_pk = get_rs_pk(key);
     let Some(rs_pk) = rs_pk else {
         bail!("Handshake failed: invalid public key from rendezvous server");
@@ -2686,13 +2684,20 @@ pub fn read_custom_client(config: &str) {
     }
 }
 
+pub(crate) fn strip_app_uri_prefix(arg: &str) -> Option<&str> {
+    let prefix = crate::get_uri_prefix();
+    arg.strip_prefix(prefix.as_str()).or_else(|| {
+        if prefix == "cc-remote://" {
+            arg.strip_prefix("mydesk://")
+        } else {
+            None
+        }
+    })
+}
+
 #[inline]
 pub fn is_empty_uni_link(arg: &str) -> bool {
-    let prefix = crate::get_uri_prefix();
-    if !arg.starts_with(&prefix) {
-        return false;
-    }
-    arg[prefix.len()..].chars().all(|c| c == '/')
+    strip_app_uri_prefix(arg).is_some_and(|rest| rest.chars().all(|c| c == '/'))
 }
 
 pub fn get_hwid() -> Bytes {
@@ -3037,6 +3042,10 @@ pub async fn get_ipv6_socket() -> Option<(Arc<UdpSocket>, bytes::Bytes)> {
         }
         Ok(socket) => {
             if let Ok(local_addr_v6) = socket.local_addr() {
+                #[cfg(not(target_os = "ios"))]
+                if !crate::md_rendezvous_lan::usable_ipv6_candidate(local_addr_v6.ip()).await {
+                    return None;
+                }
                 return Some((
                     Arc::new(socket),
                     hbb_common::AddrMangle::encode(local_addr_v6).into(),

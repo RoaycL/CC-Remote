@@ -175,11 +175,21 @@ async fn connect_and_login(
     } else {
         ConnType::PORT_FORWARD
     };
-    let ((mut stream, direct, pk, kcp, _stream_type), (feedback, rendezvous_server)) =
+    let ((mut stream, direct, pk, kcp, stream_type, same_account_grant), (feedback, rendezvous_server)) =
         Client::start(id, key, token, conn_type, interface.clone()).await?;
     let mut trust = crate::trusted_devices::client::Session::new(
         &interface.get_lch().read().unwrap(), stream.is_secured(), pk.as_deref())?;
+    trust.same_account_grant = same_account_grant;
     interface.update_direct(Some(direct));
+    if matches!(stream_type, crate::md_lan::VERIFIED | crate::md_lan::UNVERIFIED) {
+        interface.mydesk_lan_connection_ready(stream_type);
+        if stream_type == crate::md_lan::UNVERIFIED
+            && !crate::md_lan::confirm_unverified(&interface, ui_receiver).await
+        {
+            *close_port_forward = true;
+            return Ok(None);
+        }
+    }
     if !stream.is_secured() && !crate::common::is_direct_ip_access(id) {
         if !confirm_insecure_connection(&interface, ui_receiver).await {
             *close_port_forward = true;
@@ -428,11 +438,21 @@ async fn connect_and_login_mux(
     } else {
         ConnType::PORT_FORWARD
     };
-    let ((mut stream, direct, pk, kcp, _stream_type), (feedback, rendezvous_server)) =
+    let ((mut stream, direct, pk, kcp, stream_type, same_account_grant), (feedback, rendezvous_server)) =
         Client::start(id, key, token, conn_type, interface.clone()).await?;
     let mut trust = crate::trusted_devices::client::Session::new(
         &interface.get_lch().read().unwrap(), stream.is_secured(), pk.as_deref())?;
+    trust.same_account_grant = same_account_grant;
     interface.update_direct(Some(direct));
+    if matches!(stream_type, crate::md_lan::VERIFIED | crate::md_lan::UNVERIFIED) {
+        interface.mydesk_lan_connection_ready(stream_type);
+        if stream_type == crate::md_lan::UNVERIFIED
+            && !crate::md_lan::confirm_unverified(&interface, ui_receiver).await
+        {
+            *close_port_forward = true;
+            return Ok(None);
+        }
+    }
     if !stream.is_secured() && !crate::common::is_direct_ip_access(id) {
         if !confirm_insecure_connection(&interface, ui_receiver).await {
             *close_port_forward = true;

@@ -283,7 +283,9 @@ fn main() -> Result<(), String> {
         }
         i += 1;
     }
-    let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
+    let exe_name = arg_exe.to_lowercase();
+    let legacy_click_setup = args.is_empty() && exe_name.ends_with("install.exe");
+    let click_setup = legacy_click_setup || (args.is_empty() && exe_name.ends_with("setup.exe"));
     #[cfg(windows)]
     let quick_support = args.is_empty() && win::is_quick_support_exe(&arg_exe);
     #[cfg(not(windows))]
@@ -301,7 +303,7 @@ fn main() -> Result<(), String> {
     if let Some(exe) = setup(
         reader,
         None,
-        click_setup || args.contains(&"--silent-install".to_owned()),
+        legacy_click_setup || args.contains(&"--silent-install".to_owned()),
         &args,
         &mut ui,
     ) {

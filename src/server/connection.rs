@@ -315,6 +315,7 @@ enum ConnAuditPrimaryAuth {
     TemporaryPassword = 2,
     PermanentPassword = 3,
     SwitchSides = 4,
+    SameAccount = 5,
 }
 
 impl ConnAuditPrimaryAuth {
@@ -400,6 +401,8 @@ pub struct Connection {
     ip: String,
     // by peer
     disable_keyboard: bool,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    md_last_lock_report: Option<ScreenLockState>,
     // by peer
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     show_my_cursor: bool,
@@ -455,6 +458,8 @@ pub struct Connection {
     // eg. post_conn_audit
     tx_post_seq: mpsc::UnboundedSender<(String, Value)>,
     conn_audit_primary_auth: ConnAuditPrimaryAuth,
+    #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    mydesk_same_account_token: Option<[u8; 32]>,
     conn_audit_two_factor: ConnAuditTwoFactor,
     // Tracks read job IDs delegated to CM process.
     // When a read job is delegated to CM (via FS::ReadFile), the job id is added here.
@@ -622,6 +627,8 @@ impl Connection {
             enable_file_transfer: false,
             disable_clipboard: false,
             disable_keyboard: false,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            md_last_lock_report: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             show_my_cursor: false,
             tx_input,
@@ -669,6 +676,8 @@ impl Connection {
             terminal_user_token: None,
             terminal_generic_service: None,
             conn_audit_primary_auth: ConnAuditPrimaryAuth::None,
+            #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+            mydesk_same_account_token: None,
             conn_audit_two_factor: ConnAuditTwoFactor::None,
         };
         let addr = hbb_common::try_into_v4(addr);
@@ -1169,6 +1178,14 @@ impl Connection {
                 },
                 Some(data) = rx_from_authed.recv() => {
                     match data {
+                        #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
+                        ipc::Data::MyDeskCloseIncoming => {
+                            conn.chat_unanswered = false;
+                            conn.file_transferred = false;
+                            conn.send_close_reason_no_retry("").await;
+                            conn.on_close("connection manager", true).await;
+                            break;
+                        }
                         ipc::Data::Close => {
                             conn.send(crate::common::make_privacy_mode_msg(
                                 back_notification::PrivacyModeState::PrvOnByOther,
@@ -1199,6 +1216,8 @@ impl Connection {
                     }
                 }
                 _ = second_timer.tick() => {
+                    #[cfg(any(target_os = "windows", target_os = "macos"))]
+                    conn.md_report_screen_lock().await;
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(windows)]
@@ -1266,7 +1285,7 @@ impl Connection {
             }
         }
         video_service::notify_video_frame_fetched_by_conn_id(id, None);
-        if let Err(err) = conn.try_port_forward_loop(&mut rx_from_cm).await {
+        if let Err(err) = conn.try_port_forward_loop(&mut rx_from_cm, &mut rx_from_authed).await {
             conn.on_close(&err.to_string(), false).await;
             raii::AuthedConnID::check_remove_session(conn.inner.id(), conn.session_key());
         }
@@ -1373,6 +1392,7 @@ impl Connection {
     async fn try_port_forward_loop(
         &mut self,
         rx_from_cm: &mut mpsc::UnboundedReceiver<Data>,
+        _rx_from_authed: &mut mpsc::UnboundedReceiver<Data>,
     ) -> ResultType<()> {
         let mut last_recv_time = Instant::now();
         if let Some(mut forward) = self.port_forward_socket.take() {
@@ -1398,6 +1418,12 @@ impl Connection {
                                 bail!("{e}");
                             }
                             _ => {}
+                        }
+                    }
+                    Some(_data) = _rx_from_authed.recv(), if cfg!(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows"))) => {
+                        #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+                        if matches!(_data, Data::MyDeskCloseIncoming) {
+                            bail!("Closed manually by the peer");
                         }
                     }
                     res = forward.next() => {
@@ -1552,6 +1578,8 @@ impl Connection {
         }
         self.ip = addr.ip().to_string();
         let mut msg_out = Message::new();
+        self.hash.same_account_supported = crate::md_same_account::supported(&self.stream);
+        self.hash.same_account_https_supported = self.hash.same_account_supported;
         msg_out.set_hash(self.hash.clone());
         self.send(msg_out).await;
         self.get_api_server();
@@ -1743,7 +1771,12 @@ impl Connection {
                             // handler (a proxy interposing a 2xx maintenance
                             // page, a malformed error) and must not be mistaken
                             // for storage, so it is retried rather than dropped.
-                            if text.trim().is_empty() {
+                            if text.trim().is_empty()
+                                || serde_json::from_str::<Value>(&text).ok().is_some_and(|v| {
+                                    v.get("code").and_then(|c| c.as_i64()) == Some(0)
+                                        && v.get("error").is_none()
+                                })
+                            {
                                 return Ok(text);
                             }
                             let server_err = serde_json::from_str::<Value>(&text)
@@ -1941,6 +1974,11 @@ impl Connection {
         }
         self.lr.trusted_device_v2_token.clear();
         self.authorized = true;
+        log::info!(
+            "#{} Session admitted (same-account: {})",
+            self.inner.id(),
+            self.conn_audit_primary_auth == ConnAuditPrimaryAuth::SameAccount,
+        );
         self.unauthorized_id = None;
         // One-time means gone once it has let a peer in, not once that peer
         // leaves. This session's later logins come in on the password the
@@ -1966,6 +2004,8 @@ impl Connection {
             self.session_key(),
             self.tx_from_authed.clone(),
             self.lr.clone(),
+            #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+            mydesk_incoming::Metadata::new(&self.lr.my_platform, &self.lr.my_id, self.mydesk_same_account_token),
         ));
         self.session_last_recv_time = SESSIONS
             .lock()
@@ -2299,6 +2339,8 @@ impl Connection {
                 self.try_sub_monitor_services();
             }
         }
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        self.md_report_screen_lock().await;
         true
     }
 
@@ -2482,6 +2524,27 @@ impl Connection {
         self.send_to_cm(ipc::Data::FS(data));
     }
 
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    async fn md_report_screen_lock(&mut self) {
+        if !self.stream.is_secured() || !self.is_authed_remote_conn() {
+            return;
+        }
+        let screen = match tokio::task::spawn_blocking(crate::platform::screen_lock_status).await {
+            Ok(Some(true)) => ScreenLockState::Locked,
+            Ok(Some(false)) => ScreenLockState::Unlocked,
+            _ => ScreenLockState::Unknown,
+        };
+        if self.md_last_lock_report != Some(screen) {
+            let mut misc = Misc::new();
+            misc.set_screen_lock_state(screen);
+            let mut msg = Message::new();
+            msg.set_misc(misc);
+            if self.stream.send(&msg).await.is_ok() {
+                self.md_last_lock_report = Some(screen);
+            }
+        }
+    }
+
     async fn send_login_error<T: std::string::ToString>(&mut self, err: T) {
         let mut msg_out = Message::new();
         let mut res = LoginResponse::new();
@@ -2549,39 +2612,18 @@ impl Connection {
         self.tx_input.send(MessageInput::Key((msg, press))).ok();
     }
 
-    // Auto Login: the password and Return the client would otherwise type itself, typed only if a
-    // check right before finds the logon or lock screen.
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     async fn type_auto_login_password(&self, password: String) {
-        // A peer can send this at any rate, hence the throttled logs.
-        let at_logon_screen = tokio::task::spawn_blocking(crate::platform::is_logon_screen)
-            .await
-            .unwrap_or_else(|e| {
-                hbb_common::throttled_log!(
-                    Duration::from_secs(60),
-                    error,
-                    "Failed to check the logon screen: {}",
-                    e
-                );
-                false
-            });
-        if !at_logon_screen {
-            hbb_common::throttled_log!(
-                Duration::from_secs(60),
-                info,
-                "Auto login dropped, not at the logon or lock screen"
-            );
+        if !self.stream.is_secured() || !self.is_authed_remote_conn()
+            || !self.peer_keyboard_enabled() || password.is_empty()
+            || password.chars().any(char::is_control) || password.len() > 1024
+        {
             return;
         }
-        let mut key_event = KeyEvent::new();
-        key_event.mode = KeyboardMode::Legacy.into();
-        key_event.press = true;
-        key_event.set_seq(password);
-        self.input_key(key_event.clone(), false);
-        key_event.set_control_key(ControlKey::Return);
-        CLICK_TIME.store(get_time(), Ordering::SeqCst);
-        MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
-        self.input_key(key_event, true);
+        if crate::md_auto_unlock::submit_password(password).await {
+            CLICK_TIME.store(get_time(), Ordering::SeqCst);
+            MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
+        }
     }
 
     fn verify_h1(&self, h1: &[u8]) -> bool {
@@ -2744,7 +2786,9 @@ impl Connection {
         if let Some(session) = session {
             if !self.lr.password.is_empty()
                 && (tfa && session.tfa
-                    || !tfa && self.validate_password_plain(&session.random_password))
+                    || !tfa
+                        && password::temporary_enabled()
+                        && self.validate_password_plain(&session.random_password))
             {
                 if tfa {
                     self.set_conn_audit_two_factor(ConnAuditTwoFactor::Totp);
@@ -2970,7 +3014,9 @@ impl Connection {
             }
         }
         // After handling CloseReason messages, proceed to process other message types
-        if let Some(message::Union::LoginRequest(lr)) = msg.union {
+        if let Some(message::Union::LoginRequest(mut lr)) = msg.union {
+            let grant = std::mem::take(&mut lr.same_account_grant);
+            let https_grant = std::mem::take(&mut lr.same_account_https_grant);
             if !self.check_login_scope(&lr).await {
                 return false;
             }
@@ -3106,7 +3152,26 @@ impl Connection {
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
-            if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
+            if let Some(_same_account_token) = crate::md_same_account::https::consume(&self.stream, &https_grant, &lr.my_id)
+                .or_else(|| crate::md_same_account::consume(&self.stream, &grant))
+            {
+                let (failure, allowed) = self.check_failure(0).await;
+                if !allowed {
+                    return true;
+                }
+                self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
+                self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SameAccount);
+                #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+                {
+                    self.mydesk_same_account_token = Some(_same_account_token);
+                }
+                if !self.send_logon_response_and_keep_alive().await {
+                    return false;
+                }
+                if self.authorized {
+                    self.try_start_cm(lr.my_id, lr.my_name, true);
+                }
+            } else if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
             {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3130,6 +3195,11 @@ impl Connection {
                 }
                 self.try_start_cm(lr.my_id.clone(), lr.my_name.clone(), self.authorized);
             } else if lr.password.is_empty() {
+                if (self.hash.same_account_supported && crate::md_same_account::valid_nonce(&grant))
+                    || (self.hash.same_account_https_supported && !https_grant.is_empty())
+                {
+                    self.send_login_error(crate::md_same_account::FALLBACK).await;
+                }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
                     if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await
@@ -7037,6 +7107,13 @@ pub struct AuthedConn {
     pub session_key: SessionKey,
     pub sender: mpsc::UnboundedSender<Data>,
     pub printer: bool,
+    #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    incoming: mydesk_incoming::Metadata,
+}
+
+#[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
+pub mod mydesk_incoming {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/incoming_sessions.rs"));
 }
 
 mod raii {
@@ -7085,6 +7162,8 @@ mod raii {
             session_key: SessionKey,
             sender: mpsc::UnboundedSender<Data>,
             lr: LoginRequest,
+            #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+            incoming: mydesk_incoming::Metadata,
         ) -> Self {
             let printer = conn_type == crate::server::AuthConnType::Remote
                 && crate::is_support_remote_print(&lr.version)
@@ -7095,6 +7174,8 @@ mod raii {
                 session_key,
                 sender,
                 printer,
+                #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+                incoming,
             });
             Self::check_wake_lock();
             use std::sync::Once;
@@ -8030,6 +8111,8 @@ mod test {
             session_key,
             sender: mpsc::unbounded_channel().0,
             printer: false,
+            #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+            incoming: mydesk_incoming::Metadata::default(),
         };
         let mine = key(7, "peer");
         let remote = AuthConnType::Remote;

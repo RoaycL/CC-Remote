@@ -44,7 +44,7 @@ use uuid::Uuid;
 use crate::client::io_loop::Remote;
 use crate::client::{
     check_if_retry, handle_hash, handle_login_error, handle_login_from_ui, handle_test_delay,
-    input_os_password, send_mouse, send_pointer_device_event, FileManager, Key, LoginConfigHandler,
+    send_mouse, send_pointer_device_event, FileManager, Key, LoginConfigHandler,
     QualityStatus, KEY_MAP,
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -77,6 +77,7 @@ pub struct Session<T: InvokeUiSession> {
     pub reconnect_count: Arc<AtomicUsize>,
     pub last_audit_note: Arc<Mutex<String>>,
     pub audit_guid: Arc<Mutex<String>>,
+    pub(crate) md_auto_unlock: Arc<Mutex<crate::md_auto_unlock::Session>>,
     // Every cursor shape as the peer sent it, compressed, by the id the UI knows it by. The
     // peer sends a shape once, and a window asks for it whenever it has to draw it again.
     #[cfg(feature = "flutter")]
@@ -634,6 +635,9 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn get_option(&self, k: String) -> String {
+        if k == crate::md_auto_unlock::PASSWORD {
+            return PeerConfig::mydesk_os_password(&self.get_id()).unwrap_or_default();
+        }
         if k.eq("remote_dir") {
             return self.lc.read().unwrap().get_remote_dir();
         }
@@ -684,8 +688,8 @@ impl<T: InvokeUiSession> Session<T> {
         }
     }
 
-    pub fn input_os_password(&self, pass: String, activate: bool) {
-        input_os_password(pass, activate, self.clone());
+    pub fn input_os_password(&self, pass: String, _activate: bool) {
+        self.send(Data::MdAutoUnlock((!pass.is_empty()).then_some(pass)));
     }
 
     #[cfg(not(feature = "flutter"))]
@@ -1429,6 +1433,18 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::Close);
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
+    pub(crate) fn mydesk_lan_decision(&self, decision: &str) {
+        let Some((request, action)) = decision.split_once(':') else { return };
+        let Ok(request) = uuid::Uuid::parse_str(request) else { return };
+        let allow = match action {
+            "continue" => true,
+            "cancel" => false,
+            _ => return,
+        };
+        self.send(Data::MydeskLanDecision(request, allow));
+    }
+
     pub fn continue_insecure_connection(&self, continue_insecure: bool) {
         let data = if continue_insecure {
             Data::ContinueInsecureConnection
@@ -1702,6 +1718,7 @@ impl<T: InvokeUiSession> Session<T> {
 }
 
 pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
+    fn md_auto_unlock_changed(&self, _state: &str) {}
     fn set_cursor_data(&self, cd: CursorData);
     fn set_cursor_id(&self, id: String);
     fn set_cursor_position(&self, cp: CursorPosition);
@@ -1744,6 +1761,9 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn job_progress(&self, id: i32, file_num: i32, speed: f64, finished_size: f64);
     fn adapt_size(&self);
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb);
+    fn mydesk_lan_unverified(&self, _request: uuid::Uuid) -> bool {
+        false
+    }
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool);
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn clipboard(&self, content: String);
@@ -1797,6 +1817,14 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         }
     }
 
+    fn mydesk_lan_unverified(&self, request: uuid::Uuid) -> bool {
+        self.ui_handler.mydesk_lan_unverified(request)
+    }
+
+    fn mydesk_lan_connection_ready(&self, stream_type: &str) {
+        self.ui_handler.set_connection_type(stream_type == crate::md_lan::VERIFIED, true, stream_type);
+    }
+
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str) {
         let direct = self.lc.read().unwrap().direct;
         let received = self.lc.read().unwrap().received;
@@ -1841,10 +1869,6 @@ impl<T: InvokeUiSession> Interface for Session<T> {
             }
             if !self.is_view_camera() {
                 self.try_change_init_resolution(pi.current_display);
-                let p = self.lc.read().unwrap().should_auto_login();
-                if !p.is_empty() {
-                    crate::client::auto_login(p, &pi, self.clone());
-                }
             }
             let current = &pi.displays[pi.current_display as usize];
             self.set_display(

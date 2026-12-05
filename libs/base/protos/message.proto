@@ -66,6 +66,8 @@ message OSLogin {
 }
 
 message LoginRequest {
+  bytes same_account_grant = 103;
+  bytes same_account_https_grant = 104;
   string username = 1;
   bytes password = 2;
   string my_id = 4;
@@ -331,6 +333,8 @@ message CursorPosition {
 }
 
 message Hash {
+  bool same_account_supported = 103;
+  bool same_account_https_supported = 104;
   string salt = 1;
   string challenge = 2;
 }
@@ -829,6 +833,12 @@ message MessageQuery {
   int32 switch_display = 1;
 }
 
+enum ScreenLockState {
+  Unknown = 0;
+  Unlocked = 1;
+  Locked = 2;
+}
+
 message Misc {
   oneof union {
     ChatMessage chat_message = 4;
@@ -872,6 +882,8 @@ message Misc {
     // is rebuilt, and held again, the next time it is shown, before any connection names it
     // by id again, so the shape just selected is always there to give.
     uint64 request_cursor_data = 39;
+    // Reporting this state advertises locally guarded OsLogin on the peer stream.
+    ScreenLockState screen_lock_state = 40;
   }
 }
 

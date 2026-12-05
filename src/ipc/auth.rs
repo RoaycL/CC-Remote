@@ -768,6 +768,18 @@ where
     pub(super) fn peer_pid(&self) -> Option<u32> {
         peer_pid_from_fd(self.inner.get_ref().as_raw_fd())
     }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn macos_peer_process(&self) -> Option<(u32, u32)> {
+        Some((self.peer_uid()?, self.peer_pid()?))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn macos_update_socket(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+        let fd = self.inner.get_ref().as_raw_fd();
+        // The stream owns the FD for the duration of this borrow.
+        unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()
+    }
 }
 
 #[cfg(windows)]

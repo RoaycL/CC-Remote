@@ -350,13 +350,13 @@ class _SessionMenu {
       _submenu(
         display == null ? tr('显示屏') : myDeskDisplayLabel(displayIndex, display),
         Icons.monitor_outlined,
+        // UU: resolutions live inside the display submenu, then zoom.
         [
+          ...resolutions,
+          if (resolutions.isNotEmpty) const Divider(height: 8),
           _submenu(tr('缩放'), Icons.zoom_in, _scale(views, window, scale)),
         ],
       ),
-      // UU Control.Menu.resolution: its own submenu next to the display.
-      if (resolutions.isNotEmpty)
-        _submenu(tr('分辨率'), Icons.aspect_ratio, resolutions),
       if (pi.displays.length > 1 && myDeskCanSwitchDisplay(ffi))
         _item(
           tr('切换下一个屏幕'),
@@ -613,8 +613,12 @@ class _SessionMenu {
           checked: isCustom && !known,
           onPressed: () => custom.onChanged?.call(custom.value),
         ),
-      if (fpsItems.isNotEmpty) _submenu(tr('帧率上限'), Icons.speed, fpsItems),
-      if (trueColor != null) trueColor,
+      // UU: frame rates sit inline, highest first, between dividers.
+      if (fpsItems.isNotEmpty) ...[
+        const Divider(height: 8),
+        ...fpsItems.reversed,
+      ],
+      if (trueColor != null) ...[const Divider(height: 8), trueColor],
       if (isMacOS && direct)
         _item(
           tr('使用中转连接（重连并保存偏好）'),

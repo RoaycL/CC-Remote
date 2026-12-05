@@ -671,6 +671,10 @@ impl FlutterHandler {
 }
 
 impl InvokeUiSession for FlutterHandler {
+    fn md_auto_unlock_changed(&self, state: &str) {
+        self.push_event(crate::md_auto_unlock::EVENT, &[("state", state)], &[]);
+    }
+
     // On the event stream, so that it keeps its order with the cursor_id events around it.
     fn set_cursor_data(&self, cd: CursorData) {
         let colors = cd.colors.to_vec();
@@ -739,12 +743,19 @@ impl InvokeUiSession for FlutterHandler {
         );
     }
 
+    fn mydesk_lan_unverified(&self, request: uuid::Uuid) -> bool {
+        self.push_event(crate::md_lan::UNVERIFIED_EVENT, &[("request_id", &request.to_string())], &[]);
+        true
+    }
+
     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str) {
         self.push_event(
             "connection_ready",
             &[
-                ("secure", &is_secured.to_string()),
+                ("secure", &(is_secured && stream_type != crate::md_lan::UNVERIFIED).to_string()),
                 ("direct", &direct.to_string()),
+                ("lan", &matches!(stream_type, crate::md_lan::VERIFIED | crate::md_lan::UNVERIFIED).to_string()),
+                ("lan_unverified", &(stream_type == crate::md_lan::UNVERIFIED).to_string()),
                 ("stream_type", &stream_type.to_string()),
             ],
             &[],
@@ -1420,6 +1431,14 @@ pub fn session_start_(
     }
 
     if let Some(session) = sessions::get_session_by_session_id(session_id) {
+        if session.is_default() {
+            let unlock = session.md_auto_unlock.lock().unwrap();
+            session.push_event_to(
+                crate::md_auto_unlock::EVENT,
+                &[("state", unlock.published.as_str())],
+                &[session_id],
+            );
+        }
         let is_first_ui_session = session.session_handlers.read().unwrap().len() == 1;
         if !is_connected && is_first_ui_session {
             log::info!(

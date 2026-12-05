@@ -14,8 +14,30 @@ mod server;
 #[cfg(not(any(target_os = "ios")))]
 pub use self::server::*;
 mod client;
+mod md_same_account {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/same_account.rs"));
+}
 mod lan;
+mod md_lan {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/lan.rs"));
+}
+#[cfg(not(target_os = "ios"))]
+mod md_rendezvous_lan {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/rendezvous_lan.rs"));
+}
 #[cfg(not(any(target_os = "ios")))]
+mod md_relay_handoff {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/relay_handoff.rs"));
+}
+
+mod md_account_gate {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/account_gate.rs"));
+}
+
+mod md_relay {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/relay.rs"));
+}
+
 mod rendezvous_mediator;
 #[cfg(not(any(target_os = "ios")))]
 pub use self::rendezvous_mediator::*;
@@ -41,13 +63,75 @@ mod bridge_generated;
 pub mod flutter;
 #[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
 pub mod flutter_ffi;
+
+#[cfg(all(feature = "flutter", any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+mod md_wallpaper {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/wallpaper.rs"));
+}
 use common::*;
 mod auth_2fa;
 mod trusted_devices;
+mod md_auto_unlock {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/auto_unlock.rs"));
+}
 #[cfg(not(target_os = "ios"))]
 mod clipboard;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod core_main;
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+pub mod config_migration {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/config_migration.rs"));
+
+    pub fn migrate_current_profile() -> io::Result<()> {
+        use hbb_common::config::Config;
+
+        let (Some(old), Some(new)) = (
+            Config::desktop_config_dir("MyDesk"),
+            Config::desktop_config_dir("CC-Remote"),
+        ) else {
+            return Ok(());
+        };
+        // The process logger is initialized once with the process's own name later on, so
+        // migration notes go to a file beside the profile instead of claiming the logger.
+        let note = |line: String| {
+            use std::io::Write;
+            eprintln!("{line}");
+            let _ = std::fs::create_dir_all(&new);
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(new.join("config-migration.log"))
+            {
+                let _ = writeln!(file, "{line}");
+            }
+        };
+        let result = migrate(&old, &new, "MyDesk", "CC-Remote", |warning| note(warning));
+        if let Err(err) = &result {
+            note(format!(
+                "Could not migrate the MyDesk identity from {} to {}: {err}",
+                old.display(),
+                new.display()
+            ));
+        }
+        result
+    }
+
+    pub(crate) fn migrate_for_startup() -> io::Result<()> {
+        let mut args = std::env::args_os().skip(1);
+        match args.next() {
+            Some(command) if args.len() == 0
+                && (command == "--version" || command == "--build-date") => return Ok(()),
+            Some(command) if command == "--remove" && args.len() == 1 => {
+                if args.next().is_some_and(|path| !path.as_encoded_bytes().starts_with(b"-")) {
+                    return Ok(());
+                }
+            }
+            _ => (),
+        }
+        migrate_current_profile()
+    }
+}
+
 mod custom_server;
 mod lang;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -62,6 +146,11 @@ mod whiteboard;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod updater;
+
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+mod md_wake {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/wake.rs"));
+}
 
 mod ui_cm_interface;
 mod ui_interface;
