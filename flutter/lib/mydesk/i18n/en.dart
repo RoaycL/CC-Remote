@@ -940,4 +940,9 @@ const Map<String, String> mdEn = {
   '发送路径': 'From',
   '接收路径': 'To',
   '继续': 'Resume',
+  '自定义': 'Custom',
+  '启用自定义码率': 'Custom bitrate',
+  '常规色彩': 'Standard color',
+  '使用安全中转连接': 'Use secure relay',
+  '画面卡顿时，可提升流畅度': 'Can smooth out stutter',
 };

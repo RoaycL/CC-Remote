@@ -2325,6 +2325,11 @@ def patch_ui(overlay, brand):
         remote_page, "MyDesk UI session state import", anchor,
         anchor + "import 'package:flutter_hbb/mydesk/remote/session_state.dart'; // MYDESK_UI\n",
     )
+    # UU offers 144 fps; older peers ignore a value above their own cap.
+    overlay.literal("src/server/video_qos.rs", "MyDesk 144 fps cap",
+                    "pub const MAX_FPS: u32 = 120;", "pub const MAX_FPS: u32 = 144;")
+    overlay.literal("flutter/lib/consts.dart", "MyDesk UI 144 fps cap",
+                    "const double kMaxFps = 120;", "const double kMaxFps = 144; // MYDESK_UI")
     file_manager = "flutter/lib/desktop/pages/file_manager_page.dart"
     overlay.literal(
         file_manager, "MyDesk UI file transfer layout",

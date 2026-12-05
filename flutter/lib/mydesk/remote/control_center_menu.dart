@@ -579,11 +579,9 @@ class _SessionMenu {
         .firstOrNull;
     final group = quality.firstOrNull?.groupValue;
     final isCustom = group == kRemoteImageQualityCustom;
-    final trueColor = _displayToggle(
-      toggles,
-      kShortcutActionToggleTrueColor,
-      tr('真彩'),
-    );
+    final trueColor = toggles
+        .where((menu) => menu.actionId == kShortcutActionToggleTrueColor)
+        .firstOrNull;
     final fpsAllowed =
         (!publicServer || direct) && versionCmp(pi.version, '1.2.0') >= 0;
     // Bitrate above 100 % needs a 1.2.2+ peer off the public server.
@@ -593,12 +591,11 @@ class _SessionMenu {
     // UU Control.Menu.Quality.*: 原画 / 蓝光 / 超清 / 高清 / 省流 map onto
     // custom bitrate ratios (custom quality q → ratio q/50); 自动 keeps the
     // adaptive preset. Resolution caps come from the controlled side later.
+    // UU: 原画 / 超清 / 高清, roughly 30 / 14 / 8 Mbps at 1080p.
     final tiers = <(String, int)>[
       (tr('原画'), allowMore ? 150 : 100),
-      (tr('蓝光'), allowMore ? 100 : 75),
-      (tr('超清'), allowMore ? 75 : 50),
-      (tr('高清'), allowMore ? 50 : 35),
-      (tr('省流'), allowMore ? 25 : 20),
+      (tr('超清'), allowMore ? 75 : 60),
+      (tr('高清'), allowMore ? 40 : 35),
     ];
     Future<void> keepFps() async {
       // A non-custom preset resets the peer to 30 fps; re-send the choice.
@@ -617,8 +614,8 @@ class _SessionMenu {
     final known = tiers.any((t) => t.$2 == customValue);
     final fpsItems = [
       if (fpsAllowed)
-        // UU Control.Menu.FrameLimit: 30 / 60 (推荐) / 90 / top.
-        for (final value in [30, 60, 90, 120])
+        // UU Control.Menu.FrameLimit: 144 / 90 / 60 (推荐) / 30.
+        for (final value in [30, 60, 90, 144])
           _item(
             tr('{0} 帧', [value]),
             checked: value == fps,
@@ -643,22 +640,58 @@ class _SessionMenu {
           onPressed: () => pickTier(value),
         ),
       if (custom != null)
-        _item(
-          tr('自定义…'),
-          checked: isCustom && !known,
-          onPressed: () => custom.onChanged?.call(custom.value),
-        ),
+        _submenu(tr('自定义'), Icons.tune, [
+          _item(
+            tr('启用自定义码率'),
+            checked: isCustom && !known,
+            onPressed: () => custom.onChanged?.call(custom.value),
+          ),
+        ]),
       // UU: frame rates sit inline, highest first, between dividers.
       if (fpsItems.isNotEmpty) ...[
         const Divider(height: 8),
         ...fpsItems.reversed,
       ],
-      if (trueColor != null) ...[const Divider(height: 8), trueColor],
-      if (isMacOS && direct)
+      // UU: 真彩 / 常规色彩 as a radio pair.
+      if (trueColor != null) ...[
+        const Divider(height: 8),
         _item(
-          tr('使用中转连接（重连并保存偏好）'),
-          onPressed: () => model.reconnect(ffi.dialogManager, sid, true),
+          tr('真彩'),
+          checked: trueColor.value,
+          onPressed: trueColor.onChanged == null || trueColor.value
+              ? null
+              : () => trueColor.onChanged?.call(true),
         ),
+        _item(
+          tr('常规色彩'),
+          checked: !trueColor.value,
+          onPressed: trueColor.onChanged == null || !trueColor.value
+              ? null
+              : () => trueColor.onChanged?.call(false),
+        ),
+      ],
+      if (direct) ...[
+        const Divider(height: 8),
+        MenuItemButton(
+          style: _itemStyle.copyWith(
+            padding: const WidgetStatePropertyAll(
+                EdgeInsets.symmetric(horizontal: 8, vertical: 5)),
+          ),
+          leadingIcon: SizedBox(width: _menuIcon),
+          onPressed: () => model.reconnect(ffi.dialogManager, sid, true),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(tr('使用安全中转连接')),
+              const SizedBox(height: 2),
+              Text(tr('画面卡顿时，可提升流畅度'),
+                  style: const TextStyle(
+                      fontSize: 11, color: Color(0xff82878f))),
+            ],
+          ),
+        ),
+      ],
     ];
   }
 

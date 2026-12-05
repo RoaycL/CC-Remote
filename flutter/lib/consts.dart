@@ -304,7 +304,7 @@ const double kDesktopFileTransferHeaderHeight = 25.0;
 
 const double kMinFps = 5;
 const double kDefaultFps = 30;
-const double kMaxFps = 120;
+const double kMaxFps = 144; // MYDESK_UI
 
 const double kMinQuality = 10;
 const double kDefaultQuality = 50;
