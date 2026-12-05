@@ -341,6 +341,20 @@ def patch_macos_build(overlay, brand):
                     "# notarize the rustdesk-", f"# notarize the {name.lower()}-")
 
 
+def patch_macos_sysinfo(overlay):
+    anchor = '''        format!("{}, {}GHz, ", cpu_name, cpu_freq)
+    } else {
+        "".to_owned() // android'''
+    overlay.literal(
+        "src/common.rs", "Keep the macOS CPU model when frequency is unavailable", anchor,
+        '''        format!("{}, {}GHz, ", cpu_name, cpu_freq)
+    } else if cfg!(target_os = "macos") && !cpu_name.is_empty() {
+        format!("{cpu_name}, ")
+    } else {
+        "".to_owned() // android''',
+    )
+
+
 def patch_macos_services(overlay, brand):
     name, org, bundle = (brand[key] for key in ("app_name", "org", "bundle_id_macos"))
     scheme = name.lower()
@@ -5151,6 +5165,7 @@ def main():
         patch_macos_build(overlay, brand)
         patch_macos_services(overlay, brand)
         patch_macos_service_recovery(overlay)
+        patch_macos_sysinfo(overlay)
         patch_servers(overlay, brand)
         patch_icons(overlay)
         patch_incoming_sessions(overlay)
