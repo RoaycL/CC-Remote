@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../theme.dart';
+import '../i18n/i18n.dart';
 import 'setup_backend.dart';
 
 const Size kMdSetupWindowSize = Size(640, 440);
@@ -69,15 +70,15 @@ class _MdSetupPageState extends State<MdSetupPage> {
   }
 
   String get _actionLabel {
-    if (!_info.isInstalled) return '立即安装';
-    return _info.installedVersion == _info.version ? '重新安装' : '立即升级';
+    if (!_info.isInstalled) return tr('立即安装');
+    return _info.installedVersion == _info.version ? tr('重新安装') : tr('立即升级');
   }
 
   Future<void> _start() async {
     if (!_agreed || _phase == _Phase.working) return;
     final path = _path.text.trim();
     if (path.isEmpty) {
-      setState(() => _notice = '请选择安装位置');
+      setState(() => _notice = tr('请选择安装位置'));
       return;
     }
     setState(() {
@@ -119,7 +120,7 @@ class _MdSetupPageState extends State<MdSetupPage> {
         _poll?.cancel();
         setState(() {
           _phase = _Phase.welcome;
-          _notice = '需要管理员授权才能继续安装';
+          _notice = tr('需要管理员授权才能继续安装');
         });
       default:
         // Never let the bar go backwards between polls.
@@ -161,10 +162,10 @@ class _MdSetupPageState extends State<MdSetupPage> {
         child: Column(children: [
           _Banner(
             subtitle: switch (_phase) {
-              _Phase.done => '安装完成，随时随地连接你的设备',
+              _Phase.done => tr('安装完成，随时随地连接你的设备'),
               _ when _info.isInstalled =>
-                '已安装 ${_info.installedVersion}，将更新到 ${_info.version}',
-              _ => '安全、流畅的远程控制',
+                tr('已安装 {0}，将更新到 {1}', [_info.installedVersion, _info.version]),
+              _ => tr('安全、流畅的远程控制'),
             },
             version: _info.version,
             onMinimize: () => windowManager.minimize(),
@@ -214,7 +215,7 @@ class _MdSetupPageState extends State<MdSetupPage> {
           height: 26,
           child: Center(
             child: Text(
-              !_info.msiFound ? '安装包不完整，请重新下载安装程序' : (_notice ?? ''),
+              !_info.msiFound ? tr('安装包不完整，请重新下载安装程序') : (_notice ?? ''),
               style: const TextStyle(fontSize: 12, color: _kDanger),
             ),
           ),
@@ -225,17 +226,17 @@ class _MdSetupPageState extends State<MdSetupPage> {
             value: _agreed,
             onChanged: (v) => setState(() => _agreed = v),
             child: Text.rich(TextSpan(children: [
-              const TextSpan(text: '我已阅读并同意'),
+              TextSpan(text: tr('我已阅读并同意')),
               WidgetSpan(
                 alignment: PlaceholderAlignment.baseline,
                 baseline: TextBaseline.alphabetic,
-                child: _Link('《用户许可协议》',
+                child: _Link(tr('《用户许可协议》'),
                     onTap: () => launchUrl(Uri.parse(_kLicenseUrl))),
               ),
             ])),
           ),
           const Spacer(),
-          _Link(_custom ? '收起选项' : '自定义安装',
+          _Link(_custom ? tr('收起选项') : tr('自定义安装'),
               trailing: _custom
                   ? Icons.keyboard_arrow_up_rounded
                   : Icons.keyboard_arrow_down_rounded,
@@ -252,7 +253,7 @@ class _MdSetupPageState extends State<MdSetupPage> {
       padding: const EdgeInsets.fromLTRB(48, 44, 48, 18),
       child: Column(children: [
         Row(children: [
-          Text(elevating ? '正在等待管理员授权…' : '正在安装…',
+          Text(elevating ? tr('正在等待管理员授权…') : tr('正在安装…'),
               style: const TextStyle(
                   fontSize: 14, fontWeight: FontWeight.w600)),
           const Spacer(),
@@ -277,13 +278,13 @@ class _MdSetupPageState extends State<MdSetupPage> {
         Align(
           alignment: Alignment.centerLeft,
           child: Text(
-            elevating ? '请在弹出的窗口中点击「是」' : '安装位置：${_path.text}',
+            elevating ? tr('请在弹出的窗口中点击「是」') : tr('安装位置：{0}', [_path.text]),
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 12, color: MdColors.textTertiary),
           ),
         ),
         const Spacer(),
-        const Text('安装过程中请勿关闭此窗口',
+        Text(tr('安装过程中请勿关闭此窗口'),
             style: TextStyle(fontSize: 12, color: MdColors.textTertiary)),
       ]),
     );
@@ -302,10 +303,10 @@ class _MdSetupPageState extends State<MdSetupPage> {
               size: 30, color: Color(0xFF22A06B)),
         ),
         const SizedBox(height: 12),
-        Text(_info.isInstalled ? '更新完成' : '安装完成',
+        Text(_info.isInstalled ? tr('更新完成') : tr('安装完成'),
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         const Spacer(),
-        _BigButton(label: '立即体验', onTap: _launch),
+        _BigButton(label: tr('立即体验'), onTap: _launch),
       ]),
     );
   }
@@ -323,7 +324,7 @@ class _MdSetupPageState extends State<MdSetupPage> {
               size: 28, color: _kDanger),
         ),
         const SizedBox(height: 12),
-        const Text('安装没有完成',
+        Text(tr('安装没有完成'),
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         const SizedBox(height: 6),
         Text(
@@ -335,15 +336,15 @@ class _MdSetupPageState extends State<MdSetupPage> {
         ),
         if (_progress.error.isNotEmpty) ...[
           const SizedBox(height: 2),
-          Text('错误代码：${_progress.error.split(' ').first}',
+          Text(tr('错误代码：{0}', [_progress.error.split(' ').first]),
               style: const TextStyle(
                   fontSize: 11, color: MdColors.textTertiary)),
         ],
         const Spacer(),
         Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-          _GhostButton(label: '退出', onTap: _close),
+          _GhostButton(label: tr('退出'), onTap: _close),
           const SizedBox(width: 12),
-          SizedBox(width: 200, child: _BigButton(label: '重试', onTap: _start)),
+          SizedBox(width: 200, child: _BigButton(label: tr('重试'), onTap: _start)),
         ]),
       ]),
     );
@@ -354,16 +355,16 @@ class _MdSetupPageState extends State<MdSetupPage> {
 String _failureText(String error) {
   final code = error.split(' ').first;
   return switch (code) {
-    '1618' => '另一个程序正在安装，请等它完成后重试',
+    '1618' => tr('另一个程序正在安装，请等它完成后重试'),
     '1619' || '1620' || 'msi_missing' || 'worker_missing' || 'payload_unavailable' =>
-      '安装包不完整，请重新下载安装程序',
-    '5' || '740' => '没有获得管理员权限，请重试并在弹窗中点击「是」',
-    '1638' => '电脑上已安装其他版本的 CC远程，请先在「设置 › 应用」中卸载后重试',
-    'invalid_path' => '安装位置无效，请换一个文件夹',
-    'installation_disabled' => '此电脑的管理员禁止了安装',
-    'install_in_progress' => '安装已在进行中',
-    '1603' => '安装失败，请关闭正在运行的 CC远程 后重试',
-    _ => '安装没有完成，请关闭正在运行的 CC远程 后重试',
+      tr('安装包不完整，请重新下载安装程序'),
+    '5' || '740' => tr('没有获得管理员权限，请重试并在弹窗中点击「是」'),
+    '1638' => tr('电脑上已安装其他版本的 CC远程，请先在「设置 › 应用」中卸载后重试'),
+    'invalid_path' => tr('安装位置无效，请换一个文件夹'),
+    'installation_disabled' => tr('此电脑的管理员禁止了安装'),
+    'install_in_progress' => tr('安装已在进行中'),
+    '1603' => tr('安装失败，请关闭正在运行的 CC远程 后重试'),
+    _ => tr('安装没有完成，请关闭正在运行的 CC远程 后重试'),
   };
 }
 
@@ -707,7 +708,7 @@ class _CustomPanel extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(top: 18),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('安装位置',
+        Text(tr('安装位置'),
             style: TextStyle(fontSize: 12, color: MdColors.textSecondary)),
         const SizedBox(height: 6),
         Row(children: [
@@ -740,7 +741,7 @@ class _CustomPanel extends StatelessWidget {
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8)),
               ),
-              child: const Text('浏览…', style: TextStyle(fontSize: 13)),
+              child: Text(tr('浏览…'), style: TextStyle(fontSize: 13)),
             ),
           ),
         ]),
@@ -749,12 +750,12 @@ class _CustomPanel extends StatelessWidget {
           _Check(
               value: desktop,
               onChanged: onDesktop,
-              child: const Text('创建桌面快捷方式')),
+              child: Text(tr('创建桌面快捷方式'))),
           const SizedBox(width: 20),
           _Check(
               value: startMenu,
               onChanged: onStartMenu,
-              child: const Text('添加到开始菜单')),
+              child: Text(tr('添加到开始菜单'))),
         ]),
       ]),
     );

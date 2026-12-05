@@ -871,4 +871,110 @@ const Map<String, String> mdEn = {
       'Tap to retry',
   '看不清？换一张':
       'Can\'t read it? Get a new one',
+  '立即安装':
+      'Install now',
+  '重新安装':
+      'Reinstall',
+  '立即升级':
+      'Upgrade now',
+  '请选择安装位置':
+      'Choose an install location',
+  '需要管理员授权才能继续安装':
+      'Administrator permission is required to continue',
+  '安装完成，随时随地连接你的设备':
+      'Installed. Connect to your devices anywhere.',
+  '已安装 {0}，将更新到 {1}':
+      '{0} is installed and will be updated to {1}',
+  '安全、流畅的远程控制':
+      'Secure, smooth remote control',
+  '安装包不完整，请重新下载安装程序':
+      'The installer is incomplete. Please download it again.',
+  '我已阅读并同意':
+      'I have read and agree to the ',
+  '《用户许可协议》':
+      'License Agreement',
+  '收起选项':
+      'Fewer options',
+  '自定义安装':
+      'Custom install',
+  '正在等待管理员授权…':
+      'Waiting for administrator permission…',
+  '请在弹出的窗口中点击「是」':
+      'Click “Yes” in the window that appears',
+  '安装位置：{0}':
+      'Install location: {0}',
+  '安装过程中请勿关闭此窗口':
+      'Please keep this window open during installation',
+  '更新完成':
+      'Update complete',
+  '安装完成':
+      'Installation complete',
+  '立即体验':
+      'Open now',
+  '安装没有完成':
+      'Installation didn\'t finish',
+  '错误代码：{0}':
+      'Error code: {0}',
+  '退出':
+      'Quit',
+  '另一个程序正在安装，请等它完成后重试':
+      'Another installation is in progress. Try again when it finishes.',
+  '没有获得管理员权限，请重试并在弹窗中点击「是」':
+      'Administrator permission wasn\'t granted. Try again and click “Yes”.',
+  '电脑上已安装其他版本的 CC远程，请先在「设置 › 应用」中卸载后重试':
+      'Another version of CC Remote is installed. Uninstall it in Settings › Apps, then try again.',
+  '安装位置无效，请换一个文件夹':
+      'That location can\'t be used. Choose another folder.',
+  '此电脑的管理员禁止了安装':
+      'Installation is blocked by this PC\'s administrator',
+  '安装已在进行中':
+      'Installation is already in progress',
+  '安装失败，请关闭正在运行的 CC远程 后重试':
+      'Installation failed. Close CC Remote and try again.',
+  '安装没有完成，请关闭正在运行的 CC远程 后重试':
+      'Installation didn\'t finish. Close CC Remote and try again.',
+  '安装位置':
+      'Install location',
+  '浏览…':
+      'Browse…',
+  '添加到开始菜单':
+      'Add to Start menu',
+  '更换':
+      'Change',
+  '图片太大，请换一张小一点的图片':
+      'The image is too large. Choose a smaller one.',
+  '无法识别这张图片，请换一张 PNG 或 JPG':
+      'This image can\'t be read. Choose a PNG or JPG.',
+  '网络异常，请稍后重试':
+      'Network error. Please try again later.',
+  '已恢复为用户名':
+      'Reverted to your username',
+  '昵称已更新':
+      'Nickname updated',
+  '昵称不能包含换行或特殊控制字符':
+      'Nicknames can\'t contain line breaks or control characters',
+  '修改昵称':
+      'Change nickname',
+  '正在保存…':
+      'Saving…',
+  '昵称会显示在你的设备和网页版里，登录仍使用用户名 {0}。':
+      'Your nickname appears on your devices and the web client. You still sign in with the username {0}.',
+  '昵称最多 {0} 个字':
+      'Nicknames can be up to {0} characters',
+  '留空则显示用户名':
+      'Leave empty to show your username',
+  '更换头像…':
+      'Change avatar…',
+  '移除头像':
+      'Remove avatar',
+  '移除后将显示昵称的首字。':
+      'The first letter of your nickname will be shown instead.',
+  '已移除头像':
+      'Avatar removed',
+  '头像已更新':
+      'Avatar updated',
+  '更换头像':
+      'Change avatar',
+  '未设置邮箱':
+      'No email set',
 };
