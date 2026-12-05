@@ -82,6 +82,23 @@ class Overlay:
         self.outputs[path] = source.encode("utf-8")
         self.matched(path, anchor, "applied" if patched else "upstream")
 
+    def block(self, path, anchor, before, content, begin, end):
+        """Insert content (from begin through end) before `before`, or refresh
+        the previously inserted copy so edits to the source file carry over."""
+        source = self.read(path).decode("utf-8")
+        pattern = re.compile(re.escape(begin) + r".*?" + re.escape(end) + r"\r?\n", re.S)
+        found = pattern.findall(source)
+        if len(found) > 1 or (not found and source.count(before) != 1):
+            raise PatchError(f"{path}: {anchor}: expected one insertion point")
+        if found:
+            patched = found[0].replace("\r\n", "\n") == content
+            source = pattern.sub(lambda _: content, source)
+        else:
+            patched = False
+            source = source.replace(before, content + before)
+        self.outputs[path] = source.encode("utf-8")
+        self.matched(path, anchor, "applied" if patched else "upstream")
+
     def server_line(self, path, name, pattern, upstream_hash, template, value):
         source = self.read(path).decode("utf-8")
         matches = list(re.finditer(pattern, source, re.MULTILINE))
@@ -2900,6 +2917,19 @@ def patch_wake(overlay):
     )
 
 
+def patch_macos_native(overlay):
+    """Native AppKit pieces (menus, later sheets/windows) behind the
+    "mydesk/native" channel, registered for every Flutter engine."""
+    swift = "flutter/macos/Runner/MainFlutterWindow.swift"
+    content = (ROOT / "custom/macos/md_native.swift").read_text()
+    overlay.block(swift, "MyDesk native bridge",
+                  "// MYDESK_UI: traffic lights centred in the custom title bars.\n",
+                  content, "// MYDESK_NATIVE:", "// MYDESK_NATIVE_END")
+    anchor = "    public func setMethodHandler(registrar: FlutterPluginRegistrar) {\n"
+    overlay.literal(swift, "MyDesk native bridge registration", anchor,
+                    anchor + "        MdNative.register(registrar) // MYDESK_UI\n")
+
+
 def patch_wallpaper(overlay):
     desktop_flutter = ('all(feature = "flutter", '
                        'any(target_os = "windows", target_os = "macos", target_os = "linux"))')
@@ -5596,6 +5626,7 @@ def main():
             patch_even_leading(overlay)
             patch_file_path_bar_uu(overlay)
             patch_file_list_mac_uu(overlay)
+            patch_macos_native(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

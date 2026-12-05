@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
@@ -33,12 +34,16 @@ import '../i18n/i18n.dart';
 // panel corners, no item icons.
 final bool _mac = isMacOS;
 final double _menuIcon = _mac ? 0 : 20;
-final Color _menuText = _mac ? const Color(0xd9000000) : const Color(0xff040b18);
-final Color _menuHint = _mac ? const Color(0x80000000) : const Color(0xff4d504f);
+final Color _menuText =
+    _mac ? const Color(0xd9000000) : const Color(0xff040b18);
+final Color _menuHint =
+    _mac ? const Color(0x80000000) : const Color(0xff4d504f);
 final Color _menuSubtle =
     _mac ? const Color(0x80000000) : const Color(0xff606266);
-final Color _menuArrow = _mac ? const Color(0x80000000) : const Color(0xff6b6b6b);
-final Color _menuExit = _mac ? const Color(0xffff3b30) : const Color(0xffc94032);
+final Color _menuArrow =
+    _mac ? const Color(0x80000000) : const Color(0xff6b6b6b);
+final Color _menuExit =
+    _mac ? const Color(0xffff3b30) : const Color(0xffc94032);
 const _macHighlight = Color(0xff3478f6);
 
 final _menuStyle = MenuStyle(
@@ -48,8 +53,7 @@ final _menuStyle = MenuStyle(
   shadowColor: WidgetStatePropertyAll(
       _mac ? const Color(0x59000000) : const Color(0x33000000)),
   elevation: WidgetStatePropertyAll(_mac ? 10 : 2),
-  padding: WidgetStatePropertyAll(
-      EdgeInsets.symmetric(vertical: _mac ? 4 : 1)),
+  padding: WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: _mac ? 4 : 1)),
   shape: WidgetStatePropertyAll(
     RoundedRectangleBorder(
       side: BorderSide(
@@ -77,7 +81,8 @@ final _itemStyle = ButtonStyle(
         : Colors.transparent,
   ),
   overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-  minimumSize: WidgetStatePropertyAll(_mac ? const Size(0, 24) : const Size(268, 28)),
+  minimumSize:
+      WidgetStatePropertyAll(_mac ? const Size(0, 24) : const Size(268, 28)),
   padding: WidgetStatePropertyAll(_mac
       ? const EdgeInsets.only(left: 8, right: 14)
       : const EdgeInsets.only(left: 8, right: 7)),
@@ -86,13 +91,53 @@ final _itemStyle = ButtonStyle(
   textStyle: WidgetStatePropertyAll(TextStyle(fontSize: _mac ? 13 : 14)),
 );
 
+/// The menu is built as a node tree: macOS hands it to a native NSMenu (as
+/// UU Mac does), Windows renders it with the UU Windows metrics below.
+sealed class _Node {
+  const _Node();
+}
+
+class _Item extends _Node {
+  const _Item(this.label,
+      {this.onPressed,
+      this.icon,
+      this.checked,
+      this.color,
+      this.hint,
+      this.subtitle});
+  final String label;
+  final VoidCallback? onPressed;
+  final IconData? icon;
+  final bool? checked;
+  final Color? color;
+  final String? hint;
+  final String? subtitle;
+}
+
+class _Sub extends _Node {
+  const _Sub(this.label, this.icon, this.children);
+  final String label;
+  final IconData icon;
+  final List<_Node> children;
+}
+
+class _Header extends _Node {
+  const _Header(this.label);
+  final String label;
+}
+
+class _Sep extends _Node {
+  const _Sep();
+}
+
+const _sep = _Sep();
+
 /// Separator: Windows 1 px full-width #EFEFEF; macOS an 11 px row with a
 /// 1 px black 10% line from the text column (31 px) to 17 px from the edge.
-final Widget _sep = _mac
+final Widget _sepWidget = _mac
     ? const Padding(
         padding: EdgeInsets.fromLTRB(31, 5, 17, 5),
-        child: SizedBox(
-            height: 1, child: ColoredBox(color: Color(0x1a000000))),
+        child: SizedBox(height: 1, child: ColoredBox(color: Color(0x1a000000))),
       )
     : const SizedBox(
         height: 1,
@@ -211,7 +256,9 @@ class MyDeskControlCenterButton extends StatefulWidget {
 
 class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
   final _focusNode = FocusNode(debugLabel: 'MyDesk control center');
-  List<Widget> _sessionItems = const [];
+  final _anchorKey = GlobalKey();
+  bool _nativeOpen = false;
+  List<_Node> _sessionItems = const [];
   bool _loading = false;
   MdAutoUnlock? _unlock;
   VoidCallback? _detachUnlock;
@@ -257,14 +304,70 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
     } else {
       setState(() => _sessionItems = const []);
     }
-    _focusNode.requestFocus();
     ffi?.inputModel.enterOrLeave(false);
+    if (_mac && await _openNative()) return;
+    if (!mounted) return;
+    _focusNode.requestFocus();
     controller.open();
+  }
+
+  List<_Node> _items() {
+    final fullscreen = stateGlobal.fullscreen.value;
+    return [
+      ..._sessionItems,
+      if (_sessionItems.isNotEmpty) _sep,
+      _item(
+        fullscreen ? tr('退出全屏') : (isMacOS ? tr('进入全屏幕') : tr('全屏')),
+        icon: fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+        hint: widget.session.connected.value == null
+            ? null
+            : _shortcutHint(kShortcutActionToggleFullscreen),
+        onPressed: () => stateGlobal.setFullscreen(!fullscreen),
+      ),
+      _item(
+        tr('退出远控'),
+        icon: Icons.logout,
+        color: _menuExit,
+        onPressed: widget.onExit,
+      ),
+    ];
+  }
+
+  /// macOS: pops up a real NSMenu under the button (UU Mac does the same).
+  /// Returns false when the native side is unavailable, so the Flutter menu
+  /// is used instead.
+  Future<bool> _openNative() async {
+    final box = _anchorKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return false;
+    final rect = box.localToGlobal(Offset.zero) & box.size;
+    final width = MediaQuery.maybeSizeOf(context)?.width ?? rect.right;
+    final actions = <VoidCallback>[];
+    final items = _native(_items(), actions);
+    setState(() => _nativeOpen = true);
+    try {
+      final chosen = await _nativeChannel.invokeMethod<int>('popUpMenu', {
+        'items': items,
+        'anchor': [rect.left, rect.top, rect.right, rect.bottom],
+        'align':
+            widget.floating && rect.center.dx < width / 2 ? 'left' : 'right',
+        'gap': 3.0,
+      });
+      if (chosen != null && chosen >= 0 && chosen < actions.length) {
+        actions[chosen]();
+      }
+      return true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException catch (error) {
+      debugPrint('Native control center menu failed: $error');
+      return false;
+    } finally {
+      if (mounted) setState(() => _nativeOpen = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final fullscreen = stateGlobal.fullscreen.value;
     _watchAutoUnlock();
     return MenuAnchor(
       childFocusNode: _focusNode,
@@ -274,142 +377,204 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
       consumeOutsideTap: true,
       style: _menuStyle.copyWith(alignment: Alignment.bottomRight),
       alignmentOffset: const Offset(0, 3),
-      menuChildren: [
-        ..._sessionItems,
-        if (_sessionItems.isNotEmpty) _sep,
-        _item(
-          fullscreen ? tr('退出全屏') : (isMacOS ? tr('进入全屏幕') : tr('全屏')),
-          icon: fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
-          hint: widget.session.connected.value == null
-              ? null
-              : _shortcutHint(kShortcutActionToggleFullscreen),
-          onPressed: () => stateGlobal.setFullscreen(!fullscreen),
+      menuChildren: _items().map(_widget).toList(),
+      builder: (_, controller, __) =>
+          KeyedSubtree(key: _anchorKey, child: _button(controller)),
+    );
+  }
+
+  Widget _button(MenuController controller) {
+    final open = controller.isOpen || _nativeOpen;
+    // Windows title bar: flat icon + label like the native/UU chrome; the
+    // floating (fullscreen) and macOS variants keep the filled pill.
+    final flat = isWindows && !widget.floating;
+    if (widget.floating) {
+      // UU fullscreen: the floating ball (docks to an edge as a tab).
+      return MdFloatingBall(
+        dock: widget.dock,
+        focusNode: _focusNode,
+        open: open,
+        tooltip: tr('控制中心'),
+        onTap: _loading
+            ? null
+            : () => controller.isOpen ? controller.close() : _open(controller),
+      );
+    }
+    return TextButton(
+      focusNode: _focusNode,
+      style: TextButton.styleFrom(
+        foregroundColor: const Color(0xff232933),
+        backgroundColor: flat
+            ? (open ? const Color(0x14000000) : null)
+            : widget.floating
+                ? const Color(0xeef7f8fa)
+                : const Color(0xffdfe2e5),
+        minimumSize: flat ? const Size(84, 28) : const Size(74, 22),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: EdgeInsets.symmetric(horizontal: flat ? 10 : 8),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(isMacOS ? 5 : (flat ? 5 : 12)),
         ),
-        _item(
-          tr('退出远控'),
-          icon: Icons.logout,
-          color: _menuExit,
-          onPressed: widget.onExit,
+        textStyle: TextStyle(
+          fontSize: flat ? 13 : 12,
+          fontWeight: flat ? FontWeight.w500 : FontWeight.w600,
         ),
-      ],
-      builder: (_, controller, __) {
-        // Windows title bar: flat icon + label like the native/UU chrome; the
-        // floating (fullscreen) and macOS variants keep the filled pill.
-        final flat = isWindows && !widget.floating;
-        if (widget.floating) {
-          // UU fullscreen: the floating ball (docks to an edge as a tab).
-          return MdFloatingBall(
-            dock: widget.dock,
-            focusNode: _focusNode,
-            open: controller.isOpen,
-            tooltip: tr('控制中心'),
-            onTap: _loading
-                ? null
-                : () => controller.isOpen
-                    ? controller.close()
-                    : _open(controller),
-          );
-        }
-        return TextButton(
-          focusNode: _focusNode,
-          style: TextButton.styleFrom(
-            foregroundColor: const Color(0xff232933),
-            backgroundColor: flat
-                ? (controller.isOpen ? const Color(0x14000000) : null)
-                : widget.floating
-                    ? const Color(0xeef7f8fa)
-                    : const Color(0xffdfe2e5),
-            minimumSize: flat ? const Size(84, 28) : const Size(74, 22),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            padding: EdgeInsets.symmetric(horizontal: flat ? 10 : 8),
-            shape: RoundedRectangleBorder(
-              borderRadius:
-                  BorderRadius.circular(isMacOS ? 5 : (flat ? 5 : 12)),
-            ),
-            textStyle: TextStyle(
-              fontSize: flat ? 13 : 12,
-              fontWeight: flat ? FontWeight.w500 : FontWeight.w600,
-            ),
-          ),
-          onPressed: _loading
-              ? null
-              : () {
-                  if (controller.isOpen) {
-                    controller.close();
-                  } else {
-                    _open(controller);
-                  }
-                },
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (flat) ...[
-                const Icon(Icons.tune_rounded, size: 16),
-                const SizedBox(width: 6),
-              ],
-              Text(tr('控制中心')),
-            ],
-          ),
-        );
-      },
+      ),
+      onPressed: _loading
+          ? null
+          : () {
+              if (controller.isOpen) {
+                controller.close();
+              } else {
+                _open(controller);
+              }
+            },
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (flat) ...[
+            const Icon(Icons.tune_rounded, size: 16),
+            const SizedBox(width: 6),
+          ],
+          Text(tr('控制中心')),
+        ],
+      ),
     );
   }
 }
 
-Widget _item(
+_Item _item(
   String label, {
   required VoidCallback? onPressed,
   IconData? icon,
   bool? checked,
   Color? color,
   String? hint,
+  String? subtitle,
 }) =>
-    _row(MenuItemButton(
-      style: color == null || !_mac
-          ? _itemStyle
-          : _itemStyle.copyWith(
-              foregroundColor: WidgetStateProperty.resolveWith((states) =>
-                  _active(states) ? Colors.white : color)),
-      // UU: Windows marks the chosen option with a bullet, macOS (native
-      // NSMenu) with a check; only Windows shows item icons.
-      leadingIcon: _lead(checked == true
-          ? Text(_mac ? '✓' : '•',
-              textAlign: _mac ? TextAlign.left : TextAlign.center,
-              style: TextStyle(fontSize: _mac ? 13 : 14))
-          : checked == null && icon != null && !_mac
-              ? Icon(icon, size: _menuIcon, color: color ?? _menuText)
-              : null),
-      trailingIcon: hint == null ? null : _Hint(hint),
-      onPressed: onPressed,
-      child: Text(label, style: _mac ? null : TextStyle(color: color)),
-    ));
+    _Item(label,
+        onPressed: onPressed,
+        icon: icon,
+        checked: checked,
+        color: color,
+        hint: hint,
+        subtitle: subtitle);
 
-Widget _submenu(String label, IconData icon, List<Widget> children) =>
-    _row(SubmenuButton(
-      style: _itemStyle,
-      menuStyle: _menuStyle,
-      alignmentOffset: _mac ? const Offset(6, -4) : const Offset(4, -3),
-      leadingIcon: _lead(
-          _mac ? null : Icon(icon, size: _menuIcon, color: _menuText)),
-      trailingIcon: const _Chevron(),
-      menuChildren: children,
-      child: Text(label),
-    ));
+_Sub _submenu(String label, IconData icon, List<_Node> children) =>
+    _Sub(label, icon, children);
 
-/// Section title inside a submenu (键盘 / 鼠标 / 麦克风). macOS: a native
-/// section header, 11 pt semibold secondary, in the text column.
-Widget _header(String label) => Padding(
-      padding: _mac
-          ? const EdgeInsets.fromLTRB(31, 6, 14, 2)
-          : const EdgeInsets.fromLTRB(12, 8, 12, 4),
-      child: Text(label,
-          style: TextStyle(
-              fontSize: _mac ? 11 : 12,
-              fontWeight: FontWeight.w600,
-              color: _menuSubtle)),
-    );
+/// Section title inside a submenu (键盘 / 鼠标 / 麦克风).
+_Header _header(String label) => _Header(label);
 
-Widget _toggle(String label, TToggleMenu menu) => _item(
+Widget _widget(_Node node) => switch (node) {
+      _Sep() => _sepWidget,
+      _Header(:final label) => Padding(
+          padding: _mac
+              ? const EdgeInsets.fromLTRB(31, 6, 14, 2)
+              : const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: Text(label,
+              style: TextStyle(
+                  fontSize: _mac ? 11 : 12,
+                  fontWeight: FontWeight.w600,
+                  color: _menuSubtle)),
+        ),
+      _Sub(:final label, :final icon, :final children) => _row(SubmenuButton(
+          style: _itemStyle,
+          menuStyle: _menuStyle,
+          alignmentOffset: _mac ? const Offset(6, -4) : const Offset(4, -3),
+          leadingIcon: _lead(
+              _mac ? null : Icon(icon, size: _menuIcon, color: _menuText)),
+          trailingIcon: const _Chevron(),
+          menuChildren: children.map(_widget).toList(),
+          child: Text(label),
+        )),
+      _Item(subtitle: final String subtitle) => _row(MenuItemButton(
+          style: _itemStyle.copyWith(
+            minimumSize: WidgetStatePropertyAll(
+                _mac ? const Size(0, 40) : const Size(268, 46)),
+            padding: WidgetStatePropertyAll(EdgeInsets.only(
+                left: 8, right: _mac ? 14 : 12, top: 4, bottom: 4)),
+          ),
+          leadingIcon: _lead(null),
+          onPressed: node.onPressed,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(node.label),
+              const SizedBox(height: 2),
+              Builder(
+                builder: (context) => Text(subtitle,
+                    style: TextStyle(
+                        fontSize: _mac ? 11 : 12,
+                        color: DefaultTextStyle.of(context).style.color ==
+                                Colors.white
+                            ? Colors.white
+                            : _menuSubtle)),
+              ),
+            ],
+          ),
+        )),
+      _Item(
+        :final label,
+        :final onPressed,
+        :final icon,
+        :final checked,
+        :final color,
+        :final hint
+      ) =>
+        _row(MenuItemButton(
+          style: color == null || !_mac
+              ? _itemStyle
+              : _itemStyle.copyWith(
+                  foregroundColor: WidgetStateProperty.resolveWith(
+                      (states) => _active(states) ? Colors.white : color)),
+          // UU: Windows marks the chosen option with a bullet, macOS with a
+          // check; only Windows shows item icons.
+          leadingIcon: _lead(checked == true
+              ? Text(_mac ? '✓' : '•',
+                  textAlign: _mac ? TextAlign.left : TextAlign.center,
+                  style: TextStyle(fontSize: _mac ? 13 : 14))
+              : checked == null && icon != null && !_mac
+                  ? Icon(icon, size: _menuIcon, color: color ?? _menuText)
+                  : null),
+          trailingIcon: hint == null ? null : _Hint(hint),
+          onPressed: onPressed,
+          child: Text(label, style: _mac ? null : TextStyle(color: color)),
+        )),
+    };
+
+/// Serialises the tree for the native NSMenu; ids index into [actions].
+List<Map<String, Object?>> _native(
+        List<_Node> nodes, List<VoidCallback> actions) =>
+    [
+      for (final node in nodes)
+        switch (node) {
+          _Sep() => {'t': 'sep'},
+          _Header(:final label) => {'t': 'header', 'label': label},
+          _Sub(:final label, :final children) => {
+              't': 'sub',
+              'label': label,
+              'children': _native(children, actions)
+            },
+          _Item() => {
+              't': 'item',
+              'id': node.onPressed == null
+                  ? -1
+                  : (actions..add(node.onPressed!)).length - 1,
+              'label': node.label,
+              'enabled': node.onPressed != null,
+              if (node.checked == true) 'checked': true,
+              if (node.hint != null) 'hint': node.hint,
+              if (node.subtitle != null) 'subtitle': node.subtitle,
+              if (node.color == _menuExit) 'destructive': true,
+            },
+        },
+    ];
+
+const _nativeChannel = MethodChannel('mydesk/native');
+
+_Item _toggle(String label, TToggleMenu menu) => _item(
       label,
       checked: menu.value,
       onPressed: menu.onChanged == null
@@ -417,7 +582,7 @@ Widget _toggle(String label, TToggleMenu menu) => _item(
           : () => menu.onChanged?.call(!menu.value),
     );
 
-Widget _radio(String label, TRadioMenu<String> menu) => _item(
+_Item _radio(String label, TRadioMenu<String> menu) => _item(
       label,
       checked: menu.value == menu.groupValue,
       onPressed: menu.onChanged == null
@@ -437,7 +602,7 @@ class _SessionMenu {
   FfiModel get model => ffi.ffiModel;
   PeerInfo get pi => model.pi;
 
-  Future<List<Widget>> load() async {
+  Future<List<_Node>> load() async {
     final controls = toolbarControls(context, id, ffi);
     final (
       views,
@@ -463,7 +628,7 @@ class _SessionMenu {
     final direct =
         ConnectionTypeState.find(id).direct.value == ConnectionType.strDirect;
 
-    final window = <Widget>[
+    final window = <_Node>[
       for (final menu in views)
         if (menu.value == kRemoteViewStyleAdaptive) _radio(tr('自适应'), menu),
       for (final menu in views)
@@ -500,10 +665,9 @@ class _SessionMenu {
     // UU 安全: unlock, then the session-end protections, then 防窥.
     final unlockItems = _unlockItems();
     final privacy = _privacy();
-    final security = <Widget>[
+    final security = <_Node>[
       ...unlockItems,
-      if (unlockItems.isNotEmpty && (lockAfter != null || lock != null))
-        _sep,
+      if (unlockItems.isNotEmpty && (lockAfter != null || lock != null)) _sep,
       if (lockAfter != null) lockAfter,
       if (lock != null) _item(tr('锁定被控端'), onPressed: lock),
       if (privacy.isNotEmpty) ...[_sep, ...privacy],
@@ -520,7 +684,7 @@ class _SessionMenu {
         ?.onPressed;
 
     final resolutions =
-        display == null ? <Widget>[] : _resolutions(displayIndex, display);
+        display == null ? <_Node>[] : _resolutions(displayIndex, display);
     return [
       _submenu(
         display == null ? tr('显示屏') : myDeskDisplayLabel(displayIndex, display),
@@ -579,8 +743,8 @@ class _SessionMenu {
           tr('全屏状态隐藏悬浮球'),
           checked: myDeskHideFloatingBall.value,
           hint: mdFloatingBallShortcut,
-          onPressed: () => setMyDeskHideFloatingBall(
-              !myDeskHideFloatingBall.value),
+          onPressed: () =>
+              setMyDeskHideFloatingBall(!myDeskHideFloatingBall.value),
         ),
       ]),
     ];
@@ -589,7 +753,7 @@ class _SessionMenu {
   VoidCallback? _control(List<TTextMenu> controls, String action) =>
       controls.where((menu) => menu.actionId == action).firstOrNull?.onPressed;
 
-  Widget? _displayToggle(
+  _Node? _displayToggle(
     List<TToggleMenu> toggles,
     String action,
     String label,
@@ -598,7 +762,7 @@ class _SessionMenu {
     return menu == null ? null : _toggle(label, menu);
   }
 
-  List<Widget> _resolutions(int index, Display display) {
+  List<_Node> _resolutions(int index, Display display) {
     if (!model.keyboard ||
         (!display.isVirtualDisplayResolution && pi.resolutions.length < 2)) {
       return [];
@@ -674,9 +838,9 @@ class _SessionMenu {
     ];
   }
 
-  List<Widget> _scale(
+  List<_Node> _scale(
     List<TRadioMenu<String>> views,
-    List<Widget> window,
+    List<_Node> window,
     int scale,
   ) {
     final custom = views.firstWhere(
@@ -707,7 +871,7 @@ class _SessionMenu {
     ];
   }
 
-  List<Widget> _quality(
+  List<_Node> _quality(
     List<TRadioMenu<String>> quality,
     List<TToggleMenu> toggles,
     int fps,
@@ -821,41 +985,17 @@ class _SessionMenu {
       ],
       if (direct) ...[
         _sep,
-        _row(MenuItemButton(
-          style: _itemStyle.copyWith(
-            minimumSize: WidgetStatePropertyAll(
-                _mac ? const Size(0, 40) : const Size(268, 46)),
-            padding: WidgetStatePropertyAll(EdgeInsets.only(
-                left: 8, right: _mac ? 14 : 12, top: 4, bottom: 4)),
-          ),
-          leadingIcon: _lead(null),
+        _item(
+          tr('使用安全中转连接'),
+          subtitle: tr('画面卡顿时，可提升流畅度，仅本次远控生效。'),
           onPressed: () => model.reconnect(ffi.dialogManager, sid, true),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(tr('使用安全中转连接')),
-              const SizedBox(height: 2),
-              // macOS: native NSMenuItem subtitle, 11 pt secondary.
-              Builder(
-                builder: (context) => Text(
-                    tr('画面卡顿时，可提升流畅度，仅本次远控生效。'),
-                    style: TextStyle(
-                        fontSize: _mac ? 11 : 12,
-                        color: DefaultTextStyle.of(context).style.color ==
-                                Colors.white
-                            ? Colors.white
-                            : _menuSubtle)),
-              ),
-            ],
-          ),
-        )),
+        ),
       ],
     ];
   }
 
   // 解锁被控端 / 锁屏密码 (Windows and macOS peers, remote control only).
-  List<Widget> _unlockItems() {
+  List<_Node> _unlockItems() {
     final unlock = ffi.autoUnlock;
     if (unlock == null ||
         model.viewOnly ||
@@ -886,7 +1026,7 @@ class _SessionMenu {
     ];
   }
 
-  List<Widget> _privacy() {
+  List<_Node> _privacy() {
     final privacy = PrivacyModeState.find(id);
     if (privacy.value.isEmpty &&
         (!pi.features.privacyMode || !model.keyboard)) {
@@ -905,7 +1045,7 @@ class _SessionMenu {
     };
   }
 
-  List<Widget> _peripherals(String? keyboard, VoidCallback? sas) {
+  List<_Node> _peripherals(String? keyboard, VoidCallback? sas) {
     final enabled = model.keyboard && !model.viewOnly;
     final modeLabels = {
       kKeyMapMode: tr('映射模式'),
