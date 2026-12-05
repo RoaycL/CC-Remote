@@ -61,8 +61,9 @@ class _PreviewCard extends StatelessWidget {
         children: [
           AspectRatio(aspectRatio: 2.5, child: _Hero(peer: peer)),
           const Divider(height: 1, thickness: 1, color: MdColors.cardBorder),
+          // UU: 600×284 card = 240 preview + 1 + 43 tool row.
           SizedBox(
-            height: 52,
+            height: 43,
             child: AnimatedBuilder(
               animation: mdToolStateListenable,
               builder: (context, _) {
@@ -184,7 +185,7 @@ class _HeroState extends State<_Hero> {
                             Text(tr('进入桌面'),
                                 style: TextStyle(
                                   color: Colors.white,
-                                  fontSize: 15,
+                                  fontSize: 16,
                                   fontWeight: FontWeight.w600,
                                   shadows: [
                                     Shadow(
@@ -193,7 +194,7 @@ class _HeroState extends State<_Hero> {
                                 )),
                             SizedBox(width: 8),
                             Icon(Icons.arrow_forward_rounded,
-                                size: 18, color: Colors.white),
+                                size: 20, color: Colors.white),
                           ],
                         ),
                       ),
@@ -399,12 +400,12 @@ class _ActionState extends State<_Action> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(widget.icon, size: 17, color: color),
+                Icon(widget.icon, size: 20, color: color),
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(widget.label,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 13.5, color: color)),
+                      style: TextStyle(fontSize: 14, color: color)),
                 ),
               ],
             ),
@@ -441,7 +442,7 @@ class _GridButtonState extends State<_GridButton> {
               height: double.infinity,
               color: _hover ? MdColors.sidebarBg : Colors.transparent,
               child: Icon(Icons.grid_view_outlined,
-                  size: 18,
+                  size: 20,
                   color:
                       _hover ? MdColors.textPrimary : MdColors.textSecondary),
             ),

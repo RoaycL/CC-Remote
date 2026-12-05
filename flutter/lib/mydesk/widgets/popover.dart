@@ -220,7 +220,8 @@ class _MdMenuItemState extends State<MdMenuItem> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 90),
-          height: glass ? 32 : 36,
+          // UU's Mac menu items are 24 pt (native menu metrics).
+          height: glass ? 24 : 36,
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: bg,
@@ -229,7 +230,7 @@ class _MdMenuItemState extends State<MdMenuItem> {
           child: Row(
             children: [
               if (widget.icon != null) ...[
-                Icon(widget.icon, size: 16, color: fg),
+                Icon(widget.icon, size: glass ? 14 : 16, color: fg),
                 const SizedBox(width: 10),
               ],
               Expanded(

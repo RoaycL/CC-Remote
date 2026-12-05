@@ -82,7 +82,8 @@ class _MacSettingsWindowState extends State<_MacSettingsWindow> {
       child: Container(
         // Fixed size: switching tabs must not resize the window; long tabs
         // scroll inside it.
-        width: 600,
+        // UU 4.50's Mac settings window is 640 wide with 20 pt margins.
+        width: 640,
         height: (h - 60).clamp(320.0, 580.0),
         decoration: BoxDecoration(
           color: const Color(0xFFF5F5F7),
@@ -919,7 +920,7 @@ class _Sections extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           for (var i = 0; i < children.length; i++) ...[
-            if (i > 0) SizedBox(height: _mac ? 14 : 10),
+            if (i > 0) const SizedBox(height: 10),
             children[i],
           ],
         ],
@@ -944,14 +945,14 @@ class _Group extends StatelessWidget {
       body = Container(
         decoration: BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(8),
           border: Border.all(color: Colors.black.mdAlpha(0.07), width: 0.5),
         ),
         child: Column(children: [
           for (var i = 0; i < rows.length; i++) ...[
             if (i > 0)
               Container(
-                  margin: const EdgeInsets.only(left: 14),
+                  margin: const EdgeInsets.symmetric(horizontal: 10),
                   height: 0.5,
                   color: Colors.black.mdAlpha(0.08)),
             rows[i],
@@ -1020,10 +1021,11 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final showIcon = icon != null && !_mac;
     return ConstrainedBox(
-      constraints: BoxConstraints(minHeight: _mac ? 44 : 60),
+      // UU Mac: 40 pt rows (56 with a subtitle), text 10 pt from the card edge.
+      constraints: BoxConstraints(minHeight: _mac ? 40 : 60),
       child: Padding(
         padding: EdgeInsets.symmetric(
-            horizontal: _mac ? 14 : 18, vertical: _mac ? 8 : 12),
+            horizontal: _mac ? 10 : 18, vertical: _mac ? 8 : 12),
         child: Row(
           children: [
             if (showIcon) ...[
@@ -1131,8 +1133,9 @@ class _Toggle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = onChanged != null;
-    final w = _mac ? 34.0 : 40.0;
-    final h = _mac ? 20.0 : 22.0;
+    // UU Mac switch: 38×21.
+    final w = _mac ? 38.0 : 40.0;
+    final h = _mac ? 21.0 : 22.0;
     final sw = GestureDetector(
       onTap: enabled ? () => onChanged!(!value) : null,
       child: MouseRegion(
@@ -1217,14 +1220,15 @@ class _ButtonState extends State<_Button> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 100),
-          height: _mac ? 24 : 30,
-          padding: EdgeInsets.symmetric(horizontal: _mac ? 11 : 14),
+          // UU Mac buttons: 26 high, 13 pt.
+          height: _mac ? 26 : 30,
+          padding: EdgeInsets.symmetric(horizontal: _mac ? 12 : 14),
           alignment: Alignment.center,
           decoration: BoxDecoration(
               color: bg, borderRadius: BorderRadius.circular(_mac ? 6 : 6)),
           child: Text(widget.label,
               style: TextStyle(
-                  fontSize: _mac ? 12 : 13,
+                  fontSize: 13,
                   color: fg,
                   fontWeight: FontWeight.w500)),
         ),

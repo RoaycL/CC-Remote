@@ -69,7 +69,7 @@ class _AllDevicesPageState extends State<AllDevicesPage> {
     if (widget.grouped && !_prefs.addDeviceBannerDismissed) {
       children
           .add(_Tip(onClose: () => _prefs.setAddDeviceBannerDismissed(true)));
-      children.add(const SizedBox(height: 18));
+      children.add(const SizedBox(height: 24));
     }
     if (peers.isEmpty) {
       children.add(_EmptyState(
@@ -93,10 +93,10 @@ class _AllDevicesPageState extends State<AllDevicesPage> {
           onTap: () => _prefs.toggleGroupCollapsed(kind),
         ));
         if (open) {
-          children.add(const SizedBox(height: 6));
+          children.add(const SizedBox(height: 8));
           children.addAll(list.map(_row));
         }
-        children.add(const SizedBox(height: 16));
+        children.add(const SizedBox(height: 14));
       }
     }
     return SingleChildScrollView(
@@ -181,7 +181,7 @@ class _TipState extends State<_Tip> {
         children: [
           const Padding(
             padding: EdgeInsets.only(top: 1),
-            child: Icon(Icons.info, size: 17, color: MdColors.accent),
+            child: Icon(Icons.info, size: 16, color: MdColors.accent),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -213,12 +213,12 @@ class _TipState extends State<_Tip> {
             child: GestureDetector(
               onTap: widget.onClose,
               child: Container(
-                width: 24,
+                width: 30,
                 height: 24,
                 decoration: BoxDecoration(
                   color:
                       _closeHover ? MdColors.sidebarHover : Colors.transparent,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(6),
                 ),
                 child: const Icon(
                   Icons.close,
@@ -273,14 +273,14 @@ class _GroupHeaderState extends State<_GroupHeader> {
                 widget.open
                     ? Icons.keyboard_arrow_down_rounded
                     : Icons.keyboard_arrow_right_rounded,
-                size: 18,
+                size: 20,
                 color: MdColors.textSecondary,
               ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 6),
               Text(
                 widget.label,
                 style: const TextStyle(
-                  fontSize: 13.5,
+                  fontSize: 14,
                   fontWeight: FontWeight.w500,
                   color: MdColors.textPrimary,
                 ),
@@ -289,7 +289,7 @@ class _GroupHeaderState extends State<_GroupHeader> {
               Text(
                 '${widget.count}',
                 style: const TextStyle(
-                  fontSize: 13,
+                  fontSize: 14,
                   color: MdColors.textMuted,
                 ),
               ),
@@ -328,8 +328,9 @@ class _DeviceRowState extends State<_DeviceRow> {
         onDoubleTap:
             !isSelf && p.online ? () => mdConnect(context, p.id) : null,
         child: Container(
+          // UU: 56-high cards every 64.
           height: 56,
-          margin: const EdgeInsets.only(bottom: 10),
+          margin: const EdgeInsets.only(bottom: 8),
           padding: const EdgeInsets.symmetric(horizontal: 16),
           decoration: mdCard(color: _hover ? MdColors.cardHover : null),
           child: Row(
@@ -343,7 +344,7 @@ class _DeviceRowState extends State<_DeviceRow> {
                 ),
                 child: Icon(mdPlatformIcon(p), size: 18, color: Colors.white),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
               Expanded(
                 child: Row(
                   children: [
@@ -389,9 +390,9 @@ class _DeviceRowState extends State<_DeviceRow> {
                 ]),
                 onTap: () => _showInfo(p, isSelf),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               SizedBox(
-                width: 18,
+                width: 26,
                 child: isSelf
                     ? null
                     : const Icon(
@@ -432,11 +433,12 @@ class _InfoIconButtonState extends State<_InfoIconButton> {
         child: GestureDetector(
           onTap: widget.onTap,
           child: Container(
-            width: 28,
-            height: 28,
+            // UU: 26×26 row buttons.
+            width: 26,
+            height: 26,
             decoration: BoxDecoration(
               color: _hover ? MdColors.sidebarSelected : Colors.transparent,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(13),
             ),
             child: const Icon(
               Icons.info_outline_rounded,
