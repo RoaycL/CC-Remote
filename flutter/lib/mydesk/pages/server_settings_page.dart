@@ -12,6 +12,7 @@ import '../theme.dart';
 import '../widgets/relay_guide.dart';
 import '../update.dart';
 import '../widgets/popover.dart';
+import '../widgets/tool_target.dart';
 import '../brand.dart';
 import '../i18n/i18n.dart';
 
@@ -99,14 +100,8 @@ class _MenuIconButtonState extends State<_MenuIconButton> {
         child: Tooltip(
           message: tr('菜单'),
           waitDuration: const Duration(milliseconds: 600),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 100),
-            width: 30,
-            height: 26,
-            decoration: BoxDecoration(
-              color: _hover ? Colors.black.mdAlpha(0.06) : Colors.transparent,
-              borderRadius: BorderRadius.circular(13),
-            ),
+          child: MdToolTarget(
+            hover: _hover,
             child: const Stack(
               alignment: Alignment.center,
               children: [

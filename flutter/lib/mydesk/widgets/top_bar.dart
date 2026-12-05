@@ -1,5 +1,5 @@
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
+import 'tool_target.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
@@ -42,7 +42,8 @@ class MdTopBar extends StatelessWidget {
       height: MdSizes.topBarHeight,
       child: Row(
         children: [
-          const SizedBox(width: 36),
+          // UU: the page title starts 32 from the sidebar.
+          const SizedBox(width: 32),
           if (peer != null) ...[
             AnimatedBuilder(
               animation: MdIncomingState.instance,
@@ -72,7 +73,7 @@ class MdTopBar extends StatelessWidget {
           _ToolCluster(onAccount: onAccount, onSettings: onSettings),
           // Leave the top-right corner to the window caption buttons.
           SizedBox(
-              width: MdWindowCaptions.shown ? MdWindowCaptions.width + 8 : 16),
+              width: MdWindowCaptions.shown ? MdWindowCaptions.width : 8),
         ],
       ),
     );
@@ -253,26 +254,33 @@ class _ToolCluster extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final gap = SizedBox(width: MdToolTarget.gap);
+    final buttons = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _ToolButton(
+          icon: Icons.refresh_rounded,
+          tooltip: tr('刷新设备'),
+          onTap: () => MdDevices.instance.refresh(),
+        ),
+        gap,
+        _AccountButton(onAccount: onAccount),
+        gap,
+        MdSettingsMenu(onSettings: onSettings),
+      ],
+    );
+    // Windows: plain 48×48 title-bar buttons, like UU's.
+    if (MdWindowCaptions.shown) return buttons;
+    // macOS: UU's 36-high capsule around 36×24 pills.
     return Container(
       height: 36,
-      padding: const EdgeInsets.symmetric(horizontal: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 4),
       decoration: BoxDecoration(
         color: MdColors.cardHover,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: MdColors.cardBorder),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _ToolButton(
-            icon: Icons.refresh_rounded,
-            tooltip: tr('刷新设备'),
-            onTap: () => MdDevices.instance.refresh(),
-          ),
-          _AccountButton(onAccount: onAccount),
-          MdSettingsMenu(onSettings: onSettings),
-        ],
-      ),
+      child: buttons,
     );
   }
 }
@@ -336,7 +344,7 @@ class _AccountButton extends StatelessWidget {
             child: Text(tr('退出登录'), style: MdText.body),
           ),
         ],
-        child: const _MdToolTarget(
+        child: const MdToolTarget(
           hover: false,
           child: MdAccountAvatar(size: 22),
         ),
@@ -373,7 +381,7 @@ class _ToolButtonState extends State<_ToolButton> {
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
           onTap: widget.onTap,
-          child: _MdToolTarget(
+          child: MdToolTarget(
             hover: _hover,
             child: Icon(widget.icon, size: 18, color: MdColors.textSecondary),
           ),
@@ -383,28 +391,3 @@ class _ToolButtonState extends State<_ToolButton> {
   }
 }
 
-/// Hit target of a top-bar tool button, sized like UU's: 48×48 on Windows
-/// (the whole title-bar height) and a 34×22 pill on macOS.
-class _MdToolTarget extends StatelessWidget {
-  const _MdToolTarget({required this.hover, required this.child});
-
-  final bool hover;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final windows = defaultTargetPlatform == TargetPlatform.windows;
-    final pill = Container(
-      width: windows ? 36 : 34,
-      height: windows ? 32 : 22,
-      decoration: BoxDecoration(
-        color: hover ? MdColors.sidebarSelected : Colors.transparent,
-        borderRadius: BorderRadius.circular(windows ? 6 : 11),
-      ),
-      alignment: Alignment.center,
-      child: child,
-    );
-    if (!windows) return pill;
-    return SizedBox(width: 48, height: 48, child: Center(child: pill));
-  }
-}

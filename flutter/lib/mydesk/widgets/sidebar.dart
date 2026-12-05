@@ -228,7 +228,7 @@ class _NavItemState extends State<_NavItem> {
                     : null,
               ),
               widget.leading,
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(widget.label,
                     overflow: TextOverflow.ellipsis,

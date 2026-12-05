@@ -250,7 +250,7 @@ class _MonitorTabsState extends State<_MonitorTabs> {
                   child: Row(
                     children: [
                       Icon(Icons.monitor_outlined,
-                          size: isWindows ? 18 : 13, color: _titleColor),
+                          size: isWindows ? 18 : 16, color: _titleColor),
                       const SizedBox(width: 6),
                       Text(
                         label,

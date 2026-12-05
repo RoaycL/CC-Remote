@@ -298,8 +298,9 @@ class _MdSwitch extends StatelessWidget {
   final ValueChanged<bool>? onChanged;
 
   @override
+  // UU's switch is 38×21.
   Widget build(BuildContext context) => SizedBox(
-        height: 22,
+        height: 21,
         child: FittedBox(
           child: Switch(
             value: value,
