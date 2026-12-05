@@ -2208,7 +2208,7 @@ def patch_ui(overlay, brand):
         + "      return MdCaptionButton(\n"
         + "        kind: caption,\n"
         + "        onTap: widget.onTap,\n"
-        + "        height: widget.boxSize,\n"
+        + "        height: widget.box,\n"
         + "        tooltip: widget.message == null ? null : translate(widget.message!),\n"
         + "      );\n"
         + "    }\n",
@@ -2218,6 +2218,36 @@ def patch_ui(overlay, brand):
         TAB_BAR, "MyDesk UI flush caption buttons",
         "          labelGetter: labelGetter,\n        ).paddingOnly(left: 10)",
         "          labelGetter: labelGetter,\n        ).paddingOnly(left: isWindows ? 4 : 10) /* MYDESK_UI */",
+    )
+    # Windows: a taller session bar, like UU's (and the native 32 px caption + padding).
+    # The height stays one shared value so the remote canvas/cursor maths agree with it.
+    overlay.literal(
+        "flutter/lib/consts.dart", "MyDesk UI Windows tab bar height",
+        "const double kDesktopRemoteTabBarHeight = 28.0;",
+        "final double kDesktopRemoteTabBarHeight = // MYDESK_UI\n"
+        "    defaultTargetPlatform == TargetPlatform.windows ? 36.0 : 28.0;",
+    )
+    overlay.literal(
+        TAB_BAR, "MyDesk UI tab bar height not const",
+        "const double _kTabBarHeight = kDesktopRemoteTabBarHeight;",
+        "final double _kTabBarHeight = kDesktopRemoteTabBarHeight; // MYDESK_UI",
+    )
+    overlay.literal(
+        TAB_BAR, "MyDesk UI action icon default box",
+        "      this.boxSize = _kTabBarHeight - 1})",
+        "      this.boxSize = -1}) // MYDESK_UI: <0 = tab bar height - 1",
+    )
+    overlay.literal(
+        TAB_BAR, "MyDesk UI action icon box getter",
+        "  final double boxSize;\n\n  const ActionIcon(",
+        "  final double boxSize;\n"
+        "  double get box => boxSize < 0 ? _kTabBarHeight - 1 : boxSize; // MYDESK_UI\n\n"
+        "  const ActionIcon(",
+    )
+    overlay.literal(
+        TAB_BAR, "MyDesk UI action icon box size",
+        "          height: widget.boxSize,\n          width: widget.boxSize,",
+        "          height: widget.box,\n          width: widget.box,",
     )
 
     anchor = "import 'package:flutter_hbb/models/state_model.dart';\n"

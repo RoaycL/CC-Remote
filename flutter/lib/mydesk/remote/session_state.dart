@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -7,6 +10,7 @@ import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
+import '../connect.dart' show mdNameHintKey;
 import '../i18n/i18n.dart';
 
 class MyDeskSessionState extends ToolbarState {
@@ -52,7 +56,17 @@ String myDeskDeviceName(String id, FFI? ffi) {
   final alias = bind.mainGetPeerOptionSync(id: id, key: 'alias');
   if (alias.isNotEmpty) return alias;
   final hostname = ffi?.ffiModel.pi.hostname ?? '';
-  return hostname.isEmpty ? id : hostname;
+  if (hostname.isNotEmpty) return hostname;
+  // Before the peer info arrives: the name the main window showed, then the
+  // hostname remembered from an earlier session, and only then the ID.
+  final hint = bind.mainGetPeerOptionSync(id: id, key: mdNameHintKey);
+  if (hint.isNotEmpty) return hint;
+  try {
+    final info = (jsonDecode(bind.mainGetPeerSync(id: id)) as Map)['info'];
+    final stored = info is Map ? '${info['hostname'] ?? ''}'.trim() : '';
+    if (stored.isNotEmpty) return stored;
+  } catch (_) {}
+  return formatID(id);
 }
 
 String myDeskDisplayLabel(int index, Display display) =>

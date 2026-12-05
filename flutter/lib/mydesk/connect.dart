@@ -6,6 +6,9 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'devices.dart';
 import 'i18n/i18n.dart';
 
+/// Peer option holding the last display name seen in the device list.
+const mdNameHintKey = 'md-name-hint';
+
 Future<void> mdConnect(BuildContext context, String id,
     {bool viewOnly = false,
     bool isFileTransfer = false,
@@ -21,6 +24,16 @@ Future<void> mdConnect(BuildContext context, String id,
   if (myId.isNotEmpty && rawId == myId) {
     showToast(tr('这是本机，不能远程控制自己'));
     return;
+  }
+
+  // The session window runs in its own engine without the device list; leave it the
+  // name this window shows so the tab reads 「Mac mini」 rather than an ID while connecting.
+  final known = MdDevices.instance.byId(rawId);
+  if (known != null) {
+    final name = mdDisplayName(known);
+    if (name != known.id) {
+      bind.mainSetPeerOptionSync(id: rawId, key: mdNameHintKey, value: name);
+    }
   }
 
   if (!isFileTransfer && !isTerminal && !isTcpTunneling) {

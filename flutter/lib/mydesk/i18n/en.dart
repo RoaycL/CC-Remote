@@ -983,4 +983,22 @@ const Map<String, String> mdEn = {
       'Maximize',
   '向下还原':
       'Restore Down',
+  '安全状态':
+      'Security',
+  '已开启，被控端屏幕不显示操作':
+      'On: the remote screen hides what you do',
+  '未开启，被控端旁人可见':
+      'Off: people at the remote computer can see',
+  '不播放被控端声音':
+      'Remote sound is not played',
+  '播放被控端声音':
+      'Remote sound is played',
+  '断开后自动锁定被控端':
+      'Locks the remote computer when you disconnect',
+  '未开启':
+      'Off',
+  '需关注':
+      'Needs attention',
+  '已保护':
+      'Protected',
 };

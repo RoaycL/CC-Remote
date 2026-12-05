@@ -152,20 +152,29 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
           onPressed: widget.onExit,
         ),
       ],
-      builder: (_, controller, __) => TextButton(
+      builder: (_, controller, __) {
+        // Windows title bar: flat icon + label like the native/UU chrome; the
+        // floating (fullscreen) and macOS variants keep the filled pill.
+        final flat = isWindows && !widget.floating;
+        return TextButton(
         focusNode: _focusNode,
         style: TextButton.styleFrom(
           foregroundColor: const Color(0xff232933),
-          backgroundColor: widget.floating
-              ? const Color(0xeef7f8fa)
-              : const Color(0xffdfe2e5),
-          minimumSize: const Size(74, 22),
+          backgroundColor: flat
+              ? (controller.isOpen ? const Color(0x14000000) : null)
+              : widget.floating
+                  ? const Color(0xeef7f8fa)
+                  : const Color(0xffdfe2e5),
+          minimumSize: flat ? const Size(84, 28) : const Size(74, 22),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          padding: EdgeInsets.symmetric(horizontal: flat ? 10 : 8),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(isMacOS ? 5 : 12),
+            borderRadius: BorderRadius.circular(isMacOS ? 5 : (flat ? 5 : 12)),
           ),
-          textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          textStyle: TextStyle(
+            fontSize: flat ? 13 : 12,
+            fontWeight: flat ? FontWeight.w500 : FontWeight.w600,
+          ),
         ),
         onPressed: _loading
             ? null
@@ -176,8 +185,18 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
                   _open(controller);
                 }
               },
-        child: Text(tr('控制中心')),
-      ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (flat) ...[
+              const Icon(Icons.tune_rounded, size: 16),
+              const SizedBox(width: 6),
+            ],
+            Text(tr('控制中心')),
+          ],
+        ),
+      );
+      },
     );
   }
 }

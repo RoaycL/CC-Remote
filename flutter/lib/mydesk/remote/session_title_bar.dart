@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show isMacOS, loadIcon;
+import 'package:flutter_hbb/common.dart' show isMacOS, isWindows, loadIcon;
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
@@ -12,11 +12,18 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 
 import 'control_center_menu.dart';
+import 'security_panel.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
 
 const myDeskSessionBarColor = Color(0xffe9ecf1);
 const _titleColor = Color(0xff28313d);
+
+// Windows uses a taller bar (36 px, see kDesktopRemoteTabBarHeight), so text and
+// tabs scale up with it; macOS keeps the compact bar beside the traffic lights.
+final double _font = isWindows ? 13 : 12;
+final double _smallFont = isWindows ? 12 : 11;
+final double _tabHeight = isWindows ? 30 : 24;
 
 class MyDeskSessionTitleBar extends StatelessWidget {
   const MyDeskSessionTitleBar({
@@ -38,13 +45,13 @@ class MyDeskSessionTitleBar extends StatelessWidget {
       final ffi = session.connected.value;
 
       return DefaultTextStyle(
-        style: const TextStyle(fontSize: 12, color: _titleColor),
+        style: TextStyle(fontSize: _font, color: _titleColor),
         child: Row(
           children: [
             if (!isMacOS)
               Padding(
-                padding: const EdgeInsets.only(left: 8),
-                child: loadIcon(16),
+                padding: const EdgeInsets.only(left: 10),
+                child: loadIcon(isWindows ? 18 : 16),
               ),
             if (tabs.length > 1)
               Expanded(flex: 2, child: peerTabs)
@@ -52,16 +59,17 @@ class MyDeskSessionTitleBar extends StatelessWidget {
               Flexible(
                 flex: 2,
                 child: Container(
-                  constraints: const BoxConstraints(maxWidth: 124),
+                  constraints: const BoxConstraints(maxWidth: 160),
                   margin: const EdgeInsets.only(left: 8, right: 6),
                   child: Text(
                     myDeskDeviceName(page.id, ffi),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w500),
                   ),
                 ),
               ),
-              _SecurityShield(id: page.id),
+              _SecurityShield(id: page.id, ffi: ffi),
               const SizedBox(width: 8),
             ],
             Expanded(
@@ -83,58 +91,68 @@ class MyDeskSessionTitleBar extends StatelessWidget {
 }
 
 class _SecurityShield extends StatelessWidget {
-  const _SecurityShield({required this.id});
+  const _SecurityShield({required this.id, required this.ffi});
 
   final String id;
+  final FFI? ffi;
 
   @override
   Widget build(BuildContext context) {
     return Obx(() {
-      final connection = ConnectionTypeState.find(id);
-      final valid = connection.isValid();
-      final encrypted = connection.secure.value == ConnectionType.strSecure;
-      final direct = connection.direct.value == ConnectionType.strDirect;
-      final fingerprint = FingerprintState.find(id).value;
-      final streamType = connection.stream_type.value;
-      final lan = streamType == 'LAN' || streamType == 'LAN (unverified)';
-      final lanUnverified = streamType == 'LAN (unverified)';
-      final security = lanUnverified
-          ? tr('对方身份未经核实')
-          : encrypted
-              ? tr('加密连接')
-              : tr('未加密连接');
-      final transport = lan
-          ? tr('局域网直连')
-          : direct
-              ? tr('直连')
-              : tr('中继');
-      final trusted = encrypted && !lanUnverified;
+      final security = MdSessionSecurity(id);
+      final valid = security.valid;
+      final color = !valid
+          ? const Color(0xff818995)
+          : security.trusted
+              ? const Color(0xff327b59)
+              : const Color(0xffb8681f);
+      final ffi = this.ffi;
+      final open = valid && ffi != null && !ffi.closed;
       return Tooltip(
-        message: [
-          if (valid) '$security / $transport' else tr('正在连接'),
-          if (valid && fingerprint.isNotEmpty) tr('指纹 {0}', [fingerprint]),
-        ].join('\n'),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              trusted ? Icons.verified_user_outlined : Icons.shield_outlined,
-              size: 15,
-              color: !valid
-                  ? const Color(0xff818995)
-                  : trusted
-                      ? const Color(0xff327b59)
-                      : const Color(0xffa46832),
-            ),
-            if (valid && lan) ...[
-              const SizedBox(width: 4),
-              Text(
-                tr('局域网'),
-                style: const TextStyle(
-                    fontSize: 11, height: 1.2, color: Color(0xff646a73)),
+        message: valid
+            ? '${security.summary} / ${security.transport}'
+            : tr('正在连接'),
+        waitDuration: const Duration(milliseconds: 600),
+        child: Builder(
+          builder: (anchor) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            // Keep clicks from starting a window drag on the title bar.
+            onPanStart: (_) {},
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(5),
+                hoverColor: Colors.black.withAlpha(13),
+                onTap: open ? () => showMdSecurityPanel(anchor, ffi) : null,
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        security.trusted
+                            ? Icons.verified_user_outlined
+                            : Icons.gpp_maybe_outlined,
+                        size: isWindows ? 16 : 15,
+                        color: color,
+                      ),
+                      if (valid && security.lan) ...[
+                        const SizedBox(width: 4),
+                        Text(
+                          tr('局域网'),
+                          style: TextStyle(
+                              fontSize: _smallFont,
+                              height: 1.2,
+                              color: const Color(0xff646a73)),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ),
-            ],
-          ],
+            ),
+          ),
         ),
       );
     });
@@ -207,7 +225,7 @@ class _MonitorTabsState extends State<_MonitorTabs> {
   }
 
   Widget _monitor(String label, {required bool selected, VoidCallback? onTap}) {
-    const radius = BorderRadius.vertical(top: Radius.circular(7));
+    const radius = BorderRadius.vertical(top: Radius.circular(8));
     return Padding(
       padding: const EdgeInsets.only(right: 3),
       child: GestureDetector(
@@ -225,18 +243,18 @@ class _MonitorTabsState extends State<_MonitorTabs> {
               onTap: onTap,
               borderRadius: radius,
               child: SizedBox(
-                height: 24,
+                height: _tabHeight,
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  padding: EdgeInsets.symmetric(horizontal: isWindows ? 12 : 8),
                   child: Row(
                     children: [
-                      const Icon(Icons.monitor_outlined,
-                          size: 13, color: _titleColor),
-                      const SizedBox(width: 5),
+                      Icon(Icons.monitor_outlined,
+                          size: isWindows ? 15 : 13, color: _titleColor),
+                      const SizedBox(width: 6),
                       Text(
                         label,
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: _smallFont,
                           color: _titleColor,
                           fontWeight:
                               selected ? FontWeight.w600 : FontWeight.w400,
@@ -354,10 +372,10 @@ class _SessionStatusState extends State<_SessionStatus> {
           const SizedBox(width: 6),
           Text(
             time,
-            style: const TextStyle(
+            style: TextStyle(
               color: _titleColor,
-              fontSize: 11,
-              fontFeatures: [FontFeature.tabularFigures()],
+              fontSize: _smallFont,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ],
@@ -390,15 +408,15 @@ class _SignalBars extends StatelessWidget {
       child: Semantics(
         label: tr('连接信号 {0}/4', [bars]),
         child: SizedBox(
-          height: 13,
+          height: isWindows ? 15 : 13,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               for (var i = 0; i < 4; i++)
                 Container(
                   margin: const EdgeInsets.only(right: 1.5, bottom: 1),
-                  width: 2.5,
-                  height: 4 + i * 2.5,
+                  width: isWindows ? 3 : 2.5,
+                  height: isWindows ? 5 + i * 3 : 4 + i * 2.5,
                   decoration: BoxDecoration(
                     color: i < bars ? color : const Color(0xffa7afbb),
                     borderRadius: BorderRadius.circular(1),
