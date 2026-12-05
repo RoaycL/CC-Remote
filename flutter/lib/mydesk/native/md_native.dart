@@ -48,7 +48,43 @@ Future<MdAlertReply?> mdNativeAlert({
   bool checked = false,
   ({bool secure, String placeholder, String value})? input,
   ({int index, int seconds, bool auto})? countdown,
+  Object? owner,
 }) async {
+  if (!mdNativeAvailable) return null;
+  final token = Object();
+  _alert = (owner: owner, token: token);
+  try {
+    return await _alertCall(title, message, buttons, style, cancel, destructive,
+        checkbox, checked, input, countdown);
+  } finally {
+    if (identical(_alert?.token, token)) _alert = null;
+  }
+}
+
+({Object? owner, Object token})? _alert;
+
+/// Closes the native sheet only if [owner] (e.g. a session's dialog
+/// manager) opened it, so another tab's dismissAll leaves it alone.
+void mdNativeDismissFor(Object owner) {
+  final alert = _alert;
+  if (alert != null && identical(alert.owner, owner)) {
+    _alert = null;
+    mdNativeDismissAlerts();
+  }
+}
+
+Future<MdAlertReply?> _alertCall(
+  String title,
+  String message,
+  List<String> buttons,
+  String style,
+  int? cancel,
+  int? destructive,
+  String? checkbox,
+  bool checked,
+  ({bool secure, String placeholder, String value})? input,
+  ({int index, int seconds, bool auto})? countdown,
+) async {
   final reply = await mdNativeCall<Map<Object?, Object?>>('alert', {
     'title': title,
     'message': message,

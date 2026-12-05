@@ -2928,6 +2928,22 @@ def patch_macos_native(overlay):
     anchor = "    public func setMethodHandler(registrar: FlutterPluginRegistrar) {\n"
     overlay.literal(swift, "MyDesk native bridge registration", anchor,
                     anchor + "        MdNative.register(registrar) // MYDESK_UI\n")
+    common = "flutter/lib/common.dart"
+    anchor = "import 'package:flutter_hbb/mydesk/widgets/md_legacy_dialog.dart'; // MYDESK_UI\n"
+    overlay.literal(common, "MyDesk native dialogs import", anchor,
+                    anchor + "import 'package:flutter_hbb/mydesk/native/md_native.dart'; // MYDESK_UI\n"
+                    "import 'package:flutter_hbb/mydesk/remote/native_msgbox.dart'; // MYDESK_UI\n")
+    # macOS: connection errors and notices as native alert sheets.
+    anchor = "    int? submitTimeout}) {\n  dialogManager.dismissAll();\n"
+    overlay.literal(common, "MyDesk native msgbox", anchor,
+                    anchor + "  if (mdNativeMsgBox(sessionId, type, title, text, link, dialogManager, // MYDESK_UI\n"
+                    "      hasCancel: hasCancel, reconnect: reconnect, reconnectTimeout: reconnectTimeout,\n"
+                    "      onSubmit: onSubmit, submitTimeout: submitTimeout)) {\n"
+                    "    return;\n"
+                    "  }\n")
+    anchor = "  void dismissAll() {\n    _dialogs.forEach((key, value) {"
+    overlay.literal(common, "MyDesk native sheets follow dismissAll", anchor,
+                    "  void dismissAll() {\n    mdNativeDismissFor(this); // MYDESK_UI\n    _dialogs.forEach((key, value) {")
     tabbar = "flutter/lib/desktop/widgets/tabbar_widget.dart"
     anchor = "import '../../mydesk/widgets/caption_button.dart'; // MYDESK_UI\n"
     overlay.literal(tabbar, "MyDesk native title bar import", anchor,

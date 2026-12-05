@@ -280,12 +280,12 @@ final class MdNativeAlert: NSObject {
            var seconds = countdown["seconds"] as? Int, seconds > 0 {
             let button = alert.buttons[index]
             let auto = countdown["auto"] as? Bool == true
-            button.title = "\(titles[index]) (\(seconds))"
+            button.title = "\(titles[index]) (\(seconds)s)"
             let timer = Timer(timeInterval: 1, repeats: true) { [weak self, weak button] timer in
                 guard let button = button else { timer.invalidate(); return }
                 seconds -= 1
                 if seconds > 0 {
-                    button.title = "\(titles[index]) (\(seconds))"
+                    button.title = "\(titles[index]) (\(seconds)s)"
                     return
                 }
                 timer.invalidate()
