@@ -39,7 +39,9 @@ class FavoritesPage extends StatelessWidget {
                     alignment: Alignment.centerRight,
                     child: _GreyButton(
                       label: tr('添加收藏设备'),
-                      height: 24,
+                      // UU Windows add_favorite asset: 122×32.
+                      height: MdWin.on ? 32 : 24,
+                      minWidth: MdWin.on ? 122 : 72,
                       onTap: () => showMdAddFavorite(context),
                     ),
                   ),
@@ -229,8 +231,13 @@ class _Empty extends StatelessWidget {
 class _GreyButton extends StatefulWidget {
   final String label;
   final double height;
+  final double minWidth;
   final VoidCallback? onTap;
-  const _GreyButton({required this.label, required this.height, this.onTap});
+  const _GreyButton(
+      {required this.label,
+      required this.height,
+      this.minWidth = 72,
+      this.onTap});
 
   @override
   State<_GreyButton> createState() => _GreyButtonState();
@@ -251,7 +258,7 @@ class _GreyButtonState extends State<_GreyButton> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
           height: widget.height,
-          constraints: const BoxConstraints(minWidth: 72),
+          constraints: BoxConstraints(minWidth: widget.minWidth),
           padding: const EdgeInsets.symmetric(horizontal: 14),
           decoration: BoxDecoration(
             color: !enabled
@@ -383,7 +390,9 @@ class _AddFavoriteDialogState extends State<_AddFavoriteDialog> {
                     _field(tr('设备验证码（可选）'), _code, tr('请输入设备验证码'),
                         obscure: true),
                     const _RowDivider(),
-                    _field(tr('备注名称（可选）'), _name, tr('请输入名称')),
+                    // UU macOS Assist.Favorite.remarkCounter: "%d/40".
+                    _field(tr('备注名称（可选）'), _name, tr('请输入名称'),
+                        maxLength: 40, counter: !MdWin.on),
                   ]),
                 ),
               ),
@@ -421,7 +430,10 @@ class _AddFavoriteDialogState extends State<_AddFavoriteDialog> {
   }
 
   Widget _field(String label, TextEditingController c, String hint,
-      {bool autofocus = false, bool obscure = false}) {
+      {bool autofocus = false,
+      bool obscure = false,
+      int maxLength = 64,
+      bool counter = false}) {
     return SizedBox(
       height: 57,
       child: Padding(
@@ -442,7 +454,7 @@ class _AddFavoriteDialogState extends State<_AddFavoriteDialog> {
               onSubmitted: (_) {
                 if (_cleanId.isNotEmpty && !_busy) _add();
               },
-              inputFormatters: [LengthLimitingTextInputFormatter(64)],
+              inputFormatters: [LengthLimitingTextInputFormatter(maxLength)],
               style: const TextStyle(fontSize: 13, color: MdColors.textPrimary),
               decoration: InputDecoration(
                 isDense: true,
@@ -453,12 +465,30 @@ class _AddFavoriteDialogState extends State<_AddFavoriteDialog> {
                 fillColor: Colors.white,
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                suffixIconConstraints:
+                    const BoxConstraints(minWidth: 0, minHeight: 0),
+                suffixIcon: counter
+                    ? Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ValueListenableBuilder<TextEditingValue>(
+                          valueListenable: c,
+                          builder: (_, v, __) => Text(
+                              '${v.text.length}/$maxLength',
+                              style: const TextStyle(
+                                  fontSize: 11, color: MdColors.textTertiary)),
+                        ),
+                      )
+                    : null,
+                // UU Windows QSS 24–27: R4, 1 px black 24/255.
                 enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(5),
-                  borderSide: const BorderSide(color: Color(0xFFDCDFE4)),
+                  borderRadius: BorderRadius.circular(MdWin.on ? 4 : 5),
+                  borderSide: BorderSide(
+                      color: MdWin.on
+                          ? MdWin.fieldBorder
+                          : const Color(0xFFDCDFE4)),
                 ),
                 focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(5),
+                  borderRadius: BorderRadius.circular(MdWin.on ? 4 : 5),
                   borderSide:
                       const BorderSide(color: Color(0xFF6E9BF5), width: 2),
                 ),

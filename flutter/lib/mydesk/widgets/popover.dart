@@ -19,12 +19,15 @@ class MdGlass extends StatelessWidget {
   final double radius;
   final EdgeInsetsGeometry padding;
   final bool glass;
+  // Flat-card outline; defaults to the shared card border.
+  final Color? borderColor;
 
   const MdGlass({
     super.key,
     required this.child,
     this.radius = 14,
     this.padding = EdgeInsets.zero,
+    this.borderColor,
     bool? glass,
   }) : glass = glass ?? false;
 
@@ -37,7 +40,7 @@ class MdGlass extends StatelessWidget {
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: r,
-          border: Border.all(color: MdColors.cardBorder),
+          border: Border.all(color: borderColor ?? MdColors.cardBorder),
           boxShadow: const [
             BoxShadow(
                 color: Color(0x1F000000), blurRadius: 24, offset: Offset(0, 8)),
@@ -176,6 +179,10 @@ class MdMenuItem extends StatefulWidget {
   final VoidCallback? onTap;
   final Color? color;
   final Widget? trailing;
+  // Overrides for menus that copy a specific UU control (e.g. a combo box).
+  final double? height;
+  final double? radius;
+  final double? fontSize;
 
   const MdMenuItem({
     super.key,
@@ -184,6 +191,9 @@ class MdMenuItem extends StatefulWidget {
     this.onTap,
     this.color,
     this.trailing,
+    this.height,
+    this.radius,
+    this.fontSize,
   });
 
   @override
@@ -221,11 +231,12 @@ class _MdMenuItemState extends State<MdMenuItem> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 90),
           // UU's Mac menu items are 24 pt (native menu metrics).
-          height: glass ? 24 : 36,
+          height: widget.height ?? (glass ? 24 : 36),
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(glass ? 8 : 6),
+            borderRadius:
+                BorderRadius.circular(widget.radius ?? (glass ? 8 : 6)),
           ),
           child: Row(
             children: [
@@ -236,7 +247,8 @@ class _MdMenuItemState extends State<MdMenuItem> {
               Expanded(
                 child: Text(
                   widget.label,
-                  style: TextStyle(fontSize: 13, color: fg, height: 1.2),
+                  style: TextStyle(
+                      fontSize: widget.fontSize ?? 13, color: fg, height: 1.2),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -265,13 +277,16 @@ class MdMenuDivider extends StatelessWidget {
 /// Menu-shaped popover body.
 class MdMenuSurface extends StatelessWidget {
   final List<Widget> children;
-  const MdMenuSurface({super.key, required this.children});
+  final double? radius;
+  final double? padding;
+  const MdMenuSurface(
+      {super.key, required this.children, this.radius, this.padding});
 
   @override
   Widget build(BuildContext context) => MdGlass(
         glass: mdGlassPlatform,
-        radius: mdGlassPlatform ? 14 : 8,
-        padding: const EdgeInsets.all(5),
+        radius: radius ?? (mdGlassPlatform ? 14 : 8),
+        padding: EdgeInsets.all(padding ?? 5),
         child: Column(mainAxisSize: MainAxisSize.min, children: children),
       );
 }

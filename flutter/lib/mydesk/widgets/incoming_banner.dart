@@ -693,7 +693,9 @@ class _PillState extends State<_Pill> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
-          height: 26,
+          // UU Windows controlled/disconnect_btn asset: 80×28.
+          height: MdWin.on ? 28 : 26,
+          constraints: BoxConstraints(minWidth: MdWin.on ? 80 : 0),
           padding: const EdgeInsets.symmetric(horizontal: 10),
           alignment: Alignment.center,
           decoration: BoxDecoration(

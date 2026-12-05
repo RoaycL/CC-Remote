@@ -133,7 +133,8 @@ class _RecorderState extends State<_Recorder> {
       _unsupported = null;
       if (name == null && !_modifierKeys.contains(e.logicalKey)) {
         final l = e.logicalKey;
-        _unsupported = l.keyLabel.isNotEmpty ? l.keyLabel : (l.debugName ?? '?');
+        _unsupported =
+            l.keyLabel.isNotEmpty ? l.keyLabel : (l.debugName ?? '?');
       }
     });
     return KeyEventResult.handled;
@@ -165,12 +166,7 @@ class _RecorderState extends State<_Recorder> {
   }
 
   List<String> get _caps {
-    const macCaps = {
-      'primary': '⌘',
-      'ctrl': '⌃',
-      'alt': '⌥',
-      'shift': '⇧'
-    };
+    const macCaps = {'primary': '⌘', 'ctrl': '⌃', 'alt': '⌥', 'shift': '⇧'};
     const pcCaps = {'primary': 'Ctrl', 'alt': 'Alt', 'shift': 'Shift'};
     return [
       for (final m in const ['ctrl', 'alt', 'shift', 'primary'])
@@ -216,9 +212,8 @@ class _RecorderState extends State<_Recorder> {
       _ when _key != null && _mods.isEmpty => (
           Icons.error_outline_rounded,
           const Color(0xFFE63E2A),
-          tr('需要包含至少一个修饰键（{0}）', [
-            _isMac ? '⌘ / ⌃ / ⌥ / ⇧' : 'Ctrl / Alt / Shift'
-          ])
+          tr('需要包含至少一个修饰键（{0}）',
+              [_isMac ? '⌘ / ⌃ / ⌥ / ⇧' : 'Ctrl / Alt / Shift'])
         ),
       _ when conflict != null => (
           Icons.warning_amber_rounded,
@@ -241,9 +236,11 @@ class _RecorderState extends State<_Recorder> {
       child: MdDialogFrame(
         title: tr('设置快捷键'),
         width: 400,
+        // UU Windows QSS 168–170: editor shell R7, 1 px gray 117 at 115/255.
+        winRadius: 7,
+        winBorder: MdWin.shellBorder,
         actions: [
-          MdButton(
-              label: tr('取消'), onTap: () => Navigator.of(context).pop()),
+          MdButton(label: tr('取消'), onTap: () => Navigator.of(context).pop()),
           MdButton(
             label: conflict != null ? tr('替换') : tr('保存'),
             kind: MdButtonKind.primary,
@@ -256,8 +253,8 @@ class _RecorderState extends State<_Recorder> {
           children: [
             Text(
               tr('为「{0}」按下新的组合键', [widget.actionLabel]),
-              style: const TextStyle(
-                  fontSize: 13, color: MdColors.textSecondary),
+              style:
+                  const TextStyle(fontSize: 13, color: MdColors.textSecondary),
             ),
             const SizedBox(height: 12),
             Container(
@@ -265,9 +262,12 @@ class _RecorderState extends State<_Recorder> {
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: Colors.white.mdAlpha(0.7),
-                borderRadius: BorderRadius.circular(10),
+                // UU Windows capture card: R4, 1 px black 15/255.
+                borderRadius: BorderRadius.circular(MdWin.on ? 4 : 10),
                 border: Border.all(
-                    color: caps.isEmpty ? MdColors.cardBorder : MdColors.accent,
+                    color: caps.isEmpty
+                        ? (MdWin.on ? MdWin.softBorder : MdColors.cardBorder)
+                        : MdColors.accent,
                     width: caps.isEmpty ? 1 : 1.5),
               ),
               child: caps.isEmpty

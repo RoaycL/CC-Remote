@@ -1,6 +1,7 @@
 // MyDesk desktop UI — design tokens.
 // Light, airy layout: grey sidebar + white content, blue accent.
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show MyTheme;
 
@@ -21,8 +22,12 @@ ThemeData mdThemeData() {
     // scrollbars with a black 64/255 handle.
     tooltipTheme: defaultTargetPlatform == TargetPlatform.windows
         ? TooltipThemeData(
-            textStyle:
-                const TextStyle(fontSize: 12, color: MdColors.textPrimary),
+            // QSS 121: 12/400, line height 18, text black 0xE6.
+            textStyle: const TextStyle(
+                fontSize: 12,
+                height: 1.5,
+                fontWeight: FontWeight.w400,
+                color: Color(0xE6000000)),
             decoration: BoxDecoration(
               color: Colors.white,
               border: Border.all(color: const Color(0x23000000)),
@@ -31,10 +36,18 @@ ThemeData mdThemeData() {
           )
         : base.tooltipTheme,
     scrollbarTheme: defaultTargetPlatform == TargetPlatform.windows
-        ? const ScrollbarThemeData(
-            thickness: WidgetStatePropertyAll(4),
-            radius: Radius.circular(1),
-            thumbColor: WidgetStatePropertyAll(Color(0x40000000)),
+        ? ScrollbarThemeData(
+            // QSS 122–126: 4 wide, R1, min 8, 2 from the edge; darker while
+            // hovered or dragged.
+            thickness: const WidgetStatePropertyAll(4),
+            radius: const Radius.circular(1),
+            crossAxisMargin: 2,
+            minThumbLength: 8,
+            thumbColor: WidgetStateProperty.resolveWith((states) =>
+                states.contains(WidgetState.hovered) ||
+                        states.contains(WidgetState.dragged)
+                    ? const Color(0x73000000)
+                    : const Color(0x40000000)),
           )
         : base.scrollbarTheme,
     textSelectionTheme: TextSelectionThemeData(
@@ -91,6 +104,11 @@ class MdWin {
   static const hover = Color(0xFFE9EEF1);
   static const cardBorder = Color(0xFFE4E4E4);
   static const toolSep = Color(0xFFDFE1E3);
+  // QSS kBorderBlackAlpha24 / 15: input and card outlines.
+  static const fieldBorder = Color(0x18000000);
+  static const softBorder = Color(0x0F000000);
+  // QSS kBorderGray117Alpha115: dialog shells such as the shortcut recorder.
+  static const shellBorder = Color(0x73757575);
 }
 
 class MdSizes {
@@ -99,7 +117,8 @@ class MdSizes {
   static const sidebarWidth = 240.0;
   static const sidebarMinWidth = 200.0;
   // Windows: UU's title bar buttons are 48×48, so the bar is 48 high.
-  static final topBarHeight = (defaultTargetPlatform == TargetPlatform.windows) ? 48.0 : 52.0;
+  static final topBarHeight =
+      (defaultTargetPlatform == TargetPlatform.windows) ? 48.0 : 52.0;
   static const contentMaxWidth = 680.0;
   // 设备列表随窗口铺开（UU 同款），只在超宽窗口时封顶
   static const listMaxWidth = 1080.0;
@@ -117,8 +136,7 @@ class MdText {
       fontSize: 14, fontWeight: FontWeight.w500, color: MdColors.textPrimary);
   static const itemOffline = TextStyle(
       fontSize: 14, fontWeight: FontWeight.w400, color: MdColors.textMuted);
-  static const itemDim =
-      TextStyle(fontSize: 14, color: MdColors.textTertiary);
+  static const itemDim = TextStyle(fontSize: 14, color: MdColors.textTertiary);
   static const title = TextStyle(
       fontSize: 16, fontWeight: FontWeight.w600, color: MdColors.textPrimary);
   static const h2 = TextStyle(

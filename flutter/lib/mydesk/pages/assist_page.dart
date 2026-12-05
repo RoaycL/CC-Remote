@@ -135,7 +135,7 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
     final id = model.serverId.text;
     final code = model.serverPasswd.text;
     return Container(
-      decoration: mdCard(),
+      decoration: _assistCard(),
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -195,6 +195,7 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
       ),
     );
   }
+
   static const _labelRowHeight = 24.0;
 
   Widget _codeColumn(BuildContext context, String id, String code) {
@@ -323,7 +324,6 @@ class _MethodChipState extends State<_MethodChip> {
       );
 }
 
-
 class _PartnerCard extends StatefulWidget {
   const _PartnerCard();
 
@@ -356,7 +356,7 @@ class _PartnerCardState extends State<_PartnerCard> {
   Widget build(BuildContext context) {
     final can = _ctrl.text.trim().isNotEmpty;
     return Container(
-      decoration: mdCard(),
+      decoration: _assistCard(),
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -460,9 +460,11 @@ class _SmallButton extends StatelessWidget {
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        // UU Windows #copyWidget: R4, 1 px black 15/255.
         decoration: BoxDecoration(
           color: MdColors.pillGrey,
-          borderRadius: BorderRadius.circular(5),
+          borderRadius: BorderRadius.circular(MdWin.on ? 4 : 5),
+          border: MdWin.on ? Border.all(color: MdWin.softBorder) : null,
         ),
         child: Text(label,
             style: const TextStyle(
@@ -473,3 +475,12 @@ class _SmallButton extends StatelessWidget {
     );
   }
 }
+
+// UU Windows #localWidget / #remoteWidget (QSS 75–84): R4, 1 px black 24/255.
+BoxDecoration _assistCard() => MdWin.on
+    ? BoxDecoration(
+        color: MdColors.cardBg,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: MdWin.fieldBorder),
+      )
+    : mdCard();

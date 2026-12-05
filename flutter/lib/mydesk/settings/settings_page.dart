@@ -1229,9 +1229,7 @@ class _ButtonState extends State<_Button> {
               color: bg, borderRadius: BorderRadius.circular(_mac ? 6 : 6)),
           child: Text(widget.label,
               style: TextStyle(
-                  fontSize: 13,
-                  color: fg,
-                  fontWeight: FontWeight.w500)),
+                  fontSize: 13, color: fg, fontWeight: FontWeight.w500)),
         ),
       ),
     );
@@ -1306,38 +1304,63 @@ class _Select<T> extends StatelessWidget {
               anchor: anchor,
               width: 200,
               gap: 4,
-              builder: (ctx) => MdMenuSurface(children: [
-                for (final o in options)
-                  MdMenuItem(
-                    label: o.label,
-                    trailing: o.value == value
-                        ? Icon(_mac ? Icons.check_rounded : Icons.circle,
-                            size: _mac ? 15 : 7, color: MdColors.accent)
-                        : null,
-                    onTap: () => Navigator.of(ctx).pop(o.value),
-                  ),
-              ]),
+              // UU Windows QComboBox list (uu-qss 113–114): padding 4,
+              // square corners, 44 px options in 14 px type.
+              builder: (ctx) => MdMenuSurface(
+                  radius: MdWin.on ? 2 : null,
+                  padding: MdWin.on ? 4 : null,
+                  children: [
+                    for (final o in options)
+                      MdMenuItem(
+                        label: o.label,
+                        height: MdWin.on ? 44 : null,
+                        radius: MdWin.on ? 2 : null,
+                        fontSize: MdWin.on ? 14 : null,
+                        trailing: o.value == value
+                            ? Icon(_mac ? Icons.check_rounded : Icons.circle,
+                                size: _mac ? 15 : 7, color: MdColors.accent)
+                            : null,
+                        onTap: () => Navigator.of(ctx).pop(o.value),
+                      ),
+                  ]),
             );
             if (picked != null && picked != value) await onChanged(picked);
           },
           child: Container(
             height: _mac ? 24 : 32,
-            padding: EdgeInsets.symmetric(horizontal: _mac ? 8 : 12),
+            // UU Windows QComboBox: R4, 1 px border, left padding 12, 14 px
+            // text and a 24×24 arrow slot.
+            padding: EdgeInsets.only(
+                left: _mac ? 8 : 12, right: _mac ? 8 : (MdWin.on ? 4 : 12)),
             decoration: BoxDecoration(
-              color: _mac ? Colors.transparent : const Color(0xFFF4F5F7),
-              borderRadius: BorderRadius.circular(6),
+              color: _mac
+                  ? Colors.transparent
+                  : MdWin.on
+                      ? Colors.white
+                      : const Color(0xFFF4F5F7),
+              borderRadius: BorderRadius.circular(MdWin.on ? 4 : 6),
+              border: MdWin.on ? Border.all(color: MdWin.fieldBorder) : null,
             ),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
               Text(label.isEmpty ? '—' : label,
                   style: TextStyle(
-                      fontSize: _mac ? 13 : 13.5, color: MdColors.textPrimary)),
-              const SizedBox(width: 6),
-              Icon(
-                  _mac
-                      ? Icons.unfold_more_rounded
-                      : Icons.keyboard_arrow_down_rounded,
-                  size: _mac ? 15 : 18,
-                  color: MdColors.textSecondary),
+                      fontSize: _mac
+                          ? 13
+                          : MdWin.on
+                              ? 14
+                              : 13.5,
+                      color: MdColors.textPrimary)),
+              SizedBox(width: MdWin.on ? 2 : 6),
+              SizedBox(
+                width: MdWin.on ? 24 : null,
+                height: MdWin.on ? 24 : null,
+                child: Icon(
+                    _mac
+                        ? Icons.unfold_more_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: _mac ? 15 : 18,
+                    color: MdColors.textSecondary),
+              ),
             ]),
           ),
         ),

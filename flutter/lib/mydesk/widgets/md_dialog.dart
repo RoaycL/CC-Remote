@@ -1,7 +1,8 @@
 // Shared dialog chrome: frame (glass on macOS, flat card elsewhere), buttons,
 // confirm and single-field input dialogs. Used instead of Material
 // AlertDialog so every popup matches the rest of the UI.
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -43,6 +44,9 @@ class MdDialogFrame extends StatelessWidget {
   final Widget? leadingAction;
   final double width;
   final EdgeInsets padding;
+  // Windows-only shell overrides for dialogs that copy a specific UU window.
+  final double? winRadius;
+  final Color? winBorder;
 
   const MdDialogFrame({
     super.key,
@@ -53,6 +57,8 @@ class MdDialogFrame extends StatelessWidget {
     this.leadingAction,
     this.width = 380,
     this.padding = const EdgeInsets.fromLTRB(22, 20, 22, 16),
+    this.winRadius,
+    this.winBorder,
   });
 
   @override
@@ -65,7 +71,12 @@ class MdDialogFrame extends StatelessWidget {
           constraints: BoxConstraints(maxWidth: width, maxHeight: maxH),
           child: MdGlass(
             glass: (defaultTargetPlatform == TargetPlatform.macOS),
-            radius: (defaultTargetPlatform == TargetPlatform.macOS) ? 16 : 10,
+            radius: (defaultTargetPlatform == TargetPlatform.macOS)
+                ? 16
+                : MdWin.on
+                    ? winRadius ?? 10
+                    : 10,
+            borderColor: MdWin.on ? winBorder : null,
             padding: padding,
             child: SizedBox(
               width: width,
@@ -142,7 +153,9 @@ class MdButton extends StatelessWidget {
           backgroundColor: enabled ? bg : bg.mdAlpha(0.5),
           foregroundColor: fg,
           disabledForegroundColor: fg.mdAlpha(0.6),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+          // UU Windows uikit buttons (QSS 192–224) are R4.
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(MdWin.on ? 4 : 7)),
         ),
         onPressed: onTap,
         child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -294,8 +307,7 @@ class MdTextField extends StatelessWidget {
       decoration: InputDecoration(
         isDense: true,
         hintText: hint,
-        hintStyle:
-            const TextStyle(fontSize: 14, color: MdColors.textTertiary),
+        hintStyle: const TextStyle(fontSize: 14, color: MdColors.textTertiary),
         filled: true,
         fillColor: Colors.white,
         contentPadding:
