@@ -5,7 +5,7 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show readableFileSize;
+import 'package:flutter_hbb/common.dart' show readableFileSize, isMacOS;
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:get/get.dart';
@@ -15,7 +15,15 @@ import '../remote/session_state.dart' show myDeskDeviceName;
 import '../theme.dart';
 
 const _border = Color(0xFFE4E4E4);
-const mdTransferPageBg = Color(0xFFF2F4F8);
+// macOS values are measured from UU Mac's 文件传输 window (4.50): #EDEDED
+// window, 24 pt outer margin, 26 pt between the panes and the 传输列表 card,
+// panes white with a 1 pt #E5E5E5 line and 3 pt corners.
+final Color mdTransferPageBg =
+    isMacOS ? const Color(0xFFEDEDED) : const Color(0xFFF2F4F8);
+final EdgeInsets mdTransferPagePadding = isMacOS
+    ? const EdgeInsets.fromLTRB(24, 10, 24, 24)
+    : const EdgeInsets.fromLTRB(20, 12, 20, 16);
+final double mdTransferPaneGap = isMacOS ? 26 : 24;
 
 class MdTransferHeader extends StatelessWidget {
   const MdTransferHeader({super.key, required this.ffi, required this.id});
@@ -25,8 +33,11 @@ class MdTransferHeader extends StatelessWidget {
 
   FileModel get model => ffi.fileModel;
 
+  // UU Mac: 36x20 tags, 本机 #D1D1D1 / #505050, 远端 #CBE3D3 / #47594D.
   static Widget _tag(String text, Color bg, Color fg) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        height: isMacOS ? 20 : null,
+        alignment: isMacOS ? Alignment.center : null,
+        padding: EdgeInsets.symmetric(horizontal: 6, vertical: isMacOS ? 0 : 2),
         decoration:
             BoxDecoration(color: bg, borderRadius: BorderRadius.circular(3)),
         child: Text(text, style: TextStyle(fontSize: 12, color: fg)),
@@ -35,10 +46,11 @@ class MdTransferHeader extends StatelessWidget {
   static Widget _name(String name) => Flexible(
         child: Text(name,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.w700,
-                color: MdColors.textPrimary)),
+            // UU Mac: 20 pt medium black; Windows 24 bold.
+            style: TextStyle(
+                fontSize: isMacOS ? 20 : 24,
+                fontWeight: isMacOS ? FontWeight.w500 : FontWeight.w700,
+                color: isMacOS ? Colors.black : MdColors.textPrimary)),
       );
 
   void _send(FileController from, FileController to) {
@@ -51,6 +63,7 @@ class MdTransferHeader extends StatelessWidget {
   Widget _sendButton(FileController from, FileController to, bool toRemote) {
     return Obx(() {
       final enabled = from.selectedItems.items.isNotEmpty;
+      if (isMacOS) return _macSendButton(from, to, toRemote, enabled);
       return SizedBox(
         height: 28,
         child: TextButton(
@@ -81,6 +94,29 @@ class MdTransferHeader extends StatelessWidget {
     });
   }
 
+  // UU Mac: a bordered white 58x22 button, grey text and arrow while
+  // nothing is selected.
+  Widget _macSendButton(
+      FileController from, FileController to, bool toRemote, bool enabled) {
+    final fg = enabled ? const Color(0xD9000000) : const Color(0xFFACACAC);
+    return _MacBezel(
+      width: 58,
+      height: 22,
+      onTap: enabled ? () => _send(from, to) : null,
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (!toRemote) ...[
+          Icon(Icons.arrow_back, size: 12, color: fg),
+          const SizedBox(width: 3),
+        ],
+        Text(tr('发送'), style: TextStyle(fontSize: 13, color: fg)),
+        if (toRemote) ...[
+          const SizedBox(width: 3),
+          Icon(Icons.arrow_forward, size: 12, color: fg),
+        ],
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     var local = '';
@@ -94,7 +130,9 @@ class MdTransferHeader extends StatelessWidget {
           child: Row(children: [
             _name(local.isEmpty ? tr('本机') : local),
             const SizedBox(width: 10),
-            _tag(tr('本机'), const Color(0xFFE6E8EC), MdColors.textSecondary),
+            isMacOS
+                ? _tag(tr('本机'), const Color(0xFFD1D1D1), const Color(0xFF505050))
+                : _tag(tr('本机'), const Color(0xFFE6E8EC), MdColors.textSecondary),
             const Spacer(),
             _sendButton(model.localController, model.remoteController, true),
           ]),
@@ -104,7 +142,9 @@ class MdTransferHeader extends StatelessWidget {
           child: Row(children: [
             _sendButton(model.remoteController, model.localController, false),
             const Spacer(),
-            _tag(tr('远端'), const Color(0xFFD8F3E6), const Color(0xFF1C9B62)),
+            isMacOS
+                ? _tag(tr('远端'), const Color(0xFFCBE3D3), const Color(0xFF47594D))
+                : _tag(tr('远端'), const Color(0xFFD8F3E6), const Color(0xFF1C9B62)),
             const SizedBox(width: 10),
             _name(myDeskDeviceName(id, ffi)),
           ]),
@@ -313,20 +353,77 @@ class MdFilePane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final base = Theme.of(context);
+    // UU Mac panes: 3 pt corners, 1 pt #E5E5E5 line, 12 pt black list text.
+    final text = isMacOS
+        ? base.textTheme.copyWith(
+            bodyMedium: base.textTheme.bodyMedium
+                ?.copyWith(fontSize: 12, color: Colors.black),
+            bodySmall: base.textTheme.bodySmall
+                ?.copyWith(fontSize: 12, color: Colors.black),
+          )
+        : base.textTheme;
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: const Color(0x18000000)),
+        borderRadius: BorderRadius.circular(isMacOS ? 3 : 4),
+        border: Border.all(
+            color: isMacOS ? const Color(0xFFE5E5E5) : const Color(0x18000000)),
       ),
       child: Theme(
         data: base.copyWith(
           cardColor: Colors.white,
           hoverColor: const Color(0xFFF2F4F8),
+          textTheme: text,
         ),
         child: child,
       ),
     );
   }
 }
+
+/// A macOS push-button bezel as UU Mac draws its path and 发送 buttons:
+/// white, 0.5 pt black 15% line, a soft 0.5 pt drop shadow, 5 pt corners,
+/// darker while pressed.
+class _MacBezel extends StatefulWidget {
+  const _MacBezel(
+      {required this.width,
+      required this.height,
+      required this.child,
+      this.onTap});
+  final double width;
+  final double height;
+  final Widget child;
+  final VoidCallback? onTap;
+  @override
+  State<_MacBezel> createState() => _MacBezelState();
+}
+
+class _MacBezelState extends State<_MacBezel> {
+  bool _down = false;
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: widget.onTap,
+        onTapDown:
+            widget.onTap == null ? null : (_) => setState(() => _down = true),
+        onTapUp: (_) => setState(() => _down = false),
+        onTapCancel: () => setState(() => _down = false),
+        child: Container(
+          width: widget.width,
+          height: widget.height,
+          alignment: Alignment.center,
+          decoration: mdMacBezelDecoration(pressed: _down),
+          child: widget.child,
+        ),
+      );
+}
+
+BoxDecoration mdMacBezelDecoration({bool pressed = false}) => BoxDecoration(
+      color: pressed ? const Color(0xFFE6E6E6) : Colors.white,
+      borderRadius: BorderRadius.circular(5),
+      border: Border.all(color: const Color(0x26000000), width: 0.5),
+      boxShadow: const [
+        BoxShadow(
+            color: Color(0x14000000), blurRadius: 1, offset: Offset(0, 0.5)),
+      ],
+    );

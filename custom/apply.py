@@ -2335,7 +2335,7 @@ def patch_ui(overlay, brand):
     overlay.literal(
         file_manager, "MyDesk UI file transfer layout",
         '          body: Row(\n            children: [\n              if (!isWeb)\n                Flexible(\n                    flex: 3,\n                    child: dropArea(FileManagerView(\n                        model.localController, _ffi, _mouseFocusScope))),\n              Flexible(\n                  flex: 3,\n                  child: dropArea(FileManagerView(\n                      model.remoteController, _ffi, _mouseFocusScope))),\n              Flexible(flex: 2, child: statusList())\n            ],\n          ),',
-        '          body: !isWeb // MYDESK_UI: UU layout (header, two panes, 传输列表)\n              ? ColoredBox(\n                  color: mdTransferPageBg,\n                  child: Padding(\n                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),\n                    child: Column(\n                      crossAxisAlignment: CrossAxisAlignment.stretch,\n                      children: [\n                        MdTransferHeader(ffi: _ffi, id: widget.id),\n                        const SizedBox(height: 10),\n                        Expanded(\n                          flex: 3,\n                          child: Row(\n                            crossAxisAlignment: CrossAxisAlignment.stretch,\n                            children: [\n                              Expanded(\n                                  child: MdFilePane(\n                                      child: dropArea(FileManagerView(\n                                          model.localController,\n                                          _ffi,\n                                          _mouseFocusScope)))),\n                              const SizedBox(width: 24),\n                              Expanded(\n                                  child: MdFilePane(\n                                      child: dropArea(FileManagerView(\n                                          model.remoteController,\n                                          _ffi,\n                                          _mouseFocusScope)))),\n                            ],\n                          ),\n                        ),\n                        const SizedBox(height: 22),\n                        Expanded(\n                            flex: 2,\n                            child: MdTransferList(jobs: jobController)),\n                      ],\n                    ),\n                  ),\n                )\n              : Row(\n            children: [\n              if (!isWeb)\n                Flexible(\n                    flex: 3,\n                    child: dropArea(FileManagerView(\n                        model.localController, _ffi, _mouseFocusScope))),\n              Flexible(\n                  flex: 3,\n                  child: dropArea(FileManagerView(\n                      model.remoteController, _ffi, _mouseFocusScope))),\n              Flexible(flex: 2, child: statusList())\n            ],\n          ),',
+        '          body: !isWeb // MYDESK_UI: UU layout (header, two panes, 传输列表)\n              ? ColoredBox(\n                  color: mdTransferPageBg,\n                  child: Padding(\n                    padding: mdTransferPagePadding,\n                    child: Column(\n                      crossAxisAlignment: CrossAxisAlignment.stretch,\n                      children: [\n                        MdTransferHeader(ffi: _ffi, id: widget.id),\n                        const SizedBox(height: 10),\n                        Expanded(\n                          flex: 3,\n                          child: Row(\n                            crossAxisAlignment: CrossAxisAlignment.stretch,\n                            children: [\n                              Expanded(\n                                  child: MdFilePane(\n                                      child: dropArea(FileManagerView(\n                                          model.localController,\n                                          _ffi,\n                                          _mouseFocusScope)))),\n                              SizedBox(width: mdTransferPaneGap),\n                              Expanded(\n                                  child: MdFilePane(\n                                      child: dropArea(FileManagerView(\n                                          model.remoteController,\n                                          _ffi,\n                                          _mouseFocusScope)))),\n                            ],\n                          ),\n                        ),\n                        SizedBox(height: mdTransferPaneGap),\n                        Expanded(\n                            flex: 2,\n                            child: MdTransferList(jobs: jobController)),\n                      ],\n                    ),\n                  ),\n                )\n              : Row(\n            children: [\n              if (!isWeb)\n                Flexible(\n                    flex: 3,\n                    child: dropArea(FileManagerView(\n                        model.localController, _ffi, _mouseFocusScope))),\n              Flexible(\n                  flex: 3,\n                  child: dropArea(FileManagerView(\n                      model.remoteController, _ffi, _mouseFocusScope))),\n              Flexible(flex: 2, child: statusList())\n            ],\n          ),',
     )
     anchor = "import 'package:flutter_hbb/models/file_model.dart';\n"
     overlay.literal(
@@ -5510,7 +5510,36 @@ def patch_file_path_bar_uu(overlay):
                     "  if (!isWeb) return mdThisPcLabel(translate('This PC'), textStyle); // MYDESK_UI\n  final color = Theme.of(context).iconTheme.color?.withOpacity(0.7);\n  return Row(children: [")
     overlay.literal(fm, "UU file row icons",
                     "                                      child: Row(children: [\n                                        entry.isDrive\n",
-                    "                                      child: Row(children: [\n                                        if (!isWeb) // MYDESK_UI: UU file type icons\n                                          MdFileIcon(\n                                                  name: entry.name,\n                                                  isFile: entry.isFile,\n                                                  isDrive: entry.isDrive)\n                                              .marginOnly(left: 4, right: 8)\n                                        else\n                                        entry.isDrive\n")
+                    "                                      child: Row(children: [\n                                        if (!isWeb) // MYDESK_UI: UU file type icons\n                                          MdFileIcon(\n                                                  name: entry.name,\n                                                  isFile: entry.isFile,\n                                                  isDrive: entry.isDrive)\n                                              .marginOnly(left: isWindows ? 4 : 6, right: 8)\n                                        else\n                                        entry.isDrive\n")
+
+
+def patch_file_list_mac_uu(overlay):
+    # UU Mac 文件传输 (measured from its window): 22 pt striped rows, a 28 pt
+    # header with lines, the full path with a folder icon in a pop-up bezel
+    # and a blue stepper instead of breadcrumbs.
+    consts = "flutter/lib/consts.dart"
+    overlay.literal(consts, "UU Mac file rows",
+                    "const double kDesktopFileTransferRowHeight = 30.0;\nconst double kDesktopFileTransferHeaderHeight = 25.0;",
+                    "// MYDESK_UI: UU Mac file lists use 22 pt rows and a 28 pt header.\nfinal double kDesktopFileTransferRowHeight = (!isWeb && isMacOS) ? 22.0 : 30.0;\nfinal double kDesktopFileTransferHeaderHeight = (!isWeb && isMacOS) ? 28.0 : 25.0;")
+    fm = "flutter/lib/desktop/pages/file_manager_page.dart"
+    overlay.literal(fm, "UU Mac full path",
+                    "                    child: BreadCrumb(\n                      items: items,",
+                    "                    child: (!isWeb && isMacOS) // MYDESK_UI: UU Mac shows the full path\n                        ? mdMacPathLabel(controller.directory.value.path,\n                            thisPc: controller.options.value.isWindows &&\n                                controller.directory.value.path == '/',\n                            pcLabel: translate('This PC'))\n                        : BreadCrumb(\n                      items: items,")
+    overlay.literal(fm, "UU Mac path stepper",
+                    "                ActionIcon(\n                  message: \"\",\n                  icon: Icons.keyboard_arrow_down_rounded,",
+                    "                mdPathDropButton( // MYDESK_UI: UU Mac pop-up stepper\n                  message: \"\",\n                  icon: Icons.keyboard_arrow_down_rounded,")
+    overlay.literal(fm, "UU Mac list header lines",
+                    "    return SizedBox(\n      key: _globalHeaderKey,\n      height: kDesktopFileTransferHeaderHeight,",
+                    "    return Container(\n      key: _globalHeaderKey,\n      decoration: mdFileHeaderDecoration(), // MYDESK_UI\n      height: kDesktopFileTransferHeaderHeight,")
+    overlay.literal(fm, "UU Mac list header text",
+                    "                      child: Text(\n                        name,\n                        style: headerTextStyle,",
+                    "                      child: Text(\n                        name,\n                        style: mdFileHeaderTextStyle(headerTextStyle), // MYDESK_UI")
+    overlay.literal(fm, "UU Mac row stripes",
+                    "                  return rows.elementAt(index);",
+                    "                  return mdFileRowStripe(index, rows.elementAt(index)); // MYDESK_UI")
+    overlay.literal(fm, "UU Mac row tiles",
+                    "                      ? MyTheme.button\n                      : Theme.of(context).cardColor,\n                  borderRadius: BorderRadius.all(\n                    Radius.circular(5.0),\n                  ),",
+                    "                      ? MyTheme.button\n                      : mdFileRowColor(Theme.of(context).cardColor), // MYDESK_UI\n                  borderRadius: BorderRadius.all(\n                    Radius.circular(mdFileRowRadius),\n                  ),")
 
 
 def main():
@@ -5566,6 +5595,7 @@ def main():
             patch_file_pane_uu(overlay)
             patch_even_leading(overlay)
             patch_file_path_bar_uu(overlay)
+            patch_file_list_mac_uu(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

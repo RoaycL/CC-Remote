@@ -108,12 +108,15 @@ class _MdSidebarState extends State<MdSidebar> {
       children: [
         Expanded(child: list),
         Container(height: 1, color: MdColors.divider),
+        // UU (Windows): 设置 sits in the section-header column (18 px icon
+        // 13 in, label 9 after it) below a full-width line, no chevron.
         Padding(
-          padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
-          child: _NavItem(
-            leading: const Icon(Icons.settings_outlined,
-                size: 18, color: MdColors.textSecondary),
+          padding: const EdgeInsets.fromLTRB(3, 10, 6, 8),
+          child: _SectionHeader(
+            icon: Icons.settings_outlined,
             label: tr('设置'),
+            open: false,
+            chevron: false,
             selected: s.nav == MdNav.settings,
             onTap: () => widget.onNavigate(const MdNavState(MdNav.settings)),
           ),
@@ -128,11 +131,15 @@ class _SectionHeader extends StatefulWidget {
   final String label;
   final bool open;
   final VoidCallback onTap;
+  final bool chevron;
+  final bool selected;
   const _SectionHeader(
       {required this.icon,
       required this.label,
       required this.open,
-      required this.onTap});
+      required this.onTap,
+      this.chevron = true,
+      this.selected = false});
 
   @override
   State<_SectionHeader> createState() => _SectionHeaderState();
@@ -156,9 +163,11 @@ class _SectionHeaderState extends State<_SectionHeader> {
               ? const EdgeInsets.symmetric(vertical: 2)
               : const EdgeInsets.only(bottom: 2),
           decoration: BoxDecoration(
-            color: _hover
-                ? (MdWin.on ? MdWin.hover : MdColors.sidebarHover)
-                : Colors.transparent,
+            color: widget.selected
+                ? (MdWin.on ? MdWin.selected : MdColors.sidebarSelected)
+                : _hover
+                    ? (MdWin.on ? MdWin.hover : MdColors.sidebarHover)
+                    : Colors.transparent,
             borderRadius: BorderRadius.circular(MdWin.on ? 4 : 8),
           ),
           child: Row(
@@ -168,7 +177,8 @@ class _SectionHeaderState extends State<_SectionHeader> {
                   size: MdWin.on ? 18 : 16, color: MdColors.textPrimary),
               SizedBox(width: MdWin.on ? 9 : 8),
               Expanded(child: Text(widget.label, style: MdText.section)),
-              Icon(
+              if (widget.chevron)
+                Icon(
                 widget.open
                     ? Icons.keyboard_arrow_up_rounded
                     : Icons.keyboard_arrow_down_rounded,

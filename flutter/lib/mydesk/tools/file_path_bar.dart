@@ -11,15 +11,25 @@
 // chevron. The type colours are the ones those icons use; the drawings are
 // our own.
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show isWeb, isWindows;
+import 'package:flutter_hbb/common.dart' show isWeb, isWindows, isMacOS;
+import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart' show ActionIcon;
+
+import 'file_transfer_chrome.dart' show mdMacBezelDecoration;
 import 'package:flutter_hbb/desktop/widgets/menu_button.dart' as upstream;
 
 const _ink = Color(0xff040b18);
 const _glyph = Color(0xb3040b18); // UU: #040B18 at 0.7
 const _pageLine = Color(0xff9d9c9b);
 
-/// Path bar button height: 36 on Windows (UU svg canvas), 28 on macOS.
-double get mdPathBarHeight => isWindows ? 36 : 28;
+/// UU Mac (measured from its 文件传输 window): 30x24 push buttons 5 pt
+/// apart, a 26 pt path pop-up with a folder icon, the full path in 12 pt and a
+/// blue 18x18 stepper, a 28 pt list header with 1 pt #E6E6E6 lines, 22 pt
+/// rows striped white / #F5F5F5, 16 pt row icons 6 pt after the checkbox
+/// column and 8 pt before the name.
+bool get _mac => !isWeb && isMacOS;
+
+/// Path box height: 36 on Windows (UU svg canvas), 26 on macOS.
+double get mdPathBarHeight => isWindows ? 36 : 26;
 
 /// Drop-in for the upstream file manager's MenuButton with UU's flat 36x36
 /// (Windows) / 28x28 (macOS) buttons: no fill, 4 px corners, a 6% hover
@@ -53,6 +63,44 @@ class _MenuButtonState extends State<MenuButton> {
   bool _hover = false;
   bool _down = false;
 
+  Widget _macButton(bool enabled) {
+    Widget button = MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      child: GestureDetector(
+        onTap: widget.onPressed,
+        onTapDown: enabled ? (_) => setState(() => _down = true) : null,
+        onTapUp: enabled ? (_) => setState(() => _down = false) : null,
+        onTapCancel: () => setState(() => _down = false),
+        child: Container(
+          width: 30,
+          height: 24,
+          alignment: Alignment.center,
+          decoration: mdMacBezelDecoration(pressed: _down),
+          child: SizedBox.square(
+            dimension: 13,
+            child: ColorFiltered(
+              colorFilter: ColorFilter.mode(
+                  enabled ? const Color(0xD9000000) : const Color(0x40000000),
+                  BlendMode.srcIn),
+              child: FittedBox(child: widget.child),
+            ),
+          ),
+        ),
+      ),
+    );
+    if ((widget.tooltip ?? '').isNotEmpty) {
+      button = Tooltip(
+        waitDuration: const Duration(milliseconds: 300),
+        message: widget.tooltip!,
+        child: button,
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2.5, vertical: 1),
+      child: button,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (isWeb) {
@@ -68,6 +116,7 @@ class _MenuButtonState extends State<MenuButton> {
       );
     }
     final enabled = widget.onPressed != null;
+    if (_mac) return _macButton(enabled);
     final side = mdPathBarHeight;
     // UU Mac glyphs are small: icon_file_left 6x11, icon_file_parent 11x6,
     // icon_file_refresh 11x14.
@@ -113,7 +162,7 @@ class _MenuButtonState extends State<MenuButton> {
         child: button,
       );
     }
-    // UU spaces the path bar buttons 2 px apart, centred on the path box.
+    // UU Windows spaces the path bar buttons 2 px apart.
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 1, vertical: 4),
       child: button,
@@ -121,8 +170,9 @@ class _MenuButtonState extends State<MenuButton> {
   }
 }
 
-/// UU's path box (file_combo_*): white, 1 px #DCDFE6 line, 4 px corners.
-BoxDecoration mdPathBoxDecoration() => BoxDecoration(
+/// UU's path box. Windows (file_combo_*): white, 1 px #DCDFE6 line, 4 px
+/// corners. macOS: a pop-up button bezel.
+BoxDecoration mdPathBoxDecoration() => _mac ? mdMacBezelDecoration() : BoxDecoration(
       color: Colors.white,
       border: Border.all(color: const Color(0xffdcdfe6)),
       borderRadius: BorderRadius.circular(4),
@@ -217,8 +267,7 @@ _Kind _kindOf(String name) {
   return _Kind.other;
 }
 
-/// File row icon in UU's colours. Windows draws on a 22 px canvas, macOS on
-/// 18 px for files and 20 px for folders.
+/// File row icon in UU's colours: 22 px on Windows, 16 pt on macOS.
 class MdFileIcon extends StatelessWidget {
   final _Kind _kind;
   final double? size;
@@ -233,8 +282,8 @@ class MdFileIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final box = size ??
-        (isWindows ? 22.0 : (_kind == _Kind.folder ? 20.0 : 18.0));
+    // Windows 22 (UU item_*.svg); macOS rows draw 16 pt icons.
+    final box = size ?? (isWindows ? 22.0 : 16.0);
     return SizedBox.square(
       dimension: box,
       child: CustomPaint(painter: _FileIconPainter(_kind)),
@@ -475,3 +524,113 @@ class _FileIconPainter extends CustomPainter {
   @override
   bool shouldRepaint(_FileIconPainter old) => old.kind != kind;
 }
+
+/// macOS path box content: a folder (or 此电脑) icon and the full path, as
+/// UU Mac shows it instead of breadcrumbs.
+Widget mdMacPathLabel(String path, {required bool thisPc, String? pcLabel}) =>
+    Padding(
+      padding: const EdgeInsets.only(left: 8),
+      child: Row(children: [
+        thisPc
+            ? const MdFileIcon.computer(size: 16)
+            : const SizedBox(
+                width: 18,
+                height: 15,
+                child: CustomPaint(painter: _FileIconPainter(_Kind.folder))),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(thisPc ? (pcLabel ?? path) : path,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, color: Colors.black)),
+        ),
+      ]),
+    );
+
+/// The path box's drop-down: upstream's chevron on Windows/web, UU Mac's
+/// blue 18x18 pop-up stepper on macOS.
+Widget mdPathDropButton(
+        {String? message,
+        required IconData icon,
+        GestureTapCallback? onTap,
+        double iconSize = 20}) =>
+    _mac
+        ? Padding(
+            padding: const EdgeInsets.only(left: 4, right: 3),
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: onTap,
+                child: Container(
+                  width: 18,
+                  height: 18,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF4083F8),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: const CustomPaint(painter: _StepperPainter()),
+                ),
+              ),
+            ),
+          )
+        : ActionIcon(
+            message: message, icon: icon, onTap: onTap, iconSize: iconSize);
+
+class _StepperPainter extends CustomPainter {
+  const _StepperPainter();
+  @override
+  void paint(Canvas canvas, Size s) {
+    final p = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.3
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final cx = s.width / 2;
+    canvas.drawPath(
+        Path()
+          ..moveTo(cx - 3, 7)
+          ..lineTo(cx, 4.5)
+          ..lineTo(cx + 3, 7),
+        p);
+    canvas.drawPath(
+        Path()
+          ..moveTo(cx - 3, 11)
+          ..lineTo(cx, 13.5)
+          ..lineTo(cx + 3, 11),
+        p);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// List header: macOS has 1 pt #E6E6E6 lines above and below.
+BoxDecoration? mdFileHeaderDecoration() => _mac
+    ? const BoxDecoration(
+        border: Border(
+          top: BorderSide(color: Color(0xFFE6E6E6)),
+          bottom: BorderSide(color: Color(0xFFE5E5E5)),
+        ),
+      )
+    : null;
+
+/// List header text: UU Mac 12 pt #292929.
+TextStyle mdFileHeaderTextStyle(TextStyle base) => _mac
+    ? base.copyWith(
+        fontSize: 12, color: const Color(0xFF292929), fontWeight: FontWeight.w400)
+    : base;
+
+/// Row background: UU Mac stripes rows white / #F5F5F5.
+Widget mdFileRowStripe(int index, Widget row) => _mac
+    ? ColoredBox(
+        color: index.isOdd ? const Color(0xFFF5F5F5) : Colors.white,
+        child: row)
+    : row;
+
+/// Row tile colour when not selected: transparent on macOS so the stripe
+/// shows, the card colour elsewhere.
+Color mdFileRowColor(Color card) => _mac ? Colors.transparent : card;
+
+/// Row tile corners: square stripes on macOS, upstream's 5 px elsewhere.
+double get mdFileRowRadius => _mac ? 0 : 5;
