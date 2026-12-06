@@ -3850,6 +3850,14 @@ final class MdFormSheet: NSObject {
         return true
     }
 
+    static func dismissRemoteForm(in window: NSWindow) -> Bool {
+        guard let sheet = sheets.values.first(where: {
+            $0.parent === window && $0.state["remoteSessionID"] is String
+        }) else { return false }
+        sheet.close(notify: true)
+        return true
+    }
+
     /// Updates the sheet the state's token names (ignored once it closed).
     static func update(_ state: [String: Any], channel: FlutterMethodChannel) {
         guard let sheet = sheets[key(channel, state["sheet"])] else { return }

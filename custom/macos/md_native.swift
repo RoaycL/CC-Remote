@@ -84,8 +84,14 @@ enum MdNative {
                 // Any window of this engine (main window, session windows).
                 // Symbols in the form need macOS 11.
                 guard #available(macOS 11.0, *) else { result(false); return }
-                result(MdFormSheet.show(call.arguments as? [String: Any] ?? [:], channel: channel,
-                                        parent: registrar.view?.window))
+                let args = call.arguments as? [String: Any] ?? [:]
+                let parent = registrar.view?.window
+                if let id = args["remoteSessionID"] as? String,
+                   !MdRemoteChrome.canShowForm(id, in: parent) {
+                    result(false)
+                    return
+                }
+                result(MdFormSheet.show(args, channel: channel, parent: parent))
             case "sheetUpdate":
                 MdFormSheet.update(call.arguments as? [String: Any] ?? [:], channel: channel)
                 result(nil)
@@ -438,7 +444,9 @@ final class MdNativeAlert: NSObject {
         lane.current = sheet
         // On top of a form sheet, if one is up.
         var target = root
-        while let attached = target.attachedSheet { target = attached }
+        if !MdFormSheet.dismissRemoteForm(in: root) {
+            while let attached = target.attachedSheet { target = attached }
+        }
         sheet.alert.beginSheetModal(for: target) { [weak root] response in
             let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             sheet.finish(button: sheet.dismissed ? -1 : index)

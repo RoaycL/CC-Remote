@@ -18,9 +18,12 @@ import 'package:uuid/uuid.dart';
 
 import '../i18n/i18n.dart';
 import '../remote/auto_unlock_ui.dart';
+import '../remote/connection_info.dart';
 import '../remote/control_center_menu.dart';
+import '../remote/exit_confirm_dialog.dart';
 import '../remote/session_state.dart';
 import 'md_native.dart';
+import 'md_remote_panels.dart';
 
 class MdRemoteChrome {
   static const _channel = MethodChannel('mydesk/remote_chrome');
@@ -54,7 +57,11 @@ class MdRemoteChrome {
     } on PlatformException catch (error) {
       debugPrint('Native remote chrome attach: $error');
     }
-    if (!stateGlobal.nativeRemoteChrome) _channel.setMethodCallHandler(null);
+    if (!stateGlobal.nativeRemoteChrome) {
+      _channel.setMethodCallHandler(null);
+    } else if (MdRemotePanels.requested) {
+      MdRemotePanels.enabled = await _send<bool>('enablePanels') == true;
+    }
   }
 
   static Future<void> restoreCanvas() => _send<void>('canvas');
@@ -151,6 +158,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                   'status': status.isEmpty ? tr('等待延迟数据') : status.join(' · '),
                   'labels': {
                     'display': translate('Select Monitor'),
+                    if (MdRemotePanels.enabled) 'info': tr('网络延时'),
                     'control': tr('控制中心'),
                     'files': translate('Transfer file'),
                     'chat': translate('Chat'),
@@ -201,7 +209,11 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
       return;
     }
     if (action == 'close') {
-      target.onTabCloseButton?.call();
+      if (MdRemotePanels.enabled) {
+        await _closeTab(target);
+      } else {
+        target.onTabCloseButton?.call();
+      }
       return;
     }
 
@@ -209,11 +221,18 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
     final session = _session(page);
     final ffi = session.connected.value;
     final tabMenu = action == 'tabMenu';
+    final panels = MdRemotePanels.enabled;
     bool current() =>
         mounted &&
         _state.tabs.contains(target) &&
         (tabMenu || identical(_selected, target)) &&
         ffi?.closed != true;
+    bool unblocked() =>
+        current() &&
+        ModalRoute.of(context)?.isCurrent != false &&
+        ffi?.dialogManager.hasOverlays != true;
+    bool panelCurrent() =>
+        unblocked() && ffi?.ffiModel.waitForFirstImage.isFalse == true;
     if (!current()) return;
 
     Future<int?> present(List<Map<String, Object?>> items) => current()
@@ -222,6 +241,42 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         : Future.value();
 
     final ready = ffi != null && ffi.ffiModel.waitForFirstImage.isFalse;
+    Future<int?> presentPanel(Map<String, Object?> state) =>
+        !panelCurrent() || ffi == null
+            ? Future.value()
+            : mdWhileRemoteUnblocked(
+                ffi,
+                panelCurrent,
+                () => MdRemoteChrome._send<int>('panel', {
+                  ...state,
+                  'sessionID': sessionID,
+                  'close': translate('Close'),
+                }),
+                () => unawaited(MdRemoteChrome._send<void>(
+                    'panelDismiss', {'sessionID': sessionID})),
+              );
+
+    if (panels && !unblocked()) return;
+    if (panels && action == 'info' && ready) {
+      await showMdNativeConnectionInfo(
+        ffi,
+        session,
+        present: presentPanel,
+        update: (state) => MdRemoteChrome._send<void>(
+            'panelUpdate', {...state, 'sessionID': sessionID}),
+        current: panelCurrent,
+      );
+      return;
+    }
+    Future<void> confirm(FFI ffi, FutureOr<void> Function() run,
+            {bool restart = false}) =>
+        mdConfirmRemoteCommand(
+          ffi,
+          restart: restart,
+          name: myDeskDeviceName(ffi.id, ffi),
+          current: panelCurrent,
+          run: run,
+        );
     final controls = ready && (action == 'files' || action == 'more')
         ? toolbarControls(context, target.key, ffi)
         : const <TTextMenu>[];
@@ -234,8 +289,18 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
       return;
     }
     if (action == 'control' && ready) {
-      await showMdRemoteControlMenu(context, ffi, session,
-          present: present, current: current);
+      await showMdRemoteControlMenu(
+        context,
+        ffi,
+        session,
+        present: present,
+        current: panels ? panelCurrent : current,
+        panel: panels ? presentPanel : null,
+        confirmLock: panels ? (run) => confirm(ffi, run) : null,
+        customQuality: panels
+            ? (fallback) => mdShowRemoteCustomQuality(ffi, panelCurrent, fallback)
+            : null,
+      );
       return;
     }
 
@@ -315,7 +380,26 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         for (final item in controls) {
           final label = _text(item.child);
           if (label != null && label != translate('Transfer file')) {
-            add(label, item.onPressed);
+            final run = item.onPressed;
+            if (panels && ffi != null && run != null) {
+              switch (item.actionId) {
+                case kShortcutActionRestartRemote:
+                  add(
+                    label,
+                    () => confirm(
+                      ffi,
+                      () => bind.sessionRestartRemoteDevice(
+                          sessionId: ffi.sessionId),
+                      restart: true,
+                    ),
+                  );
+                  continue;
+                case kShortcutActionInsertLock:
+                  add(label, () => confirm(ffi, run));
+                  continue;
+              }
+            }
+            add(label, run);
           }
         }
         if (ready &&
@@ -328,10 +412,13 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                   : 'Start session recording'),
               () => ffi.recordingModel.toggle());
         }
-        if (tabMenu) add(translate('Close'), target.onTabCloseButton);
+        if (tabMenu) {
+          add(translate('Close'),
+              panels ? () => _closeTab(target) : target.onTabCloseButton);
+        }
     }
     if (options.isEmpty) return;
-    final chosen = await present([
+    final items = [
       for (final (index, (label, run, checked)) in options.indexed)
         {
           't': 'item',
@@ -340,9 +427,27 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
           'enabled': run != null,
           if (checked) 'checked': true,
         },
-    ]);
-    if (current() && chosen != null && chosen >= 0 && chosen < options.length) {
+    ];
+    final displayPanel = panels && action == 'display';
+    final chosen = displayPanel
+        ? await presentPanel({
+            'title': translate('Select Monitor'),
+            'items': items,
+          })
+        : await present(items);
+    final valid =
+        displayPanel ? panelCurrent() : (panels ? unblocked() : current());
+    if (valid && chosen != null && chosen >= 0 && chosen < options.length) {
       await options[chosen].$2?.call();
+    }
+  }
+
+  Future<void> _closeTab(TabInfo tab) async {
+    if (tab.onTabCloseButton == null) return;
+    if (await canCloseMyDeskSession(context, widget.controller, tab.key) &&
+        mounted &&
+        _state.tabs.contains(tab)) {
+      widget.controller.closeBy(tab.key);
     }
   }
 

@@ -4305,6 +4305,7 @@ def patch_macos_native(overlay):
                (ROOT / "custom/macos/MdSwiftFileTransfer.swift").read_text() +
                (ROOT / "custom/macos/MdFileTransferWindowController.swift").read_text() +
                (ROOT / "custom/macos/MdRemoteChrome.swift").read_text() +
+               (ROOT / "custom/macos/MdRemotePanel.swift").read_text() +
                "// MYDESK_NATIVE_END\n")
     overlay.block(swift, "MyDesk native bridge",
                   "// MYDESK_UI: traffic lights centred in the custom title bars.\n",

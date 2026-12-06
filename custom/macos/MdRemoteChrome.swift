@@ -30,6 +30,9 @@ final class MdRemoteChrome: NSVisualEffectView {
     private let strip = MdRemoteTabScrollView()
     private let tabs = NSStackView()
     private let signal = NSTextField(labelWithString: "")
+    private let info = MdRemoteChromeButton(symbol: nil)
+    private var panelsEnabled = false
+    private var panel: MdRemotePanel?
     private let leading: NSLayoutConstraint
     private var buttons: [String: MdRemoteChromeButton] = [:]
     private var observers: [NSObjectProtocol] = []
@@ -114,6 +117,22 @@ final class MdRemoteChrome: NSVisualEffectView {
                 result(nil)
             case "menu":
                 self.showMenu(args, result: result)
+            case "enablePanels":
+                result(self.enablePanels())
+            case "panel":
+                self.showPanel(args, result: result)
+            case "panelUpdate":
+                if args["sessionID"] as? String == self.pending?.sessionID {
+                    self.panel?.update(args)
+                }
+                result(nil)
+            case "panelDismiss":
+                DispatchQueue.main.async { [weak self] in
+                    if let self = self, args["sessionID"] as? String == self.pending?.sessionID {
+                        self.panel?.close()
+                    }
+                    result(nil)
+                }
             case "canvas":
                 self.restoreCanvas()
                 result(nil)
@@ -131,6 +150,7 @@ final class MdRemoteChrome: NSVisualEffectView {
         observers = [
             NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
             NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification,
+            NSWindow.willCloseNotification,
             NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
         ].map { name in
             nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
@@ -139,6 +159,9 @@ final class MdRemoteChrome: NSVisualEffectView {
                 case NSWindow.willBeginSheetNotification:
                     self.sheetBeginning = true
                     self.publishFocus(false)
+                    self.panel?.close()
+                case NSWindow.willCloseNotification:
+                    self.panel?.close()
                 case NSWindow.didEndSheetNotification:
                     self.sheetBeginning = false
                     DispatchQueue.main.async { [weak self] in self?.restoreCanvas() }
@@ -207,6 +230,7 @@ final class MdRemoteChrome: NSVisualEffectView {
             let switched = selected != nextSelected
             rows = nextRows
             selected = nextSelected
+            if switched { panel?.close() }
             rebuildTabs(closeLabel: labels["close"] ?? "")
             if switched { restoreCanvas() }
         }
@@ -215,6 +239,15 @@ final class MdRemoteChrome: NSVisualEffectView {
             button.toolTip = labels[action]
             button.setAccessibilityLabel(labels[action])
             button.isEnabled = selected != nil && (ready || action == "close" || action == "more")
+        }
+        if panelsEnabled {
+            if !ready || (pending != nil && pending?.sessionID != selected) {
+                panel?.close()
+                if let window = window { _ = MdFormSheet.dismissRemoteForm(in: window) }
+            }
+            info.isEnabled = selected != nil && ready
+            info.toolTip = args["status"] as? String
+            info.setAccessibilityLabel(labels["info"])
         }
         let delay = args["delay"] as? Int
         signal.stringValue = args["relative"] as? Bool == true
@@ -230,6 +263,57 @@ final class MdRemoteChrome: NSVisualEffectView {
             signal.textColor = NSColor(srgbRed: 237/255, green: 41/255, blue: 58/255, alpha: 1)
         case .none:
             signal.textColor = .secondaryLabelColor
+        }
+        if panelsEnabled {
+            info.attributedTitle = NSAttributedString(string: signal.stringValue, attributes: [
+                .font: signal.font ?? NSFont.systemFont(ofSize: 11),
+                .foregroundColor: info.isEnabled ? (signal.textColor ?? NSColor.labelColor) : NSColor.secondaryLabelColor,
+            ])
+        }
+    }
+
+    private func enablePanels() -> Bool {
+        if panelsEnabled { return true }
+        guard let row = subviews.compactMap({ $0 as? NSStackView }).first,
+              let index = row.arrangedSubviews.firstIndex(of: signal) else { return false }
+        panelsEnabled = true
+        row.removeArrangedSubview(signal)
+        signal.removeFromSuperview()
+        row.insertArrangedSubview(info, at: index)
+        info.widthAnchor.constraint(equalToConstant: 58).isActive = true
+        info.isEnabled = false
+        info.onPress = { [weak self] anchor in
+            guard let self = self, let id = self.selected else { return }
+            self.perform("info", sessionID: id, anchor: anchor)
+        }
+        return true
+    }
+
+    private func canPresentPanel(_ id: String) -> Bool {
+        guard panelsEnabled, let pending = pending, pending.sessionID == id,
+              selected == id, let window = window, window.isKeyWindow,
+              pending.anchor.window === window, !sheetBeginning, window.attachedSheet == nil
+        else { return false }
+        return true
+    }
+
+    static func canShowForm(_ id: String, in window: NSWindow?) -> Bool {
+        let chrome = window?.contentViewController?.view.subviews
+            .compactMap { $0 as? MdRemoteChrome }.first
+        return chrome?.canPresentPanel(id) == true && chrome?.panel == nil
+    }
+
+    private func showPanel(_ args: [String: Any], result: @escaping FlutterResult) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let id = args["sessionID"] as? String,
+                  self.canPresentPanel(id), self.panel == nil, let anchor = self.pending?.anchor
+            else { result(nil); return }
+            let panel = MdRemotePanel(args) { [weak self] answer in
+                self?.panel = nil
+                DispatchQueue.main.async { result(answer) }
+            }
+            self.panel = panel
+            panel.show(below: anchor)
         }
     }
 
@@ -279,8 +363,13 @@ final class MdRemoteChrome: NSVisualEffectView {
         publishFocus(false)
         channel.invokeMethod("action", arguments: ["sessionID": sessionID, "action": action]) {
             [weak self] _ in
-            self?.pending = nil
-            self?.restoreCanvas()
+            guard let self = self else { return }
+            self.pending = nil
+            if self.panelsEnabled {
+                DispatchQueue.main.async { [weak self] in self?.restoreCanvas() }
+            } else {
+                self.restoreCanvas()
+            }
         }
     }
 
