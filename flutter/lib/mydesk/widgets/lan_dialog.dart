@@ -14,7 +14,8 @@ const _kWarnBg = Color(0xFFFFF4E5);
 const _kWarn = Color(0xFFC77700);
 
 void showMdLanUnverified(OverlayDialogManager dialogManager,
-    MyDeskLanSession lan, String requestId, String peerId) {
+    MyDeskLanSession lan, String requestId, String peerId,
+    {required bool encrypted}) {
   if (requestId.isEmpty) return;
   dialogManager.show(
     (setState, close, context) {
@@ -61,21 +62,25 @@ void showMdLanUnverified(OverlayDialogManager dialogManager,
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      tr('在局域网中找到了设备 {0}，但现在无法通过服务器核实它的身份，也没有与它连接过的记录。',
-                          [peerId]),
+                      encrypted
+                          ? tr('在局域网中找到了设备 {0}，但现在无法通过服务器核实它的身份，也没有与它连接过的记录。',
+                              [peerId])
+                          : '${tr('未加密连接')}\n$peerId',
                       style: const TextStyle(
                           fontSize: 13,
                           height: 1.5,
                           color: MdColors.textSecondary),
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      tr('同一网络里的其他设备可能冒充它。确认这就是你要连接的电脑后再继续；继续之前不会发送密码。'),
-                      style: const TextStyle(
-                          fontSize: 13,
-                          height: 1.5,
-                          color: MdColors.textSecondary),
-                    ),
+                    if (encrypted) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        tr('同一网络里的其他设备可能冒充它。确认这就是你要连接的电脑后再继续；继续之前不会发送密码。'),
+                        style: const TextStyle(
+                            fontSize: 13,
+                            height: 1.5,
+                            color: MdColors.textSecondary),
+                      ),
+                    ],
                   ],
                 ),
               ),
