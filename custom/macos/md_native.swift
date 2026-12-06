@@ -70,10 +70,10 @@ enum MdNative {
                 result(MdFormSheet.show(call.arguments as? [String: Any] ?? [:], channel: channel,
                                         parent: registrar.view?.window))
             case "sheetUpdate":
-                MdFormSheet.shared?.update(call.arguments as? [String: Any] ?? [:])
+                MdFormSheet.update(call.arguments as? [String: Any] ?? [:], channel: channel)
                 result(nil)
             case "sheetClose":
-                MdFormSheet.close((call.arguments as? [String: Any])?["sheet"])
+                MdFormSheet.close((call.arguments as? [String: Any])?["sheet"], channel: channel)
                 result(nil)
             case "mainWindowFront":
                 registrar.view?.window?.makeKeyAndOrderFront(nil)

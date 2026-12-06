@@ -995,32 +995,20 @@ const Map<String, String> mdEn = {
   '之后的画面和键盘输入都不加密，同一网络中的其他人可能看到。只在可信的网络中继续。':
       'The screen and your keyboard input won\'t be encrypted, and others on the same network may see them. Continue only on a network you trust.',
   '对方身份指纹': 'Remote device\'s fingerprint',
-  '接收 {0}':
-      'received {0}',
-  '目标 {0}':
-      'target {0}',
-  '经 CPU 回读':
-      'CPU readback',
-  '建立用时':
-      'Setup time',
-  '建立过程':
-      'Setup phases',
-  '请输入锁屏密码':
-      'Enter the lock-screen password',
-  '近 1 分钟无卡顿':
-      'None in the last minute',
-  '近 1 分钟 {0} 次，最长 {1} 秒':
-      '{0} in the last minute, longest {1} s',
-  '卡顿':
-      'Freezes',
+  '接收 {0}': 'received {0}',
+  '目标 {0}': 'target {0}',
+  '经 CPU 回读': 'CPU readback',
+  '建立用时': 'Setup time',
+  '建立过程': 'Setup phases',
+  '请输入锁屏密码': 'Enter the lock-screen password',
+  '近 1 分钟无卡顿': 'None in the last minute',
+  '近 1 分钟 {0} 次，最长 {1} 秒': '{0} in the last minute, longest {1} s',
+  '卡顿': 'Freezes',
   '打开的工具（最多 {0} 个）会按顺序显示在设备页的工具栏。':
       'Turned-on tools (up to {0}) appear in this order in the device page toolbar.',
-  '上移':
-      'Move Up',
-  '下移':
-      'Move Down',
-  '无显示器时使用虚拟显示器':
-      'Use a virtual display when no screen is connected',
+  '上移': 'Move Up',
+  '下移': 'Move Down',
+  '无显示器时使用虚拟显示器': 'Use a virtual display when no screen is connected',
   'Mac 没有接显示器（如 Mac mini）时，远程连接会临时创建一个虚拟显示器，断开后自动移除。需要 macOS 12 或更高版本。':
       'When this Mac has no screen connected (e.g. a Mac mini), remote sessions create a temporary virtual display that is removed when they end. Requires macOS 12 or later.',
 };

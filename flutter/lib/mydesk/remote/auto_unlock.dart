@@ -82,8 +82,7 @@ class MdAutoUnlock extends ChangeNotifier {
 
   /// Called by the native session event listener.
   void acceptNativeState(String? state) {
-    final next =
-        MdAutoUnlockState.values.asNameMap()[state] ??
+    final next = MdAutoUnlockState.values.asNameMap()[state] ??
         MdAutoUnlockState.unknown;
     if (next == _nativeState) return;
     _nativeState = next;

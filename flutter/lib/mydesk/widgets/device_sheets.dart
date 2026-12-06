@@ -526,19 +526,19 @@ Future<bool> _nativeToolOrder(Peer p) {
             for (final (i, t) in order.indexed)
               {
                 't': 'toggle',
-                'id': 'pin:$i',
+                'id': 'pin:${t.name}',
                 'title': mdToolLabel(t),
                 'value': pinned.contains(t),
                 'enabled': pinned.contains(t) || pinned.length < max,
                 'buttons': [
                   {
-                    'id': 'up:$i',
+                    'id': 'up:${t.name}',
                     'symbol': 'chevron.up',
                     'label': tr('上移'),
                     'enabled': i > 0,
                   },
                   {
-                    'id': 'down:$i',
+                    'id': 'down:${t.name}',
                     'symbol': 'chevron.down',
                     'label': tr('下移'),
                     'enabled': i < order.length - 1,
@@ -554,8 +554,12 @@ Future<bool> _nativeToolOrder(Peer p) {
       ],
     },
     onEvent: (sheet, id, value) async {
+      // Ids carry the tool, not its row, so a click queued before a redraw
+      // still acts on the tool the user saw.
       final parts = id.split(':');
-      final i = parts.length == 2 ? int.tryParse(parts[1]) : null;
+      final hit =
+          parts.length == 2 ? order.indexWhere((t) => t.name == parts[1]) : -1;
+      final i = hit < 0 ? null : hit;
       switch (parts.first) {
         case 'cancel':
           return sheet.close();

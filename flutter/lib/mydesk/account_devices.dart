@@ -45,7 +45,8 @@ Future<Map<String, Peer>> fetchMdAccountDevices({
       final payload = PeerPayload.fromJson(row);
       final peer = PeerPayload.toPeer(payload);
       if (peer.platform.isEmpty) {
-        peer.platform = payload.info['os']?.toString().split(' / ').first.trim() ?? '';
+        peer.platform =
+            payload.info['os']?.toString().split(' / ').first.trim() ?? '';
       }
       if (peer.id.isNotEmpty) peers[peer.id] = peer;
     }

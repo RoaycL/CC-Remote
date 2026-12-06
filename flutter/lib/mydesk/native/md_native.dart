@@ -53,25 +53,26 @@ Future<MdAlertReply?> mdNativeAlert({
 }) async {
   if (!mdNativeAvailable) return null;
   final token = Object();
-  _alert = (owner: owner, token: token);
+  final entry = (owner: owner, token: token);
+  _alerts.add(entry);
   try {
     return await _alertCall(title, message, buttons, style, cancel, destructive,
         checkbox, checked, input, countdown);
   } finally {
-    if (identical(_alert?.token, token)) _alert = null;
+    _alerts.remove(entry);
   }
 }
 
-({Object? owner, Object token})? _alert;
+/// Open alerts, oldest first (AppKit stacks a newer one on top).
+final _alerts = <({Object? owner, Object token})>[];
 
-/// Closes the native sheet only if [owner] (e.g. a session's dialog
-/// manager) opened it, so another tab's dismissAll leaves it alone.
+/// Closes the native alerts only if [owner] (e.g. a session's dialog
+/// manager) opened one of them, so another tab's dismissAll leaves them
+/// alone — also when a later alert of someone else is stacked on top.
 void mdNativeDismissFor(Object owner) {
-  final alert = _alert;
-  if (alert != null && identical(alert.owner, owner)) {
-    _alert = null;
-    mdNativeDismissAlerts();
-  }
+  if (!_alerts.any((a) => identical(a.owner, owner))) return;
+  _alerts.clear();
+  mdNativeDismissAlerts();
 }
 
 Future<MdAlertReply?> _alertCall(

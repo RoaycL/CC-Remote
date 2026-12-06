@@ -978,7 +978,9 @@ class MdWake extends ChangeNotifier {
     _createLimit = null;
     _availabilityExpiry?.cancel();
     _availabilityExpiry = null;
-    if (_attempts.isEmpty && _knownDevices.isEmpty && _availableDevices.isEmpty) {
+    if (_attempts.isEmpty &&
+        _knownDevices.isEmpty &&
+        _availableDevices.isEmpty) {
       return;
     }
     _attempts.clear();

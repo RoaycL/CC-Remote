@@ -126,15 +126,17 @@ class _MdSetupPageState extends State<MdSetupPage> {
       default:
         // Never let the bar go backwards between polls.
         if (p.percent >= _progress.percent || p.state != _progress.state) {
-          setState(() => _progress = MdSetupProgress(p.state,
-              p.percent < _progress.percent ? _progress.percent : p.percent, ''));
+          setState(() => _progress = MdSetupProgress(
+              p.state,
+              p.percent < _progress.percent ? _progress.percent : p.percent,
+              ''));
         }
     }
   }
 
   Future<void> _browse() async {
-    final dir = await FilePicker.platform.getDirectoryPath(
-        initialDirectory: File(_path.text).parent.path);
+    final dir = await FilePicker.platform
+        .getDirectoryPath(initialDirectory: File(_path.text).parent.path);
     if (dir == null || !mounted) return;
     final name = _info.defaultPath.split(RegExp(r'[\\/]')).last;
     final sep = Platform.isWindows ? '\\' : '/';
@@ -255,8 +257,8 @@ class _MdSetupPageState extends State<MdSetupPage> {
       child: Column(children: [
         Row(children: [
           Text(elevating ? tr('正在等待管理员授权…') : tr('正在安装…'),
-              style: const TextStyle(
-                  fontSize: 14, fontWeight: FontWeight.w600)),
+              style:
+                  const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
           const Spacer(),
           if (!elevating)
             Text('$pct%',
@@ -338,14 +340,15 @@ class _MdSetupPageState extends State<MdSetupPage> {
         if (_progress.error.isNotEmpty) ...[
           const SizedBox(height: 2),
           Text(tr('错误代码：{0}', [_progress.error.split(' ').first]),
-              style: const TextStyle(
-                  fontSize: 11, color: MdColors.textTertiary)),
+              style:
+                  const TextStyle(fontSize: 11, color: MdColors.textTertiary)),
         ],
         const Spacer(),
         Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           _GhostButton(label: tr('退出'), onTap: _close),
           const SizedBox(width: 12),
-          SizedBox(width: 200, child: _BigButton(label: tr('重试'), onTap: _start)),
+          SizedBox(
+              width: 200, child: _BigButton(label: tr('重试'), onTap: _start)),
         ]),
       ]),
     );
@@ -357,7 +360,11 @@ String _failureText(String error) {
   final code = error.split(' ').first;
   return switch (code) {
     '1618' => tr('另一个程序正在安装，请等它完成后重试'),
-    '1619' || '1620' || 'msi_missing' || 'worker_missing' || 'payload_unavailable' =>
+    '1619' ||
+    '1620' ||
+    'msi_missing' ||
+    'worker_missing' ||
+    'payload_unavailable' =>
       tr('安装包不完整，请重新下载安装程序'),
     '5' || '740' => tr('没有获得管理员权限，请重试并在弹窗中点击「是」'),
     '1638' => tr('电脑上已安装其他版本的 CC远程，请先在「设置 › 应用」中卸载后重试'),
@@ -400,8 +407,7 @@ class _Banner extends StatelessWidget {
           ),
         ),
         // soft decorative rings
-        Positioned(
-            right: -60, top: -80, child: _Ring(size: 260, alpha: 0.10)),
+        Positioned(right: -60, top: -80, child: _Ring(size: 260, alpha: 0.10)),
         Positioned(
             left: -40, bottom: -90, child: _Ring(size: 200, alpha: 0.07)),
         const Positioned.fill(child: DragToMoveArea(child: SizedBox.expand())),
@@ -447,8 +453,8 @@ class _Banner extends StatelessWidget {
           top: 10,
           child: IgnorePointer(
             child: Text(version.isEmpty ? '' : 'v$version',
-                style: TextStyle(
-                    fontSize: 11, color: Colors.white.mdAlpha(0.7))),
+                style:
+                    TextStyle(fontSize: 11, color: Colors.white.mdAlpha(0.7))),
           ),
         ),
         Positioned(
@@ -562,8 +568,8 @@ class _GhostButton extends StatelessWidget {
           style: TextButton.styleFrom(
             foregroundColor: MdColors.textSecondary,
             backgroundColor: const Color(0xFFF2F4F7),
-            shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(22)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
           ),
           child: Text(label, style: const TextStyle(fontSize: 14)),
         ),
@@ -634,8 +640,8 @@ class _Check extends StatelessWidget {
           ),
           const SizedBox(width: 7),
           DefaultTextStyle.merge(
-              style: const TextStyle(
-                  fontSize: 12, color: MdColors.textSecondary),
+              style:
+                  const TextStyle(fontSize: 12, color: MdColors.textSecondary),
               child: child),
         ]),
       ),
@@ -680,8 +686,8 @@ class _CustomPanel extends StatelessWidget {
                 cursorColor: MdColors.accent,
                 decoration: InputDecoration(
                   isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10, vertical: 9),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                   enabledBorder: border(Colors.black.mdAlpha(0.12)),
                   focusedBorder: border(MdColors.accent, 1.5),
                 ),

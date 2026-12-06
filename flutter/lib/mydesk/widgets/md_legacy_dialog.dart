@@ -192,8 +192,7 @@ ThemeData mdLegacyDialogTheme(ThemeData base) {
       horizontalTitleGap: 6,
       minLeadingWidth: 0,
       titleTextStyle: TextStyle(fontSize: 13, color: MdColors.textPrimary),
-      subtitleTextStyle:
-          TextStyle(fontSize: 12, color: MdColors.textTertiary),
+      subtitleTextStyle: TextStyle(fontSize: 12, color: MdColors.textTertiary),
     ),
     dividerTheme: DividerThemeData(
         color: Colors.black.mdAlpha(0.08), thickness: 1, space: 16),

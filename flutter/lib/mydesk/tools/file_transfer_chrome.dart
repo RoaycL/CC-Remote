@@ -131,8 +131,10 @@ class MdTransferHeader extends StatelessWidget {
             _name(local.isEmpty ? tr('本机') : local),
             const SizedBox(width: 10),
             isMacOS
-                ? _tag(tr('本机'), const Color(0xFFD1D1D1), const Color(0xFF505050))
-                : _tag(tr('本机'), const Color(0xFFE6E8EC), MdColors.textSecondary),
+                ? _tag(
+                    tr('本机'), const Color(0xFFD1D1D1), const Color(0xFF505050))
+                : _tag(
+                    tr('本机'), const Color(0xFFE6E8EC), MdColors.textSecondary),
             const Spacer(),
             _sendButton(model.localController, model.remoteController, true),
           ]),
@@ -143,8 +145,10 @@ class MdTransferHeader extends StatelessWidget {
             _sendButton(model.remoteController, model.localController, false),
             const Spacer(),
             isMacOS
-                ? _tag(tr('远端'), const Color(0xFFCBE3D3), const Color(0xFF47594D))
-                : _tag(tr('远端'), const Color(0xFFD8F3E6), const Color(0xFF1C9B62)),
+                ? _tag(
+                    tr('远端'), const Color(0xFFCBE3D3), const Color(0xFF47594D))
+                : _tag(
+                    tr('远端'), const Color(0xFFD8F3E6), const Color(0xFF1C9B62)),
             const SizedBox(width: 10),
             _name(myDeskDeviceName(id, ffi)),
           ]),

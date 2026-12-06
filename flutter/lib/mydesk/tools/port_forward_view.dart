@@ -365,10 +365,7 @@ int? _port(String text) {
   final trimmed = name.trim();
   return (
     null,
-    (
-      trimmed.length > 64 ? trimmed.substring(0, 64) : trimmed,
-      _Rule(local!, host, remote!)
-    )
+    (trimmed.characters.take(64).toString(), _Rule(local!, host, remote!))
   );
 }
 

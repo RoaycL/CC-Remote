@@ -42,9 +42,14 @@ bool mdPeerOnline(Peer p) =>
 
 String _platform(Peer p) => p.platform.trim().toLowerCase();
 
-bool _isMac(String platform) =>
-    const {'mac', 'macos', 'mac os', 'mac os x', 'darwin', 'osx'}
-        .contains(platform);
+bool _isMac(String platform) => const {
+      'mac',
+      'macos',
+      'mac os',
+      'mac os x',
+      'darwin',
+      'osx'
+    }.contains(platform);
 
 bool _isIOS(String platform) =>
     platform == 'ios' ||
@@ -319,7 +324,10 @@ class MdDeviceActions extends ChangeNotifier {
       case MdTool.rdp:
         return !incomingOnly && host.isWindows && isPeerWindows;
       case MdTool.wakeOnLan:
-        return host.isDesktop && !host.isWeb && !host.isIOS && _wakeSupported(p);
+        return host.isDesktop &&
+            !host.isWeb &&
+            !host.isIOS &&
+            _wakeSupported(p);
       case MdTool.restart:
       case MdTool.shutdown:
         return _powerSupported(p);

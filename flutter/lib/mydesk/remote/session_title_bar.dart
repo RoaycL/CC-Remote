@@ -112,9 +112,8 @@ class _SecurityShield extends StatelessWidget {
       final ffi = this.ffi;
       final open = valid && ffi != null && !ffi.closed;
       return Tooltip(
-        message: valid
-            ? '${security.summary} / ${security.transport}'
-            : tr('正在连接'),
+        message:
+            valid ? '${security.summary} / ${security.transport}' : tr('正在连接'),
         waitDuration: const Duration(milliseconds: 600),
         child: Builder(
           builder: (anchor) => GestureDetector(

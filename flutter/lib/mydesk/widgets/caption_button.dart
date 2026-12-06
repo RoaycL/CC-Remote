@@ -170,11 +170,11 @@ class _MdWindowCaptionsState extends State<MdWindowCaptions>
           onTap: () => windowManager.minimize()),
       if (MdWindowCaptions._maximizable)
         MdCaptionButton(
-          kind: _maximized ? MdCaption.restore : MdCaption.maximize,
-          height: MdWindowCaptions.height,
-          width: MdWindowCaptions.buttonSize,
-          tooltip: _maximized ? tr('向下还原') : tr('最大化'),
-          onTap: _toggle),
+            kind: _maximized ? MdCaption.restore : MdCaption.maximize,
+            height: MdWindowCaptions.height,
+            width: MdWindowCaptions.buttonSize,
+            tooltip: _maximized ? tr('向下还原') : tr('最大化'),
+            onTap: _toggle),
       MdCaptionButton(
           kind: MdCaption.close,
           height: MdWindowCaptions.height,

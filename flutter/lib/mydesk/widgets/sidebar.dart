@@ -179,12 +179,12 @@ class _SectionHeaderState extends State<_SectionHeader> {
               Expanded(child: Text(widget.label, style: MdText.section)),
               if (widget.chevron)
                 Icon(
-                widget.open
-                    ? Icons.keyboard_arrow_up_rounded
-                    : Icons.keyboard_arrow_down_rounded,
-                size: 16,
-                color: MdColors.textSecondary,
-              ),
+                  widget.open
+                      ? Icons.keyboard_arrow_up_rounded
+                      : Icons.keyboard_arrow_down_rounded,
+                  size: 16,
+                  color: MdColors.textSecondary,
+                ),
               SizedBox(width: MdWin.on ? 3 : 6),
             ],
           ),

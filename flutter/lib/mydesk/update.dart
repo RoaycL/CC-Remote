@@ -703,9 +703,8 @@ class _BtnState extends State<_Btn> {
               : const Color(0xFF3A7BFC);
       fg = Colors.white;
     } else if (!_win) {
-      bg = _hover && enabled
-          ? const Color(0x1A000000)
-          : const Color(0x0F000000);
+      bg =
+          _hover && enabled ? const Color(0x1A000000) : const Color(0x0F000000);
       fg = enabled ? _kText : MdColors.textTertiary;
     } else {
       bg =

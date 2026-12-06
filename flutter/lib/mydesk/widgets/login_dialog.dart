@@ -134,8 +134,7 @@ class MdLoginDialog extends CustomAlertDialog {
               Text(
                 loading ? tr('正在获取登录方式…') : tr('无法获取其他登录方式'),
                 textAlign: TextAlign.center,
-                style:
-                    const TextStyle(fontSize: 12, color: MdColors.textMuted),
+                style: const TextStyle(fontSize: 12, color: MdColors.textMuted),
               ),
               if (!loading) _Link(label: tr('重试'), onTap: onRetryOptions),
             ]),
@@ -147,8 +146,7 @@ class MdLoginDialog extends CustomAlertDialog {
             child: Text(
               loading ? tr('正在获取登录方式…') : tr('账号密码登录已关闭，且没有可用的其他登录方式'),
               textAlign: TextAlign.center,
-              style:
-                  const TextStyle(fontSize: 12.5, color: MdColors.textMuted),
+              style: const TextStyle(fontSize: 12.5, color: MdColors.textMuted),
             ),
           );
         }
@@ -594,8 +592,7 @@ class _RegisterFormState extends State<_RegisterForm> {
         final wait = result.retryAfter;
         setState(() => _formError = wait == null || wait.inSeconds <= 0
             ? tr('操作太频繁了，请稍等片刻再试')
-            : tr('操作太频繁了，请 {0} 分钟后再试',
-                ['${(wait.inSeconds / 60).ceil()}']));
+            : tr('操作太频繁了，请 {0} 分钟后再试', ['${(wait.inSeconds / 60).ceil()}']));
         return;
       case MdRegisterStatus.unavailable:
         _captcha.clear();
@@ -732,7 +729,8 @@ class _RegisterFormState extends State<_RegisterForm> {
 // flutter_svg cannot parse percentage lengths (e.g. a background
 // <rect width="100%">); swap them for the viewBox size.
 String _flutterSafeSvg(String svg) {
-  final box = RegExp(r'viewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*"')
+  final box = RegExp(
+          r'viewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*"')
       .firstMatch(svg);
   if (box == null) return svg;
   return svg

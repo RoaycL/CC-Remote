@@ -48,8 +48,7 @@ class MdSetupProgress {
   static MdSetupProgress read() {
     try {
       final m = jsonDecode(bind.mainMdSetupProgress()) as Map<String, dynamic>;
-      final state = MdSetupState.values.firstWhere(
-          (e) => e.name == m['state'],
+      final state = MdSetupState.values.firstWhere((e) => e.name == m['state'],
           orElse: () => MdSetupState.idle);
       final p = ((m['percent'] ?? 0) as num).toDouble().clamp(0, 100) / 100;
       return MdSetupProgress(state, p, (m['error'] ?? '').toString());

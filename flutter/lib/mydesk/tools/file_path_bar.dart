@@ -172,11 +172,13 @@ class _MenuButtonState extends State<MenuButton> {
 
 /// UU's path box. Windows (file_combo_*): white, 1 px #DCDFE6 line, 4 px
 /// corners. macOS: a pop-up button bezel.
-BoxDecoration mdPathBoxDecoration() => _mac ? mdMacBezelDecoration() : BoxDecoration(
-      color: Colors.white,
-      border: Border.all(color: const Color(0xffdcdfe6)),
-      borderRadius: BorderRadius.circular(4),
-    );
+BoxDecoration mdPathBoxDecoration() => _mac
+    ? mdMacBezelDecoration()
+    : BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color(0xffdcdfe6)),
+        borderRadius: BorderRadius.circular(4),
+      );
 
 /// Breadcrumb separator: a small grey chevron like UU's 6x11 arrow.
 Widget mdPathChevron() => const Padding(
@@ -212,8 +214,8 @@ Widget mdThisPcLabel(String label, [TextStyle? style]) => Row(
         const MdFileIcon.computer(size: 16),
         const SizedBox(width: 6),
         Text(label,
-            style: (style ?? const TextStyle()).copyWith(
-                fontSize: 13, color: _ink)),
+            style: (style ?? const TextStyle())
+                .copyWith(fontSize: 13, color: _ink)),
       ],
     );
 
@@ -244,18 +246,63 @@ _Kind _kindOf(String name) {
     _Kind.ppt: ['ppt', 'pptx', 'pps', 'ppsx', 'odp', 'key', 'dps'],
     _Kind.pdf: ['pdf'],
     _Kind.picture: [
-      'png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'heic', 'heif', 'tif',
-      'tiff', 'svg', 'ico', 'icns', 'raw', 'psd',
+      'png',
+      'jpg',
+      'jpeg',
+      'gif',
+      'bmp',
+      'webp',
+      'heic',
+      'heif',
+      'tif',
+      'tiff',
+      'svg',
+      'ico',
+      'icns',
+      'raw',
+      'psd',
     ],
     _Kind.video: [
-      'mp4', 'mov', 'mkv', 'avi', 'wmv', 'flv', 'webm', 'm4v', '3gp', 'ts',
+      'mp4',
+      'mov',
+      'mkv',
+      'avi',
+      'wmv',
+      'flv',
+      'webm',
+      'm4v',
+      '3gp',
+      'ts',
       'rmvb',
     ],
     _Kind.music: ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'wma', 'aiff'],
     _Kind.text: [
-      'txt', 'md', 'log', 'ini', 'cfg', 'conf', 'json', 'xml', 'yaml', 'yml',
-      'toml', 'c', 'h', 'cpp', 'rs', 'py', 'js', 'ts', 'dart', 'java', 'go',
-      'sh', 'bat', 'ps1', 'html', 'css',
+      'txt',
+      'md',
+      'log',
+      'ini',
+      'cfg',
+      'conf',
+      'json',
+      'xml',
+      'yaml',
+      'yml',
+      'toml',
+      'c',
+      'h',
+      'cpp',
+      'rs',
+      'py',
+      'js',
+      'ts',
+      'dart',
+      'java',
+      'go',
+      'sh',
+      'bat',
+      'ps1',
+      'html',
+      'css',
     ],
     _Kind.link: ['lnk', 'url', 'webloc', 'alias'],
     _Kind.archive: ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'dmg', 'iso'],
@@ -271,8 +318,12 @@ _Kind _kindOf(String name) {
 class MdFileIcon extends StatelessWidget {
   final _Kind _kind;
   final double? size;
-  MdFileIcon({super.key, required String name, required bool isFile,
-      bool isDrive = false, this.size})
+  MdFileIcon(
+      {super.key,
+      required String name,
+      required bool isFile,
+      bool isDrive = false,
+      this.size})
       : _kind = isDrive
             ? _Kind.drive
             : isFile
@@ -348,8 +399,8 @@ class _FileIconPainter extends CustomPainter {
           ..strokeWidth = 1);
     c.drawRect(const Rect.fromLTWH(4, 12, 9, 2),
         Paint()..color = const Color(0xff28ce28));
-    c.drawCircle(const Offset(17, 13), 0.9,
-        Paint()..color = const Color(0xff454545));
+    c.drawCircle(
+        const Offset(17, 13), 0.9, Paint()..color = const Color(0xff454545));
   }
 
   void _computer(Canvas c) {
@@ -511,8 +562,8 @@ class _FileIconPainter extends CustomPainter {
             p);
       case _Kind.app:
         c.drawRRect(
-            RRect.fromRectAndRadius(const Rect.fromLTWH(6.5, 9.5, 10, 8),
-                const Radius.circular(1)),
+            RRect.fromRectAndRadius(
+                const Rect.fromLTWH(6.5, 9.5, 10, 8), const Radius.circular(1)),
             Paint()..color = const Color(0xff3a7bfc));
         c.drawRect(const Rect.fromLTWH(6.5, 9.5, 10, 2),
             Paint()..color = const Color(0xff2a5fc8));
@@ -618,14 +669,15 @@ BoxDecoration? mdFileHeaderDecoration() => _mac
 /// List header text: UU Mac 12 pt #292929.
 TextStyle mdFileHeaderTextStyle(TextStyle base) => _mac
     ? base.copyWith(
-        fontSize: 12, color: const Color(0xFF292929), fontWeight: FontWeight.w400)
+        fontSize: 12,
+        color: const Color(0xFF292929),
+        fontWeight: FontWeight.w400)
     : base;
 
 /// Row background: UU Mac stripes rows white / #F5F5F5.
 Widget mdFileRowStripe(int index, Widget row) => _mac
     ? ColoredBox(
-        color: index.isOdd ? const Color(0xFFF5F5F5) : Colors.white,
-        child: row)
+        color: index.isOdd ? const Color(0xFFF5F5F5) : Colors.white, child: row)
     : row;
 
 /// Row tile colour when not selected: transparent on macOS so the stripe

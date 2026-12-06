@@ -134,9 +134,9 @@ class _OsPasswordDialogState extends State<_OsPasswordDialog> {
   }
 
   OutlineInputBorder _border(Color c, [double w = 1]) => OutlineInputBorder(
-    borderRadius: BorderRadius.circular(8),
-    borderSide: BorderSide(color: c, width: w),
-  );
+        borderRadius: BorderRadius.circular(8),
+        borderSide: BorderSide(color: c, width: w),
+      );
 
   @override
   Widget build(BuildContext context) {

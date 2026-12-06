@@ -82,15 +82,21 @@ class _NativeRecorder {
 
   void onKey(Object? value) {
     if (value is! Map) return;
-    final mods = (value['mods'] as List?)?.cast<String>() ?? const [];
-    _mods = {
-      if (mods.contains('alt')) 'alt',
-      if (mods.contains('shift')) 'shift',
-      if (mods.contains('cmd')) 'primary',
-      if (mods.contains('ctrl')) 'ctrl',
+    final raw = (value['mods'] as List?)?.cast<String>() ?? const [];
+    final mods = {
+      if (raw.contains('alt')) 'alt',
+      if (raw.contains('shift')) 'shift',
+      if (raw.contains('cmd')) 'primary',
+      if (raw.contains('ctrl')) 'ctrl',
     };
     final code = value['keyCode'];
-    if (code is! int) return; // modifiers changed only
+    if (code is! int) {
+      // Modifiers changed only: a live preview until a key completes the
+      // chord; releasing them afterwards keeps what was pressed.
+      if (_key == null) _mods = mods;
+      return;
+    }
+    _mods = mods;
     final physical = kMacOsToPhysicalKey[code];
     final name = physical == null ? null : physicalKeyName(physical);
     _key = name;

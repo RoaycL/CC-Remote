@@ -3231,7 +3231,9 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
 /// {sheet, id, value}; Flutter decides when it closes. A sheet replaced by
 /// another, or whose window goes away, reports "_closed".
 final class MdFormSheet: NSObject {
-    static private(set) var shared: MdFormSheet?
+    /// Open sheets by token: at most one per parent window, any number of
+    /// windows (each window's engine has its own channel and tokens).
+    static private var sheets: [String: MdFormSheet] = [:]
     private weak var channel: FlutterMethodChannel?
     private weak var parent: NSWindow?
     private let panel: NSWindow
@@ -3239,10 +3241,9 @@ final class MdFormSheet: NSObject {
     private let form = MdForm()
     private let scroll = NSScrollView()
     private var state: [String: Any] = [:]
-    private var token: Any = 0
+    private var token = ""
 
     static func show(_ state: [String: Any], channel: FlutterMethodChannel, parent: NSWindow?) -> Bool {
-        shared?.close(notify: true)
         // "parent": "settings" puts the sheet on the native settings window.
         var parent = parent
         if state["parent"] as? String == "settings" {
@@ -3250,22 +3251,30 @@ final class MdFormSheet: NSObject {
             parent = window
         }
         guard let parent = parent else { return false }
+        // A newer sheet on the same window replaces the old one.
+        for old in sheets.values where old.parent === parent { old.close(notify: true) }
         let sheet = MdFormSheet(channel: channel, parent: parent)
-        shared = sheet
-        sheet.token = state["sheet"] ?? 0
+        sheet.token = "\(state["sheet"] ?? "")"
+        sheets[sheet.token] = sheet
         sheet.update(state)
         parent.beginSheet(sheet.panel) { [weak sheet] _ in
-            guard let sheet = sheet, MdFormSheet.shared === sheet else { return }
+            guard let sheet = sheet, MdFormSheet.sheets[sheet.token] === sheet else { return }
             // Ended from outside (e.g. the window closed).
-            MdFormSheet.shared = nil
+            MdFormSheet.sheets[sheet.token] = nil
             sheet.setCapture(false)
             sheet.send("_closed")
         }
         return true
     }
 
-    static func close(_ token: Any?) {
-        guard let sheet = shared, "\(sheet.token)" == "\(token ?? "")" else { return }
+    /// Updates the sheet the state's token names (ignored once it closed).
+    static func update(_ state: [String: Any], channel: FlutterMethodChannel) {
+        guard let sheet = sheets["\(state["sheet"] ?? "")"], sheet.channel === channel else { return }
+        sheet.update(state)
+    }
+
+    static func close(_ token: Any?, channel: FlutterMethodChannel) {
+        guard let sheet = sheets["\(token ?? "")"], sheet.channel === channel else { return }
         sheet.close(notify: false)
     }
 
@@ -3316,7 +3325,7 @@ final class MdFormSheet: NSObject {
 
     private func close(notify: Bool) {
         setCapture(false)
-        if MdFormSheet.shared === self { MdFormSheet.shared = nil }
+        if MdFormSheet.sheets[token] === self { MdFormSheet.sheets[token] = nil }
         if notify { send("_closed") }
         parent?.endSheet(panel)
     }

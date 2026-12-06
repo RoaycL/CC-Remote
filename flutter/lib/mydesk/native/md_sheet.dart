@@ -3,6 +3,7 @@
 // of rows, see settings_native.dart) plus title / message / error / buttons;
 // Flutter keeps the state, rebuilds it and decides when the sheet closes.
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -19,10 +20,12 @@ class MdSheet {
   /// was turned off. Session windows never probe the shell (null).
   static bool get available => mdNativeAvailable && MdShell.available != false;
 
+  // Each window is its own engine: the salt keeps tokens unique app-wide.
+  static final _salt = Random().nextInt(1 << 30).toRadixString(36);
   static int _next = 0;
   static MdSheet? _open;
 
-  final int _token;
+  final String _token;
   final Map<String, Object?> Function() _build;
   final MdSheetEvent _onEvent;
   final List<Listenable> _listen;
@@ -40,7 +43,7 @@ class MdSheet {
     List<Listenable> listen = const [],
   }) async {
     if (!available) return false;
-    final sheet = MdSheet._(++_next, build, onEvent, listen);
+    final sheet = MdSheet._('$_salt-${++_next}', build, onEvent, listen);
     MdShell.listen();
     MdShell.onSheetEvent = _dispatch;
     _open?._finish();

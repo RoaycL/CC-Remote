@@ -339,11 +339,14 @@ Future<void> mdChangeAvatar(
   var native = false;
   if (hasAvatar) {
     // macOS: an NSMenu under the avatar.
-    final r = await mdNativePopUpMenu(anchor, [
-      MdNativeMenuItem('pick', tr('更换头像…'), symbol: 'photo'),
-      MdNativeMenuItem('remove', tr('移除头像'),
-          symbol: 'trash', destructive: true),
-    ], alignLeft: true);
+    final r = await mdNativePopUpMenu(
+        anchor,
+        [
+          MdNativeMenuItem('pick', tr('更换头像…'), symbol: 'photo'),
+          MdNativeMenuItem('remove', tr('移除头像'),
+              symbol: 'trash', destructive: true),
+        ],
+        alignLeft: true);
     native = r.available;
     if (native) action = r.value;
   }

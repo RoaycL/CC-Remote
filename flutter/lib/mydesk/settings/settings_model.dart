@@ -662,7 +662,7 @@ class MdSettings extends ChangeNotifier {
   Future<void> setVirtualDisplay(bool v) => _write(
       virtualDisplayKey,
       () async => await bind.mainSetLocalOption(
-          key: virtualDisplayKey, value: v ? 'Y' : ''));
+          key: virtualDisplayKey, value: v ? 'Y' : 'N'));
 
   Future<void> setIpDirect(bool v) async {
     await _write(
