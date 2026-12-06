@@ -29,6 +29,9 @@ MD_WINUI_API HWND md_winui_attach(HWND host);
 // Returns the top bar island child HWND if attached, or NULL.
 MD_WINUI_API HWND md_winui_topbar_hwnd(void);
 
+// Returns the native content page island child HWND if attached, or NULL.
+MD_WINUI_API HWND md_winui_page_hwnd(void);
+
 // Position and resize the sidebar island (physical pixels; kept for W0 compat).
 MD_WINUI_API void md_winui_layout(int x, int y, int w, int h);
 
@@ -37,6 +40,10 @@ MD_WINUI_API void md_winui_layout(int x, int y, int w, int h);
 MD_WINUI_API void md_winui_layout_shell(
     int sidebar_x, int sidebar_y, int sidebar_w, int sidebar_h,
     int topbar_x, int topbar_y, int topbar_w, int topbar_h);
+
+// Position and show/hide the native content page island (physical pixels).
+// When visible == 0, hides the island without destroying scroll/input state.
+MD_WINUI_API void md_winui_layout_page(int x, int y, int w, int h, int visible);
 
 // Register (or clear with NULL) the event callback from WinUI to the host.
 MD_WINUI_API void md_winui_set_event_callback(md_winui_event_cb cb, void* ctx);
@@ -60,10 +67,13 @@ MD_WINUI_API void md_winui_shutdown(void);
 typedef int (*md_winui_init_fn)(void);
 typedef HWND (*md_winui_attach_fn)(HWND host);
 typedef HWND (*md_winui_topbar_hwnd_fn)(void);
+typedef HWND (*md_winui_page_hwnd_fn)(void);
 typedef void (*md_winui_layout_fn)(int x, int y, int w, int h);
 typedef void (*md_winui_layout_shell_fn)(
     int sidebar_x, int sidebar_y, int sidebar_w, int sidebar_h,
     int topbar_x, int topbar_y, int topbar_w, int topbar_h);
+typedef void (*md_winui_layout_page_fn)(
+    int x, int y, int w, int h, int visible);
 typedef void (*md_winui_set_event_callback_fn)(md_winui_event_cb cb, void* ctx);
 typedef char* (*md_winui_call_fn)(const char* method, const char* json_args);
 typedef void (*md_winui_free_fn)(void* ptr);

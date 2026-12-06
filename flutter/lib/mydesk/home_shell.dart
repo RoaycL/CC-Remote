@@ -79,10 +79,10 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   /// The native sidebar and top bar are on; build only the page body.
   bool get shellOn => MdShell.available == true;
 
-  /// The page itself is native too (custom/macos/md_shell.swift draws it
-  /// under the transparent Flutter view, which then only shows dialogs).
+  /// The page itself is native too (macOS: custom/macos/md_shell.swift;
+  /// Windows: custom/windows/md_winui/md_pages.cpp).
   bool shellNativePage(MdNavState s) {
-    if (!shellOn || !isMacOS) return false;
+    if (!shellOn || !(isMacOS || isWindows)) return false;
     final current = mdHomePage(s);
     return current.page == MdNav.allDevices ||
         current.page == MdNav.favorites ||
@@ -249,8 +249,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     }
     final current = mdHomePage(shellNav);
     final peer = current.peer;
-    final barPeer = isWindows ? null : peer;
-    _peerItems = barPeer == null ? const [] : mdPeerMenuItems(barPeer);
+    _peerItems = peer == null ? const [] : mdPeerMenuItems(peer);
     if (isWindows) {
       final user = gFFI.userModel;
       final avatarImg = user.userName.value.trim().isEmpty
@@ -286,11 +285,11 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         },
       'sections': _sections(),
       'bar': {
-        'title': isWindows && current.page == MdNav.device ? '' : current.title,
-        if (barPeer != null) ...{
-          'status': mdPeerOnline(barPeer) ? 'online' : 'offline',
-          'statusText': mdPeerOnline(barPeer) ? tr('在线') : tr('离线'),
-          'dim': !barPeer.online,
+        'title': current.title,
+        if (peer != null) ...{
+          'status': mdPeerOnline(peer) ? 'online' : 'offline',
+          'statusText': mdPeerOnline(peer) ? tr('在线') : tr('离线'),
+          'dim': !peer.online,
           'peerMenu': mdNativeMenuNodes(_peerItems),
           'peerMenuTooltip': tr('更多操作'),
         },

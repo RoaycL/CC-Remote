@@ -4,49 +4,24 @@
 #include "md_json.h"
 #include "md_symbols.h"
 #include "md_winui.h"
+#include "md_winui_internal.h"
 #include "resource.h"
 
 namespace {
 
+using namespace md_winui_internal;
+
 namespace MUC = winrt::Microsoft::UI::Content;
 namespace MUCSB = winrt::Microsoft::UI::Composition::SystemBackdrops;
-namespace MUD = winrt::Microsoft::UI::Dispatching;
-namespace MUX = winrt::Microsoft::UI::Xaml;
-namespace MUXC = winrt::Microsoft::UI::Xaml::Controls;
-namespace MUXCP = winrt::Microsoft::UI::Xaml::Controls::Primitives;
 namespace MUXH = winrt::Microsoft::UI::Xaml::Hosting;
-namespace MUXI = winrt::Microsoft::UI::Xaml::Input;
 namespace MUXM = winrt::Microsoft::UI::Xaml::Markup;
-namespace MUXMedia = winrt::Microsoft::UI::Xaml::Media;
-namespace MUXImaging = winrt::Microsoft::UI::Xaml::Media::Imaging;
-namespace MUXS = winrt::Microsoft::UI::Xaml::Shapes;
 namespace MUXTI = winrt::Microsoft::UI::Xaml::XamlTypeInfo;
 namespace WFC = winrt::Windows::Foundation::Collections;
 namespace WSS = winrt::Windows::Storage::Streams;
-namespace WUI = winrt::Windows::UI;
-namespace WUIT = winrt::Windows::UI::Text;
 
 using ContentPreTranslateMessageFn = BOOL(WINAPI*)(const MSG* pmsg);
 
-// UU Windows 4.50 palette (theme.dart MdWin / MdColors + GameViewer.exe QSS).
-constexpr WUI::Color kColorTransparent{0, 0, 0, 0};
-constexpr WUI::Color kColorWhite{255, 0xFF, 0xFF, 0xFF};
-constexpr WUI::Color kColorChrome{255, 0xF0, 0xF5, 0xF8};
-constexpr WUI::Color kColorChromeLine{255, 0xEB, 0xEE, 0xF0};
-constexpr WUI::Color kColorSelected{255, 0xE4, 0xE9, 0xEB};
-constexpr WUI::Color kColorHover{255, 0xE9, 0xEE, 0xF1};
-constexpr WUI::Color kColorPressed{255, 0xDF, 0xE5, 0xE8};
-constexpr WUI::Color kColorAccent{255, 0x3A, 0x7B, 0xFC};
-constexpr WUI::Color kColorTextPrimary{255, 0x26, 0x26, 0x26};
-constexpr WUI::Color kColorTextSecondary{255, 0x60, 0x62, 0x66};
-constexpr WUI::Color kColorTextMuted{255, 0x8A, 0x8D, 0x91};
-constexpr WUI::Color kColorOnline{255, 0x33, 0xDD, 0x36};
-constexpr WUI::Color kColorOfflineTile{255, 0xB0, 0xB3, 0xB8};
-constexpr WUI::Color kColorPillDark{255, 0x26, 0x26, 0x26};
-constexpr WUI::Color kColorPillGrey{255, 0xE9, 0xEC, 0xF1};
-constexpr WUI::Color kColorDanger{255, 0xE6, 0x3E, 0x2A};
-constexpr WUI::Color kColorBannerStart{255, 0x26, 0x78, 0xF6};
-constexpr WUI::Color kColorBannerEnd{255, 0x53, 0x97, 0xFF};
+// Sidebar / TopBar specific colors (shared colors live in md_winui_internal.h).
 constexpr WUI::Color kColorNoticeBg{255, 0xFF, 0xF6, 0xE5};
 constexpr WUI::Color kColorNoticeBorder{255, 0xF5, 0xDD, 0xB0};
 constexpr WUI::Color kColorNoticeIcon{255, 0xB2, 0x6B, 0x00};
@@ -59,40 +34,7 @@ constexpr WUI::Color kColorCaptionHover{0x0F, 0x1B, 0x1B, 0x1B};
 constexpr WUI::Color kColorCaptionPressed{0x1A, 0x1B, 0x1B, 0x1B};
 constexpr WUI::Color kColorCloseHover{255, 0xC4, 0x2B, 0x1C};
 constexpr WUI::Color kColorClosePressed{255, 0xC8, 0x3C, 0x31};
-constexpr WUI::Color kColorToolSep{0x17, 0x00, 0x00, 0x00};
-
-constexpr WUIT::FontWeight kWeightNormal{400};
-constexpr WUIT::FontWeight kWeightMedium{500};
-constexpr WUIT::FontWeight kWeightSemiBold{600};
-constexpr WUIT::FontWeight kWeightBold{700};
-
-void LogDebug(const char* message) {
-  OutputDebugStringA("md_winui: ");
-  OutputDebugStringA(message);
-  OutputDebugStringA("\n");
-}
-
-void LogHresult(const char* context, HRESULT hr) {
-  char buf[256];
-  std::snprintf(buf, sizeof(buf), "%s (hr=0x%08lX)", context,
-                static_cast<unsigned long>(hr));
-  LogDebug(buf);
-}
-
-std::wstring Utf8ToWide(std::string_view utf8) {
-  if (utf8.empty()) {
-    return {};
-  }
-  int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(),
-                                   static_cast<int>(utf8.size()), nullptr, 0);
-  if (needed <= 0) {
-    return {};
-  }
-  std::wstring wide(static_cast<size_t>(needed), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
-                      wide.data(), needed);
-  return wide;
-}
+constexpr WUI::Color kColorTopBarSep{0x17, 0x00, 0x00, 0x00};
 
 char* AllocUtf8(std::string_view text) {
   char* copy = static_cast<char*>(std::malloc(text.size() + 1));
@@ -104,52 +46,6 @@ char* AllocUtf8(std::string_view text) {
   }
   copy[text.size()] = '\0';
   return copy;
-}
-
-MUXMedia::FontFamily UiFont() {
-  return MUXMedia::FontFamily(L"Microsoft YaHei UI");
-}
-
-MUXMedia::FontFamily IconFont() {
-  return MUXMedia::FontFamily(L"Segoe Fluent Icons, Segoe MDL2 Assets");
-}
-
-MUXMedia::SolidColorBrush Brush(WUI::Color c) {
-  return MUXMedia::SolidColorBrush(c);
-}
-
-MUX::CornerRadius UniformRadius(double r) {
-  return MUX::CornerRadius{r, r, r, r};
-}
-
-void SetTooltipIfNonEmpty(MUX::DependencyObject const& target,
-                          std::string_view text) {
-  if (text.empty()) {
-    return;
-  }
-  MUXC::ToolTipService::SetToolTip(target,
-                                   winrt::box_value(winrt::hstring(Utf8ToWide(text))));
-}
-
-void StyleFlatButton(MUXC::Button const& btn,
-                     WUI::Color normal_bg,
-                     WUI::Color hover_bg,
-                     WUI::Color pressed_bg,
-                     WUI::Color normal_fg,
-                     WUI::Color hover_fg,
-                     WUI::Color pressed_fg) {
-  auto clear = Brush(kColorTransparent);
-  btn.Background(Brush(normal_bg));
-  btn.Foreground(Brush(normal_fg));
-  btn.BorderBrush(clear);
-  btn.BorderThickness(MUX::Thickness{0, 0, 0, 0});
-  auto res = btn.Resources();
-  res.Insert(winrt::box_value(L"ButtonBackgroundPointerOver"), Brush(hover_bg));
-  res.Insert(winrt::box_value(L"ButtonBackgroundPressed"), Brush(pressed_bg));
-  res.Insert(winrt::box_value(L"ButtonForegroundPointerOver"), Brush(hover_fg));
-  res.Insert(winrt::box_value(L"ButtonForegroundPressed"), Brush(pressed_fg));
-  res.Insert(winrt::box_value(L"ButtonBorderBrushPointerOver"), clear);
-  res.Insert(winrt::box_value(L"ButtonBorderBrushPressed"), clear);
 }
 
 // Minimal WinUI 3 Application subclass so WinUI controls can resolve default
@@ -190,6 +86,7 @@ struct WinuiState {
   bool mica_sidebar = false;
   bool mica_topbar = false;
   bool shell_on = false;
+  bool hide_flutter = false;
   bool blocked = false;
   double dim = 0.0;
 
@@ -201,6 +98,7 @@ struct WinuiState {
 
   MUXH::DesktopWindowXamlSource sidebar_source{nullptr};
   MUXH::DesktopWindowXamlSource topbar_source{nullptr};
+  MUXH::DesktopWindowXamlSource page_source{nullptr};
 
   // Sidebar elements.
   MUXC::Grid sidebar_root{nullptr};
@@ -228,6 +126,7 @@ struct WinuiState {
   // Event revokers for persistent controls.
   MUXH::DesktopWindowXamlSource::TakeFocusRequested_revoker sidebar_focus_revoker;
   MUXH::DesktopWindowXamlSource::TakeFocusRequested_revoker topbar_focus_revoker;
+  MUXH::DesktopWindowXamlSource::TakeFocusRequested_revoker page_focus_revoker;
   MUX::UIElement::PointerPressed_revoker brand_drag_revoker;
   MUX::UIElement::PointerPressed_revoker topbar_drag_revoker;
   MUXC::Button::Click_revoker peer_more_revoker;
@@ -246,6 +145,7 @@ struct WinuiState {
   HWND host_hwnd = nullptr;
   HWND sidebar_hwnd = nullptr;
   HWND topbar_hwnd = nullptr;
+  HWND page_hwnd = nullptr;
 
   HMODULE windowing_core_owned = nullptr;
   ContentPreTranslateMessageFn content_pretranslate = nullptr;
@@ -262,28 +162,6 @@ void EmitEvent(const char* event_name, std::string_view json_payload) {
   }
   std::string owned(json_payload);
   g_state.event_cb(event_name, owned.c_str(), g_state.event_ctx);
-}
-
-void EmitShellEvent(std::string_view type,
-                    const std::string* id = nullptr,
-                    const int64_t* int_value = nullptr) {
-  if (g_state.blocked) {
-    return;
-  }
-  std::string json = "{\"type\":\"";
-  json += MdJsonEscape(type);
-  json += "\"";
-  if (id) {
-    json += ",\"id\":\"";
-    json += MdJsonEscape(*id);
-    json += "\"";
-  }
-  if (int_value) {
-    json += ",\"value\":";
-    json += std::to_string(*int_value);
-  }
-  json += "}";
-  EmitEvent("shellEvent", json);
 }
 
 void EmitTakeFocus(MUXH::XamlSourceFocusNavigationReason reason_enum) {
@@ -312,6 +190,37 @@ void EmitTakeFocus(MUXH::XamlSourceFocusNavigationReason reason_enum) {
   }
   std::string payload = std::string("{\"reason\":\"") + reason + "\"}";
   EmitEvent("takeFocus", payload);
+}
+
+void HandleIslandTakeFocus(int source_index,
+                           MUXH::XamlSourceFocusNavigationReason reason) {
+  if (!g_state.hide_flutter) {
+    EmitTakeFocus(reason);
+    return;
+  }
+  // All three islands are visible and Flutter is hidden: cycle keyboard focus
+  // among sidebar (0) <-> topbar (1) <-> page (2).
+  bool backward = (reason == MUXH::XamlSourceFocusNavigationReason::Last ||
+                   reason == MUXH::XamlSourceFocusNavigationReason::Left ||
+                   reason == MUXH::XamlSourceFocusNavigationReason::Up);
+  int next_index = (source_index + (backward ? 2 : 1)) % 3;
+  MUXH::DesktopWindowXamlSource targets[3] = {
+      g_state.sidebar_source, g_state.topbar_source, g_state.page_source};
+  auto nav_reason = backward ? MUXH::XamlSourceFocusNavigationReason::Last
+                             : MUXH::XamlSourceFocusNavigationReason::First;
+  for (int step = 0; step < 3; ++step) {
+    int idx = (next_index + (backward ? (3 - step) : step)) % 3;
+    if (!targets[idx]) {
+      continue;
+    }
+    try {
+      MUXH::XamlSourceFocusNavigationRequest req(nav_reason);
+      if (targets[idx].NavigateFocus(req).WasFocusMoved()) {
+        return;
+      }
+    } catch (...) {
+    }
+  }
 }
 
 void BeginHostWindowDrag(MUXI::PointerRoutedEventArgs const& args) {
@@ -441,22 +350,6 @@ std::wstring LoadXamlResource(int resource_id) {
   return Utf8ToWide(utf8);
 }
 
-MUXImaging::BitmapImage FindCachedImage(std::string_view key_or_name) {
-  if (key_or_name.empty()) {
-    return nullptr;
-  }
-  auto by_name = g_state.images.find(std::string(key_or_name));
-  if (by_name != g_state.images.end() && by_name->second.bitmap) {
-    return by_name->second.bitmap;
-  }
-  for (const auto& kv : g_state.images) {
-    if (kv.second.key == key_or_name && kv.second.bitmap) {
-      return kv.second.bitmap;
-    }
-  }
-  return nullptr;
-}
-
 // Forward declarations for image refresh callbacks.
 void RebuildTopBarTools(const MdJsonValue& tools);
 void ApplyBrandIconBitmap(MUXImaging::BitmapImage const& bitmap);
@@ -473,6 +366,7 @@ void DecodeAndCacheImageAsync(std::string name,
     if (name == "avatar" && g_state.last_tools.IsArray()) {
       RebuildTopBarTools(g_state.last_tools);
     }
+    OnPageImageUpdated(name, key);
     return;
   }
 
@@ -524,6 +418,7 @@ void DecodeAndCacheImageAsync(std::string name,
           } else if (name == "avatar" && g_state.last_tools.IsArray()) {
             RebuildTopBarTools(g_state.last_tools);
           }
+          OnPageImageUpdated(name, key);
         } catch (const winrt::hresult_error& e) {
           LogHresult("BitmapImage::SetSource failed", e.code());
         } catch (...) {
@@ -790,7 +685,7 @@ MUXC::Grid BuildFallbackTopBar() {
   MUXC::Border sep;
   sep.Width(1.0);
   sep.Height(20.0);
-  sep.Background(Brush(kColorToolSep));
+  sep.Background(Brush(kColorTopBarSep));
   sep.HorizontalAlignment(MUX::HorizontalAlignment::Center);
   sep.VerticalAlignment(MUX::VerticalAlignment::Center);
   sep_slot.Children().Append(sep);
@@ -840,10 +735,9 @@ MUXC::Grid BuildFallbackTopBar() {
 // MenuFlyout builder (for TopBar peerMenu, account menu, ≡ settings menu)
 // ---------------------------------------------------------------------------
 
-template <typename Callback>
 void PopulateMenuItems(WFC::IVector<MUXC::MenuFlyoutItemBase> const& target,
                        const MdJsonValue& nodes,
-                       Callback on_pick) {
+                       const std::function<void(int64_t)>& on_pick) {
   if (!nodes.IsArray()) {
     return;
   }
@@ -942,25 +836,7 @@ void PopulateMenuItems(WFC::IVector<MUXC::MenuFlyoutItemBase> const& target,
   }
 }
 
-template <typename Callback>
-void ShowMenuFlyoutAt(MUX::FrameworkElement const& anchor,
-                      const MdJsonValue& nodes,
-                      MUXCP::FlyoutPlacementMode placement,
-                      Callback on_pick) {
-  if (!anchor || !nodes.IsArray() || nodes.array_val.empty() || g_state.blocked) {
-    return;
-  }
-  try {
-    MUXC::MenuFlyout flyout;
-    flyout.Placement(placement);
-    flyout.ShouldConstrainToRootBounds(false);
-    PopulateMenuItems(flyout.Items(), nodes, on_pick);
-    flyout.ShowAt(anchor);
-  } catch (const winrt::hresult_error& e) {
-    LogHresult("ShowMenuFlyoutAt failed", e.code());
-  } catch (...) {
-  }
-}
+// ShowMenuFlyoutAt is defined in namespace md_winui_internal below.
 
 // ---------------------------------------------------------------------------
 // Sidebar rendering (banner, notice, collapsible sections & device/assist items)
@@ -1573,7 +1449,13 @@ void RebuildTopBarTools(const MdJsonValue& tools) {
 }
 
 void UpdateTopBar(const MdJsonValue& state) {
-  std::string sig;
+  const MdJsonValue* page = state.Find("page");
+  // UU Windows places the device status pill, title and ⋮ inside DevicePage
+  // (MdPeerHeader) while keeping the top bar left side clean.
+  bool is_device_page =
+      page && page->IsObject() && page->GetString("kind") == "device";
+
+  std::string sig = is_device_page ? "1|" : "0|";
   if (const MdJsonValue* bar = state.Find("bar")) {
     sig += MdJsonStringify(*bar);
   }
@@ -1587,7 +1469,7 @@ void UpdateTopBar(const MdJsonValue& state) {
   g_state.last_topbar_sig = std::move(sig);
 
   const MdJsonValue* bar = state.Find("bar");
-  if (bar && bar->IsObject()) {
+  if (bar && bar->IsObject() && !is_device_page) {
     const MdJsonValue* status = bar->Find("status");
     bool has_status = status && status->IsString() && !status->string_val.empty();
     if (g_state.status_pill) {
@@ -1702,8 +1584,11 @@ void LayoutOneSource(MUXH::DesktopWindowXamlSource const& source,
 }
 
 void DetachIslands() {
+  DetachPageHost();
+
   g_state.sidebar_focus_revoker.revoke();
   g_state.topbar_focus_revoker.revoke();
+  g_state.page_focus_revoker.revoke();
   g_state.brand_drag_revoker.revoke();
   g_state.topbar_drag_revoker.revoke();
   g_state.peer_more_revoker.revoke();
@@ -1738,6 +1623,14 @@ void DetachIslands() {
   g_state.images.clear();
   g_state.pending_image_keys.clear();
 
+  if (g_state.page_source) {
+    try {
+      g_state.page_source.Content(nullptr);
+      g_state.page_source.Close();
+    } catch (...) {
+    }
+    g_state.page_source = nullptr;
+  }
   if (g_state.topbar_source) {
     try {
       g_state.topbar_source.Content(nullptr);
@@ -1758,14 +1651,228 @@ void DetachIslands() {
   g_state.host_hwnd = nullptr;
   g_state.sidebar_hwnd = nullptr;
   g_state.topbar_hwnd = nullptr;
+  g_state.page_hwnd = nullptr;
   g_state.mica_sidebar = false;
   g_state.mica_topbar = false;
   g_state.shell_on = false;
+  g_state.hide_flutter = false;
   g_state.blocked = false;
   g_state.dim = 0.0;
 }
 
 }  // namespace
+
+namespace md_winui_internal {
+
+void LogDebug(const char* message) {
+  OutputDebugStringA("md_winui: ");
+  OutputDebugStringA(message);
+  OutputDebugStringA("\n");
+}
+
+void LogHresult(const char* context, HRESULT hr) {
+  char buf[256];
+  std::snprintf(buf, sizeof(buf), "%s (hr=0x%08lX)", context,
+                static_cast<unsigned long>(hr));
+  LogDebug(buf);
+}
+
+std::wstring Utf8ToWide(std::string_view utf8) {
+  if (utf8.empty()) {
+    return {};
+  }
+  int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(),
+                                   static_cast<int>(utf8.size()), nullptr, 0);
+  if (needed <= 0) {
+    return {};
+  }
+  std::wstring wide(static_cast<size_t>(needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+                      wide.data(), needed);
+  return wide;
+}
+
+std::string WideToUtf8(std::wstring_view wide) {
+  if (wide.empty()) {
+    return {};
+  }
+  int needed = WideCharToMultiByte(CP_UTF8, 0, wide.data(),
+                                   static_cast<int>(wide.size()), nullptr, 0,
+                                   nullptr, nullptr);
+  if (needed <= 0) {
+    return {};
+  }
+  std::string utf8(static_cast<size_t>(needed), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                      utf8.data(), needed, nullptr, nullptr);
+  return utf8;
+}
+
+MUXMedia::FontFamily UiFont() {
+  return MUXMedia::FontFamily(L"Microsoft YaHei UI");
+}
+
+MUXMedia::FontFamily IconFont() {
+  return MUXMedia::FontFamily(L"Segoe Fluent Icons, Segoe MDL2 Assets");
+}
+
+MUXMedia::SolidColorBrush Brush(WUI::Color c) {
+  return MUXMedia::SolidColorBrush(c);
+}
+
+MUX::CornerRadius UniformRadius(double r) {
+  return MUX::CornerRadius{r, r, r, r};
+}
+
+void SetTooltipIfNonEmpty(MUX::DependencyObject const& target,
+                          std::string_view text) {
+  if (text.empty()) {
+    return;
+  }
+  MUXC::ToolTipService::SetToolTip(
+      target, winrt::box_value(winrt::hstring(Utf8ToWide(text))));
+}
+
+void StyleFlatButton(MUXC::Button const& btn,
+                     WUI::Color normal_bg,
+                     WUI::Color hover_bg,
+                     WUI::Color pressed_bg,
+                     WUI::Color normal_fg,
+                     WUI::Color hover_fg,
+                     WUI::Color pressed_fg) {
+  auto clear = Brush(kColorTransparent);
+  btn.Background(Brush(normal_bg));
+  btn.Foreground(Brush(normal_fg));
+  btn.BorderBrush(clear);
+  btn.BorderThickness(MUX::Thickness{0, 0, 0, 0});
+  auto res = btn.Resources();
+  res.Insert(winrt::box_value(L"ButtonBackgroundPointerOver"), Brush(hover_bg));
+  res.Insert(winrt::box_value(L"ButtonBackgroundPressed"), Brush(pressed_bg));
+  res.Insert(winrt::box_value(L"ButtonForegroundPointerOver"), Brush(hover_fg));
+  res.Insert(winrt::box_value(L"ButtonForegroundPressed"), Brush(pressed_fg));
+  res.Insert(winrt::box_value(L"ButtonBorderBrushPointerOver"), clear);
+  res.Insert(winrt::box_value(L"ButtonBorderBrushPressed"), clear);
+}
+
+void ShowMenuFlyoutAt(MUX::FrameworkElement const& anchor,
+                      const MdJsonValue& nodes,
+                      MUXCP::FlyoutPlacementMode placement,
+                      std::function<void(int64_t)> on_pick) {
+  if (!anchor || !nodes.IsArray() || nodes.array_val.empty() || g_state.blocked) {
+    return;
+  }
+  try {
+    MUXC::MenuFlyout flyout;
+    flyout.Placement(placement);
+    flyout.ShouldConstrainToRootBounds(false);
+    PopulateMenuItems(flyout.Items(), nodes, on_pick);
+    flyout.ShowAt(anchor);
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("ShowMenuFlyoutAt failed", e.code());
+  } catch (...) {
+  }
+}
+
+void EmitShellEvent(std::string_view type,
+                    const std::string* id,
+                    const int64_t* int_value) {
+  if (g_state.blocked) {
+    return;
+  }
+  std::string json = "{\"type\":\"";
+  json += MdJsonEscape(type);
+  json += "\"";
+  if (id) {
+    json += ",\"id\":\"";
+    json += MdJsonEscape(*id);
+    json += "\"";
+  }
+  if (int_value) {
+    json += ",\"value\":";
+    json += std::to_string(*int_value);
+  }
+  json += "}";
+  EmitEvent("shellEvent", json);
+}
+
+void EmitShellEventString(std::string_view type,
+                          std::string_view id,
+                          std::string_view value) {
+  if (g_state.blocked) {
+    return;
+  }
+  std::string json = "{\"type\":\"";
+  json += MdJsonEscape(type);
+  json += "\",\"id\":\"";
+  json += MdJsonEscape(id);
+  json += "\",\"value\":\"";
+  json += MdJsonEscape(value);
+  json += "\"}";
+  EmitEvent("shellEvent", json);
+}
+
+void EmitShellEventBool(std::string_view type,
+                        std::string_view id,
+                        bool value) {
+  if (g_state.blocked) {
+    return;
+  }
+  std::string json = "{\"type\":\"";
+  json += MdJsonEscape(type);
+  json += "\",\"id\":\"";
+  json += MdJsonEscape(id);
+  json += "\",\"value\":";
+  json += value ? "true}" : "false}";
+  EmitEvent("shellEvent", json);
+}
+
+void EmitShellEventRawValue(std::string_view type,
+                            std::string_view id,
+                            std::string_view raw_json_value) {
+  if (g_state.blocked) {
+    return;
+  }
+  std::string json = "{\"type\":\"";
+  json += MdJsonEscape(type);
+  json += "\",\"id\":\"";
+  json += MdJsonEscape(id);
+  json += "\",\"value\":";
+  json += raw_json_value;
+  json.push_back('}');
+  EmitEvent("shellEvent", json);
+}
+
+MUXImaging::BitmapImage FindCachedImage(std::string_view key_or_name) {
+  if (key_or_name.empty()) {
+    return nullptr;
+  }
+  auto by_name = g_state.images.find(std::string(key_or_name));
+  if (by_name != g_state.images.end() && by_name->second.bitmap) {
+    return by_name->second.bitmap;
+  }
+  for (const auto& kv : g_state.images) {
+    if (kv.second.key == key_or_name && kv.second.bitmap) {
+      return kv.second.bitmap;
+    }
+  }
+  return nullptr;
+}
+
+MUD::DispatcherQueue GetDispatcherQueue() {
+  return g_state.dispatcher_controller
+             ? g_state.dispatcher_controller.DispatcherQueue()
+             : nullptr;
+}
+
+std::shared_ptr<std::atomic<bool>> GetLifetime() {
+  return g_state.lifetime;
+}
+
+bool IsShellBlocked() {
+  return g_state.blocked;
+}
+
+}  // namespace md_winui_internal
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID /*reserved*/) {
   if (reason == DLL_PROCESS_ATTACH) {
@@ -1897,7 +2004,7 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
         winrt::auto_revoke,
         [](MUXH::DesktopWindowXamlSource const&,
            MUXH::DesktopWindowXamlSourceTakeFocusRequestedEventArgs const&
-               args) { EmitTakeFocus(args.Request().Reason()); });
+               args) { HandleIslandTakeFocus(0, args.Request().Reason()); });
 
     sidebar_source.Content(sidebar_fe);
     auto sidebar_bridge = sidebar_source.SiteBridge();
@@ -2029,7 +2136,7 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
         winrt::auto_revoke,
         [](MUXH::DesktopWindowXamlSource const&,
            MUXH::DesktopWindowXamlSourceTakeFocusRequestedEventArgs const&
-               args) { EmitTakeFocus(args.Request().Reason()); });
+               args) { HandleIslandTakeFocus(1, args.Request().Reason()); });
 
     topbar_source.Content(topbar_fe);
     auto topbar_bridge = topbar_source.SiteBridge();
@@ -2050,15 +2157,67 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     topbar_bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
     topbar_bridge.Hide();
 
+    // 3. Create and populate PageHost island (W2 native pages).
+    MUXH::DesktopWindowXamlSource page_source;
+    page_source.Initialize(host_id);
+
+    MUX::FrameworkElement page_fe{nullptr};
+    std::wstring page_xaml = LoadXamlResource(IDR_PAGEHOST_XAML);
+    if (!page_xaml.empty()) {
+      try {
+        page_fe =
+            MUXM::XamlReader::Load(page_xaml).try_as<MUX::FrameworkElement>();
+      } catch (const winrt::hresult_error& e) {
+        LogHresult("XamlReader::Load(PageHost.xaml) failed; using fallback",
+                   e.code());
+      }
+    }
+    if (!page_fe) {
+      page_fe = BuildFallbackPageHost();
+    }
+
+    InitPageHost(page_fe);
+
+    g_state.page_focus_revoker = page_source.TakeFocusRequested(
+        winrt::auto_revoke,
+        [](MUXH::DesktopWindowXamlSource const&,
+           MUXH::DesktopWindowXamlSourceTakeFocusRequestedEventArgs const&
+               args) { HandleIslandTakeFocus(2, args.Request().Reason()); });
+
+    page_source.Content(page_fe);
+    auto page_bridge = page_source.SiteBridge();
+    if (!page_bridge) {
+      LogDebug("PageHost SiteBridge() returned null.");
+      DetachPageHost();
+      page_source.Close();
+      topbar_source.Close();
+      sidebar_source.Close();
+      return nullptr;
+    }
+    HWND page_hwnd =
+        winrt::Microsoft::UI::GetWindowFromWindowId(page_bridge.WindowId());
+    if (!page_hwnd) {
+      LogDebug("GetWindowFromWindowId(page) returned null.");
+      DetachPageHost();
+      page_source.Close();
+      topbar_source.Close();
+      sidebar_source.Close();
+      return nullptr;
+    }
+    page_bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
+    page_bridge.Hide();
+
     g_state.sidebar_source = std::move(sidebar_source);
     g_state.topbar_source = std::move(topbar_source);
+    g_state.page_source = std::move(page_source);
     g_state.host_hwnd = host;
     g_state.sidebar_hwnd = sidebar_hwnd;
     g_state.topbar_hwnd = topbar_hwnd;
+    g_state.page_hwnd = page_hwnd;
 
     TryLoadBrandAppIcon();
     ResolveContentPreTranslate();
-    LogDebug("Attached W1 Sidebar + TopBar XAML Islands (collapsed until shellUpdate).");
+    LogDebug("Attached W2 Sidebar + TopBar + PageHost XAML Islands (collapsed until shellUpdate).");
     return sidebar_hwnd;
   } catch (const winrt::hresult_error& e) {
     LogHresult("md_winui_attach failed", e.code());
@@ -2072,6 +2231,10 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
 
 MD_WINUI_API HWND md_winui_topbar_hwnd(void) {
   return g_state.topbar_hwnd;
+}
+
+MD_WINUI_API HWND md_winui_page_hwnd(void) {
+  return g_state.page_hwnd;
 }
 
 MD_WINUI_API void md_winui_layout(int x, int y, int w, int h) {
@@ -2102,6 +2265,31 @@ MD_WINUI_API void md_winui_layout_shell(int sidebar_x,
   }
 }
 
+MD_WINUI_API void md_winui_layout_page(int x, int y, int w, int h, int visible) {
+  try {
+    if (!g_state.page_source) {
+      return;
+    }
+    auto bridge = g_state.page_source.SiteBridge();
+    if (!bridge) {
+      return;
+    }
+    if (w <= 0 || h <= 0) {
+      bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
+      bridge.Hide();
+    } else if (visible == 0) {
+      bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{x, y, w, h});
+      bridge.Hide();
+    } else {
+      bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{x, y, w, h});
+      bridge.Show();
+    }
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("md_winui_layout_page failed", e.code());
+  } catch (...) {
+  }
+}
+
 MD_WINUI_API void md_winui_set_event_callback(md_winui_event_cb cb, void* ctx) {
   g_state.event_cb = cb;
   g_state.event_ctx = cb ? ctx : nullptr;
@@ -2116,7 +2304,8 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
     std::string_view name(method);
     if (name == "shellAvailable") {
       bool ready = g_state.sidebar_hwnd != nullptr &&
-                   g_state.topbar_hwnd != nullptr;
+                   g_state.topbar_hwnd != nullptr &&
+                   g_state.page_hwnd != nullptr;
       return AllocUtf8(ready ? "true" : "false");
     }
 
@@ -2158,7 +2347,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
     }
 
     if (name == "shellUpdate") {
-      if (!g_state.sidebar_hwnd || !g_state.topbar_hwnd) {
+      if (!g_state.sidebar_hwnd || !g_state.topbar_hwnd || !g_state.page_hwnd) {
         return AllocUtf8("{\"ok\":false,\"error\":\"not_attached\"}");
       }
       MdJsonValue state;
@@ -2166,13 +2355,23 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
         return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
       }
       bool enable = state.GetBool("on", false);
+      const MdJsonValue* page = state.Find("page");
+      bool has_page = page && page->IsObject();
+      bool blocked = enable && state.GetBool("blocked", false);
+      bool hide_flutter =
+          enable && has_page && !blocked && state.GetBool("hideFlutter", false);
+
       g_state.shell_on = enable;
-      g_state.blocked = enable && state.GetBool("blocked", false);
+      g_state.blocked = blocked;
+      g_state.hide_flutter = hide_flutter;
       g_state.dim = enable ? state.GetDouble("dim", 0.0) : 0.0;
 
       if (enable) {
         UpdateSidebar(state);
         UpdateTopBar(state);
+        UpdateNativePage(state);
+      } else {
+        UpdateNativePage(MdJsonValue{});
       }
       UpdateDimOverlays();
 
@@ -2181,8 +2380,10 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
     }
 
     if (name == "ping") {
-      std::string reply = "{\"ok\":true,\"phase\":\"W1\",\"attached\":";
-      reply += (g_state.sidebar_hwnd && g_state.topbar_hwnd) ? "true" : "false";
+      std::string reply = "{\"ok\":true,\"phase\":\"W2\",\"attached\":";
+      reply += (g_state.sidebar_hwnd && g_state.topbar_hwnd && g_state.page_hwnd)
+                   ? "true"
+                   : "false";
       reply += ",\"mica\":";
       reply += (g_state.mica_sidebar || g_state.mica_topbar) ? "true" : "false";
       reply += ",\"on\":";

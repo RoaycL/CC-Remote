@@ -53,10 +53,15 @@ class MdWinuiHost {
               const char* display_name_utf8 = nullptr);
 
   bool IsAttached() const {
-    return sidebar_hwnd_ != nullptr && topbar_hwnd_ != nullptr;
+    return sidebar_hwnd_ != nullptr && topbar_hwnd_ != nullptr &&
+           page_hwnd_ != nullptr;
   }
   bool IsShellActive() const { return shell_active_; }
   void SetShellActive(bool active) { shell_active_ = active; }
+  bool IsPageActive() const { return page_active_; }
+  void SetPageActive(bool active) { page_active_ = active; }
+  bool ShouldHideFlutter() const { return shell_active_ && page_active_; }
+  HWND PageHwnd() const { return page_hwnd_; }
 
   // Positions the sidebar and top bar islands (or collapses them to 0x0 when
   // !IsShellActive()) and writes the non-overlapping Flutter client rect to
@@ -96,13 +101,17 @@ class MdWinuiHost {
   HWND host_hwnd_ = nullptr;
   HWND sidebar_hwnd_ = nullptr;
   HWND topbar_hwnd_ = nullptr;
+  HWND page_hwnd_ = nullptr;
   bool shell_active_ = false;
+  bool page_active_ = false;
 
   md_winui_init_fn init_fn_ = nullptr;
   md_winui_attach_fn attach_fn_ = nullptr;
   md_winui_topbar_hwnd_fn topbar_hwnd_fn_ = nullptr;
+  md_winui_page_hwnd_fn page_hwnd_fn_ = nullptr;
   md_winui_layout_fn layout_fn_ = nullptr;
   md_winui_layout_shell_fn layout_shell_fn_ = nullptr;
+  md_winui_layout_page_fn layout_page_fn_ = nullptr;
   md_winui_set_event_callback_fn set_event_callback_fn_ = nullptr;
   md_winui_call_fn call_fn_ = nullptr;
   md_winui_free_fn free_fn_ = nullptr;

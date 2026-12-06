@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Grid
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    x:Name="PageRoot"
+    RequestedTheme="Light"
+    Background="#FFF8FBFD">
+  <ScrollViewer
+      x:Name="PageScroll"
+      VerticalScrollBarVisibility="Auto"
+      HorizontalScrollBarVisibility="Disabled">
+    <Grid x:Name="PageContentHost"/>
+  </ScrollViewer>
+</Grid>

@@ -154,9 +154,13 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
                 animation: devices,
                 builder: (_, __) => Obx(() {
                   shellChanged();
-                  // A native page shows through; Flutter draws only dialogs.
+                  // A native page fills the content area; Flutter draws only dialogs.
+                  // On Windows the Flutter HWND is opaque, so paint MdWin.content
+                  // behind modal dialogs instead of transparent black.
                   if (shellNativePage(nav.value)) {
-                    return const SizedBox.expand();
+                    return MdWin.on
+                        ? const ColoredBox(color: MdWin.content)
+                        : const SizedBox.expand();
                   }
                   return ColoredBox(
                     color: MdWin.on ? MdWin.content : MdColors.contentBg,

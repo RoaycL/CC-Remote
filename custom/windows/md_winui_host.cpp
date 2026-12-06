@@ -563,7 +563,7 @@ bool IsHwndOrChild(HWND ancestor, HWND target) {
 }
 
 bool IsPointInHwnd(HWND hwnd, POINT screen_pt) {
-  if (!hwnd) {
+  if (!hwnd || !IsWindowVisible(hwnd)) {
     return false;
   }
   RECT rect{};
@@ -763,10 +763,14 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
       GetProcAddress(module_, "md_winui_attach"));
   topbar_hwnd_fn_ = reinterpret_cast<md_winui_topbar_hwnd_fn>(
       GetProcAddress(module_, "md_winui_topbar_hwnd"));
+  page_hwnd_fn_ = reinterpret_cast<md_winui_page_hwnd_fn>(
+      GetProcAddress(module_, "md_winui_page_hwnd"));
   layout_fn_ = reinterpret_cast<md_winui_layout_fn>(
       GetProcAddress(module_, "md_winui_layout"));
   layout_shell_fn_ = reinterpret_cast<md_winui_layout_shell_fn>(
       GetProcAddress(module_, "md_winui_layout_shell"));
+  layout_page_fn_ = reinterpret_cast<md_winui_layout_page_fn>(
+      GetProcAddress(module_, "md_winui_layout_page"));
   set_event_callback_fn_ = reinterpret_cast<md_winui_set_event_callback_fn>(
       GetProcAddress(module_, "md_winui_set_event_callback"));
   call_fn_ = reinterpret_cast<md_winui_call_fn>(
@@ -778,10 +782,11 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
   shutdown_fn_ = reinterpret_cast<md_winui_shutdown_fn>(
       GetProcAddress(module_, "md_winui_shutdown"));
 
-  if (!init_fn_ || !attach_fn_ || !topbar_hwnd_fn_ || !layout_fn_ ||
-      !layout_shell_fn_ || !set_event_callback_fn_ || !call_fn_ || !free_fn_ ||
-      !pretranslate_fn_ || !shutdown_fn_) {
-    OutputDebugStringA("mydesk: md_winui.dll missing required W1 exports.\n");
+  if (!init_fn_ || !attach_fn_ || !topbar_hwnd_fn_ || !page_hwnd_fn_ ||
+      !layout_fn_ || !layout_shell_fn_ || !layout_page_fn_ ||
+      !set_event_callback_fn_ || !call_fn_ || !free_fn_ || !pretranslate_fn_ ||
+      !shutdown_fn_) {
+    OutputDebugStringA("mydesk: md_winui.dll missing required W2 exports.\n");
     Shutdown();
     return false;
   }
@@ -796,7 +801,8 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
   set_event_callback_fn_(&MdWinuiHost::OnWinuiEvent, this);
   sidebar_hwnd_ = attach_fn_(host_hwnd);
   topbar_hwnd_ = topbar_hwnd_fn_();
-  if (!sidebar_hwnd_ || !topbar_hwnd_) {
+  page_hwnd_ = page_hwnd_fn_();
+  if (!sidebar_hwnd_ || !topbar_hwnd_ || !page_hwnd_) {
     OutputDebugStringA("mydesk: md_winui_attach() failed; using Flutter UI.\n");
     Shutdown();
     return false;
@@ -810,6 +816,7 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
   }
 
   shell_active_ = false;
+  page_active_ = false;
   return true;
 }
 
@@ -832,6 +839,9 @@ void MdWinuiHost::LayoutShell(HWND host_hwnd,
 
   if (!shell_active_) {
     layout_shell_fn_(0, 0, 0, 0, 0, 0, 0, 0);
+    if (layout_page_fn_) {
+      layout_page_fn_(0, 0, 0, 0, 0);
+    }
     if (flutter_rect_out) {
       *flutter_rect_out = client_rect;
     }
@@ -856,6 +866,10 @@ void MdWinuiHost::LayoutShell(HWND host_hwnd,
 
   layout_shell_fn_(left, top, sidebar_w, client_h, left + sidebar_w, top,
                    right_w, topbar_h);
+  if (layout_page_fn_) {
+    layout_page_fn_(left + sidebar_w, top + topbar_h, right_w, body_h,
+                    page_active_ ? 1 : 0);
+  }
 
   if (flutter_rect_out) {
     flutter_rect_out->left = left + sidebar_w;
@@ -911,12 +925,16 @@ void MdWinuiHost::Shutdown() {
   host_hwnd_ = nullptr;
   sidebar_hwnd_ = nullptr;
   topbar_hwnd_ = nullptr;
+  page_hwnd_ = nullptr;
   shell_active_ = false;
+  page_active_ = false;
   init_fn_ = nullptr;
   attach_fn_ = nullptr;
   topbar_hwnd_fn_ = nullptr;
+  page_hwnd_fn_ = nullptr;
   layout_fn_ = nullptr;
   layout_shell_fn_ = nullptr;
+  layout_page_fn_ = nullptr;
   set_event_callback_fn_ = nullptr;
   call_fn_ = nullptr;
   free_fn_ = nullptr;
@@ -933,7 +951,8 @@ bool MdWinuiHost::IsFocusInIsland() const {
     return false;
   }
   return IsHwndOrChild(sidebar_hwnd_, focused) ||
-         IsHwndOrChild(topbar_hwnd_, focused);
+         IsHwndOrChild(topbar_hwnd_, focused) ||
+         (page_active_ && IsHwndOrChild(page_hwnd_, focused));
 }
 
 bool MdWinuiHost::IsScreenPointInIsland(POINT screen_pt) const {
@@ -941,7 +960,8 @@ bool MdWinuiHost::IsScreenPointInIsland(POINT screen_pt) const {
     return false;
   }
   return IsPointInHwnd(sidebar_hwnd_, screen_pt) ||
-         IsPointInHwnd(topbar_hwnd_, screen_pt);
+         IsPointInHwnd(topbar_hwnd_, screen_pt) ||
+         (page_active_ && IsPointInHwnd(page_hwnd_, screen_pt));
 }
 
 void MdWinuiHost::SetTakeFocusHandler(std::function<void()> handler) {
