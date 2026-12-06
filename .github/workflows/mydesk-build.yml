@@ -540,7 +540,11 @@ jobs:
             cd res/msi || exit 1
             python3 preprocess.py --arp -d "../../$WINDOWS_DIST" --revision-version "${CC_REMOTE_VERSION##*+}" || exit 1
             nuget restore msi.sln || exit 1
-            "$msbuild" msi.sln -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10
+            # ICE03: the Windows App SDK payload (md_winui) has resource DLLs
+            # whose version-info language IDs WiX rejects; they are not localized
+            # components, so skip that validator only.
+            "$msbuild" msi.sln -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10 \
+              -p:SuppressIces=ICE03
           )
           # Git Bash does not always see the PATH entry setup-msbuild adds, so
           # locate MSBuild.exe through vswhere and fall back to PATH.
