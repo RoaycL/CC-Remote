@@ -131,6 +131,20 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
         ],
       );
 
+  /// 「30 fps（接收 31 · 目标 60）」 once the breakdown is known.
+  static String _fps(QualityMonitorData data, String fps) {
+    String n(double? v) => v == null ? '-' : v.toStringAsFixed(0);
+    if (data.decodedFps == null && data.receivedFps == null) {
+      return fps.isEmpty ? '-' : '$fps fps';
+    }
+    final shown = data.decodedFps != null ? n(data.decodedFps) : fps;
+    final detail = [
+      if (data.receivedFps != null) tr('接收 {0}', [n(data.receivedFps)]),
+      if (data.targetFps != null) tr('目标 {0}', [data.targetFps!]),
+    ].join(' · ');
+    return detail.isEmpty ? '$shown fps' : '$shown fps（$detail）';
+  }
+
   List<(String, String)> _rows() {
     final data = ffi.qualityMonitorModel.data;
     final pi = ffi.ffiModel.pi;
@@ -141,8 +155,11 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
       if ((data.chroma ?? '').isNotEmpty && data.chroma != '-') data.chroma!,
       if (data.decoder == 'hw') tr('硬解'),
       if (data.decoder == 'sw') tr('软解'),
+      if ((data.decoderBackend ?? '').isNotEmpty) data.decoderBackend!,
+      if (data.cpuReadback == true) tr('经 CPU 回读'),
     ].join(' ');
     final frameDelay = double.tryParse(data.frameDelay ?? '');
+    final total = data.timelineTotalMs;
     return [
       (tr('连接时间'), mdClock(widget.session.elapsed.elapsed)),
       (tr('连接方式'), _transport()),
@@ -150,12 +167,13 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
         tr('加密通道'),
         type.secure.value == ConnectionType.strSecure ? tr('已加密') : tr('未加密')
       ),
-      (tr('帧率'), fps.isEmpty ? '-' : '$fps fps'),
+      (tr('帧率'), _fps(data, fps)),
       (
         tr('帧延时'),
         frameDelay == null ? '-' : '${frameDelay.toStringAsFixed(0)} ms'
       ),
       (tr('丢包率'), data.packetLoss ?? '-'),
+      if (total != null) (tr('建立用时'), '$total ms'),
       (tr('带宽占用'), mdBitrate(data.speed)),
       (tr('编解码器'), codec.isEmpty ? '-' : codec),
       (tr('画质'), _qualityLabel()),
@@ -193,6 +211,8 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
                         '(${tr('平均')} ${_ms(data.delayAvg)}, '
                         '${tr('最高')} ${_ms(data.delayMax)})',
                     for (final (k, v) in rows) '$k: $v',
+                    if (data.timelinePhases?.isNotEmpty == true)
+                      '${tr('建立过程')}: ${data.timelinePhases!.entries.map((e) => '${e.key} ${e.value} ms').join(', ')}',
                   ].join('\n');
                   Clipboard.setData(ClipboardData(text: text));
                   showToast(tr('已复制'));

@@ -995,4 +995,14 @@ const Map<String, String> mdEn = {
   '之后的画面和键盘输入都不加密，同一网络中的其他人可能看到。只在可信的网络中继续。':
       'The screen and your keyboard input won\'t be encrypted, and others on the same network may see them. Continue only on a network you trust.',
   '对方身份指纹': 'Remote device\'s fingerprint',
+  '接收 {0}':
+      'received {0}',
+  '目标 {0}':
+      'target {0}',
+  '经 CPU 回读':
+      'CPU readback',
+  '建立用时':
+      'Setup time',
+  '建立过程':
+      'Setup phases',
 };
