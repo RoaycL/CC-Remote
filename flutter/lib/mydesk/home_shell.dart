@@ -187,6 +187,18 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     MdShell.off();
   }
 
+  /// Hide the (transparent) Flutter view while a native page fills the
+  /// content area and nothing Flutter is up (dialogs, popovers, forms):
+  /// clicks, scrolling and the cursor then go straight to the native views.
+  /// Local option md-hide-flutter=N keeps it visible.
+  bool _hideFlutter(MdShellRouteObserver routes, {bool native = true}) {
+    final hide = native &&
+        !routes.blocked &&
+        bind.mainGetLocalOption(key: 'md-hide-flutter') != 'N';
+    MdShell.flutterHidden.value = hide;
+    return hide;
+  }
+
   /// The expanded being-controlled page shows running timers.
   void _incomingTick() {
     if (_incomingNative) shellChanged();
@@ -214,6 +226,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         'blocked': routes.blocked,
         'dim': routes.dim,
         'full': MdLockNative.instance.state(),
+        'hideFlutter': _hideFlutter(routes),
       });
       return;
     }
@@ -223,6 +236,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         'blocked': routes.blocked,
         'dim': routes.dim,
         'full': MdIncomingState.instance.nativePage(),
+        'hideFlutter': _hideFlutter(routes),
       });
       return;
     }
@@ -266,6 +280,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       },
       'tools': _tools(),
       if (shellNativePage(shellNav)) 'page': _page(current.page, peer),
+      'hideFlutter': _hideFlutter(routes, native: shellNativePage(shellNav)),
     });
   }
 

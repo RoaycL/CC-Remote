@@ -214,6 +214,21 @@ final class MdShellController: NSViewController {
         sidebar.dimLayer(dim)
         bar.dimLayer(dim)
         setPage(fullPage ?? (enable ? state["page"] as? [String: Any] : nil))
+        // Nothing Flutter on screen over a native page: take the transparent
+        // view out so clicks, scrolling and cursors reach the native views.
+        let hideFlutter = enable && !pageHost.isHidden && state["hideFlutter"] as? Bool == true
+        if flutter.view.isHidden != hideFlutter {
+            if hideFlutter, let window = view.window,
+               let responder = window.firstResponder as? NSView, responder.isDescendant(of: flutter.view) {
+                window.makeFirstResponder(nil)
+            }
+            flutter.view.isHidden = hideFlutter
+            // A Flutter dialog is coming up: give it the keyboard (Esc, Tab)
+            // unless a native control holds it.
+            if !hideFlutter, let window = view.window, window.firstResponder === window {
+                window.makeFirstResponder(flutter.view)
+            }
+        }
         if enable && !full {
             sidebar.update(state)
             bar.update(state["bar"] as? [String: Any] ?? [:], tools: state["tools"] as? [[String: Any]] ?? [])

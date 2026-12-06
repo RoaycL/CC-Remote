@@ -134,7 +134,10 @@ class MdShell {
     mdNativeToasts = false;
   }
 
-  static void off() => update(const {'on': false});
+  static void off() {
+    flutterHidden.value = false;
+    update(const {'on': false});
+  }
 
   static final _images = <String, Uint8List>{};
 
