@@ -6363,7 +6363,7 @@ pub(crate) mod md_quality_stats {
 
 ''' + anchor)
 
-    overlay.literal(flutter, "Serialize snapshots with the existing quality event", '''    fn update_quality_status(&self, status: QualityStatus) {
+    quality_event_before = '''    fn update_quality_status(&self, status: QualityStatus) {
         const NULL: String = String::new();
         self.push_event(
             "update_quality_status",
@@ -6386,7 +6386,8 @@ pub(crate) mod md_quality_stats {
             ],
             &[],
         );
-    }''', '''    fn update_quality_status(&self, status: QualityStatus) {
+    }'''
+    quality_event_t115 = '''    fn update_quality_status(&self, status: QualityStatus) {
         let mut fields = vec![
             ("speed", status.speed.unwrap_or_default()),
             ("fps", serde_json::ser::to_string(&status.fps).unwrap_or_default()),
@@ -6416,7 +6417,16 @@ pub(crate) mod md_quality_stats {
             ]);
         }
         self.push_event("update_quality_status", &fields, &[]);
-    }''')
+    }'''
+    decoded = '                ("decoded_fps", stats.decoded_fps.map(|it| format!("{it:.1}")).unwrap_or_default()),'
+    freeze_fields = (
+        '\n                ("freeze_count_60s", stats.freeze_count_60s.to_string()),'
+        '\n                ("longest_freeze_ms_60s", stats.longest_freeze_ms_60s.to_string()),'
+    )
+    overlay.literal(flutter, "Serialize snapshots with the existing quality event",
+                    quality_event_before,
+                    quality_event_t115.replace(decoded, decoded + freeze_fields),
+                    previous=quality_event_t115)
 
     anchor = "  String? chroma;\n}"
     overlay.literal(model, "Expose nullable connection stats to Flutter", anchor, '''  String? chroma;
@@ -6520,6 +6530,161 @@ pub(crate) mod md_quality_stats {
     }
   }
 }''')
+
+
+def patch_video_recovery(overlay):
+    proto = "libs/base/protos/message.proto"
+    anchor = "  bool port_forward_mux = 3;"
+    overlay.literal(proto, "Advertise fast video recovery", anchor,
+                    anchor + "\n  bool md_fast_video_refresh = 100;")
+    anchor = "message Misc {\n  oneof union {"
+    overlay.literal(proto, "Mark an automatic per-display refresh", anchor,
+                    "message Misc {\n  bool md_fast_video_refresh = 100;\n  oneof union {")
+
+    anchor = "mod keyboard;"
+    overlay.literal("src/lib.rs", "Include the video recovery rate limiter", anchor,
+                    anchor + '\n#[path = "../custom/video_recovery.rs"]\nmod md_video_recovery;')
+
+    client = "src/client.rs"
+    anchor = "    discard_queue: Arc<RwLock<bool>>,\n    video_callback: F,"
+    overlay.literal(client, "Pass the current round's fast refresh sender", anchor,
+                    "    discard_queue: Arc<RwLock<bool>>,\n"
+                    "    fast_refresh_sender: Option<tokio::sync::mpsc::UnboundedSender<Data>>,\n"
+                    "    video_callback: F,")
+    anchor = "    let is_view_camera = session.is_view_camera();"
+    overlay.literal(client, "Limit decode-error requests per display", anchor, anchor +
+                    "\n    let mut fast_refresh = crate::md_video_recovery::RefreshLimit::default();")
+    anchor = '''                                    log::error!("handle video frame error, {}", e);
+                                    session.refresh_video(display as _);'''
+    overlay.literal(client, "Request fast recovery on a hard decode error", anchor, '''                                    log::error!("handle video frame error, {}", e);
+                                    if let Some(sender) = &fast_refresh_sender {
+                                        if fast_refresh.try_acquire(
+                                            std::time::Instant::now(),
+                                            crate::md_video_recovery::CONTROLLER_INTERVAL,
+                                        )
+                                        {
+                                            let mut misc = Misc::new();
+                                            misc.set_refresh_video_display(display as _);
+                                            misc.md_fast_video_refresh = true;
+                                            let mut msg = Message::new();
+                                            msg.set_misc(misc);
+                                            if sender.send(Data::Message(msg)).is_err() {
+                                                log::trace!("Video recovery request after session closed");
+                                            }
+                                        }
+                                    } else {
+                                        session.refresh_video(display as _);
+                                    }''')
+
+    loop = "src/client/io_loop.rs"
+    anchor = "    support_terminal: bool,"
+    overlay.literal(loop, "Keep fast refresh support with this round's peer info", anchor,
+                    anchor + "\n    md_fast_video_refresh: bool,")
+    anchor = "        // Check features field for terminal support"
+    overlay.literal(loop, "Read the peer's fast refresh capability", anchor, '''        self.peer_info.md_fast_video_refresh = pi
+            .features
+            .as_ref()
+            .is_some_and(|features| features.md_fast_video_refresh);
+
+''' + anchor)
+    anchor = "            discard_queue,\n            move |display: usize,"
+    overlay.literal(loop, "Enable fast recovery for capable peers", anchor,
+                    "            discard_queue,\n"
+                    "            self.peer_info.md_fast_video_refresh.then(|| self.sender.clone()),\n"
+                    "            move |display: usize,")
+
+    connection = "src/server/connection.rs"
+    anchor = "            privacy_mode: privacy_mode::is_privacy_mode_supported(),"
+    overlay.literal(connection, "Advertise support on video sessions", anchor,
+                    anchor + "\n            md_fast_video_refresh: self.should_handle_render_broadcast_message(),")
+    anchor = "                            self.refresh_video_display(Some(display as usize));"
+    overlay.literal(connection, "Route the negotiated fast refresh", anchor, '''                            if misc.md_fast_video_refresh {
+                                self.request_fast_video_refresh(display as usize);
+                            } else {
+                                self.refresh_video_display(Some(display as usize));
+                            }''')
+    anchor = "    fn refresh_video_display(&self, display: Option<usize>) {"
+    overlay.literal(connection, "Pass a scoped fast refresh to the video service", anchor, '''    fn request_fast_video_refresh(&self, display: usize) {
+        if let Some(server) = self.server.upgrade() {
+            video_service::request_fast_refresh(
+                &server.read().unwrap(),
+                self.video_source(),
+                display,
+                self.inner.id,
+            );
+        }
+    }
+
+''' + anchor)
+
+    video = "src/server/video_service.rs"
+    anchor = "mod static_refresh;"
+    overlay.literal(video, "Coalesce fast refresh requests per video service", anchor, anchor + '''
+
+const OPTION_FAST_REFRESH: &str = "md_fast_refresh";
+
+pub(super) fn request_fast_refresh(
+    server: &Server,
+    source: VideoSource,
+    display: usize,
+    conn_id: i32,
+) {
+    let name = get_service_name(source, display);
+    if let Some(service) = server.services.get(&name).filter(|s| s.is_subed(conn_id)) {
+        service.set_option(OPTION_FAST_REFRESH, service::SERVICE_OPTION_VALUE_TRUE);
+    }
+}
+
+fn take_fast_refresh(
+    sp: &GenericService,
+    limit: &mut crate::md_video_recovery::RefreshLimit,
+    unfed: bool,
+    warmed_up: bool,
+    latency_free: bool,
+) -> bool {
+    // A request that arrives too soon stays pending until the limit allows it:
+    // the controller discards deltas until the next keyframe, so it must come.
+    if !sp.is_option_true(OPTION_FAST_REFRESH)
+        || !refresh_allowed(unfed, warmed_up, latency_free)
+        || !limit.try_acquire(Instant::now(), crate::md_video_recovery::HOST_INTERVAL)
+    {
+        return false;
+    }
+    sp.set_option_bool(OPTION_FAST_REFRESH, false);
+    log::trace!("Restarting video service for decoder recovery: {}", sp.name());
+    true
+}''')
+    anchor = "    GenericService::run(&vs, run);"
+    overlay.literal(video, "Keep the host limit across encoder restarts", anchor,
+                    "    let mut fast_refresh = crate::md_video_recovery::RefreshLimit::default();\n"
+                    "    GenericService::run(&vs, move |vs| run(vs, &mut fast_refresh));")
+    anchor = "fn run(vs: VideoService) -> ResultType<()> {"
+    overlay.literal(video, "Read the per-service recovery limit", anchor, '''fn run(
+    vs: VideoService,
+    fast_refresh: &mut crate::md_video_recovery::RefreshLimit,
+) -> ResultType<()> {''')
+    anchor = "        if codec_format != Encoder::negotiated_codec() {"
+    overlay.literal(video, "Restart for decoder recovery without error backoff", anchor, '''        if take_fast_refresh(
+            &sp,
+            fast_refresh,
+            first_frame,
+            encoder_warmed_up,
+            encoder.latency_free(),
+        ) {
+            return Ok(());
+        }
+''' + anchor)
+    anchor = "            frame_controller.try_wait_next(&mut fetched_conn_ids, 300);"
+    overlay.literal(video, "Check pending fast recovery during the frame fetch wait", anchor, anchor + '''
+            if take_fast_refresh(
+                &sp,
+                fast_refresh,
+                first_frame,
+                encoder_warmed_up,
+                encoder.latency_free(),
+            ) {
+                return Ok(());
+            }''')
 
 
 def patch_crash_restart(overlay):
@@ -6689,6 +6854,7 @@ def main():
             patch_auto_unlock(overlay)
             patch_ip_direct(overlay)
             patch_connection_stats(overlay)
+            patch_video_recovery(overlay)
             patch_crash_restart(overlay)
             patch_fast_presence(overlay)
             patch_light_only(overlay)

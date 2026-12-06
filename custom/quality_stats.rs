@@ -1,8 +1,11 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const FPS_MIN_WINDOW: Duration = Duration::from_millis(800);
+const FREEZE_THRESHOLD: Duration = Duration::from_millis(500);
+const FREEZE_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct Average {
@@ -305,6 +308,50 @@ impl FpsWindow {
     }
 }
 
+#[derive(Default)]
+struct FreezeWindow {
+    saw_frame: bool,
+    waiting_since: Option<Instant>,
+    completed: VecDeque<(Instant, Instant)>,
+}
+
+impl FreezeWindow {
+    fn received(&mut self, now: Instant) {
+        if self.saw_frame {
+            self.waiting_since.get_or_insert(now);
+        }
+    }
+
+    fn ready(&mut self, now: Instant) {
+        self.saw_frame = true;
+        if let Some(start) = self.waiting_since.take() {
+            if now.saturating_duration_since(start) >= FREEZE_THRESHOLD {
+                self.completed.push_back((start, now));
+            }
+        }
+    }
+
+    fn sample(&mut self, now: Instant) -> (usize, u64) {
+        while self.completed.front().is_some_and(|(_, end)| {
+            now.saturating_duration_since(*end) >= FREEZE_WINDOW
+        }) {
+            self.completed.pop_front();
+        }
+        let mut count = 0;
+        let mut longest = Duration::ZERO;
+        let ongoing = self.waiting_since.map(|start| (start, now));
+        for (start, end) in self.completed.iter().copied().chain(ongoing) {
+            let elapsed = end.saturating_duration_since(start);
+            if elapsed >= FREEZE_THRESHOLD {
+                count += 1;
+                let overlap = FREEZE_WINDOW.saturating_sub(now.saturating_duration_since(end));
+                longest = longest.max(elapsed.min(overlap));
+            }
+        }
+        (count, longest.as_millis() as u64)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Snapshot {
     pub delay_avg: Option<f64>,
@@ -318,6 +365,8 @@ pub(crate) struct Snapshot {
     pub target_fps: Option<u32>,
     pub received_fps: Option<f64>,
     pub decoded_fps: Option<f64>,
+    pub freeze_count_60s: usize,
+    pub longest_freeze_ms_60s: u64,
     pub conn_path: Option<&'static str>,
     pub timeline_total_ms: Option<u64>,
     pub timeline_phases: Option<String>,
@@ -359,6 +408,8 @@ impl NetworkStats {
             target_fps,
             received_fps: video.received_fps.value(),
             decoded_fps: video.decoded_fps.value(),
+            freeze_count_60s: video.freeze_summary.0,
+            longest_freeze_ms_60s: video.freeze_summary.1,
             conn_path: timeline.path,
             timeline_total_ms: timeline.total_ms,
             timeline_phases: timeline.phases_json,
@@ -424,11 +475,14 @@ pub(super) struct VideoStats {
     cpu_readback: Option<bool>,
     received_fps: FpsWindow,
     decoded_fps: FpsWindow,
+    freezes: FreezeWindow,
+    freeze_summary: (usize, u64),
 }
 
 impl VideoStats {
     pub fn frame_received(&mut self, now: Instant) {
         self.received_fps.record(now);
+        self.freezes.received(now);
     }
 
     pub fn frame_ready(
@@ -447,11 +501,13 @@ impl VideoStats {
         }
         self.cpu_readback = Some(cpu_readback);
         self.decoded_fps.record(now);
+        self.freezes.ready(now);
     }
 
     pub fn sample(&mut self, now: Instant) {
         self.received_fps.sample(now);
         self.decoded_fps.sample(now);
+        self.freeze_summary = self.freezes.sample(now);
     }
 }
 
@@ -615,6 +671,36 @@ mod tests {
             timeline.phases_ms(),
             vec![("rendezvous", 30), ("transport", 240), ("secure", 275)]
         );
+    }
+
+    #[test]
+    fn reports_receive_backed_freezes_and_clips_them_to_the_last_minute() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut video = VideoStats::default();
+        let ready = |video: &mut VideoStats, ms| {
+            video.frame_ready(Duration::ZERO, None, None, true, at(ms));
+        };
+        let snapshot = |video: &mut VideoStats, ms| {
+            video.sample(at(ms));
+            let stats = NetworkStats::default().snapshot(video, None, TimelineSnapshot::default());
+            (stats.freeze_count_60s, stats.longest_freeze_ms_60s)
+        };
+
+        video.frame_received(at(0));
+        assert_eq!(snapshot(&mut video, 1000), (0, 0));
+        ready(&mut video, 1000);
+        assert_eq!(snapshot(&mut video, 9000), (0, 0));
+        video.frame_received(at(10000));
+        assert_eq!(snapshot(&mut video, 10499), (0, 0));
+        assert_eq!(snapshot(&mut video, 10500), (1, 500));
+        ready(&mut video, 11000);
+        video.frame_received(at(12000));
+        ready(&mut video, 12750);
+        assert_eq!(snapshot(&mut video, 12750), (2, 1000));
+        assert_eq!(snapshot(&mut video, 70500), (2, 750));
+        assert_eq!(snapshot(&mut video, 71000), (1, 750));
+        assert_eq!(snapshot(&mut video, 72750), (0, 0));
     }
 
     #[test]
