@@ -6,6 +6,7 @@ import 'dart:convert' show jsonEncode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:get/get.dart';
 
 import 'md_native.dart';
 
@@ -20,6 +21,10 @@ class MdShell {
   /// null until the native side has answered; false on Windows/Linux,
   /// macOS < 11, or when turned off with [disableOption].
   static bool? available = mdNativeAvailable ? null : false;
+
+  /// True once the shell is on: the main window's Scaffold goes transparent
+  /// (patched in desktop_tab_page.dart by custom/apply.py).
+  static final active = false.obs;
   static Future<bool>? _probe;
   static MdShellEvent? _onEvent;
   static String? _sent;
@@ -33,6 +38,7 @@ class MdShell {
           ok = false;
         }
         available = ok;
+        active.value = ok;
         if (ok) {
           // The main window's engine has no other handler on this channel.
           mdNativeChannel.setMethodCallHandler(_handle);

@@ -4,12 +4,119 @@ import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../connect.dart';
-import '../devices/device_groups.dart' show MdDevicePrefs;
+import '../devices/device_groups.dart'
+    show MdDeviceKind, MdDevicePrefs, mdKindOf;
 import '../widgets/device_sheets.dart';
 import '../devices.dart';
 import '../theme.dart';
 import '../brand.dart';
 import '../i18n/i18n.dart';
+
+/// [peers] with this device first (added when missing).
+List<Peer> mdPeersWithSelf(List<Peer> peers) {
+  final selfId = MdDevices.instance.selfId;
+  if (selfId.isEmpty) return peers;
+  final existingIdx = peers.indexWhere((p) => p.id == selfId);
+  if (existingIdx >= 0) {
+    final list = List<Peer>.from(peers);
+    final self = list.removeAt(existingIdx);
+    list.insert(0, self);
+    return list;
+  }
+  final self = MdDevices.instance.selfPeer();
+  if (self == null) return peers;
+  return [self, ...peers];
+}
+
+String _symbolOf(Peer p) {
+  final s = p.platform.toLowerCase();
+  if (s.contains('mac')) return 'apple.logo';
+  if (s.contains('ios')) return 'iphone';
+  if (s.contains('android')) return 'candybarphone';
+  if (s.contains('linux')) return 'terminal.fill';
+  return 'square.grid.2x2.fill';
+}
+
+/// macOS: the page as native state (custom/macos/md_shell.swift
+/// MdAllDevicesPage); clicks come back to [mdAllDevicesNativeEvent].
+Map<String, Object> mdAllDevicesNative(List<Peer> all) {
+  final prefs = MdDevicePrefs.instance;
+  final peers = mdPeersWithSelf(all);
+  final selfId = MdDevices.instance.selfId;
+  return {
+    'kind': 'allDevices',
+    if (!prefs.addDeviceBannerDismissed)
+      'tip': {
+        'title': tr('添加你的其他设备'),
+        'body':
+            tr('在其他设备上安装 {0} 并登录同一账号，或将常用设备加入收藏，即可快速进行远程控制和文件传输。', [mdAppName]),
+        'close': tr('关闭'),
+      },
+    'empty': {
+      'title': tr('暂无设备'),
+      'hint': tr('还没有设备。连接过的设备、收藏和地址簿里的设备会显示在这里。'),
+    },
+    'groups': [
+      for (final kind in MdDeviceKind.values)
+        if (peers.any((p) => mdKindOf(p) == kind))
+          {
+            'id': kind.name,
+            'label': kind == MdDeviceKind.computer ? tr('电脑') : tr('手机/平板'),
+            'count': peers.where((p) => mdKindOf(p) == kind).length,
+            'open': !prefs.isGroupCollapsed(kind),
+            'rows': [
+              for (final p in peers.where((p) => mdKindOf(p) == kind))
+                {
+                  'id': p.id,
+                  'name': mdDisplayName(p),
+                  'symbol': _symbolOf(p),
+                  'self': p.id == selfId,
+                  if (p.id == selfId) 'tag': tr('本机'),
+                  'canConnect': p.id != selfId && p.online,
+                  'tooltip': tr('ID {0}{1}', [
+                    formatID(p.id),
+                    p.id == selfId
+                        ? ' · ${tr('本机')}'
+                        : (p.online ? ' · ${tr('在线')}' : ' · ${tr('离线')}')
+                  ]),
+                },
+            ],
+          },
+    ],
+  };
+}
+
+/// Runs a click on the native page.
+void mdAllDevicesNativeEvent(BuildContext context, String? id, Object? value,
+    ValueChanged<Peer> onOpen) {
+  Peer? peer() {
+    final peerId = value as String?;
+    if (peerId == null) return null;
+    if (peerId == MdDevices.instance.selfId) {
+      return MdDevices.instance.byId(peerId) ?? MdDevices.instance.selfPeer();
+    }
+    return MdDevices.instance.byId(peerId);
+  }
+
+  switch (id) {
+    case 'tip':
+      MdDevicePrefs.instance.setAddDeviceBannerDismissed(true);
+    case 'group':
+      final kind = MdDeviceKind.values.where((k) => k.name == value);
+      if (kind.isNotEmpty) {
+        MdDevicePrefs.instance.toggleGroupCollapsed(kind.first);
+      }
+    case 'open':
+      final p = peer();
+      if (p != null) onOpen(p);
+    case 'info':
+      final p = peer();
+      if (p != null) showMdDeviceInfo(context, p);
+    case 'connect':
+      final p = peer();
+      if (p != null && p.online) mdConnect(context, p.id);
+  }
+}
 
 class AllDevicesPage extends StatefulWidget {
   final List<Peer> peers;
@@ -47,20 +154,8 @@ class _AllDevicesPageState extends State<AllDevicesPage> {
     if (mounted) setState(() {});
   }
 
-  List<Peer> _peersWithSelf() {
-    final selfId = MdDevices.instance.selfId;
-    if (!widget.grouped || selfId.isEmpty) return widget.peers;
-    final existingIdx = widget.peers.indexWhere((p) => p.id == selfId);
-    if (existingIdx >= 0) {
-      final list = List<Peer>.from(widget.peers);
-      final self = list.removeAt(existingIdx);
-      list.insert(0, self);
-      return list;
-    }
-    final self = MdDevices.instance.selfPeer();
-    if (self == null) return widget.peers;
-    return [self, ...widget.peers];
-  }
+  List<Peer> _peersWithSelf() =>
+      widget.grouped ? mdPeersWithSelf(widget.peers) : widget.peers;
 
   @override
   Widget build(BuildContext context) {

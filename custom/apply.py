@@ -2946,17 +2946,39 @@ def patch_macos_native(overlay):
                     "        self.contentViewController = flutterViewController\n",
                     "        self.contentViewController = MdShellController.wrap(flutterViewController) // MYDESK_UI\n")
     main = "flutter/lib/main.dart"
+    # The main window's app (class App), not _runApp's sub-window apps.
     overlay.literal(main, "MyDesk native shell route observer",
-                    "      navigatorObservers: [\n"
-                    "        // FirebaseAnalyticsObserver(analytics: analytics),\n"
-                    "        BotToastNavigatorObserver(),\n",
-                    "      navigatorObservers: [\n"
-                    "        // FirebaseAnalyticsObserver(analytics: analytics),\n"
-                    "        BotToastNavigatorObserver(),\n"
-                    "        MdShellRouteObserver.instance, // MYDESK_UI\n")
+                    "          navigatorObservers: [\n"
+                    "            // FirebaseAnalyticsObserver(analytics: analytics),\n"
+                    "            BotToastNavigatorObserver(),\n",
+                    "          navigatorObservers: [\n"
+                    "            // FirebaseAnalyticsObserver(analytics: analytics),\n"
+                    "            BotToastNavigatorObserver(),\n"
+                    "            MdShellRouteObserver.instance, // MYDESK_UI\n")
     anchor = "import 'package:flutter_hbb/mydesk/server_config.dart'; // MYDESK_UI\n"
     overlay.literal(main, "MyDesk native shell import", anchor,
                     anchor + "import 'package:flutter_hbb/mydesk/native/md_shell.dart' show MdShellRouteObserver; // MYDESK_UI\n")
+    # A native page shows through the main window's Flutter view.
+    tab = "flutter/lib/desktop/pages/desktop_tab_page.dart"
+    overlay.literal(tab, "MyDesk native shell transparent home",
+                    "    final tabWidget = Container(\n"
+                    "        child: Scaffold(\n"
+                    "            backgroundColor: Theme.of(context).colorScheme.background,\n",
+                    "    final tabWidget = Container(\n"
+                    "        child: Obx(() => Scaffold( // MYDESK_UI\n"
+                    "            backgroundColor: MdShell.active.value\n"
+                    "                ? Colors.transparent\n"
+                    "                : Theme.of(context).colorScheme.background,\n")
+    overlay.literal(tab, "MyDesk native shell transparent home end",
+                    "              ),\n"
+                    "            )));\n"
+                    "    return isMacOS || kUseCompatibleUiMode",
+                    "              ),\n"
+                    "            ))));\n"
+                    "    return isMacOS || kUseCompatibleUiMode")
+    anchor_import = "import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';\n"
+    overlay.literal(tab, "MyDesk native shell import", anchor_import,
+                    anchor_import + "import 'package:flutter_hbb/mydesk/native/md_shell.dart' show MdShell; // MYDESK_UI\n")
     anchor = "    public func setMethodHandler(registrar: FlutterPluginRegistrar) {\n"
     overlay.literal(swift, "MyDesk native bridge registration", anchor,
                     anchor + "        MdNative.register(registrar) // MYDESK_UI\n")

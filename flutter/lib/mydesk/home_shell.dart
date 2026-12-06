@@ -13,11 +13,14 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 
 import 'devices.dart';
+import 'devices/device_groups.dart' show MdDevicePrefs;
 import 'devices/device_actions.dart' show mdPeerOnline;
 import 'home.dart';
 import 'i18n/i18n.dart';
 import 'native/md_native.dart';
 import 'native/md_shell.dart';
+import 'pages/all_devices_page.dart'
+    show mdAllDevicesNative, mdAllDevicesNativeEvent;
 import 'pages/server_settings_page.dart'
     show mdSettingsMenuNative, mdSettingsMenuRun;
 import 'remote_sessions/remote_sessions.dart';
@@ -71,6 +74,11 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   /// The native sidebar and top bar are on; build only the page body.
   bool get shellOn => MdShell.available == true;
 
+  /// The page itself is native too (custom/macos/md_shell.swift draws it
+  /// under the transparent Flutter view, which then only shows dialogs).
+  bool shellNativePage(MdNavState s) =>
+      shellOn && mdHomePage(s).page == MdNav.allDevices;
+
   /// Lock screen or the expanded being-controlled view: the Flutter view
   /// takes the whole window.
   bool get shellFullWindow {
@@ -90,6 +98,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     MdServiceReload.instance,
     MdUpdateModel.instance,
     MdShellRouteObserver.instance.revision,
+    MdDevicePrefs.instance,
   ];
   bool _scheduled = false;
   List<MdNativeMenuItem> _peerItems = const [];
@@ -176,7 +185,15 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         },
       },
       'tools': _tools(),
+      if (shellNativePage(shellNav)) 'page': _page(current.page),
     });
+  }
+
+  Map<String, Object> _page(MdNav page) {
+    switch (page) {
+      default:
+        return mdAllDevicesNative(MdDevices.instance.all);
+    }
   }
 
   List<Map<String, Object>> _sections() {
@@ -319,6 +336,9 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         shellChanged();
       case 'tool':
         await _onTool(id, value is int ? value : null);
+      case 'page':
+        mdAllDevicesNativeEvent(
+            context, id, value, (p) => shellGo(MdNavState(MdNav.device, p.id)));
     }
   }
 

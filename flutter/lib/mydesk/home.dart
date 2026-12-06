@@ -125,13 +125,19 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
     return Theme(
       data: mdThemeData(),
       child: Container(
-        color: MdWin.on ? MdWin.content : MdColors.contentBg,
+        // macOS native shell: transparent, so a native page can show
+        // through; every Flutter page paints its own background.
+        color: shellOn
+            ? Colors.transparent
+            : (MdWin.on ? MdWin.content : MdColors.contentBg),
         child: AnimatedBuilder(
           animation: Listenable.merge([incoming, MdAppLock.instance]),
           builder: (_, __) => _withCaptions(() {
-            if (MdAppLock.instance.locked) return const MdLockView();
+            if (MdAppLock.instance.locked) {
+              return _opaque(const MdLockView());
+            }
             if (incoming.expanded && incoming.count > 0) {
-              return const BeingControlledView();
+              return _opaque(const BeingControlledView());
             }
             // macOS: the native sidebar and top bar sit beside this view
             // (custom/macos/md_shell.swift); only the page body is Flutter.
@@ -140,7 +146,14 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
                 animation: devices,
                 builder: (_, __) => Obx(() {
                   shellChanged();
-                  return _body(nav.value);
+                  // A native page shows through; Flutter draws only dialogs.
+                  if (shellNativePage(nav.value)) {
+                    return const SizedBox.expand();
+                  }
+                  return ColoredBox(
+                    color: MdColors.contentBg,
+                    child: _body(nav.value),
+                  );
                 }),
               );
             }
@@ -196,6 +209,9 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
       ),
     );
   }
+
+  Widget _opaque(Widget child) =>
+      shellOn ? ColoredBox(color: MdColors.contentBg, child: child) : child;
 
   /// Windows / Linux: native caption buttons pinned to the top-right corner
   /// over every home state (devices, lock screen, being-controlled view).
