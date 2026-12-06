@@ -4143,6 +4143,9 @@ def patch_macos_native(overlay):
     anchor = "import 'package:flutter_hbb/mydesk/widgets/md_legacy_dialog.dart'; // MYDESK_UI\n"
     overlay.literal(common, "MyDesk native dialogs import", anchor,
                     anchor + "import 'package:flutter_hbb/mydesk/native/md_native.dart'; // MYDESK_UI\n"
+                    "import 'package:flutter_hbb/mydesk/remote/native_msgbox.dart'; // MYDESK_UI\n"
+                    "import 'package:flutter_hbb/mydesk/remote/connecting_card.dart'; // MYDESK_UI\n",
+                    previous=anchor + "import 'package:flutter_hbb/mydesk/native/md_native.dart'; // MYDESK_UI\n"
                     "import 'package:flutter_hbb/mydesk/remote/native_msgbox.dart'; // MYDESK_UI\n")
     # macOS: connection errors and notices as native alert sheets.
     anchor = "    int? submitTimeout}) {\n  dialogManager.dismissAll();\n"
@@ -7632,6 +7635,47 @@ fn take_fast_refresh(
             }''')
 
 
+def patch_connecting_card(overlay):
+    """Session window: UU-style connecting card (flutter/lib/mydesk/remote/
+    connecting_card.dart) instead of the Connecting... / waiting-for-image
+    dialogs."""
+    common = "flutter/lib/common.dart"
+    anchor = ("    if (tag == null) {\n"
+              "      tag = _tagCount.toString();\n"
+              "      _tagCount++;\n"
+              "    }\n"
+              "    show((setState, close, context) {\n"
+              "      cancel() {\n")
+    overlay.literal(
+        common, "MyDesk connecting card", anchor,
+        anchor.replace("    show((setState, close, context) {\n",
+                       "    if (mdShowConnectingCard(this, text, // MYDESK_UI\n"
+                       "        showCancel ? () { dismissAll(); onCancel?.call(); } : null, tag)) {\n"
+                       "      return tag;\n"
+                       "    }\n"
+                       "    show((setState, close, context) {\n"),
+    )
+    model = "flutter/lib/models/model.dart"
+    imp = "import 'package:flutter_hbb/utils/scale.dart';\n"
+    overlay.literal(
+        model, "MyDesk connecting card import", imp,
+        imp + "import 'package:flutter_hbb/mydesk/remote/connecting_card.dart'; // MYDESK_UI\n",
+    )
+    old = ("    dialogManager.show(\n"
+           "      (setState, close, context) => CustomAlertDialog(\n"
+           "          title: null,\n"
+           "          content: SelectionArea(child: msgboxContent(type, title, text)),\n")
+    overlay.literal(
+        model, "MyDesk waiting-for-image card", old,
+        "    dialogManager.show(\n"
+        "      (setState, close, context) => mdConnectingCardFor( // MYDESK_UI\n"
+        "              MdConnectingStage.screen, onClose) ??\n"
+        "          CustomAlertDialog(\n"
+        "          title: null,\n"
+        "          content: SelectionArea(child: msgboxContent(type, title, text)),\n",
+    )
+
+
 def patch_overlay_dialog_tracking(overlay):
     """Main-window OverlayDialogManager dialogs keep the macOS native shell
     inert and the Flutter view visible while they are up."""
@@ -8104,6 +8148,7 @@ def main():
         patch_shared_login_and_password_dialogs(overlay)
         patch_native_bot_toasts(overlay)
         patch_overlay_dialog_tracking(overlay)
+        patch_connecting_card(overlay)
         patch_servers(overlay, brand)
         patch_icons(overlay)
         patch_incoming_sessions(overlay)
