@@ -1007,4 +1007,10 @@ const Map<String, String> mdEn = {
       'Setup phases',
   '请输入锁屏密码':
       'Enter the lock-screen password',
+  '近 1 分钟无卡顿':
+      'None in the last minute',
+  '近 1 分钟 {0} 次，最长 {1} 秒':
+      '{0} in the last minute, longest {1} s',
+  '卡顿':
+      'Freezes',
 };

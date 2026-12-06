@@ -6442,6 +6442,8 @@ pub(crate) mod md_quality_stats {
   int? targetFps;
   double? receivedFps;
   double? decodedFps;
+  int? freezeCount60s;
+  int? longestFreezeMs60s;
   String? connPath;
   int? timelineTotalMs;
   Map<String, int>? timelinePhases;
@@ -6512,6 +6514,9 @@ pub(crate) mod md_quality_stats {
     _data.targetFps = intMetric('target_fps', _data.targetFps);
     _data.receivedFps = doubleMetric('received_fps', _data.receivedFps);
     _data.decodedFps = doubleMetric('decoded_fps', _data.decodedFps);
+    _data.freezeCount60s = intMetric('freeze_count_60s', _data.freezeCount60s);
+    _data.longestFreezeMs60s =
+        intMetric('longest_freeze_ms_60s', _data.longestFreezeMs60s);
     _data.connPath = metric('conn_path', _data.connPath);
     _data.timelineTotalMs = intMetric('timeline_total_ms', _data.timelineTotalMs);
     if (evt.containsKey('timeline_phases')) {

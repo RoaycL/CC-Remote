@@ -145,6 +145,15 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
     return detail.isEmpty ? '$shown fps' : '$shown fps（$detail）';
   }
 
+  /// 「近 1 分钟 2 次，最长 1.2 秒」; stalls of 0.5 s or more count.
+  static String _freezes(QualityMonitorData data) {
+    final count = data.freezeCount60s;
+    if (count == null) return '-';
+    if (count == 0) return tr('近 1 分钟无卡顿');
+    final longest = ((data.longestFreezeMs60s ?? 0) / 1000).toStringAsFixed(1);
+    return tr('近 1 分钟 {0} 次，最长 {1} 秒', [count, longest]);
+  }
+
   List<(String, String)> _rows() {
     final data = ffi.qualityMonitorModel.data;
     final pi = ffi.ffiModel.pi;
@@ -173,6 +182,7 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
         frameDelay == null ? '-' : '${frameDelay.toStringAsFixed(0)} ms'
       ),
       (tr('丢包率'), data.packetLoss ?? '-'),
+      (tr('卡顿'), _freezes(data)),
       if (total != null) (tr('建立用时'), '$total ms'),
       (tr('带宽占用'), mdBitrate(data.speed)),
       (tr('编解码器'), codec.isEmpty ? '-' : codec),
