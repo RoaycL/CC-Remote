@@ -4304,8 +4304,7 @@ message PeerDiscovery {
                     "    mydeskLan.connectionReady(data.streamType);\n" + anchor)
     anchor = """      } else if (name == 'connection_ready') {
         setConnectionType(peerId, evt['secure'] == 'true',"""
-    overlay.literal(model, "Handle LAN metadata and the explicit decision callback", anchor,
-                    """      } else if (name == MyDeskLanSession.unverifiedEvent) {
+    previous = """      } else if (name == MyDeskLanSession.unverifiedEvent) {
         mydeskLan.requireConfirmation(evt['request_id'] ?? '', (value) =>
             bind.sessionSetCommon(sessionId: sessionId,
                 key: MyDeskLanSession.unverifiedEvent, value: value));
@@ -4315,7 +4314,16 @@ message PeerDiscovery {
         }
       } else if (name == 'connection_ready') {
         mydeskLan.connectionReady(evt['stream_type'] ?? '');
-        setConnectionType(peerId, evt['secure'] == 'true',""")
+        setConnectionType(peerId, evt['secure'] == 'true',"""
+    overlay.literal(model, "Handle LAN metadata and the explicit decision callback", anchor,
+                    previous.replace(
+                        """        if (isDesktop) { // MYDESK_UI
+          showMdLanUnverified(
+              parent.target!.dialogManager, mydeskLan, evt['request_id'] ?? '', peerId);
+        }""",
+                        """        showMdLanUnverified(
+            parent.target!.dialogManager, mydeskLan, evt['request_id'] ?? '', peerId,
+            encrypted: evt['encrypted'] != 'false');"""), previous=previous)
 
     web = "flutter/lib/web/bridge.dart"
     anchor = """  Future<void> sessionSetCommon(
@@ -4613,7 +4621,9 @@ def patch_same_account(overlay):
 
     anchor = "pub struct Session {\n    credentials: Option<Credentials>,"
     overlay.literal("src/trusted_devices/client.rs", "Keep the grant with the peer authentication state",
-                    anchor, anchor + f"\n    pub(crate) same_account_grant: {grant_type},")
+                    anchor, anchor + f"\n    pub(crate) same_account_grant: {grant_type},\n"
+                    "    unsecured_address: bool,",
+                    previous=anchor + f"\n    pub(crate) same_account_grant: {grant_type},")
     io_loop = "src/client/io_loop.rs"
     anchor = "Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server)))"
     overlay.literal(io_loop, "Read the grant attached to the selected peer connection",
@@ -4713,13 +4723,59 @@ def patch_ip_direct(overlay):
         }
 
 """
-    overlay.literal('src/client.rs', 'Send typed addresses through the signed LAN handshake',
-                    previous.replace('                    Default::default(),\n', ''),
-                    """        if let Some(target) = crate::md_lan::typed_target(peer) {
+    draft = """        if let Some(target) = crate::md_lan::typed_target(peer) {
             return crate::md_lan::dial_address(&target, key).await;
         }
 
-""", previous=previous)
+"""
+    overlay.literal('src/client.rs', 'Prefer the signed LAN handshake for typed addresses',
+                    previous.replace('                    Default::default(),\n', ''),
+                    """        if let Some(result) = crate::md_lan::dial_address(peer, key).await {
+            return result;
+        }
+
+""", previous=(
+                        previous if previous in overlay.read('src/client.rs').decode().replace('\r\n', '\n')
+                        else draft
+                    ))
+    anchor = """                    send_switch_login_request(lc.clone(), peer, uuid).await;"""
+    overlay.literal('src/client.rs', 'Keep direct-address HWID out of switch-back login', anchor,
+                    """                    send_switch_login_request(lc.clone(), trust, peer, uuid).await;""")
+    overlay.literal('src/client.rs', 'Sanitize the switch-back login request',
+                    """async fn send_switch_login_request(
+    lc: Arc<RwLock<LoginConfigHandler>>,
+    peer: &mut Stream,
+    uuid: Uuid,
+) {
+    let mut msg_out = Message::new();
+    msg_out.set_switch_sides_response(SwitchSidesResponse {
+        uuid: Bytes::from(uuid.as_bytes().to_vec()),
+        lr: hbb_common::protobuf::MessageField::some(
+            lc.read()
+                .unwrap()
+                .create_login_msg("".to_owned(), "".to_owned(), vec![])
+                .login_request()
+                .to_owned(),
+        ),
+        ..Default::default()
+    });""",
+                    """async fn send_switch_login_request(
+    lc: Arc<RwLock<LoginConfigHandler>>,
+    trust: &crate::trusted_devices::client::Session,
+    peer: &mut Stream,
+    uuid: Uuid,
+) {
+    let mut login = lc
+        .read()
+        .unwrap()
+        .create_login_msg(String::new(), String::new(), Vec::new());
+    trust.clear_direct_hwid(login.mut_login_request());
+    let mut msg_out = Message::new();
+    msg_out.set_switch_sides_response(SwitchSidesResponse {
+        uuid: Bytes::from(uuid.as_bytes().to_vec()),
+        lr: hbb_common::protobuf::MessageField::some(login.take_login_request()),
+        ..Default::default()
+    });""")
     overlay.literal('libs/base/protos/message.proto', 'Advertise the LAN signing key alongside the existing signature',
                     'message SignedId { bytes id = 1; }',
                     'message SignedId { bytes id = 1; bytes lan_public_key = 100; }')
@@ -4764,9 +4820,45 @@ pub const OPTION_MD_IP_DIRECT: &str = "md-ip-direct";""")
                 && lr.username != Config::get_id()
                 && !(self.stream.is_secured() && crate::md_lan::typed_target(&lr.username).is_some())
             {""")
-    overlay.literal('src/trusted_devices/client.rs', 'Require a pinned key for trusted-device credentials on encrypted address sessions',
-                    '        if crate::common::is_direct_ip_access(login.get_id()) {',
-                    '        if !secured && crate::common::is_direct_ip_access(login.get_id()) {')
+    trusted = 'src/trusted_devices/client.rs'
+    draft = """        if !secured && crate::common::is_direct_ip_access(login.get_id()) {
+            return Ok(Self {
+                credentials: Some(Credentials::direct_ip(login.get_id())),
+                ..Default::default()
+            });
+        }"""
+    overlay.literal(trusted, 'Require a verified secure address for trusted-device credentials',
+                    draft.replace('!secured && ', ''),
+                    draft.replace('credentials: Some(Credentials::direct_ip(login.get_id())),',
+                                  'unsecured_address: true,'), previous=draft)
+    anchor = """    fn direct_ip(peer_id: &str) -> Self {
+        Self {
+            peer_id: peer_id.to_owned(),
+            issuer: Issuer {
+                namespace: format!("direct-ip:{peer_id}"),
+                public_key: None,
+            },
+        }
+    }
+
+    pub fn new(peer_id: String, namespace: String, public_key: &[u8]) -> ResultType<Self> {"""
+    overlay.literal(trusted, 'Remove the unsecured direct-address credential issuer',
+                    anchor, anchor[anchor.index('    pub fn new('):])
+    anchor = "use base::message_proto::{login_response, message, LoginResponse, Message};"
+    overlay.literal(trusted, 'Import the direct-address login request type', anchor,
+                    anchor.replace('LoginResponse', 'LoginRequest, LoginResponse'))
+    anchor = """    pub async fn login(&mut self, mut message: Message) -> ResultType<Message> {"""
+    overlay.literal(trusted, 'Strip the saved HWID from unsecured direct-address login', anchor,
+                    """    pub(crate) fn clear_direct_hwid(&self, request: &mut LoginRequest) {
+        if self.unsecured_address {
+            request.hwid.clear();
+        }
+    }
+
+    pub async fn login(&mut self, mut message: Message) -> ResultType<Message> {
+        if let Some(message::Union::LoginRequest(request)) = message.union.as_mut() {
+            self.clear_direct_hwid(request);
+        }""")
 
 
 def patch_auto_unlock(overlay):

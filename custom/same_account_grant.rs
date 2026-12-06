@@ -279,11 +279,12 @@ pub(crate) async fn dial(
         biased;
         grant = &mut lookup => (connection.await?, grant),
         result = &mut connection => {
-            if result.as_ref().is_ok_and(|((stream, _, _, _, _, grants), _, _)| grants.has_legacy(stream)) {
-                return result;
+            let result = result?;
+            let (stream, _, _, _, _, grants) = &result.0;
+            if grants.has_legacy(stream) {
+                return Ok(result);
             }
-            let grant = lookup.await;
-            (result?, grant)
+            (result, lookup.await)
         }
     };
     let (stream, _, key, _, _, grants) = &mut result.0;

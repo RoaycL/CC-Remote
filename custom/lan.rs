@@ -10,7 +10,7 @@ use std::{
 use base::message_proto::{message, Message, PublicKey};
 use hbb_common::{
     anyhow::{anyhow, bail},
-    config::{self, Config, RENDEZVOUS_PORT},
+    config::{self, Config, CONNECT_TIMEOUT, RELAY_PORT, RENDEZVOUS_PORT},
     futures::{stream::FuturesUnordered, FutureExt, StreamExt},
     log,
     protobuf::{Message as _, MessageField},
@@ -18,7 +18,7 @@ use hbb_common::{
     sha2::{Digest, Sha256},
     sodiumoxide::crypto::sign,
     socket2::{Domain, Protocol, Socket, Type},
-    socket_client::connect_tcp_local,
+    socket_client::{check_port, connect_tcp_local},
     tcp,
     tokio::{
         self,
@@ -27,7 +27,7 @@ use hbb_common::{
         task::JoinSet,
         time::{self, Instant},
     },
-    ResultType, Stream,
+    tokio_socks, ResultType, Stream,
 };
 use uuid::Uuid;
 
@@ -1254,26 +1254,116 @@ fn address_identity(greeting: message::Union) -> ResultType<Option<(String, Peer
     }
 }
 
-pub(crate) async fn dial_address(target: &str, rendezvous_key: &str) -> StartResult {
-    let mut stream = time::timeout(
+fn legacy_address_target(peer: &str) -> Option<String> {
+    if !peer.contains(['.', ':']) {
+        return None;
+    }
+    if hbb_common::is_ip_str(peer) {
+        Some(check_port(peer, RELAY_PORT + 1))
+    } else if hbb_common::is_domain_port_str(peer) {
+        Some(peer.to_owned())
+    } else {
+        None
+    }
+}
+
+async fn read_address_identity(
+    stream: &mut Stream,
+    deadline: Instant,
+) -> ResultType<Option<(String, PeerKey, [u8; 32], u32)>> {
+    stream.set_max_packet_length(4096);
+    let bytes = match time::timeout_at(deadline, stream.next()).await {
+        Ok(Some(Ok(bytes))) => bytes,
+        Ok(None) | Err(_) => return Ok(None),
+        Ok(Some(Err(err)))
+            if matches!(
+                err.kind(),
+                io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+            ) =>
+        {
+            return Ok(None);
+        }
+        Ok(Some(Err(err))) => return Err(err.into()),
+    };
+    let greeting = Message::parse_from_bytes(&bytes)?
+        .union
+        .ok_or_else(|| anyhow!("Missing LAN greeting"))?;
+    address_identity(greeting)
+}
+
+async fn dial_signed_address(
+    target: &str,
+    rendezvous_key: &str,
+) -> ResultType<Option<(Stream, PeerKey, &'static str)>> {
+    let mut stream = match time::timeout(
         HANDSHAKE_TIME,
         connect_tcp_local(target, None, HANDSHAKE_TIME.as_millis() as u64),
-    ).await??;
-    let mut public_key = None;
-    let mut kind = UNVERIFIED;
-    time::timeout(HANDSHAKE_TIME, async {
-        if let Some((id, key, share, version)) = address_identity(greeting(&mut stream).await?)? {
-            match trust(key, None, load_cache(cache_path(&id, "", rendezvous_key)).await) {
-                Trust::Mismatch => bail!("Direct-address peer key does not match its verified identity"),
-                Trust::Verified => kind = VERIFIED,
-                Trust::Unverified => {}
-            }
-            finish_handshake(&mut stream, share, version).await?;
-            public_key = Some(key.to_vec());
+    )
+    .await
+    {
+        Ok(Ok(stream)) => stream,
+        Err(_) => return Ok(None),
+        Ok(Err(err))
+            if err.is::<time::error::Elapsed>()
+                || matches!(
+                    err.downcast_ref::<tokio_socks::Error>(),
+                    Some(tokio_socks::Error::ConnectionRefused)
+                )
+                || err.downcast_ref::<io::Error>().is_some_and(|err| {
+                    matches!(
+                        err.kind(),
+                        io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut
+                    )
+                }) =>
+        {
+            return Ok(None);
         }
-        Ok::<(), hbb_common::anyhow::Error>(())
-    }).await??;
-    Ok(((stream, true, public_key, None, kind, Default::default()), (0, String::new()), false))
+        Ok(Err(err)) => return Err(err),
+    };
+    let deadline = Instant::now() + HANDSHAKE_TIME;
+    let Some((id, key, share, version)) = read_address_identity(&mut stream, deadline).await? else {
+        return Ok(None);
+    };
+    // Once the peer advertises a signed identity, any failure ends this attempt.
+    let kind = time::timeout_at(deadline, async {
+        let kind = match trust(key, None, load_cache(cache_path(&id, "", rendezvous_key)).await) {
+            Trust::Mismatch => bail!("Direct-address peer key does not match its verified identity"),
+            Trust::Verified => VERIFIED,
+            Trust::Unverified => UNVERIFIED,
+        };
+        finish_handshake(&mut stream, share, version).await?;
+        Ok::<_, hbb_common::anyhow::Error>(kind)
+    })
+    .await??;
+    Ok(Some((stream, key, kind)))
+}
+
+pub(crate) async fn dial_address(peer: &str, rendezvous_key: &str) -> Option<StartResult> {
+    let target = typed_target(peer);
+    if let Some(target) = &target {
+        match dial_signed_address(target, rendezvous_key).await {
+            Ok(Some((stream, key, kind))) => {
+                return Some(Ok((
+                    (stream, true, Some(key.to_vec()), None, kind, Default::default()),
+                    (0, String::new()),
+                    false,
+                )));
+            }
+            Err(err) => return Some(Err(err)),
+            Ok(None) => {}
+        }
+    }
+
+    if let Some(legacy) = legacy_address_target(peer) {
+        return Some(connect_tcp_local(legacy, None, CONNECT_TIMEOUT).await.map(|stream| {
+            (
+                (stream, true, None, None, UNVERIFIED, Default::default()),
+                (0, String::new()),
+                false,
+            )
+        }));
+    }
+    target.map(|_| Err(anyhow!("No signed LAN session and no legacy route for this address")))
 }
 
 pub(crate) fn split_peer_key(
@@ -1297,16 +1387,11 @@ pub(crate) async fn confirm_unverified(
     let request = Uuid::new_v4();
     let fingerprint = key.map(crate::common::pk_to_fingerprint).unwrap_or_default();
     if !interface.mydesk_lan_unverified(request, &fingerprint, encrypted) {
-        return false;
+        return !encrypted && crate::client::confirm_insecure_connection(interface, receiver).await;
     }
     while let Some(data) = receiver.recv().await {
         match data {
-            Data::MydeskLanDecision(id, allow) if id == request => {
-                if allow && !encrypted {
-                    interface.on_error("Legacy direct access cannot encrypt login. Use the MyDesk LAN listener port.");
-                }
-                return allow && encrypted;
-            }
+            Data::MydeskLanDecision(id, allow) if id == request => return allow,
             Data::Close => return false,
             _ => {}
         }
@@ -1523,6 +1608,62 @@ mod tests {
         assert!(typed_target("workstation:0").is_none());
         let link = Link { addr: "fe80::a".parse().unwrap(), prefix: 64, index: 3 };
         assert_eq!(link.multicast().map(|addr| addr.scope_id()), Some(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn legacy_greeting_or_silence_allows_reconnect() {
+        use base::message_proto::Hash;
+
+        let addr = ([127, 0, 0, 1], 0).into();
+        let (local, remote) = tokio::io::duplex(128);
+        let mut stream = Stream::Tcp(tcp::FramedStream::from(local, addr));
+        let mut peer = Stream::Tcp(tcp::FramedStream::from(remote, addr));
+        let mut msg = Message::new();
+        msg.set_hash(Hash {
+            challenge: "123456".into(),
+            ..Default::default()
+        });
+        peer.send(&msg).await.unwrap();
+        let result = read_address_identity(&mut stream, Instant::now() + HANDSHAKE_TIME).await;
+        assert!(result.unwrap().is_none());
+
+        let started = Instant::now();
+        let result = read_address_identity(&mut stream, started + HANDSHAKE_TIME).await;
+        assert!(result.unwrap().is_none());
+        assert!(started.elapsed() >= HANDSHAKE_TIME);
+
+        drop(peer);
+        let result = read_address_identity(&mut stream, Instant::now() + HANDSHAKE_TIME).await;
+        assert!(result.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn legacy_address_login_suppresses_saved_hwid() {
+        use base::message_proto::LoginRequest;
+
+        let mut login = crate::client::LoginConfigHandler::default();
+        login.initialize(
+            "192.0.2.1".into(),
+            hbb_common::rendezvous_proto::ConnType::DEFAULT_CONN,
+            None,
+            false,
+            None,
+            None,
+            None,
+            "",
+        );
+        let mut trust = crate::trusted_devices::client::Session::new(&login, false, None).unwrap();
+        let mut msg = Message::new();
+        msg.set_login_request(LoginRequest {
+            hwid: vec![1; 16].into(),
+            password: vec![2; 32].into(),
+            ..Default::default()
+        });
+        let outgoing = trust.login(msg).await.unwrap();
+        assert!(outgoing.login_request().hwid.is_empty());
+        assert!(outgoing.login_request().trusted_device_v2_token.is_empty());
+        assert!(!outgoing.login_request().trusted_device_v2_supported);
+        assert_eq!(outgoing.login_request().password.as_ref(), &[2; 32]);
     }
 
     #[test]
