@@ -9,8 +9,10 @@ import '../native/md_sheet.dart';
 import '../settings/settings_native.dart' show MdNativeSettings;
 import 'md_password_forms.dart';
 
+/// [live]: every edit comes back as "_field" (rules update while typing);
+/// [maxLength] caps the field natively.
 Map<String, Object?> _secure(String id, String label, String value,
-        {String placeholder = ''}) =>
+        {String placeholder = '', bool live = false, int? maxLength}) =>
     {
       't': 'field',
       'id': id,
@@ -18,6 +20,8 @@ Map<String, Object?> _secure(String id, String label, String value,
       'placeholder': placeholder,
       'value': value,
       'secure': true,
+      if (live) 'live': true,
+      if (maxLength != null && maxLength > 0) 'maxLength': maxLength,
       'rev': '0',
     };
 
@@ -48,9 +52,11 @@ Future<bool?> mdNativePermanentPassword() async {
               : '${rules()}   ${tr('强度')}：${form.strengthLabel}',
           'rows': [
             _secure(MdPermanentPasswordForm.fieldPassword,
-                translate('Password'), form.password),
+                translate('Password'), form.password,
+                live: true, maxLength: form.maxLength),
             _secure(MdPermanentPasswordForm.fieldConfirmation,
-                translate('Confirmation'), form.confirmation),
+                translate('Confirmation'), form.confirmation,
+                live: true, maxLength: form.maxLength),
           ],
         },
       ],
@@ -83,6 +89,7 @@ Future<bool?> mdNativePermanentPassword() async {
           mdSheetField(value, MdPermanentPasswordForm.fieldPassword));
       form.setField(MdPermanentPasswordForm.fieldConfirmation,
           mdSheetField(value, MdPermanentPasswordForm.fieldConfirmation));
+      if (id == '_field') return;
       final ok = id == 'remove'
           ? await form.remove()
           : id == 'save' && form.canSubmit && await form.submit();
@@ -114,9 +121,11 @@ Future<bool?> mdNativeUnlockPin() async {
         {
           'footer': tr('至少 4 位。两栏都留空并保存可清除 PIN。'),
           'rows': [
-            _secure(MdUnlockPinForm.fieldPin, 'PIN', form.pin),
+            _secure(MdUnlockPinForm.fieldPin, 'PIN', form.pin,
+                live: true, maxLength: form.maxLength),
             _secure(MdUnlockPinForm.fieldConfirmation,
-                translate('Confirmation'), form.confirmation),
+                translate('Confirmation'), form.confirmation,
+                live: true, maxLength: form.maxLength),
           ],
         },
       ],
@@ -138,11 +147,12 @@ Future<bool?> mdNativeUnlockPin() async {
     },
     onEvent: (sheet, id, value) async {
       if (id == 'cancel') return sheet.close();
-      if (id != 'save') return;
+      if (id != 'save' && id != '_field') return;
       form.setField(MdUnlockPinForm.fieldPin,
           mdSheetField(value, MdUnlockPinForm.fieldPin));
       form.setField(MdUnlockPinForm.fieldConfirmation,
           mdSheetField(value, MdUnlockPinForm.fieldConfirmation));
+      if (id == '_field') return;
       if (await form.submit()) {
         changed = true;
         return sheet.close();

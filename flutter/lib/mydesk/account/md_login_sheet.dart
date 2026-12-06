@@ -1,5 +1,5 @@
 // macOS: 登录 as a native sheet (MdSheet → custom/macos/md_shell.swift),
-// driven by MdLoginController. Registration stays the Flutter form.
+// driven by MdLoginController; 注册 opens md_register_sheet.dart.
 // [mdLogin] falls back to the Flutter dialog when sheets are unavailable.
 import 'dart:async';
 
@@ -13,8 +13,8 @@ import 'package:flutter_hbb/models/user_model.dart' show UserModel;
 import '../i18n/i18n.dart';
 import '../native/md_sheet.dart';
 import '../native/md_shell.dart';
-import '../widgets/login_dialog.dart' show showMdRegisterDialog;
 import 'md_login_controller.dart';
+import 'md_register_sheet.dart';
 
 /// Opens the login form: native on macOS, else the Flutter dialog.
 /// Completes with true once logged in.
@@ -281,6 +281,6 @@ Future<({bool shown, bool? result})> _nativeLogin() async {
     c.dispose();
   }
   if (result == true) await UserModel.updateOtherModels();
-  if (register) showMdRegisterDialog();
+  if (register) unawaited(mdRegister());
   return (shown: shown, result: result);
 }

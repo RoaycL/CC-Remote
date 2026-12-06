@@ -2984,9 +2984,12 @@ private final class MdSignOutButton: MdHotView {
 /// reports clicks through [send] as (id, value). Text fields keep their text
 /// across renders; it is replaced only when a field's "rev" moves. Buttons
 /// carry what is typed in the fields as {fields: {id: text}}.
-final class MdForm: NSObject {
+final class MdForm: NSObject, NSTextFieldDelegate {
     var send: (String, Any?) -> Void = { _, _ in }
     private var fields: [String: (field: NSTextField, rev: String)] = [:]
+    /// Per field: its row's "maxLength" (0: none) and whether every edit is
+    /// sent as "_field" {id, fields} ("live").
+    private var limits: [ObjectIdentifier: (id: String, max: Int, live: Bool)] = [:]
     private var actions: [ObjectIdentifier: (id: String, kind: String)] = [:]
     private var hairline: CGFloat = 0.5
     /// Width of the field labels in the group being laid out (the widest).
@@ -2994,6 +2997,16 @@ final class MdForm: NSObject {
 
     func fieldValues() -> [String: String] {
         fields.mapValues { $0.field.stringValue }
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField,
+              let limit = limits[ObjectIdentifier(field)] else { return }
+        if limit.max > 0, field.stringValue.count > limit.max {
+            field.stringValue = String(field.stringValue.prefix(limit.max))
+            NSSound.beep()
+        }
+        if limit.live { send("_field", ["id": limit.id, "fields": fieldValues()]) }
     }
 
     /// Starts a render: forgets the old controls and returns a closure that
@@ -3004,6 +3017,7 @@ final class MdForm: NSObject {
         let focused = fields.values.first { $0.field.currentEditor() != nil && $0.field.currentEditor() === responder }?.field
         let selection = responder?.selectedRange()
         actions = [:]
+        limits = [:]
         return { [weak window] in
             guard let field = focused, field.window != nil, window?.makeFirstResponder(field) == true,
                   let range = selection else { return }
@@ -3476,7 +3490,37 @@ final class MdForm: NSObject {
         let field = entry!.field
         fields[id] = entry
         field.placeholderString = row["placeholder"] as? String
-        field.frame = NSRect(x: fieldX, y: 8, width: width - fieldX - (text.isEmpty ? 10 : 14), height: 22)
+        field.delegate = self
+        limits[ObjectIdentifier(field)] = (id, (row["maxLength"] as? NSNumber)?.intValue ?? 0,
+                                           row["live"] as? Bool == true)
+        var right = width - (text.isEmpty ? 10 : 14)
+        // A clickable picture after the field (the register captcha):
+        // "image" base64 PNG, else "imageText"; a click sends "imageId".
+        if row["image"] != nil || row["imageText"] != nil {
+            let button = NSButton(title: "", target: self, action: #selector(controlChanged(_:)))
+            button.isBordered = false
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 5
+            button.layer?.backgroundColor = NSColor(md: 0xF4F5F7).cgColor
+            button.layer?.borderWidth = 1
+            button.layer?.borderColor = NSColor(md: 0xE4E6EA).cgColor
+            if let b64 = row["image"] as? String, let data = Data(base64Encoded: b64),
+               let image = NSImage(data: data) {
+                image.size = NSSize(width: 96, height: 28)
+                button.image = image
+                button.imagePosition = .imageOnly
+            } else {
+                button.attributedTitle = NSAttributedString(string: row["imageText"] as? String ?? "", attributes: [
+                    .font: NSFont.systemFont(ofSize: 12), .foregroundColor: MdShellStyle.accent])
+            }
+            button.toolTip = row["imageTip"] as? String
+            button.isEnabled = row["imageEnabled"] as? Bool ?? true
+            button.frame = NSRect(x: right - 100, y: 4, width: 100, height: 30)
+            actions[ObjectIdentifier(button)] = (row["imageId"] as? String ?? "", "button")
+            view.addSubview(button)
+            right -= 108
+        }
+        field.frame = NSRect(x: fieldX, y: 8, width: right - fieldX, height: 22)
         view.addSubview(field)
         return view
     }
