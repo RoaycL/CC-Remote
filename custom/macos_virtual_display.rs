@@ -3,7 +3,10 @@ use scrap::Display;
 use std::{
     ffi::c_void,
     io,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 
@@ -12,6 +15,7 @@ include!("macos_virtual_display_policy.rs");
 const OPTION: &str = "md-virtual-display";
 const LOGIN_WAIT: Duration = Duration::from_millis(1500);
 static CLEANUP_QUEUED: AtomicBool = AtomicBool::new(false);
+static POLL_RETRY_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 extern "C" {
     fn MdVirtualDisplayMayCreate() -> bool;
@@ -90,8 +94,95 @@ pub(crate) fn displays() -> io::Result<Vec<Display>> {
     enumerate(false)
 }
 
-pub(crate) fn displays_on_poll() -> io::Result<Vec<Display>> {
-    enumerate(true)
+fn poll_recovery_enabled(displays: &[Display]) -> bool {
+    !displays.iter().any(usable)
+        && unsafe { MdVirtualDisplayMayCreate() }
+        && has_remote()
+        && LocalConfig::get_option_from_file(OPTION) == "Y"
+}
+
+pub(crate) fn displays_on_refresh() -> io::Result<Option<Vec<Display>>> {
+    let all = displays()?;
+    Ok((!poll_recovery_enabled(&all)).then_some(all))
+}
+
+pub(crate) fn displays_on_poll() -> io::Result<Option<Vec<Display>>> {
+    let initial = enumerate(true)?;
+    if !poll_recovery_enabled(&initial) {
+        return Ok(Some(initial));
+    }
+
+    let Some(deadline) = reserve_poll_attempt(Instant::now(), &mut POLL_RETRY_AT.lock().unwrap())
+    else {
+        // Keep the last advertised layout until another attempt can run.
+        return Ok(None);
+    };
+    wait_for_poll_display(deadline).map(Some)
+}
+
+fn wait_for_poll_display(deadline: Instant) -> io::Result<Vec<Display>> {
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    on_main(move || {
+        if tx.is_closed()
+            || current_id() != 0
+            || !Display::all()
+                .map_err(|err| log::trace!("Cannot check macOS display fallback: {err}"))
+                .is_ok_and(|all| poll_recovery_enabled(&all))
+            || Instant::now() >= deadline
+        {
+            return;
+        }
+        let id = unsafe { MdVirtualDisplayCreate() };
+        if id == 0 {
+            log::trace!("Could not initialize a macOS virtual display during the session");
+        } else if !has_remote() || (tx.send(id).is_err() && !poll_display_is_usable(id)) {
+            unsafe { MdVirtualDisplayDestroy() };
+        }
+    });
+
+    // These waits run on the display service's worker thread.
+    let probe_interval = Duration::from_millis(50);
+    let created = loop {
+        use tokio::sync::oneshot::error::TryRecvError;
+
+        match rx.try_recv() {
+            Ok(id) => break Some(id),
+            Err(TryRecvError::Closed) => break None,
+            Err(TryRecvError::Empty) if Instant::now() < deadline => {
+                std::thread::sleep(probe_interval);
+            }
+            Err(TryRecvError::Empty) => {
+                rx.close();
+                break rx.try_recv().ok();
+            }
+        }
+    };
+    let result = loop {
+        match enumerate(true) {
+            Ok(all)
+                if Instant::now() < deadline && current_id() != 0 && !all.iter().any(usable) =>
+            {
+                std::thread::sleep(probe_interval);
+            }
+            result => break result,
+        }
+    };
+    if let Some(id) = created {
+        if !result.as_ref().is_ok_and(|all| all.iter().any(usable)) {
+            on_main(move || {
+                if current_id() == id && !poll_display_is_usable(id) {
+                    unsafe { MdVirtualDisplayDestroy() };
+                }
+            });
+        }
+    }
+    result
+}
+
+fn poll_display_is_usable(id: u32) -> bool {
+    Display::all()
+        .map_err(|err| log::trace!("Cannot check macOS virtual display readiness: {err}"))
+        .is_ok_and(|all| all.iter().any(|d| has_id(d, id) && usable(d)))
 }
 
 pub(crate) fn request_cleanup() {
@@ -116,7 +207,7 @@ pub(crate) fn request_cleanup() {
 }
 
 pub(crate) async fn displays_on_login() -> io::Result<Vec<Display>> {
-    let initial = displays_on_poll()?;
+    let initial = enumerate(true)?;
     if initial.iter().any(usable)
         || LocalConfig::get_option_from_file(OPTION) != "Y"
         || !unsafe { MdVirtualDisplayMayCreate() }

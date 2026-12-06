@@ -1625,7 +1625,7 @@ def patch_windows_recovery(overlay):
     get_displays_msg()
 }''',
         '''    #[cfg(target_os = "macos")]
-    check_update_displays(&crate::platform::macos::virtual_display::displays_on_poll().ok()?);
+    check_update_displays(&crate::platform::macos::virtual_display::displays_on_poll().ok().flatten()?);
     #[cfg(not(any(windows, target_os = "macos")))]
     check_update_displays(&try_get_displays().ok()?);
     #[cfg(windows)]
@@ -1635,8 +1635,9 @@ def patch_windows_recovery(overlay):
     }
     get_displays_msg()
 }''',
-        # T120: macOS polls through the virtual display so it can retire it.
-        previous='''    #[cfg(not(windows))]
+        previous='''    #[cfg(target_os = "macos")]
+    check_update_displays(&crate::platform::macos::virtual_display::displays_on_poll().ok()?);
+    #[cfg(not(any(windows, target_os = "macos")))]
     check_update_displays(&try_get_displays().ok()?);
     #[cfg(windows)]
     {
@@ -6026,6 +6027,16 @@ def patch_macos_virtual_display(overlay):
     let displays = {vd}::displays_on_login().await;
     #[cfg(not(any(windows, target_os = "macos")))]
     let displays = display_service::try_get_displays();''')
+    anchor = '''    check_update_displays(&try_get_displays()?);
+    Ok(())
+}'''
+    overlay.literal(display, "hold the macOS display cache during headless recovery", anchor,
+                    f'''    #[cfg(target_os = "macos")]
+    if let Some(displays) = {vd}::displays_on_refresh()? {{
+        check_update_displays(&displays);
+    }}
+    #[cfg(not(target_os = "macos"))]
+''' + anchor)
     anchor = '''#[cfg(not(windows))]
 pub fn try_get_displays() -> ResultType<Vec<Display>> {
     Ok(Display::all()?)
