@@ -22,7 +22,8 @@ bool mdNativeMsgBox(
   VoidCallback? onSubmit,
   int? submitTimeout,
 }) {
-  if (!mdNativeAvailable ||
+  if (_flutterFallback ||
+      !mdNativeAvailable ||
       type == 'connecting' ||
       type.contains('success') ||
       type.contains('nook') ||
@@ -77,11 +78,28 @@ bool mdNativeMsgBox(
     countdown: countdown,
     owner: dialogManager,
   ).then((reply) {
-    final index = reply?.button ?? -1;
+    if (reply == null) {
+      // No native alert (e.g. the window has no view yet): Flutter's.
+      _flutterFallback = true;
+      try {
+        msgBox(sessionId, type, title, text, link, dialogManager,
+            hasCancel: hasCancel,
+            reconnect: reconnect,
+            reconnectTimeout: reconnectTimeout,
+            onSubmit: onSubmit,
+            submitTimeout: submitTimeout);
+      } finally {
+        _flutterFallback = false;
+      }
+      return;
+    }
+    final index = reply.button;
     if (index >= 0 && index < actions.length) actions[index].$2();
   });
   return true;
 }
+
+var _flutterFallback = false;
 
 // Same as msgboxContent's translateText in common.dart.
 String _translateText(String text) {

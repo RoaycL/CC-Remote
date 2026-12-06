@@ -157,7 +157,8 @@ class MdNativeSettings {
 
   /// Shows the window on [tab]; [context] is the main window's, used for
   /// the dialogs that actions open.
-  static Future<void> open(BuildContext context, MdSettingsTab tab) async {
+  /// Returns false when the window could not be shown (fall back).
+  static Future<bool> open(BuildContext context, MdSettingsTab tab) async {
     _context = context;
     _tab = tab;
     MdShell.onSettingsEvent = _onEvent;
@@ -170,13 +171,15 @@ class MdNativeSettings {
       }
     }
     _sent = null;
-    _send('settingsShow');
+    final shown = await _send('settingsShow');
+    if (shown != true) _close();
+    return shown == true;
   }
 
   static void _changed() => _send('settingsUpdate');
 
-  static void _send(String method) {
-    if (!_open) return;
+  static Future<bool?> _send(String method) async {
+    if (!_open) return null;
     final form = _build();
     _handlers = form.handlers;
     final state = {
@@ -190,9 +193,9 @@ class MdNativeSettings {
       'groups': form.groups,
     };
     final encoded = jsonEncode(state);
-    if (method == 'settingsUpdate' && encoded == _sent) return;
+    if (method == 'settingsUpdate' && encoded == _sent) return null;
     _sent = encoded;
-    mdNativeCall(method, state);
+    return mdNativeCall<bool>(method, state);
   }
 
   static void _close() {

@@ -47,7 +47,11 @@ class MdSheet {
     MdShell.listen();
     MdShell.onSheetEvent = _dispatch;
     // Close the previous sheet too when it sits on another window.
-    _open?.close();
+    final previous = _open;
+    if (previous != null) {
+      mdNativeCall('sheetClose', {'sheet': previous._token});
+      previous._finish();
+    }
     _open = sheet;
     final shown =
         await mdNativeCall<bool>('sheetShow', sheet._state()) ?? false;
@@ -69,10 +73,25 @@ class MdSheet {
     mdNativeCall('sheetUpdate', _state());
   }
 
-  void close() {
-    if (closed) return;
-    mdNativeCall('sheetClose', {'sheet': _token});
-    _finish();
+  bool _closing = false;
+
+  /// Closes the sheet. If the native side does not confirm, the sheet stays
+  /// live (its buttons keep working), so the user can try again.
+  Future<void> close() async {
+    if (closed || _closing) return;
+    _closing = true;
+    final ok = await mdNativeCall<bool>('sheetClose', {'sheet': _token});
+    _closing = false;
+    if (ok == true) _finish();
+  }
+
+  /// Closes the native sheet that is open (if any) before a Flutter dialog
+  /// shows, which would otherwise sit unreachable behind the modal sheet.
+  static void closeOpen() {
+    final sheet = _open;
+    if (sheet == null) return;
+    mdNativeCall('sheetClose', {'sheet': sheet._token});
+    sheet._finish();
   }
 
   void _finish() {

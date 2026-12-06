@@ -10,6 +10,7 @@ import '../theme.dart';
 import 'popover.dart';
 import '../i18n/i18n.dart';
 import '../native/md_native.dart';
+import '../native/md_sheet.dart';
 
 /// Opens [builder] as a centered modal with the shared barrier and a short
 /// fade/scale transition.
@@ -18,6 +19,7 @@ Future<T?> showMdDialog<T>(
   required WidgetBuilder builder,
   bool barrierDismissible = true,
 }) {
+  MdSheet.closeOpen();
   return showGeneralDialog<T>(
     context: context,
     barrierDismissible: barrierDismissible,

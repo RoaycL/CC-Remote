@@ -43,12 +43,16 @@ bool get _mac => Platform.isMacOS;
 /// macOS: opens the settings sheet. Windows/Linux callers should navigate to
 /// [MdSettingsPage] inside the main window instead (sidebar 「设置」).
 Future<void> showMdSettings(BuildContext context,
-    {MdSettingsTab tab = MdSettingsTab.general}) {
+    {MdSettingsTab tab = MdSettingsTab.general}) async {
   // macOS 11+ with the native shell: a real preferences window.
-  if (MdNativeSettings.available) return MdNativeSettings.open(context, tab);
+  if (MdNativeSettings.available &&
+      await MdNativeSettings.open(context, tab)) {
+    return;
+  }
+  if (!context.mounted) return;
   MdSettings.instance.load();
   MdServerSettings.instance.reload();
-  return showGeneralDialog(
+  await showGeneralDialog(
     context: context,
     barrierDismissible: true,
     barrierLabel: tr('关闭设置'),

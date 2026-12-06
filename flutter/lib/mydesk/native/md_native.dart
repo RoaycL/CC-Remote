@@ -1,13 +1,25 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/common.dart' show isMacOS, isWeb;
+import 'package:flutter_hbb/models/platform_model.dart';
 
 /// Native AppKit pieces behind the "mydesk/native" channel (macOS only; see
 /// custom/macos/md_native.swift). Every call returns null when the native
 /// side is unavailable so callers can fall back to the Flutter path.
 const mdNativeChannel = MethodChannel('mydesk/native');
 
-bool get mdNativeAvailable => isMacOS && !isWeb;
+bool get mdNativeAvailable => isMacOS && !isWeb && !_mdNativeOff;
+
+/// md-native-shell=N (read once per engine, at first use) turns every native
+/// piece off — shell, settings, sheets, alerts and menus — in all windows.
+final bool _mdNativeOff = () {
+  if (!isMacOS || isWeb) return false;
+  try {
+    return bind.mainGetLocalOption(key: 'md-native-shell') == 'N';
+  } catch (_) {
+    return false;
+  }
+}();
 
 Future<T?> mdNativeCall<T>(String method, [Object? arguments]) async {
   if (!mdNativeAvailable) return null;

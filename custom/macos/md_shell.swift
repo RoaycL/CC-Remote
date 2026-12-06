@@ -3100,6 +3100,13 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
     private var tab = ""
     private static let width: CGFloat = 640
 
+    /// Only the engine that opened the window drives it while it shows.
+    static func owned(by channel: FlutterMethodChannel) -> Bool {
+        guard let shared = shared, shared.window?.isVisible == true,
+              let owner = shared.channel else { return true }
+        return owner === channel
+    }
+
     static func show(_ state: [String: Any], channel: FlutterMethodChannel, parent: NSWindow?) {
         let controller = shared ?? MdSettingsWindow()
         shared = controller

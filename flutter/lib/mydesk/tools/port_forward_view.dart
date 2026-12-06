@@ -124,7 +124,10 @@ class _MdPortForwardViewState extends State<MdPortForwardView> {
         ],
       },
       onEvent: (sheet, id, value) {
-        if (id == 'cancel') return sheet.close();
+        if (id == 'cancel') {
+          sheet.close();
+          return;
+        }
         if (id != 'ok') return;
         final r = _parseRule(
             mdSheetField(value, 'name'),

@@ -113,7 +113,18 @@ class MdShell {
     final encoded = jsonEncode(state);
     if (encoded == _sent) return;
     _sent = encoded;
-    mdNativeCall('shellUpdate', state);
+    mdNativeCall<bool>('shellUpdate', state).then((ok) {
+      if (ok != true) _fallBack();
+    });
+  }
+
+  /// The native side did not take the state: show the Flutter shell
+  /// instead of an empty transparent window.
+  static void _fallBack() {
+    if (available != true) return;
+    _sent = null;
+    available = false;
+    active.value = false;
   }
 
   static void off() => update(const {'on': false});

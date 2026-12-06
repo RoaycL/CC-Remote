@@ -15,6 +15,8 @@ enum MdNative {
                 // Return to the run loop first so the click that opened the
                 // menu finishes before AppKit starts tracking.
                 DispatchQueue.main.async {
+                    // The window may have closed meanwhile.
+                    guard view.window != nil else { result(nil); return }
                     result(MdNativeMenu.popUp(args, in: view))
                 }
             case "titleBarDoubleClick":
@@ -40,11 +42,14 @@ enum MdNative {
                     result(false)
                 }
             case "settingsShow":
+                guard MdSettingsWindow.owned(by: channel) else { result(false); return }
                 MdSettingsWindow.show(call.arguments as? [String: Any] ?? [:], channel: channel,
                                       parent: registrar.view?.window)
                 result(true)
             case "settingsUpdate":
-                MdSettingsWindow.shared?.update(call.arguments as? [String: Any] ?? [:])
+                if MdSettingsWindow.owned(by: channel) {
+                    MdSettingsWindow.shared?.update(call.arguments as? [String: Any] ?? [:])
+                }
                 result(nil)
             case "aboutPanel":
                 let args = call.arguments as? [String: Any] ?? [:]
@@ -74,7 +79,7 @@ enum MdNative {
                 result(nil)
             case "sheetClose":
                 MdFormSheet.close((call.arguments as? [String: Any])?["sheet"], channel: channel)
-                result(nil)
+                result(true)
             case "mainWindowFront":
                 registrar.view?.window?.makeKeyAndOrderFront(nil)
                 result(nil)
@@ -95,32 +100,14 @@ enum MdNative {
                     result(nil)
                     return
                 }
-                // On top of a form sheet, if one is up (a window's second
-                // sheet would wait for the first to close).
-                var target = window
-                while let sheet = target.attachedSheet { target = sheet }
-                MdNativeAlert.show(args, on: target) { result($0) }
+                // On top of a form sheet, if one is up; behind an alert
+                // that is already showing (one alert per window at a time).
+                MdNativeAlert.show(args, in: window) { result($0) }
             case "dismissAlerts":
-                // The window and its stacked sheets, bottom first.
-                var chain: [NSWindow] = []
-                var window = registrar.view?.window
-                while let current = window {
-                    chain.append(current)
-                    window = current.attachedSheet
+                if let window = registrar.view?.window {
+                    MdNativeAlert.dismiss(in: window,
+                                          ids: (call.arguments as? [String: Any])?["ids"] as? [String])
                 }
-                // With "ids", start at the lowest alert among them; the ones
-                // stacked above it go too (they would be left hanging).
-                var start = 0
-                if let ids = (call.arguments as? [String: Any])?["ids"] as? [String] {
-                    guard let index = chain.firstIndex(where: {
-                        MdNativeAlert.id(on: $0).map(ids.contains) == true
-                    }) else {
-                        result(nil)
-                        return
-                    }
-                    start = index
-                }
-                for current in chain[start...].reversed() { MdNativeAlert.dismiss(on: current) }
                 result(nil)
             default:
                 result(FlutterMethodNotImplemented)
@@ -307,44 +294,90 @@ final class MdNativeMenu: NSObject {
 /// checkbox, text field and a countdown on one button. Replies
 /// {"button": index (-1 when dismissed programmatically), "text", "checked"}.
 final class MdNativeAlert: NSObject {
-    private static var live: [ObjectIdentifier: MdNativeAlert] = [:]
+    /// Per main/session window: the alert showing and the ones waiting.
+    /// Queueing (instead of stacking alert on alert) lets one tab's alert be
+    /// dismissed without taking another tab's prompt with it.
+    private final class Lane {
+        var current: MdNativeAlert?
+        var waiting: [MdNativeAlert] = []
+    }
+
+    private static var lanes: [ObjectIdentifier: Lane] = [:]
     private let alert = NSAlert()
     private var alertId = ""
     private var field: NSTextField?
     private var timer: Timer?
+    private var done: (([String: Any]) -> Void)?
+    private var dismissed = false
 
-    static func show(_ args: [String: Any], on window: NSWindow,
+    static func show(_ args: [String: Any], in window: NSWindow,
                      done: @escaping ([String: Any]) -> Void) {
-        dismiss(on: window)
         let sheet = MdNativeAlert()
         sheet.alertId = args["id"] as? String ?? ""
+        sheet.done = done
         sheet.configure(args)
         let key = ObjectIdentifier(window)
-        live[key] = sheet
-        sheet.alert.beginSheetModal(for: window) { response in
-            sheet.timer?.invalidate()
-            if live[key] === sheet { live[key] = nil }
+        let lane = lanes[key] ?? Lane()
+        lanes[key] = lane
+        if lane.current == nil {
+            present(sheet, lane: lane, key: key, root: window)
+        } else {
+            lane.waiting.append(sheet)
+        }
+    }
+
+    private static func present(_ sheet: MdNativeAlert, lane: Lane, key: ObjectIdentifier,
+                                root: NSWindow) {
+        lane.current = sheet
+        // On top of a form sheet, if one is up.
+        var target = root
+        while let attached = target.attachedSheet { target = attached }
+        sheet.alert.beginSheetModal(for: target) { [weak root] response in
             let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-            let count = sheet.alert.buttons.count
-            done([
-                "button": index >= 0 && index < count ? index : -1,
-                "text": sheet.field?.stringValue ?? "",
-                "checked": sheet.alert.suppressionButton?.state == .on,
-            ])
+            sheet.finish(button: sheet.dismissed ? -1 : index)
+            if lane.current === sheet { lane.current = nil }
+            if let root = root, !lane.waiting.isEmpty {
+                present(lane.waiting.removeFirst(), lane: lane, key: key, root: root)
+            } else if lane.current == nil {
+                for waiting in lane.waiting { waiting.finish(button: -1) }
+                lanes[key] = nil
+            }
         }
         if let field = sheet.field {
             sheet.alert.window.makeFirstResponder(field)
         }
     }
 
-    static func id(on window: NSWindow) -> String? {
-        live[ObjectIdentifier(window)]?.alertId
+    /// Replies once: the button index, or -1 when dismissed by code.
+    private func finish(button index: Int) {
+        timer?.invalidate()
+        timer = nil
+        guard let done = done else { return }
+        self.done = nil
+        done([
+            "button": alert.buttons.indices.contains(index) ? index : -1,
+            "text": field?.stringValue ?? "",
+            "checked": alert.suppressionButton?.state == .on,
+        ])
     }
 
-    static func dismiss(on window: NSWindow) {
-        guard let sheet = live.removeValue(forKey: ObjectIdentifier(window)) else { return }
-        sheet.timer?.invalidate()
-        window.endSheet(sheet.alert.window, returnCode: .abort)
+    /// Dismisses [ids] (all when nil) in [window]: waiting ones are dropped,
+    /// the showing one ends and the next waiting one takes its place.
+    static func dismiss(in window: NSWindow, ids: [String]?) {
+        guard let lane = lanes[ObjectIdentifier(window)] else { return }
+        let matches = { (sheet: MdNativeAlert) in ids.map { $0.contains(sheet.alertId) } ?? true }
+        lane.waiting.removeAll { sheet in
+            guard matches(sheet) else { return false }
+            sheet.finish(button: -1)
+            return true
+        }
+        if let current = lane.current, matches(current), !current.dismissed {
+            current.dismissed = true
+            current.timer?.invalidate()
+            if let parent = current.alert.window.sheetParent {
+                parent.endSheet(current.alert.window, returnCode: .abort)
+            }
+        }
     }
 
     private func configure(_ args: [String: Any]) {
@@ -357,10 +390,10 @@ final class MdNativeAlert: NSObject {
         }
         let titles = args["buttons"] as? [String] ?? ["OK"]
         for title in titles { alert.addButton(withTitle: title) }
-        if let cancel = args["cancel"] as? Int, cancel < alert.buttons.count {
+        if let cancel = args["cancel"] as? Int, alert.buttons.indices.contains(cancel) {
             alert.buttons[cancel].keyEquivalent = "\u{1b}"
         }
-        if let destructive = args["destructive"] as? Int, destructive < alert.buttons.count,
+        if let destructive = args["destructive"] as? Int, alert.buttons.indices.contains(destructive),
            #available(macOS 11.0, *) {
             alert.buttons[destructive].hasDestructiveAction = true
         }
@@ -380,7 +413,8 @@ final class MdNativeAlert: NSObject {
             self.field = field
         }
         if let countdown = args["countdown"] as? [String: Any],
-           let index = countdown["index"] as? Int, index < titles.count,
+           let index = countdown["index"] as? Int, titles.indices.contains(index),
+           alert.buttons.indices.contains(index),
            var seconds = countdown["seconds"] as? Int, seconds > 0 {
             let button = alert.buttons[index]
             let auto = countdown["auto"] as? Bool == true
