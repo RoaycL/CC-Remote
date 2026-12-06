@@ -13,21 +13,26 @@ import 'security/app_lock.dart' show MdAppLock;
 import 'update.dart' show showMdCheckUpdate;
 
 /// True when [url] was a tray action (handled here, not as a connection).
-bool mdHandleTrayLink(String? url) {
+/// [showWindow]: false for the link a fresh main window starts with (its
+/// startup shows the window). 检查更新 waits while the app is locked.
+bool mdHandleTrayLink(String? url, {bool showWindow = true}) {
   if (!Platform.isWindows || url == null || !isAppUriLink(url)) return false;
   final uri = Uri.tryParse(url);
   if (uri == null || uri.host != 'md-tray') return false;
-  final action = uri.pathSegments.isEmpty ? '' : uri.pathSegments.first;
-  unawaited(windowOnTop(null));
-  switch (action) {
+  if (uri.pathSegments.length != 1) return true;
+  switch (uri.pathSegments.single) {
     case 'lock':
+      if (showWindow) unawaited(windowOnTop(null));
       if (MdAppLock.instance.available) {
         MdAppLock.instance.lock();
       } else {
         showToast(tr('请先设置解锁 PIN'));
       }
     case 'update':
-      unawaited(_withContext(showMdCheckUpdate));
+      if (showWindow) unawaited(windowOnTop(null));
+      unawaited(_withContext((context) async {
+        if (!MdAppLock.instance.locked) await showMdCheckUpdate(context);
+      }));
   }
   return true;
 }

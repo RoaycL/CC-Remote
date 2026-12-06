@@ -3612,8 +3612,7 @@ def patch_updater(overlay):
                     '        version = os.environ.get("CC_REMOTE_VERSION", version)\n    features =')
 
     macos = "src/platform/macos.rs"
-    overlay.literal(macos, "explicit macOS release update", "fn update_from_verified_dmg(",
-                    "fn cc_update_signer_check(cc_confirmed: Option<bool>) -> &'static str {\n"
+    cc_update = ("fn cc_update_signer_check(cc_confirmed: Option<bool>) -> &'static str {\n"
                     "    if cc_confirmed.is_some() {\n"
                     '        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/verify-macos-update-signer.sh"))\n'
                     '    } else {\n        ""\n    }\n}\n\n'
@@ -3632,6 +3631,12 @@ def patch_updater(overlay):
                     "    extern \"C\" { fn QuitCcUpdateGuiOnMainThread(); }\n"
                     "    unsafe { QuitCcUpdateGuiOnMainThread() };\n"
                     "    Ok(())\n}\n\nfn update_from_verified_dmg(")
+    # The update's own quit never asks to pause the service (MdQuit).
+    quit_update = "    extern \"C\" { fn QuitCcUpdateGuiOnMainThread(); }\n"
+    overlay.literal(macos, "explicit macOS release update", "fn update_from_verified_dmg(",
+                    cc_update.replace(quit_update,
+                                      "    service_recovery::mark_programmatic_quit(); // MYDESK\n" + quit_update),
+                    previous=cc_update)
     overlay.literal("src/platform/macos.mm", "terminate CC update GUI on AppKit thread",
                     'extern "C" bool MacCheckAdminAuthorization() {',
                     'extern "C" void QuitCcUpdateGuiOnMainThread() {\n'
@@ -3966,6 +3971,22 @@ def patch_windows_tray(overlay):
     anchor = "import 'package:uni_links/uni_links.dart';\n"
     overlay.literal(common, "tray action links import", anchor,
                     anchor + "import 'package:flutter_hbb/mydesk/tray_link.dart' show mdHandleTrayLink; // MYDESK_UI\n")
+    # A fresh main window started by a tray action shows itself (upstream
+    # hides it after a handled link).
+    main = "flutter/lib/main.dart"
+    anchor = "import 'package:flutter_hbb/utils/multi_window_manager.dart';\n"
+    overlay.literal(main, "tray link startup import", anchor,
+                    anchor + "import 'package:flutter_hbb/mydesk/tray_link.dart' show mdHandleTrayLink; // MYDESK_UI\n")
+    anchor = ("    final handledByUniLinks = await initUniLinks();\n"
+              '    debugPrint("handled by uni links: $handledByUniLinks");\n'
+              "    if (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs)) {\n")
+    overlay.literal(main, "show the main window on a cold tray link", anchor,
+        "    final handledTrayLink = kBootArgs.isNotEmpty && // MYDESK_UI\n"
+        "        mdHandleTrayLink(kBootArgs.first, showWindow: false);\n"
+        "    final handledByUniLinks = !handledTrayLink && await initUniLinks();\n"
+        '    debugPrint("handled by uni links: $handledByUniLinks");\n'
+        "    if (!handledTrayLink &&\n"
+        "        (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs))) {\n")
 
 
 def patch_macos_quit_for_run(overlay):
@@ -3985,6 +4006,10 @@ def patch_macos_quit_for_run(overlay):
                     "    override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {\n"
                     "        return MdQuit.shouldTerminate(sender)\n"
                     "    }\n\n" + anchor)
+    overlay.literal("flutter/macos/Runner/MainFlutterWindow.swift",
+                    "Flutter's terminate is a quit the app makes itself",
+                    "                    NSApplication.shared.terminate(self)\n",
+                    "                    MdQuit.terminateProgrammatically(NSApplication.shared) // MYDESK\n")
     for path, text in (("src/lang/cn.rs", "暂停后台服务，下次开机或再次打开时自动恢复"),
                        ("src/lang/tw.rs", "暫停背景服務，下次開機或再次開啟時自動恢復")):
         anchor = '        ("Change ID", '

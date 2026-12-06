@@ -549,10 +549,14 @@ final class MdNativeAlert: NSObject {
 /// 退出): the background service is paused behind one administrator prompt
 /// (custom/macos_service_recovery.rs) and comes back at the next boot or
 /// launch. Logout / restart / shutdown and quits the app makes itself
-/// (updates, uninstall) quit straight away; a cancelled prompt keeps the app.
+/// (updates, uninstall, Flutter's terminate) quit straight away; a cancelled
+/// prompt keeps the app.
+///
+/// The user's quit is cancelled while the prompt is up (no AppKit quit
+/// transaction stays pending), and a fresh one follows once it succeeded.
 enum MdQuit {
     private static var pausing = false
-    private static var paused = false
+    private static var allowsTermination = false
 
     private typealias Fn = @convention(c) () -> Bool
 
@@ -561,17 +565,26 @@ enum MdQuit {
         return unsafeBitCast(pointer, to: Fn.self)
     }
 
-    /// The system asks every app to quit at logout, restart and shutdown.
+    /// The system asks every app to quit at logout, restart and shutdown
+    /// (the reason is a parameter of the quit event; older systems sent it
+    /// as an attribute).
     private static var systemQuit: Bool {
         guard let event = NSAppleEventManager.shared().currentAppleEvent,
               event.eventClass == kCoreEventClass, event.eventID == kAEQuitApplication,
-              let reason = event.attributeDescriptor(forKeyword: kAEQuitReason) else { return false }
+              let reason = event.paramDescriptor(forKeyword: kAEQuitReason)
+                  ?? event.attributeDescriptor(forKeyword: kAEQuitReason) else { return false }
         return [kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAEShowShutdownDialog,
                 kAERestart, kAEShutDown].contains(reason.enumCodeValue)
     }
 
+    /// A quit the app makes itself: never asks to pause the service.
+    static func terminateProgrammatically(_ app: NSApplication) {
+        allowsTermination = true
+        app.terminate(nil)
+    }
+
     static func shouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
-        if paused || systemQuit || symbol("md_quit_is_programmatic")?() != false {
+        if allowsTermination || systemQuit || symbol("md_quit_is_programmatic")?() != false {
             return .terminateNow
         }
         guard let quit = symbol("md_quit_services_for_run") else { return .terminateNow }
@@ -581,11 +594,10 @@ enum MdQuit {
             let ok = quit()
             DispatchQueue.main.async {
                 pausing = false
-                paused = ok
-                app.reply(toApplicationShouldTerminate: ok)
+                if ok { terminateProgrammatically(app) }
             }
         }
-        return .terminateLater
+        return .terminateCancel
     }
 }
 // MYDESK_NATIVE_END
