@@ -3968,6 +3968,31 @@ def patch_windows_tray(overlay):
                     anchor + "import 'package:flutter_hbb/mydesk/tray_link.dart' show mdHandleTrayLink; // MYDESK_UI\n")
 
 
+def patch_macos_quit_for_run(overlay):
+    """⌘Q / Dock quit on macOS ends this run only, like the Windows tray's
+    退出: custom/macos_service_recovery.rs boots the daemon and agent out
+    (MdQuit in custom/macos/md_native.swift asks it), and opening the app
+    again loads them. Quits the app makes itself (quit_gui) are left alone."""
+    mac = "src/platform/macos.rs"
+    anchor = ("    unsafe {\n        let () = msg_send!(NSApp(), terminate: nil);\n    };\n}\n\n"
+              "pub fn update_me() -> ResultType<()> {\n")
+    overlay.literal(mac, "mark quits the app makes itself", anchor,
+                    "    service_recovery::mark_programmatic_quit(); // MYDESK\n" + anchor)
+    delegate = "flutter/macos/Runner/AppDelegate.swift"
+    anchor = "    override func applicationDidFinishLaunching(_ aNotification: Notification) {\n"
+    overlay.literal(delegate, "quit ends this run only", anchor,
+                    "    // MYDESK: ⌘Q / Dock quit pauses the background service for this run.\n"
+                    "    override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {\n"
+                    "        return MdQuit.shouldTerminate(sender)\n"
+                    "    }\n\n" + anchor)
+    for path, text in (("src/lang/cn.rs", "暂停后台服务，下次开机或再次打开时自动恢复"),
+                       ("src/lang/tw.rs", "暫停背景服務，下次開機或再次開啟時自動恢復")):
+        anchor = '        ("Change ID", '
+        overlay.literal(path, "quit prompt string", anchor,
+                        f'        ("Pause the background service until the next restart or launch", "{text}"),\n'
+                        + anchor)
+
+
 def patch_windows_silent_update(overlay):
     windows = "src/platform/windows.rs"
     overlay.literal(windows, "SYSTEM MSI update module", "mod verified_update;",
@@ -8284,6 +8309,7 @@ def main():
         patch_updater(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
+        patch_macos_quit_for_run(overlay)
         patch_macos_silent_update(overlay, brand)
         patch_macos_virtual_display(overlay)
         patch_wake(overlay, brand)
