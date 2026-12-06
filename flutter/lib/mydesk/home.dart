@@ -151,7 +151,7 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
                     return const SizedBox.expand();
                   }
                   return ColoredBox(
-                    color: MdColors.contentBg,
+                    color: MdWin.on ? MdWin.content : MdColors.contentBg,
                     child: _body(nav.value),
                   );
                 }),
@@ -210,14 +210,16 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
     );
   }
 
-  Widget _opaque(Widget child) =>
-      shellOn ? ColoredBox(color: MdColors.contentBg, child: child) : child;
+  Widget _opaque(Widget child) => shellOn
+      ? ColoredBox(
+          color: MdWin.on ? MdWin.content : MdColors.contentBg, child: child)
+      : child;
 
   /// Windows / Linux: native caption buttons pinned to the top-right corner
   /// over every home state (devices, lock screen, being-controlled view).
   Widget _withCaptions(Widget Function() build) {
     final child = build();
-    if (!MdWindowCaptions.shown) return child;
+    if (!MdWindowCaptions.shown || (shellOn && !shellFullWindow)) return child;
     return Stack(fit: StackFit.expand, children: [
       child,
       const Positioned(top: 0, right: 0, child: MdWindowCaptions()),

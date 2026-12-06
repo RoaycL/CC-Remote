@@ -103,6 +103,8 @@
   </ItemDefinitionGroup>
 
   <ItemGroup>
+    <ClInclude Include="md_json.h" />
+    <ClInclude Include="md_symbols.h" />
     <ClInclude Include="md_winui.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="resource.h" />
@@ -118,6 +120,7 @@
 
   <ItemGroup>
     <None Include="Sidebar.xaml" />
+    <None Include="TopBar.xaml" />
     <None Include="packages.config" />
   </ItemGroup>
 

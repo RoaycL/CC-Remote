@@ -3,7 +3,7 @@
 // The logic lives in auto_unlock.dart; this file is presentation only.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart' show showToast;
+import 'package:flutter_hbb/common.dart' show isMacOS, showToast;
 import 'package:flutter_hbb/models/model.dart' show FFI;
 
 import '../i18n/i18n.dart';
@@ -45,7 +45,7 @@ Future<MdOsPasswordAction?> showMdOsPasswordDialog(
 }) async {
   // macOS: a native alert sheet with a secure field. Buttons: confirm,
   // cancel, then 清除已保存的密码 (shown on the left by AppKit).
-  if (mdNativeAvailable) {
+  if (isMacOS && mdNativeAvailable) {
     var hint = error;
     while (true) {
       final reply = await mdNativeAlert(

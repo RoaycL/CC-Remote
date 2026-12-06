@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_hbb/common.dart' show isMacOS;
 
 import 'md_native.dart';
 import 'md_shell.dart';
@@ -18,7 +19,8 @@ class MdSheet {
 
   /// Whether sheets can be tried: on macOS, unless the main window's shell
   /// was turned off. Session windows never probe the shell (null).
-  static bool get available => mdNativeAvailable && MdShell.available != false;
+  static bool get available =>
+      isMacOS && mdNativeAvailable && MdShell.available != false;
 
   // Each window is its own engine: the salt keeps tokens unique app-wide.
   static final _salt = Random().nextInt(1 << 30).toRadixString(36);

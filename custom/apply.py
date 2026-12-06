@@ -7988,11 +7988,27 @@ def patch_macos_swift_bridge(overlay):
     )
 
 
+def _c_utf8_literal(text):
+    """Encode a string as a pure-ASCII C++ UTF-8 literal body (MSVC C4819-safe)."""
+    out = []
+    for byte in text.encode("utf-8"):
+        if byte >= 0x80:
+            out.append(f"\\x{byte:02X}")
+        elif byte == 0x5C:
+            out.append("\\\\")
+        elif byte == 0x22:
+            out.append('\\"')
+        else:
+            out.append(chr(byte))
+    return "".join(out)
+
+
 def patch_windows_native(overlay, brand):
-    """Windows W0 prototype: load md_winui.dll in the main FlutterWindow, lay
-    out its XAML Island beside the Flutter child HWND, forward keyboard
-    pre-translation, and expose shellAvailable on channel "mydesk/native"."""
+    """Windows W1 native shell: load md_winui.dll in the main FlutterWindow,
+    host the WinUI 3 sidebar + top bar islands beside Flutter, bridge
+    shellAvailable / shellUpdate / shellImage / shellEvent on mydesk/native."""
     name = brand["app_name"]
+    display_utf8 = _c_utf8_literal(brand.get("display_name", name))
     runner = "flutter/windows/runner"
 
     cmake = f"{runner}/CMakeLists.txt"
@@ -8050,28 +8066,7 @@ def patch_windows_native(overlay, brand):
     )
 
     cpp = f"{runner}/flutter_window.cpp"
-    overlay.literal(
-        cpp, "construct FlutterWindow with native shell opt-in and attach island",
-        'FlutterWindow::FlutterWindow(const flutter::DartProject& project)\n'
-        '    : project_(project) {}\n'
-        '\n'
-        'FlutterWindow::~FlutterWindow() {}\n'
-        '\n'
-        'bool FlutterWindow::OnCreate() {\n'
-        '  if (!Win32Window::OnCreate()) {\n'
-        '    return false;\n'
-        '  }\n'
-        '\n'
-        '  RECT frame = GetClientArea();\n'
-        '\n'
-        '  // The size here must match the window dimensions to avoid unnecessary surface\n'
-        '  // creation / destruction in the startup path.\n'
-        '  flutter_controller_ = std::make_unique<flutter::FlutterViewController>(\n'
-        '      frame.right - frame.left, frame.bottom - frame.top, project_);\n'
-        '  // Ensure that basic setup of the controller was successful.\n'
-        '  if (!flutter_controller_->engine() || !flutter_controller_->view()) {\n'
-        '    return false;\n'
-        '  }',
+    w0_on_create = (
         'FlutterWindow::FlutterWindow(const flutter::DartProject& project,\n'
         '                             bool enable_native_shell)\n'
         '    : project_(project), enable_native_shell_(enable_native_shell) {}\n'
@@ -8137,11 +8132,93 @@ def patch_windows_native(overlay, brand):
         '  if (!flutter_controller_->engine() || !flutter_controller_->view()) {\n'
         '    ShutdownNativeShell();\n'
         '    return false;\n'
-        '  }',
+        '  }'
     )
     overlay.literal(
-        cpp, "register mydesk/native channel and lay out island beside Flutter",
-        '  SetChildContent(flutter_controller_->view()->GetNativeWindow());\n',
+        cpp, "construct FlutterWindow with native shell opt-in and attach island",
+        'FlutterWindow::FlutterWindow(const flutter::DartProject& project)\n'
+        '    : project_(project) {}\n'
+        '\n'
+        'FlutterWindow::~FlutterWindow() {}\n'
+        '\n'
+        'bool FlutterWindow::OnCreate() {\n'
+        '  if (!Win32Window::OnCreate()) {\n'
+        '    return false;\n'
+        '  }\n'
+        '\n'
+        '  RECT frame = GetClientArea();\n'
+        '\n'
+        '  // The size here must match the window dimensions to avoid unnecessary surface\n'
+        '  // creation / destruction in the startup path.\n'
+        '  flutter_controller_ = std::make_unique<flutter::FlutterViewController>(\n'
+        '      frame.right - frame.left, frame.bottom - frame.top, project_);\n'
+        '  // Ensure that basic setup of the controller was successful.\n'
+        '  if (!flutter_controller_->engine() || !flutter_controller_->view()) {\n'
+        '    return false;\n'
+        '  }',
+        'FlutterWindow::FlutterWindow(const flutter::DartProject& project,\n'
+        '                             bool enable_native_shell)\n'
+        '    : project_(project), enable_native_shell_(enable_native_shell) {}\n'
+        '\n'
+        'FlutterWindow::~FlutterWindow() {\n'
+        '  ShutdownNativeShell();\n'
+        '}\n'
+        '\n'
+        'bool FlutterWindow::PreTranslateMessage(MSG* msg) const {\n'
+        '  return winui_host_ ? winui_host_->PreTranslateMessage(msg) : false;\n'
+        '}\n'
+        '\n'
+        'void FlutterWindow::ShutdownNativeShell() {\n'
+        '  if (winui_host_) {\n'
+        '    winui_host_->Shutdown();\n'
+        '    winui_host_.reset();\n'
+        '  }\n'
+        '}\n'
+        '\n'
+        'void FlutterWindow::UpdateContentLayout() {\n'
+        '  if (!winui_host_ || !winui_host_->IsAttached()) {\n'
+        '    return;\n'
+        '  }\n'
+        '  RECT frame = GetClientArea();\n'
+        '  RECT flutter_rect = frame;\n'
+        '  winui_host_->LayoutShell(GetHandle(), frame, &flutter_rect);\n'
+        '  if (flutter_controller_ && flutter_controller_->view()) {\n'
+        '    HWND flutter_hwnd = flutter_controller_->view()->GetNativeWindow();\n'
+        '    if (flutter_hwnd) {\n'
+        '      MoveWindow(flutter_hwnd, static_cast<int>(flutter_rect.left),\n'
+        '                 static_cast<int>(flutter_rect.top),\n'
+        '                 static_cast<int>(flutter_rect.right - flutter_rect.left),\n'
+        '                 static_cast<int>(flutter_rect.bottom - flutter_rect.top),\n'
+        '                 TRUE);\n'
+        '    }\n'
+        '  }\n'
+        '}\n'
+        '\n'
+        'bool FlutterWindow::OnCreate() {\n'
+        '  if (!Win32Window::OnCreate()) {\n'
+        '    return false;\n'
+        '  }\n'
+        '\n'
+        '  RECT frame = GetClientArea();\n'
+        '  if (enable_native_shell_) {\n'
+        '    auto host = std::make_unique<MdWinuiHost>();\n'
+        f'    if (host->Attach(GetHandle(), L"{name}", "{display_utf8}")) {{\n'
+        '      winui_host_ = std::move(host);\n'
+        '    }\n'
+        '  }\n'
+        '\n'
+        '  // The size here must match the window dimensions to avoid unnecessary surface\n'
+        '  // creation / destruction in the startup path.\n'
+        '  flutter_controller_ = std::make_unique<flutter::FlutterViewController>(\n'
+        '      frame.right - frame.left, frame.bottom - frame.top, project_);\n'
+        '  // Ensure that basic setup of the controller was successful.\n'
+        '  if (!flutter_controller_->engine() || !flutter_controller_->view()) {\n'
+        '    ShutdownNativeShell();\n'
+        '    return false;\n'
+        '  }',
+        previous=w0_on_create,
+    )
+    w0_channel = (
         '  native_channel_ = std::make_unique<flutter::MethodChannel<>>(\n'
         '      flutter_controller_->engine()->messenger(),\n'
         '      "mydesk/native",\n'
@@ -8167,7 +8244,89 @@ def patch_windows_native(overlay, brand):
         '    });\n'
         '  }\n'
         '  SetChildContent(flutter_controller_->view()->GetNativeWindow());\n'
+        '  UpdateContentLayout();\n'
+    )
+    overlay.literal(
+        cpp, "register mydesk/native channel and lay out island beside Flutter",
+        '  SetChildContent(flutter_controller_->view()->GetNativeWindow());\n',
+        '  native_channel_ = std::make_unique<flutter::MethodChannel<>>(\n'
+        '      flutter_controller_->engine()->messenger(),\n'
+        '      "mydesk/native",\n'
+        '      &flutter::StandardMethodCodec::GetInstance());\n'
+        '  native_channel_->SetMethodCallHandler(\n'
+        '      [this](const flutter::MethodCall<>& call,\n'
+        '             std::unique_ptr<flutter::MethodResult<>> result) {\n'
+        '        const std::string& method = call.method_name();\n'
+        '        if (method == "shellAvailable") {\n'
+        '          bool available = winui_host_ && winui_host_->IsAttached();\n'
+        '          result->Success(flutter::EncodableValue(available));\n'
+        '          return;\n'
+        '        }\n'
+        '        if (method == "shellUpdate") {\n'
+        '          if (!winui_host_ || !winui_host_->IsAttached()) {\n'
+        '            result->Success(flutter::EncodableValue(false));\n'
+        '            return;\n'
+        '          }\n'
+        '          bool enable = false;\n'
+        '          std::string json = "{}";\n'
+        '          if (const auto* args = call.arguments()) {\n'
+        '            json = MdWinuiHost::EncodableToJson(*args);\n'
+        '            if (const auto* map = std::get_if<flutter::EncodableMap>(args)) {\n'
+        '              auto it = map->find(flutter::EncodableValue("on"));\n'
+        '              if (it != map->end()) {\n'
+        '                if (const auto* on_val = std::get_if<bool>(&it->second)) {\n'
+        '                  enable = *on_val;\n'
+        '                }\n'
+        '              }\n'
+        '            }\n'
+        '          }\n'
+        '          std::string reply;\n'
+        '          bool called = winui_host_->Call("shellUpdate", json, &reply);\n'
+        '          bool ok = called && (reply == "true" ||\n'
+        '                               reply.find("\\"ok\\":true") != std::string::npos);\n'
+        '          bool next_active = ok && enable;\n'
+        '          if (winui_host_->IsShellActive() != next_active) {\n'
+        '            winui_host_->SetShellActive(next_active);\n'
+        '            UpdateContentLayout();\n'
+        '          }\n'
+        '          result->Success(flutter::EncodableValue(ok));\n'
+        '          return;\n'
+        '        }\n'
+        '        if (method == "shellImage") {\n'
+        '          if (!winui_host_ || !winui_host_->IsAttached() || !call.arguments()) {\n'
+        '            result->Success(flutter::EncodableValue(false));\n'
+        '            return;\n'
+        '          }\n'
+        '          std::string json = MdWinuiHost::EncodableToJson(*call.arguments());\n'
+        '          std::string reply;\n'
+        '          bool called = winui_host_->Call("shellImage", json, &reply);\n'
+        '          bool ok = called && (reply == "true" ||\n'
+        '                               reply.find("\\"ok\\":true") != std::string::npos);\n'
+        '          result->Success(flutter::EncodableValue(ok));\n'
+        '          return;\n'
+        '        }\n'
+        '        result->NotImplemented();\n'
+        '      });\n'
+        '  if (winui_host_) {\n'
+        '    winui_host_->SetTakeFocusHandler([this]() {\n'
+        '      if (flutter_controller_ && flutter_controller_->view()) {\n'
+        '        HWND flutter_hwnd = flutter_controller_->view()->GetNativeWindow();\n'
+        '        if (flutter_hwnd) {\n'
+        '          SetFocus(flutter_hwnd);\n'
+        '        }\n'
+        '      }\n'
+        '    });\n'
+        '    winui_host_->SetShellEventHandler([this](flutter::EncodableValue payload) {\n'
+        '      if (native_channel_) {\n'
+        '        native_channel_->InvokeMethod(\n'
+        '            "shellEvent",\n'
+        '            std::make_unique<flutter::EncodableValue>(std::move(payload)));\n'
+        '      }\n'
+        '    });\n'
+        '  }\n'
+        '  SetChildContent(flutter_controller_->view()->GetNativeWindow());\n'
         '  UpdateContentLayout();\n',
+        previous=w0_channel,
     )
     overlay.literal(
         cpp, "tear down mydesk/native channel and island in OnDestroy",
@@ -8183,10 +8342,7 @@ def patch_windows_native(overlay, brand):
         '  ShutdownNativeShell();\n'
         '  if (flutter_controller_) {',
     )
-    overlay.literal(
-        cpp, "forward WM_SIZE, WM_DPICHANGED and preserve island focus on WM_ACTIVATE",
-        '  switch (message) {\n'
-        '    case WM_FONTCHANGE:\n',
+    w0_messages = (
         '  switch (message) {\n'
         '    case WM_SIZE:\n'
         '      if (winui_host_ && winui_host_->IsAttached()) {\n'
@@ -8218,7 +8374,51 @@ def patch_windows_native(overlay, brand):
         '        }\n'
         '      }\n'
         '      break;\n'
+        '    case WM_FONTCHANGE:\n'
+    )
+    overlay.literal(
+        cpp, "forward WM_SIZE, WM_DPICHANGED and preserve island focus on WM_ACTIVATE",
+        '  switch (message) {\n'
         '    case WM_FONTCHANGE:\n',
+        '  switch (message) {\n'
+        '    case MdWinuiHost::kWmEvent:\n'
+        '      if (winui_host_) {\n'
+        '        winui_host_->DrainEvents();\n'
+        '        return 0;\n'
+        '      }\n'
+        '      break;\n'
+        '    case WM_SIZE:\n'
+        '      if (winui_host_ && winui_host_->IsAttached()) {\n'
+        '        UpdateContentLayout();\n'
+        '        return 0;\n'
+        '      }\n'
+        '      break;\n'
+        '    case WM_DPICHANGED:\n'
+        '      if (winui_host_ && winui_host_->IsAttached()) {\n'
+        '        LRESULT dpi_result =\n'
+        '            Win32Window::MessageHandler(hwnd, message, wparam, lparam);\n'
+        '        UpdateContentLayout();\n'
+        '        return dpi_result;\n'
+        '      }\n'
+        '      break;\n'
+        '    case WM_ACTIVATE:\n'
+        '      if (winui_host_ && winui_host_->IsAttached()) {\n'
+        '        WORD state = LOWORD(wparam);\n'
+        '        if (state == WA_INACTIVE || winui_host_->IsFocusInIsland()) {\n'
+        '          return 0;\n'
+        '        }\n'
+        '        if (state == WA_CLICKACTIVE) {\n'
+        '          DWORD pos = GetMessagePos();\n'
+        '          POINT pt{static_cast<SHORT>(LOWORD(pos)),\n'
+        '                   static_cast<SHORT>(HIWORD(pos))};\n'
+        '          if (winui_host_->IsScreenPointInIsland(pt)) {\n'
+        '            return 0;\n'
+        '          }\n'
+        '        }\n'
+        '      }\n'
+        '      break;\n'
+        '    case WM_FONTCHANGE:\n',
+        previous=w0_messages,
     )
 
     main_cpp = f"{runner}/main.cpp"

@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_hbb/common.dart' show isMacOS, isWeb, showToast;
+import 'package:flutter_hbb/common.dart'
+    show isMacOS, isWeb, isWindows, showToast;
 import 'package:flutter_hbb/models/platform_model.dart';
 
 /// Native AppKit pieces behind the "mydesk/native" channel (macOS only; see
@@ -8,7 +9,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 /// side is unavailable so callers can fall back to the Flutter path.
 const mdNativeChannel = MethodChannel('mydesk/native');
 
-bool get mdNativeAvailable => isMacOS && !isWeb && !_mdNativeOff();
+bool get mdNativeAvailable => (isMacOS || isWindows) && !isWeb && !_mdNativeOff();
 
 /// md-native-shell=N (read once per engine) turns every native piece off —
 /// shell, settings, sheets, alerts and menus — in all windows.
@@ -37,7 +38,9 @@ Future<T?> mdNativeCall<T>(String method, [Object? arguments]) async {
 /// (the window's Flutter view may be hidden). Returns false to let Flutter
 /// draw it; a failed native call falls back to Flutter too.
 bool mdNativeToast(String text, Duration timeout) {
-  if (_toastFallback || !mdNativeAvailable || !mdNativeToasts) return false;
+  if (!isMacOS || _toastFallback || !mdNativeAvailable || !mdNativeToasts) {
+    return false;
+  }
   mdNativeCall<bool>('toast', {
     'text': text,
     'seconds': timeout.inMilliseconds / 1000,
@@ -60,8 +63,9 @@ var _toastFallback = false;
 /// macOS: a double click on our custom title bar does what System Settings >
 /// Desktop & Dock > "Double-click a window's title bar to" says (zoom, fill,
 /// minimise or nothing). Returns the new zoomed state, or null to fall back.
-Future<bool?> mdTitleBarDoubleClick() =>
-    mdNativeCall<bool>('titleBarDoubleClick');
+Future<bool?> mdTitleBarDoubleClick() => isMacOS
+    ? mdNativeCall<bool>('titleBarDoubleClick')
+    : Future<bool?>.value(null);
 
 class MdAlertReply {
   const MdAlertReply(this.button, this.text, this.checked);
@@ -88,7 +92,7 @@ Future<MdAlertReply?> mdNativeAlert({
   ({int index, int seconds, bool auto})? countdown,
   Object? owner,
 }) async {
-  if (!mdNativeAvailable) return null;
+  if (!isMacOS || !mdNativeAvailable) return null;
   final id = 'a${++_alertSeq}';
   final entry = (owner: owner, id: id);
   _alerts.add(entry);
@@ -114,6 +118,7 @@ var _alertSeq = 0;
 /// manager) opened one of them, so another tab's dismissAll leaves them
 /// alone — also when a later alert of someone else is stacked on top.
 void mdNativeDismissFor(Object owner) {
+  if (!isMacOS) return;
   _dismissed[owner] = mdNativeDismissCount(owner) + 1;
   final ids = [
     for (final a in _alerts)
@@ -168,7 +173,9 @@ Future<MdAlertReply?> _alertCall(
 }
 
 /// Closes this window's native alert sheet, if any (its reply is -1).
-Future<void> mdNativeDismissAlerts() => mdNativeCall<void>('dismissAlerts');
+Future<void> mdNativeDismissAlerts() => isMacOS
+    ? mdNativeCall<void>('dismissAlerts')
+    : Future<void>.value();
 
 /// One entry of a native pop-up menu: an item returning [value], or a
 /// separator. [symbol] is an SF Symbol name (UU Mac menus show them).
@@ -219,7 +226,7 @@ Future<({bool available, String? value})> mdNativePopUpMenu(
   double gap = 6,
 }) async {
   final box = anchor.findRenderObject() as RenderBox?;
-  if (!mdNativeAvailable || box == null || !box.hasSize) {
+  if (!isMacOS || !mdNativeAvailable || box == null || !box.hasSize) {
     return (available: false, value: null);
   }
   final rect = box.localToGlobal(Offset.zero) & box.size;

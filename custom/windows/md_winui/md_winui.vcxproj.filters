@@ -15,6 +15,12 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="md_json.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="md_symbols.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="md_winui.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -37,6 +43,9 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="Sidebar.xaml">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="TopBar.xaml">
       <Filter>Resource Files</Filter>
     </None>
     <None Include="packages.config" />

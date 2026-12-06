@@ -23,6 +23,7 @@ bool mdNativeMsgBox(
   int? submitTimeout,
 }) {
   if (_flutterFallback ||
+      !isMacOS ||
       !mdNativeAvailable ||
       type == 'connecting' ||
       type.contains('success') ||

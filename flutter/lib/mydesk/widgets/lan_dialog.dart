@@ -41,7 +41,7 @@ void showMdLanUnverified(OverlayDialogManager dialogManager,
   }
 
   // macOS: a native sheet on the session window. 取消连接 is the default.
-  if (mdNativeAvailable) {
+  if (isMacOS && mdNativeAvailable) {
     final fingerprintLine = encrypted && fingerprint.isNotEmpty
         ? '\n\n${tr('对方身份指纹')}\n$fingerprint'
         : '';

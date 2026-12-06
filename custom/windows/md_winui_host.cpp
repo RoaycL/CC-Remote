@@ -3,8 +3,12 @@
 #include <knownfolders.h>
 #include <shlobj.h>
 
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
-#include <string_view>
+#include <limits>
+#include <utility>
 
 namespace {
 
@@ -121,12 +125,517 @@ std::wstring GetExecutableDirectory() {
   return path.substr(0, slash + 1);
 }
 
+void AppendJsonEscaped(std::string_view input, std::string* out) {
+  out->push_back('"');
+  for (unsigned char c : input) {
+    switch (c) {
+      case '"':
+        *out += "\\\"";
+        break;
+      case '\\':
+        *out += "\\\\";
+        break;
+      case '\b':
+        *out += "\\b";
+        break;
+      case '\f':
+        *out += "\\f";
+        break;
+      case '\n':
+        *out += "\\n";
+        break;
+      case '\r':
+        *out += "\\r";
+        break;
+      case '\t':
+        *out += "\\t";
+        break;
+      default:
+        if (c < 0x20) {
+          char hex[7];
+          std::snprintf(hex, sizeof(hex), "\\u%04x", c);
+          *out += hex;
+        } else {
+          out->push_back(static_cast<char>(c));
+        }
+        break;
+    }
+  }
+  out->push_back('"');
+}
+
+void AppendEncodableJson(const flutter::EncodableValue& value,
+                         std::string* out) {
+  if (value.IsNull()) {
+    *out += "null";
+    return;
+  }
+  if (const auto* b = std::get_if<bool>(&value)) {
+    *out += (*b ? "true" : "false");
+    return;
+  }
+  if (const auto* i32 = std::get_if<int32_t>(&value)) {
+    *out += std::to_string(*i32);
+    return;
+  }
+  if (const auto* i64 = std::get_if<int64_t>(&value)) {
+    *out += std::to_string(*i64);
+    return;
+  }
+  if (const auto* d = std::get_if<double>(&value)) {
+    if (!std::isfinite(*d)) {
+      *out += "null";
+      return;
+    }
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.17g", *d);
+    for (char* p = buf; *p != '\0'; ++p) {
+      if (*p == ',') {
+        *p = '.';
+      }
+    }
+    *out += buf;
+    return;
+  }
+  if (const auto* s = std::get_if<std::string>(&value)) {
+    AppendJsonEscaped(*s, out);
+    return;
+  }
+  if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&value)) {
+    out->push_back('"');
+    *out += MdWinuiHost::Base64Encode(bytes->data(), bytes->size());
+    out->push_back('"');
+    return;
+  }
+  if (const auto* i32s = std::get_if<std::vector<int32_t>>(&value)) {
+    out->push_back('[');
+    for (size_t i = 0; i < i32s->size(); ++i) {
+      if (i > 0) out->push_back(',');
+      *out += std::to_string((*i32s)[i]);
+    }
+    out->push_back(']');
+    return;
+  }
+  if (const auto* i64s = std::get_if<std::vector<int64_t>>(&value)) {
+    out->push_back('[');
+    for (size_t i = 0; i < i64s->size(); ++i) {
+      if (i > 0) out->push_back(',');
+      *out += std::to_string((*i64s)[i]);
+    }
+    out->push_back(']');
+    return;
+  }
+  if (const auto* list = std::get_if<flutter::EncodableList>(&value)) {
+    out->push_back('[');
+    for (size_t i = 0; i < list->size(); ++i) {
+      if (i > 0) out->push_back(',');
+      AppendEncodableJson((*list)[i], out);
+    }
+    out->push_back(']');
+    return;
+  }
+  if (const auto* map = std::get_if<flutter::EncodableMap>(&value)) {
+    out->push_back('{');
+    bool first = true;
+    for (const auto& kv : *map) {
+      const auto* key = std::get_if<std::string>(&kv.first);
+      if (!key) {
+        continue;
+      }
+      if (!first) out->push_back(',');
+      first = false;
+      AppendJsonEscaped(*key, out);
+      out->push_back(':');
+      AppendEncodableJson(kv.second, out);
+    }
+    out->push_back('}');
+    return;
+  }
+  *out += "null";
+}
+
+void AppendUtf8CodePoint(uint32_t cp, std::string* out) {
+  if (cp <= 0x7F) {
+    out->push_back(static_cast<char>(cp));
+  } else if (cp <= 0x7FF) {
+    out->push_back(static_cast<char>(0xC0 | ((cp >> 6) & 0x1F)));
+    out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+  } else if (cp <= 0xFFFF) {
+    out->push_back(static_cast<char>(0xE0 | ((cp >> 12) & 0x0F)));
+    out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+    out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+  } else if (cp <= 0x10FFFF) {
+    out->push_back(static_cast<char>(0xF0 | ((cp >> 18) & 0x07)));
+    out->push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+    out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+    out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+  }
+}
+
+class EncodableJsonParser {
+ public:
+  explicit EncodableJsonParser(std::string_view src) : src_(src) {}
+
+  bool Parse(flutter::EncodableValue* out) {
+    SkipWs();
+    if (!ParseValue(out, 0)) {
+      return false;
+    }
+    SkipWs();
+    return pos_ == src_.size();
+  }
+
+ private:
+  static constexpr int kMaxDepth = 32;
+
+  void SkipWs() {
+    while (pos_ < src_.size()) {
+      char c = src_[pos_];
+      if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+        ++pos_;
+      } else {
+        break;
+      }
+    }
+  }
+
+  bool Consume(std::string_view lit) {
+    if (src_.substr(pos_, lit.size()) == lit) {
+      pos_ += lit.size();
+      return true;
+    }
+    return false;
+  }
+
+  bool ParseHex4(uint16_t* out) {
+    if (pos_ + 4 > src_.size()) {
+      return false;
+    }
+    uint16_t val = 0;
+    for (int i = 0; i < 4; ++i) {
+      char c = src_[pos_ + i];
+      uint16_t d = 0;
+      if (c >= '0' && c <= '9') {
+        d = static_cast<uint16_t>(c - '0');
+      } else if (c >= 'a' && c <= 'f') {
+        d = static_cast<uint16_t>(10 + (c - 'a'));
+      } else if (c >= 'A' && c <= 'F') {
+        d = static_cast<uint16_t>(10 + (c - 'A'));
+      } else {
+        return false;
+      }
+      val = static_cast<uint16_t>((val << 4) | d);
+    }
+    pos_ += 4;
+    *out = val;
+    return true;
+  }
+
+  bool ParseString(std::string* out) {
+    if (pos_ >= src_.size() || src_[pos_] != '"') {
+      return false;
+    }
+    ++pos_;
+    out->clear();
+    while (pos_ < src_.size()) {
+      char c = src_[pos_++];
+      if (c == '"') {
+        return true;
+      }
+      if (static_cast<unsigned char>(c) < 0x20) {
+        return false;
+      }
+      if (c != '\\') {
+        out->push_back(c);
+        continue;
+      }
+      if (pos_ >= src_.size()) {
+        return false;
+      }
+      char esc = src_[pos_++];
+      switch (esc) {
+        case '"':
+          out->push_back('"');
+          break;
+        case '\\':
+          out->push_back('\\');
+          break;
+        case '/':
+          out->push_back('/');
+          break;
+        case 'b':
+          out->push_back('\b');
+          break;
+        case 'f':
+          out->push_back('\f');
+          break;
+        case 'n':
+          out->push_back('\n');
+          break;
+        case 'r':
+          out->push_back('\r');
+          break;
+        case 't':
+          out->push_back('\t');
+          break;
+        case 'u': {
+          uint16_t u1 = 0;
+          if (!ParseHex4(&u1)) return false;
+          uint32_t cp = u1;
+          if (u1 >= 0xD800 && u1 <= 0xDBFF) {
+            if (pos_ + 2 <= src_.size() && src_[pos_] == '\\' &&
+                src_[pos_ + 1] == 'u') {
+              pos_ += 2;
+              uint16_t u2 = 0;
+              if (!ParseHex4(&u2) || u2 < 0xDC00 || u2 > 0xDFFF) return false;
+              cp = 0x10000u +
+                   ((static_cast<uint32_t>(u1 - 0xD800) << 10) |
+                    static_cast<uint32_t>(u2 - 0xDC00));
+            } else {
+              return false;
+            }
+          }
+          AppendUtf8CodePoint(cp, out);
+          break;
+        }
+        default:
+          return false;
+      }
+    }
+    return false;
+  }
+
+  bool ParseNumber(flutter::EncodableValue* out) {
+    size_t start = pos_;
+    if (pos_ < src_.size() && src_[pos_] == '-') ++pos_;
+    if (pos_ >= src_.size()) return false;
+    if (src_[pos_] == '0') {
+      ++pos_;
+    } else if (src_[pos_] >= '1' && src_[pos_] <= '9') {
+      while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') {
+        ++pos_;
+      }
+    } else {
+      return false;
+    }
+
+    bool is_float = false;
+    if (pos_ < src_.size() && src_[pos_] == '.') {
+      is_float = true;
+      ++pos_;
+      if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') {
+        return false;
+      }
+      while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') {
+        ++pos_;
+      }
+    }
+    if (pos_ < src_.size() && (src_[pos_] == 'e' || src_[pos_] == 'E')) {
+      is_float = true;
+      ++pos_;
+      if (pos_ < src_.size() && (src_[pos_] == '+' || src_[pos_] == '-')) {
+        ++pos_;
+      }
+      if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') {
+        return false;
+      }
+      while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') {
+        ++pos_;
+      }
+    }
+
+    std::string token(src_.substr(start, pos_ - start));
+    char* end = nullptr;
+    if (!is_float) {
+      long long iv = std::strtoll(token.c_str(), &end, 10);
+      if (end && *end == '\0') {
+        if (iv >= std::numeric_limits<int32_t>::min() &&
+            iv <= std::numeric_limits<int32_t>::max()) {
+          *out = flutter::EncodableValue(static_cast<int32_t>(iv));
+        } else {
+          *out = flutter::EncodableValue(static_cast<int64_t>(iv));
+        }
+        return true;
+      }
+    }
+    double dv = std::strtod(token.c_str(), &end);
+    if (!end || *end != '\0' || !std::isfinite(dv)) {
+      return false;
+    }
+    *out = flutter::EncodableValue(dv);
+    return true;
+  }
+
+  bool ParseValue(flutter::EncodableValue* out, int depth) {
+    if (depth > kMaxDepth || pos_ >= src_.size()) {
+      return false;
+    }
+    char c = src_[pos_];
+    if (c == '"') {
+      std::string s;
+      if (!ParseString(&s)) return false;
+      *out = flutter::EncodableValue(std::move(s));
+      return true;
+    }
+    if (c == '{') {
+      ++pos_;
+      flutter::EncodableMap map;
+      SkipWs();
+      if (pos_ < src_.size() && src_[pos_] == '}') {
+        ++pos_;
+        *out = flutter::EncodableValue(std::move(map));
+        return true;
+      }
+      while (true) {
+        SkipWs();
+        std::string key;
+        if (!ParseString(&key)) return false;
+        SkipWs();
+        if (pos_ >= src_.size() || src_[pos_] != ':') return false;
+        ++pos_;
+        SkipWs();
+        flutter::EncodableValue val;
+        if (!ParseValue(&val, depth + 1)) return false;
+        map.emplace(flutter::EncodableValue(std::move(key)), std::move(val));
+        SkipWs();
+        if (pos_ >= src_.size()) return false;
+        if (src_[pos_] == '}') {
+          ++pos_;
+          *out = flutter::EncodableValue(std::move(map));
+          return true;
+        }
+        if (src_[pos_] != ',') return false;
+        ++pos_;
+      }
+    }
+    if (c == '[') {
+      ++pos_;
+      flutter::EncodableList list;
+      SkipWs();
+      if (pos_ < src_.size() && src_[pos_] == ']') {
+        ++pos_;
+        *out = flutter::EncodableValue(std::move(list));
+        return true;
+      }
+      while (true) {
+        SkipWs();
+        flutter::EncodableValue elem;
+        if (!ParseValue(&elem, depth + 1)) return false;
+        list.push_back(std::move(elem));
+        SkipWs();
+        if (pos_ >= src_.size()) return false;
+        if (src_[pos_] == ']') {
+          ++pos_;
+          *out = flutter::EncodableValue(std::move(list));
+          return true;
+        }
+        if (src_[pos_] != ',') return false;
+        ++pos_;
+      }
+    }
+    if (c == 't' && Consume("true")) {
+      *out = flutter::EncodableValue(true);
+      return true;
+    }
+    if (c == 'f' && Consume("false")) {
+      *out = flutter::EncodableValue(false);
+      return true;
+    }
+    if (c == 'n' && Consume("null")) {
+      *out = flutter::EncodableValue();
+      return true;
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) {
+      return ParseNumber(out);
+    }
+    return false;
+  }
+
+  std::string_view src_;
+  size_t pos_ = 0;
+};
+
+bool IsHwndOrChild(HWND ancestor, HWND target) {
+  if (!ancestor || !target) {
+    return false;
+  }
+  return target == ancestor || IsChild(ancestor, target) != FALSE;
+}
+
+bool IsPointInHwnd(HWND hwnd, POINT screen_pt) {
+  if (!hwnd) {
+    return false;
+  }
+  RECT rect{};
+  if (!GetWindowRect(hwnd, &rect)) {
+    return false;
+  }
+  return PtInRect(&rect, screen_pt) != FALSE;
+}
+
 }  // namespace
 
 MdWinuiHost::~MdWinuiHost() {
   Shutdown();
 }
 
+// static
+std::string MdWinuiHost::Base64Encode(const uint8_t* data, size_t len) {
+  static constexpr char kTable[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  if (!data || len == 0) {
+    return {};
+  }
+  std::string out;
+  out.reserve(((len + 2) / 3) * 4);
+  size_t i = 0;
+  while (i + 3 <= len) {
+    uint32_t v = (static_cast<uint32_t>(data[i]) << 16) |
+                 (static_cast<uint32_t>(data[i + 1]) << 8) |
+                 static_cast<uint32_t>(data[i + 2]);
+    out.push_back(kTable[(v >> 18) & 0x3F]);
+    out.push_back(kTable[(v >> 12) & 0x3F]);
+    out.push_back(kTable[(v >> 6) & 0x3F]);
+    out.push_back(kTable[v & 0x3F]);
+    i += 3;
+  }
+  size_t rem = len - i;
+  if (rem == 1) {
+    uint32_t v = static_cast<uint32_t>(data[i]) << 16;
+    out.push_back(kTable[(v >> 18) & 0x3F]);
+    out.push_back(kTable[(v >> 12) & 0x3F]);
+    out.push_back('=');
+    out.push_back('=');
+  } else if (rem == 2) {
+    uint32_t v = (static_cast<uint32_t>(data[i]) << 16) |
+                 (static_cast<uint32_t>(data[i + 1]) << 8);
+    out.push_back(kTable[(v >> 18) & 0x3F]);
+    out.push_back(kTable[(v >> 12) & 0x3F]);
+    out.push_back(kTable[(v >> 6) & 0x3F]);
+    out.push_back('=');
+  }
+  return out;
+}
+
+// static
+std::string MdWinuiHost::EncodableToJson(const flutter::EncodableValue& value) {
+  std::string out;
+  out.reserve(256);
+  AppendEncodableJson(value, &out);
+  return out;
+}
+
+// static
+bool MdWinuiHost::JsonToEncodable(std::string_view json,
+                                  flutter::EncodableValue* out) {
+  if (!out) {
+    return false;
+  }
+  EncodableJsonParser parser(json);
+  return parser.Parse(out);
+}
+
+// static
 bool MdWinuiHost::IsDisabledInLocalToml(const std::string& content) {
   std::string_view remaining(content);
   if (remaining.size() >= 3 &&
@@ -194,6 +703,7 @@ bool MdWinuiHost::IsDisabledInLocalToml(const std::string& content) {
   return false;
 }
 
+// static
 bool MdWinuiHost::IsDisabledByLocalConfig(const wchar_t* app_name) {
   if (!app_name || !*app_name) {
     return false;
@@ -221,7 +731,9 @@ bool MdWinuiHost::IsDisabledByLocalConfig(const wchar_t* app_name) {
   return IsDisabledInLocalToml(content);
 }
 
-bool MdWinuiHost::Attach(HWND host_hwnd, const wchar_t* app_name) {
+bool MdWinuiHost::Attach(HWND host_hwnd,
+                         const wchar_t* app_name,
+                         const char* display_name_utf8) {
   Shutdown();
 
   if (!host_hwnd || !IsWindow(host_hwnd)) {
@@ -245,26 +757,31 @@ bool MdWinuiHost::Attach(HWND host_hwnd, const wchar_t* app_name) {
     return false;
   }
 
-  init_fn_ =
-      reinterpret_cast<md_winui_init_fn>(GetProcAddress(module_, "md_winui_init"));
+  init_fn_ = reinterpret_cast<md_winui_init_fn>(
+      GetProcAddress(module_, "md_winui_init"));
   attach_fn_ = reinterpret_cast<md_winui_attach_fn>(
       GetProcAddress(module_, "md_winui_attach"));
+  topbar_hwnd_fn_ = reinterpret_cast<md_winui_topbar_hwnd_fn>(
+      GetProcAddress(module_, "md_winui_topbar_hwnd"));
   layout_fn_ = reinterpret_cast<md_winui_layout_fn>(
       GetProcAddress(module_, "md_winui_layout"));
+  layout_shell_fn_ = reinterpret_cast<md_winui_layout_shell_fn>(
+      GetProcAddress(module_, "md_winui_layout_shell"));
   set_event_callback_fn_ = reinterpret_cast<md_winui_set_event_callback_fn>(
       GetProcAddress(module_, "md_winui_set_event_callback"));
-  call_fn_ =
-      reinterpret_cast<md_winui_call_fn>(GetProcAddress(module_, "md_winui_call"));
-  free_fn_ =
-      reinterpret_cast<md_winui_free_fn>(GetProcAddress(module_, "md_winui_free"));
+  call_fn_ = reinterpret_cast<md_winui_call_fn>(
+      GetProcAddress(module_, "md_winui_call"));
+  free_fn_ = reinterpret_cast<md_winui_free_fn>(
+      GetProcAddress(module_, "md_winui_free"));
   pretranslate_fn_ = reinterpret_cast<md_winui_pretranslate_fn>(
       GetProcAddress(module_, "md_winui_pretranslate"));
   shutdown_fn_ = reinterpret_cast<md_winui_shutdown_fn>(
       GetProcAddress(module_, "md_winui_shutdown"));
 
-  if (!init_fn_ || !attach_fn_ || !layout_fn_ || !set_event_callback_fn_ ||
-      !call_fn_ || !free_fn_ || !pretranslate_fn_ || !shutdown_fn_) {
-    OutputDebugStringA("mydesk: md_winui.dll missing required exports.\n");
+  if (!init_fn_ || !attach_fn_ || !topbar_hwnd_fn_ || !layout_fn_ ||
+      !layout_shell_fn_ || !set_event_callback_fn_ || !call_fn_ || !free_fn_ ||
+      !pretranslate_fn_ || !shutdown_fn_) {
+    OutputDebugStringA("mydesk: md_winui.dll missing required W1 exports.\n");
     Shutdown();
     return false;
   }
@@ -275,27 +792,98 @@ bool MdWinuiHost::Attach(HWND host_hwnd, const wchar_t* app_name) {
     return false;
   }
 
+  host_hwnd_ = host_hwnd;
   set_event_callback_fn_(&MdWinuiHost::OnWinuiEvent, this);
-  island_hwnd_ = attach_fn_(host_hwnd);
-  if (!island_hwnd_) {
+  sidebar_hwnd_ = attach_fn_(host_hwnd);
+  topbar_hwnd_ = topbar_hwnd_fn_();
+  if (!sidebar_hwnd_ || !topbar_hwnd_) {
     OutputDebugStringA("mydesk: md_winui_attach() failed; using Flutter UI.\n");
     Shutdown();
     return false;
   }
 
-  host_hwnd_ = host_hwnd;
+  if (display_name_utf8 && *display_name_utf8) {
+    std::string cfg = "{\"appName\":";
+    AppendJsonEscaped(display_name_utf8, &cfg);
+    cfg.push_back('}');
+    Call("shellConfig", cfg);
+  }
+
+  shell_active_ = false;
   return true;
 }
 
-void MdWinuiHost::Layout(int x, int y, int width, int height) {
-  if (!IsAttached() || !layout_fn_) {
+void MdWinuiHost::LayoutShell(HWND host_hwnd,
+                              const RECT& client_rect,
+                              RECT* flutter_rect_out) {
+  int left = static_cast<int>(client_rect.left);
+  int top = static_cast<int>(client_rect.top);
+  int client_w = static_cast<int>(client_rect.right - client_rect.left);
+  int client_h = static_cast<int>(client_rect.bottom - client_rect.top);
+  if (client_w < 0) client_w = 0;
+  if (client_h < 0) client_h = 0;
+
+  if (!IsAttached() || !layout_shell_fn_) {
+    if (flutter_rect_out) {
+      *flutter_rect_out = client_rect;
+    }
     return;
   }
-  layout_fn_(x, y, width, height);
+
+  if (!shell_active_) {
+    layout_shell_fn_(0, 0, 0, 0, 0, 0, 0, 0);
+    if (flutter_rect_out) {
+      *flutter_rect_out = client_rect;
+    }
+    return;
+  }
+
+  UINT dpi = QueryWindowDpi(host_hwnd ? host_hwnd : host_hwnd_);
+  int logical_w = MulDiv(client_w, 96, static_cast<int>(dpi));
+  int sidebar_logical = (logical_w < kNarrowWindowLogicalWidth)
+                            ? kSidebarNarrowLogicalWidth
+                            : kSidebarLogicalWidth;
+  int sidebar_w = MulDiv(sidebar_logical, static_cast<int>(dpi), 96);
+  if (sidebar_w < 0) sidebar_w = 0;
+  if (sidebar_w > client_w) sidebar_w = client_w;
+
+  int topbar_h = MulDiv(kTopBarLogicalHeight, static_cast<int>(dpi), 96);
+  if (topbar_h < 0) topbar_h = 0;
+  if (topbar_h > client_h) topbar_h = client_h;
+
+  int right_w = client_w - sidebar_w;
+  int body_h = client_h - topbar_h;
+
+  layout_shell_fn_(left, top, sidebar_w, client_h, left + sidebar_w, top,
+                   right_w, topbar_h);
+
+  if (flutter_rect_out) {
+    flutter_rect_out->left = left + sidebar_w;
+    flutter_rect_out->top = top + topbar_h;
+    flutter_rect_out->right = left + sidebar_w + right_w;
+    flutter_rect_out->bottom = top + topbar_h + body_h;
+  }
+}
+
+bool MdWinuiHost::Call(const char* method,
+                       const std::string& json_args,
+                       std::string* json_reply_out) {
+  if (!IsAttached() || !call_fn_ || !free_fn_ || !method) {
+    return false;
+  }
+  char* raw = call_fn_(method, json_args.c_str());
+  if (!raw) {
+    return false;
+  }
+  if (json_reply_out) {
+    *json_reply_out = raw;
+  }
+  free_fn_(raw);
+  return true;
 }
 
 bool MdWinuiHost::PreTranslateMessage(MSG* msg) const {
-  if (!IsAttached() || !pretranslate_fn_ || !msg) {
+  if (!IsAttached() || !shell_active_ || !pretranslate_fn_ || !msg) {
     return false;
   }
   return pretranslate_fn_(msg) != 0;
@@ -303,6 +891,11 @@ bool MdWinuiHost::PreTranslateMessage(MSG* msg) const {
 
 void MdWinuiHost::Shutdown() {
   take_focus_handler_ = nullptr;
+  shell_event_handler_ = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(events_mutex_);
+    pending_events_.clear();
+  }
 
   if (set_event_callback_fn_) {
     set_event_callback_fn_(nullptr, nullptr);
@@ -316,10 +909,14 @@ void MdWinuiHost::Shutdown() {
   }
 
   host_hwnd_ = nullptr;
-  island_hwnd_ = nullptr;
+  sidebar_hwnd_ = nullptr;
+  topbar_hwnd_ = nullptr;
+  shell_active_ = false;
   init_fn_ = nullptr;
   attach_fn_ = nullptr;
+  topbar_hwnd_fn_ = nullptr;
   layout_fn_ = nullptr;
+  layout_shell_fn_ = nullptr;
   set_event_callback_fn_ = nullptr;
   call_fn_ = nullptr;
   free_fn_ = nullptr;
@@ -327,56 +924,73 @@ void MdWinuiHost::Shutdown() {
   shutdown_fn_ = nullptr;
 }
 
-int MdWinuiHost::SidebarPixelWidth(HWND host_hwnd, int client_width) const {
-  if (!IsAttached() || client_width <= 0) {
-    return 0;
-  }
-  UINT dpi = QueryWindowDpi(host_hwnd ? host_hwnd : host_hwnd_);
-  int width = MulDiv(kSidebarLogicalWidth, static_cast<int>(dpi), 96);
-  if (width < 0) {
-    return 0;
-  }
-  if (width > client_width) {
-    return client_width;
-  }
-  return width;
-}
-
 bool MdWinuiHost::IsFocusInIsland() const {
-  if (!island_hwnd_) {
+  if (!IsAttached() || !shell_active_) {
     return false;
   }
   HWND focused = GetFocus();
   if (!focused) {
     return false;
   }
-  return focused == island_hwnd_ || IsChild(island_hwnd_, focused) != FALSE;
+  return IsHwndOrChild(sidebar_hwnd_, focused) ||
+         IsHwndOrChild(topbar_hwnd_, focused);
 }
 
 bool MdWinuiHost::IsScreenPointInIsland(POINT screen_pt) const {
-  if (!island_hwnd_) {
+  if (!IsAttached() || !shell_active_) {
     return false;
   }
-  RECT rect{};
-  if (!GetWindowRect(island_hwnd_, &rect)) {
-    return false;
-  }
-  return PtInRect(&rect, screen_pt) != FALSE;
+  return IsPointInHwnd(sidebar_hwnd_, screen_pt) ||
+         IsPointInHwnd(topbar_hwnd_, screen_pt);
 }
 
 void MdWinuiHost::SetTakeFocusHandler(std::function<void()> handler) {
   take_focus_handler_ = std::move(handler);
 }
 
+void MdWinuiHost::SetShellEventHandler(
+    std::function<void(flutter::EncodableValue)> handler) {
+  shell_event_handler_ = std::move(handler);
+}
+
+void MdWinuiHost::DrainEvents() {
+  std::vector<PendingEvent> batch;
+  {
+    std::lock_guard<std::mutex> lock(events_mutex_);
+    batch.swap(pending_events_);
+  }
+  for (const auto& ev : batch) {
+    if (ev.name == "takeFocus") {
+      if (take_focus_handler_) {
+        take_focus_handler_();
+      }
+    } else if (ev.name == "shellEvent") {
+      if (shell_event_handler_) {
+        flutter::EncodableValue value;
+        if (JsonToEncodable(ev.payload, &value)) {
+          shell_event_handler_(std::move(value));
+        }
+      }
+    }
+  }
+}
+
 // static
 void MdWinuiHost::OnWinuiEvent(const char* event_name,
-                               const char* /*json_payload*/,
+                               const char* json_payload,
                                void* ctx) {
   auto* self = static_cast<MdWinuiHost*>(ctx);
   if (!self || !event_name) {
     return;
   }
-  if (std::strcmp(event_name, "takeFocus") == 0 && self->take_focus_handler_) {
-    self->take_focus_handler_();
+  HWND host = self->host_hwnd_;
+  if (!host) {
+    return;
   }
+  {
+    std::lock_guard<std::mutex> lock(self->events_mutex_);
+    self->pending_events_.push_back(
+        PendingEvent{event_name, json_payload ? json_payload : ""});
+  }
+  PostMessageW(host, kWmEvent, 0, 0);
 }

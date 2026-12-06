@@ -167,7 +167,8 @@ class _MenuIconButtonState extends State<_MenuIconButton> {
 Future<void> showMdAbout(BuildContext context) async {
   final version = await bind.mainGetVersion();
   // macOS: the standard About panel.
-  if (await mdNativeCall<bool>('aboutPanel', {
+  if (Platform.isMacOS &&
+      await mdNativeCall<bool>('aboutPanel', {
         'name': mdAppName,
         'version': version,
         'credits': tr('基于 RustDesk 开源项目（AGPL-3.0）'),
