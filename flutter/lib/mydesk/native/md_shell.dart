@@ -66,6 +66,20 @@ class MdShell {
   }
 
   static void off() => update(const {'on': false});
+
+  static final _images = <String, Uint8List>{};
+
+  /// Hands [bytes] to the native side once (pages then refer to the
+  /// returned key) instead of putting them in every update.
+  static String? image(String name, Uint8List bytes) {
+    if (available != true) return null;
+    final key = '$name-${identityHashCode(bytes)}';
+    if (!identical(_images[name], bytes)) {
+      _images[name] = bytes;
+      mdNativeCall('shellImage', {'key': key, 'name': name, 'bytes': bytes});
+    }
+    return key;
+  }
 }
 
 /// Tracks the main navigator's routes so the native parts go inert (and dim

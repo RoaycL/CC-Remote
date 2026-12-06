@@ -39,6 +39,10 @@ enum MdNative {
                 } else {
                     result(false)
                 }
+            case "shellImage":
+                (registrar.view?.window?.contentViewController as? MdShellController)?
+                    .setImage(call.arguments as? [String: Any])
+                result(nil)
             case "shellUpdate":
                 guard let shell = registrar.view?.window?.contentViewController as? MdShellController else {
                     result(false)

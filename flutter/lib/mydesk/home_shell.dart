@@ -14,19 +14,23 @@ import 'package:get/get.dart';
 
 import 'devices.dart';
 import 'devices/device_groups.dart' show MdDevicePrefs;
-import 'devices/device_actions.dart' show mdPeerOnline;
+import 'devices/device_actions.dart' show MdDeviceActions, mdPeerOnline;
 import 'home.dart';
 import 'i18n/i18n.dart';
 import 'native/md_native.dart';
 import 'native/md_shell.dart';
 import 'pages/all_devices_page.dart'
     show mdAllDevicesNative, mdAllDevicesNativeEvent;
+import 'pages/device_page_native.dart'
+    show MdDeviceNative, mdDeviceNative, mdDeviceNativeEvent;
 import 'pages/server_settings_page.dart'
     show mdSettingsMenuNative, mdSettingsMenuRun;
 import 'remote_sessions/remote_sessions.dart';
 import 'security/app_lock.dart';
 import 'update.dart' show mdUpdatePending;
 import 'updater/update_model.dart';
+import 'wake/wake_model.dart' show MdWake;
+import 'wallpaper/wallpaper_service.dart' show MdWallpapers;
 import 'widgets/incoming_banner.dart' show MdIncomingState;
 import 'widgets/service_reload_notice.dart' show MdServiceReload;
 import 'widgets/top_bar.dart' show mdPeerMenuItems, mdPeerMenuRun;
@@ -76,8 +80,12 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
 
   /// The page itself is native too (custom/macos/md_shell.swift draws it
   /// under the transparent Flutter view, which then only shows dialogs).
-  bool shellNativePage(MdNavState s) =>
-      shellOn && mdHomePage(s).page == MdNav.allDevices;
+  bool shellNativePage(MdNavState s) {
+    if (!shellOn) return false;
+    final current = mdHomePage(s);
+    return current.page == MdNav.allDevices ||
+        (current.page == MdNav.device && current.peer != null);
+  }
 
   /// Lock screen or the expanded being-controlled view: the Flutter view
   /// takes the whole window.
@@ -99,6 +107,10 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     MdUpdateModel.instance,
     MdShellRouteObserver.instance.revision,
     MdDevicePrefs.instance,
+    MdDeviceActions.instance,
+    MdWake.instance,
+    MdWallpapers.instance,
+    MdDeviceNative.instance,
   ];
   bool _scheduled = false;
   List<MdNativeMenuItem> _peerItems = const [];
@@ -185,12 +197,14 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         },
       },
       'tools': _tools(),
-      if (shellNativePage(shellNav)) 'page': _page(current.page),
+      if (shellNativePage(shellNav)) 'page': _page(current.page, peer),
     });
   }
 
-  Map<String, Object> _page(MdNav page) {
+  Map<String, Object?> _page(MdNav page, Peer? peer) {
     switch (page) {
+      case MdNav.device when peer != null:
+        return mdDeviceNative(peer);
       default:
         return mdAllDevicesNative(MdDevices.instance.all);
     }
@@ -336,6 +350,11 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         shellChanged();
       case 'tool':
         await _onTool(id, value is int ? value : null);
+      case 'page' when mdHomePage(shellNav).page == MdNav.device:
+        final peer = mdHomePage(shellNav).peer;
+        if (peer != null) {
+          await mdDeviceNativeEvent(context, peer, id, value, _remoteBlocked);
+        }
       case 'page':
         mdAllDevicesNativeEvent(
             context, id, value, (p) => shellGo(MdNavState(MdNav.device, p.id)));
