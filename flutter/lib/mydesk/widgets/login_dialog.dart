@@ -9,6 +9,7 @@ import '../account/md_login_controller.dart';
 import '../account/register_model.dart';
 import '../brand.dart';
 import '../i18n/i18n.dart';
+import '../native/md_shell.dart';
 import '../theme.dart';
 import 'md_dialog.dart';
 import 'md_overlay_dialog.dart';
@@ -469,12 +470,14 @@ class _CloseButton extends StatelessWidget {
 const _kRegisterTag = 'md-register';
 
 void showMdRegisterDialog() {
-  gFFI.dialogManager.show(
-    (setState, close, context) => MdOverlayDialog(
-      onEscape: () => close(),
-      child: _RegisterForm(close: () => close()),
+  MdShellRouteObserver.instance.withFormOverlay(
+    () => gFFI.dialogManager.show(
+      (setState, close, context) => MdOverlayDialog(
+        onEscape: () => close(),
+        child: _RegisterForm(close: () => close()),
+      ),
+      tag: _kRegisterTag,
     ),
-    tag: _kRegisterTag,
   );
 }
 

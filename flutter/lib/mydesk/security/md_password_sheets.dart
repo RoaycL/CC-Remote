@@ -35,6 +35,7 @@ Future<bool?> mdNativePermanentPassword() async {
       ].join('   ');
   final shown = await MdSheet.show(
     listen: [form],
+    waitForEventOnClose: true,
     build: () => {
       ..._parent,
       'title': translate('Set permanent password'),
@@ -44,7 +45,7 @@ Future<bool?> mdNativePermanentPassword() async {
         {
           'footer': form.password.trim().isEmpty
               ? tr('需包含数字、大小写字母，至少 8 位')
-              : '${rules()}   ${tr('强度')}：${translate(form.strengthLabel)}',
+              : '${rules()}   ${tr('强度')}：${form.strengthLabel}',
           'rows': [
             _secure(MdPermanentPasswordForm.fieldPassword,
                 translate('Password'), form.password),
@@ -62,7 +63,12 @@ Future<bool?> mdNativePermanentPassword() async {
             'leading': true,
             'enabled': form.canRemove,
           },
-        {'id': 'cancel', 'label': tr('取消'), 'cancel': true},
+        {
+          'id': 'cancel',
+          'label': tr('取消'),
+          'cancel': true,
+          'enabled': !form.busy,
+        },
         {
           'id': 'save',
           'label': form.busy ? tr('正在保存…') : tr('保存'),
@@ -98,6 +104,7 @@ Future<bool?> mdNativeUnlockPin() async {
   var changed = false;
   final shown = await MdSheet.show(
     listen: [form],
+    waitForEventOnClose: true,
     build: () => {
       ..._parent,
       'title': form.hasExistingPin ? tr('修改 PIN') : tr('设置 PIN'),
@@ -115,7 +122,12 @@ Future<bool?> mdNativeUnlockPin() async {
       ],
       if (form.error != null) 'error': form.error,
       'buttons': [
-        {'id': 'cancel', 'label': tr('取消'), 'cancel': true},
+        {
+          'id': 'cancel',
+          'label': tr('取消'),
+          'cancel': true,
+          'enabled': !form.busy,
+        },
         {
           'id': 'save',
           'label': form.busy ? tr('正在保存…') : tr('保存'),
@@ -144,7 +156,8 @@ Future<bool?> mdNativeUnlockPin() async {
 
 /// 输入解锁 PIN. True when the PIN was right; null when the native sheet is
 /// unavailable or there is no PIN to check (system authentication instead).
-Future<bool?> mdNativeCheckPin(String pin) async {
+Future<bool?> mdNativeCheckPin(String pin,
+    {bool parentSettings = true}) async {
   if (!MdSheet.available || pin.isEmpty) return null;
   final form = MdCheckPinForm(expectedPin: pin);
   if (!form.usesPin) {
@@ -155,7 +168,7 @@ Future<bool?> mdNativeCheckPin(String pin) async {
   final shown = await MdSheet.show(
     listen: [form],
     build: () => {
-      ..._parent,
+      if (parentSettings) ..._parent,
       'title': tr('输入解锁 PIN'),
       'width': 360,
       'groups': [

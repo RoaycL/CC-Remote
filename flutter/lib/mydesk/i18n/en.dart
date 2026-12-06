@@ -1011,4 +1011,19 @@ const Map<String, String> mdEn = {
   '无显示器时使用虚拟显示器': 'Use a virtual display when no screen is connected',
   'Mac 没有接显示器（如 Mac mini）时，远程连接会临时创建一个虚拟显示器，断开后自动移除。需要 macOS 12 或更高版本。':
       'When this Mac has no screen connected (e.g. a Mac mini), remote sessions create a temporary virtual display that is removed when they end. Requires macOS 12 or later.',
+  '需包含数字、大小写字母，至少 8 位':
+      'Use at least 8 characters with a digit and uppercase and lowercase letters.',
+  '强度': 'Strength',
+  '至少 4 位。两栏都留空并保存可清除 PIN。':
+      'Use at least 4 characters. To clear the PIN, leave both fields empty and save.',
+  '输入解锁 PIN': 'Enter unlock PIN',
+  '用户名或邮箱': 'Username or email',
+  '两步验证': 'Two-factor authentication',
+  '邮箱验证': 'Email verification',
+  '请输入身份验证器中的 6 位验证码。': 'Enter the 6-digit code from your authenticator app.',
+  '验证码已发送到你的邮箱，请输入 6 位验证码。':
+      'Enter the 6-character code sent to your email address.',
+  '正在验证…': 'Verifying…',
+  '浏览器未打开？复制链接后在浏览器中打开。':
+      'If your browser didn’t open, copy the link and open it in your browser.',
 };

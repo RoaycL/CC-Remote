@@ -7616,6 +7616,53 @@ fn take_fast_refresh(
             }''')
 
 
+def patch_shared_login_and_password_dialogs(overlay):
+    # The native login sheet (flutter/lib/mydesk/account/md_login_sheet.dart)
+    # shares the in-flight login with upstream callers of loginDialog().
+    overlay.literal(
+        "flutter/lib/common/widgets/login.dart",
+        "share one in-flight login between Flutter and native presenters",
+        """// call this directly
+Future<bool?> loginDialog() {
+  final activeDialog = _activeLoginDialog;
+  if (activeDialog != null) {
+    return activeDialog;
+  }
+  final dialog = _openLoginDialogOnce();
+  _activeLoginDialog = dialog;
+  return dialog;
+}
+
+Future<bool?> _openLoginDialogOnce() async {
+  try {
+    return await _openLoginDialog();
+  } finally {""",
+        """/// Shares one in-flight login between Flutter and native presenters.
+Future<bool?> loginDialog({
+  Future<bool?> Function(Future<bool?> Function())? present,
+}) {
+  final activeDialog = _activeLoginDialog;
+  if (activeDialog != null) {
+    return activeDialog;
+  }
+  final dialog = _openLoginDialogOnce(present);
+  _activeLoginDialog = dialog;
+  return dialog;
+}
+
+Future<bool?> _openLoginDialogOnce(
+    Future<bool?> Function(Future<bool?> Function())? present) async {
+  try {
+    return await (present?.call(_openLoginDialog) ?? _openLoginDialog());
+  } finally {""")
+    # Callers can wait until the dialog is open (it was fire-and-forget).
+    overlay.literal(
+        "flutter/lib/desktop/pages/desktop_home_page.dart",
+        "setPasswordDialog returns its future",
+        "void setPasswordDialog({VoidCallback? notEmptyCallback}) async {",
+        "Future<void> setPasswordDialog({VoidCallback? notEmptyCallback}) async {")
+
+
 def patch_macos_clipboard(overlay):
     old = """        let _lock = ARBOARD_MTX.lock().unwrap();
         let data = self.get_formats(formats)?;
@@ -8012,6 +8059,7 @@ def main():
         patch_macos_sysinfo(overlay)
         patch_macos_quartz_capturer(overlay)
         patch_macos_clipboard(overlay)
+        patch_shared_login_and_password_dialogs(overlay)
         patch_servers(overlay, brand)
         patch_icons(overlay)
         patch_incoming_sessions(overlay)

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
+import '../native/md_shell.dart' show MdShellRouteObserver;
 import '../security/md_password_sheets.dart';
 import '../i18n/i18n.dart';
 import 'package:flutter/foundation.dart';
@@ -458,9 +459,7 @@ class MdSettings extends ChangeNotifier {
 
   Future<void> changePermanentPassword(BuildContext context) async {
     _requireUnlocked(permanentPasswordKey);
-    if (await mdNativePermanentPassword() == null && context.mounted) {
-      await _runDialog(context, setPasswordDialog);
-    }
+    await _runDialog(context, setPasswordDialog, mdNativePermanentPassword);
     await load();
   }
 
@@ -482,10 +481,11 @@ class MdSettings extends ChangeNotifier {
   Future<void> editUnlockPin(BuildContext context) async {
     if (!canUseUnlockPin) return;
     _requireUnlocked(unlockPinKey);
-    if (await mdNativeUnlockPin() == null && context.mounted) {
-      await _runDialog(context,
-          () => changeUnlockPinDialog(bind.mainGetUnlockPin(), () {}));
-    }
+    await _runDialog(
+      context,
+      () => changeUnlockPinDialog(bind.mainGetUnlockPin(), () {}),
+      mdNativeUnlockPin,
+    );
     await load();
   }
 
@@ -503,14 +503,12 @@ class MdSettings extends ChangeNotifier {
     if (pin.isEmpty) {
       accepted = await callMainCheckSuperUserPermission();
     } else {
-      final native = await mdNativeCheckPin(pin);
-      if (native != null) {
-        accepted = native;
-      } else if (context.mounted) {
-        await _runDialog(context, () {
-          checkUnlockPinDialog(pin, () => accepted = true);
-        });
-      }
+      final native = await _runDialog(
+        context,
+        () => checkUnlockPinDialog(pin, () => accepted = true),
+        () => mdNativeCheckPin(pin),
+      );
+      if (native != null) accepted = native;
     }
     if (!accepted || !context.mounted) return;
     if (network) {
@@ -725,22 +723,30 @@ class MdSettings extends ChangeNotifier {
       .where(gFFI.dialogManager.existing)
       .toSet();
 
-  Future<void> _runDialog(BuildContext context, void Function() open) async {
-    if (!context.mounted || _dialogOpen) return;
+  Future<bool?> _runDialog(
+    BuildContext context,
+    void Function() open, [
+    Future<bool?> Function()? openNative,
+  ]) async {
+    if (!context.mounted || _dialogOpen) return false;
     _dialogOpen = true;
     try {
-      // These upstream helpers discard the overlay's completion future.
-      // The dialog manager registers an interceptor with the same tag.
-      final before = _openDialogTags();
-      await Function.apply(open, const []);
-      final tag = _openDialogTags().difference(before).firstOrNull;
-      if (tag == null) return;
-      while (context.mounted && gFFI.dialogManager.existing(tag)) {
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      }
-      if (!context.mounted && gFFI.dialogManager.existing(tag)) {
-        gFFI.dialogManager.dismissByTag(tag);
-      }
+      final result = await openNative?.call();
+      if (result != null || !context.mounted) return result;
+      await MdShellRouteObserver.instance.withFormOverlay(() async {
+        // The dialog manager registers a back interceptor with the overlay tag.
+        final before = _openDialogTags();
+        await Function.apply(open, const []);
+        final tag = _openDialogTags().difference(before).firstOrNull;
+        if (tag == null) return;
+        while (context.mounted && gFFI.dialogManager.existing(tag)) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        if (!context.mounted && gFFI.dialogManager.existing(tag)) {
+          gFFI.dialogManager.dismissByTag(tag);
+        }
+      });
+      return null;
     } finally {
       _dialogOpen = false;
     }

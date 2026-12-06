@@ -83,7 +83,7 @@ class MdAppLock extends ChangeNotifier {
       final pin = _unlockPin();
       var accepted = false;
       if (pin.isNotEmpty) {
-        final native = await mdNativeCheckPin(pin);
+        final native = await mdNativeCheckPin(pin, parentSettings: false);
         if (native != null) {
           accepted = native;
         } else if (ctx.mounted) {
