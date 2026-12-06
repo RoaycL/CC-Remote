@@ -139,6 +139,9 @@ class MdNativeSettings {
   /// The native window needs the native main-window shell (macOS 11+).
   static bool get available => MdShell.available == true;
 
+  /// Whether the window is showing (sheets can attach to it).
+  static bool get isOpen => _open;
+
   static BuildContext? _context;
   static MdSettingsTab _tab = MdSettingsTab.general;
   static bool _open = false;

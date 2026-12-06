@@ -2753,6 +2753,7 @@ final class MdForm: NSObject {
         case "field": return fieldRow(row, width: width)
         case "info": return infoRow(row, width: width)
         case "step": return stepRow(row, width: width)
+        case "capture": return captureRow(row, width: width)
         default: break
         }
         let view = MdFlippedView()
@@ -2851,6 +2852,7 @@ final class MdForm: NSObject {
         switch name {
         case "ok": return NSColor(md: 0x2E9F5B)
         case "warn": return NSColor(md: 0xE08A1E)
+        case "error": return NSColor(md: 0xE63E2A)
         default: return MdShellStyle.textMuted
         }
     }
@@ -2992,6 +2994,61 @@ final class MdForm: NSObject {
         view.addSubview(value)
         center(trailing, height: height)
         view.frame.size = NSSize(width: width, height: height)
+        return view
+    }
+
+    /// Shortcut recorder: the pressed keys as big caps in a box ("caps", or
+    /// "empty" text), then a status line ("status", "symbol", "symbolColor").
+    private func captureRow(_ row: [String: Any], width: CGFloat) -> NSView {
+        let view = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 110))
+        let caps = row["caps"] as? [String] ?? []
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 72))
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 10
+        box.layer?.backgroundColor = NSColor.white.cgColor
+        box.layer?.borderWidth = caps.isEmpty ? 1 : 1.5
+        box.layer?.borderColor = (caps.isEmpty ? NSColor(md: 0xE4E6EA) : MdShellStyle.accent).cgColor
+        view.addSubview(box)
+        if caps.isEmpty {
+            let label = MdShellStyle.label(row["empty"] as? String ?? "", .systemFont(ofSize: 14), MdShellStyle.textMuted)
+            label.alignment = .center
+            label.frame = NSRect(x: 10, y: 26, width: width - 20, height: 20)
+            box.addSubview(label)
+        } else {
+            let views = caps.map { cap -> NSView in
+                let cell = NSView()
+                cell.wantsLayer = true
+                cell.layer?.cornerRadius = 7
+                cell.layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
+                let label = MdShellStyle.label(cap, .systemFont(ofSize: 16, weight: .semibold), MdShellStyle.accent)
+                label.alignment = .center
+                let w = max(34, ceil(label.fittingSize.width) + 20)
+                label.frame = NSRect(x: 0, y: 7, width: w, height: 20)
+                cell.addSubview(label)
+                cell.frame.size = NSSize(width: w, height: 34)
+                return cell
+            }
+            let total = views.reduce(CGFloat(0)) { $0 + $1.frame.width } + CGFloat(views.count - 1) * 6
+            var x = (width - total) / 2
+            for cell in views {
+                cell.frame.origin = NSPoint(x: x, y: 19)
+                box.addSubview(cell)
+                x += cell.frame.width + 6
+            }
+        }
+        var textX: CGFloat = 2
+        let color = Self.statusColor(row["symbolColor"] as? String)
+        if let symbol = row["symbol"] as? String {
+            let image = NSImageView(frame: NSRect(x: 2, y: 84, width: 15, height: 15))
+            image.image = MdShellStyle.symbol(symbol, 12)
+            image.contentTintColor = color
+            view.addSubview(image)
+            textX = 22
+        }
+        let status = MdShellStyle.label(row["status"] as? String ?? "", .systemFont(ofSize: 12), color)
+        status.lineBreakMode = .byTruncatingTail
+        status.frame = NSRect(x: textX, y: 83, width: width - textX, height: 17)
+        view.addSubview(status)
         return view
     }
 
@@ -3184,6 +3241,12 @@ final class MdFormSheet: NSObject {
 
     static func show(_ state: [String: Any], channel: FlutterMethodChannel, parent: NSWindow?) -> Bool {
         shared?.close(notify: true)
+        // "parent": "settings" puts the sheet on the native settings window.
+        var parent = parent
+        if state["parent"] as? String == "settings" {
+            guard let window = MdSettingsWindow.shared?.window, window.isVisible else { return false }
+            parent = window
+        }
         guard let parent = parent else { return false }
         let sheet = MdFormSheet(channel: channel, parent: parent)
         shared = sheet
@@ -3193,6 +3256,7 @@ final class MdFormSheet: NSObject {
             guard let sheet = sheet, MdFormSheet.shared === sheet else { return }
             // Ended from outside (e.g. the window closed).
             MdFormSheet.shared = nil
+            sheet.setCapture(false)
             sheet.send("_closed")
         }
         return true
@@ -3218,7 +3282,38 @@ final class MdFormSheet: NSObject {
         form.send = { [weak self] id, value in self?.send(id, value) }
     }
 
+    /// With "capture": true every key press goes to Flutter as a "key" event
+    /// ({keyCode, chars, mods}) instead of the controls; Esc still cancels.
+    private var monitor: Any?
+
+    private func setCapture(_ on: Bool) {
+        if on, monitor == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+                guard let self = self, event.window === self.panel else { return event }
+                if event.type == .keyDown && event.keyCode == 53 { return event } // Esc
+                if event.type == .keyDown && event.isARepeat { return nil }
+                let flags = event.modifierFlags
+                var mods: [String] = []
+                if flags.contains(.command) { mods.append("cmd") }
+                if flags.contains(.control) { mods.append("ctrl") }
+                if flags.contains(.option) { mods.append("alt") }
+                if flags.contains(.shift) { mods.append("shift") }
+                var value: [String: Any] = ["mods": mods]
+                if event.type == .keyDown {
+                    value["keyCode"] = Int(event.keyCode)
+                    value["chars"] = event.charactersIgnoringModifiers ?? ""
+                }
+                self.send("key", value)
+                return nil
+            }
+        } else if !on, let m = monitor {
+            NSEvent.removeMonitor(m)
+            monitor = nil
+        }
+    }
+
     private func close(notify: Bool) {
+        setCapture(false)
         if MdFormSheet.shared === self { MdFormSheet.shared = nil }
         if notify { send("_closed") }
         parent?.endSheet(panel)
@@ -3232,6 +3327,7 @@ final class MdFormSheet: NSObject {
 
     func update(_ state: [String: Any]) {
         self.state = state
+        setCapture(state["capture"] as? Bool == true)
         let restore = form.begin(in: panel)
         content.subviews.forEach { $0.removeFromSuperview() }
         let width = CGFloat((state["width"] as? NSNumber)?.doubleValue ?? 420)
@@ -3296,7 +3392,12 @@ final class MdFormSheet: NSObject {
         for (spec, button) in zip(specs, buttons).reversed() where spec["leading"] as? Bool != true {
             guard let button = button as? NSButton else { continue }
             if spec["cancel"] as? Bool == true { button.keyEquivalent = "\u{1b}" }
-            if spec["primary"] as? Bool == true { button.keyEquivalent = "\r"; button.bezelColor = nil }
+            if spec["primary"] as? Bool == true {
+                // While capturing, Return is a key to record, not "save".
+                let capturing = state["capture"] as? Bool == true
+                button.keyEquivalent = capturing ? "" : "\r"
+                button.bezelColor = capturing ? .controlAccentColor : nil
+            }
             button.frame.size.width = max(button.frame.width, 80)
             right -= button.frame.width
             button.frame.origin = NSPoint(x: right, y: y)

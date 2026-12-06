@@ -11,6 +11,8 @@ import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/recording_dialog.d
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/shortcut_utils.dart';
 
 import '../i18n/i18n.dart';
+import '../native/md_sheet.dart';
+import '../settings/settings_native.dart' show MdNativeSettings;
 import '../theme.dart';
 import 'md_dialog.dart';
 
@@ -20,7 +22,27 @@ Future<RecordingResult?> showMdShortcutRecorder({
   required String actionLabel,
   required List<Map<String, dynamic>> existingBindings,
   required String Function(String) actionLabelLookup,
-}) {
+}) async {
+  // macOS: a native sheet (on the settings window when it is open).
+  final native = _NativeRecorder(actionId, existingBindings);
+  RecordingResult? result;
+  final shown = await MdSheet.show(
+    build: () => native.state(actionLabel, actionLabelLookup),
+    onEvent: (sheet, id, value) {
+      switch (id) {
+        case 'key':
+          native.onKey(value);
+          sheet.refresh();
+        case 'cancel':
+          sheet.close();
+        case 'save':
+          result = native.result();
+          if (result != null) sheet.close();
+      }
+    },
+  );
+  if (shown) return result;
+  if (!context.mounted) return null;
   return showMdDialog<RecordingResult>(
     context,
     barrierDismissible: false,
@@ -31,6 +53,160 @@ Future<RecordingResult?> showMdShortcutRecorder({
       actionLabelLookup: actionLabelLookup,
     ),
   );
+}
+
+/// State of the native recorder sheet. Same rules as [_RecorderState]; key
+/// events come from AppKit ({keyCode, chars, mods}).
+class _NativeRecorder {
+  _NativeRecorder(this.actionId, this.existingBindings);
+
+  final String actionId;
+  final List<Map<String, dynamic>> existingBindings;
+  Set<String> _mods = {};
+  String? _key;
+  String? _unsupported;
+
+  // Caps Lock, Shift, Ctrl, Option, Cmd, Fn (left/right).
+  static const _modifierCodes = {
+    0x39,
+    0x38,
+    0x3C,
+    0x3B,
+    0x3E,
+    0x3A,
+    0x3D,
+    0x37,
+    0x36,
+    0x3F
+  };
+
+  void onKey(Object? value) {
+    if (value is! Map) return;
+    final mods = (value['mods'] as List?)?.cast<String>() ?? const [];
+    _mods = {
+      if (mods.contains('alt')) 'alt',
+      if (mods.contains('shift')) 'shift',
+      if (mods.contains('cmd')) 'primary',
+      if (mods.contains('ctrl')) 'ctrl',
+    };
+    final code = value['keyCode'];
+    if (code is! int) return; // modifiers changed only
+    final physical = kMacOsToPhysicalKey[code];
+    final name = physical == null ? null : physicalKeyName(physical);
+    _key = name;
+    _unsupported = null;
+    if (name == null && !_modifierCodes.contains(code)) {
+      final chars = '${value['chars'] ?? ''}'.trim();
+      _unsupported = chars.isNotEmpty ? chars.toUpperCase() : '#$code';
+    }
+  }
+
+  String? get _conflictId {
+    if (_key == null || _mods.isEmpty) return null;
+    for (final b in existingBindings) {
+      final other = b['action'] as String?;
+      if (other == null || other == actionId) continue;
+      final mods = shortcutModSetFrom(b['mods']);
+      if (b['key'] == _key &&
+          mods.length == _mods.length &&
+          mods.containsAll(_mods)) {
+        return other;
+      }
+    }
+    return null;
+  }
+
+  RecordingResult? result() {
+    if (_key == null || _mods.isEmpty) return null;
+    return RecordingResult({
+      'action': actionId,
+      'mods': canonicalShortcutModsForSave(_mods),
+      'key': _key!,
+    }, _conflictId);
+  }
+
+  Map<String, Object?> state(
+      String actionLabel, String Function(String) labelOf) {
+    final conflict = _conflictId;
+    final canSave = _key != null && _mods.isNotEmpty;
+    final (String? symbol, String color, String text) = switch (true) {
+      _ when _unsupported != null => (
+          'exclamationmark.circle.fill',
+          'error',
+          tr('不支持按键 {0}', [_unsupported])
+        ),
+      _ when _key != null && _mods.isEmpty => (
+          'exclamationmark.circle.fill',
+          'error',
+          tr('需要包含至少一个修饰键（{0}）', ['⌘ / ⌃ / ⌥ / ⇧'])
+        ),
+      _ when conflict != null => (
+          'exclamationmark.triangle.fill',
+          'warn',
+          tr('已被「{0}」使用，保存将替换', [labelOf(conflict)])
+        ),
+      _ when canSave => ('checkmark.circle.fill', 'ok', tr('可以使用')),
+      _ => (null, 'muted', tr('按 Esc 取消')),
+    };
+    const caps = {'primary': '⌘', 'ctrl': '⌃', 'alt': '⌥', 'shift': '⇧'};
+    return {
+      if (MdNativeSettings.isOpen) 'parent': 'settings',
+      'title': tr('设置快捷键'),
+      'message': tr('为「{0}」按下新的组合键', [actionLabel]),
+      'width': 400,
+      'capture': true,
+      'groups': [
+        {
+          'plain': true,
+          'rows': [
+            {
+              't': 'capture',
+              'caps': [
+                for (final m in const ['ctrl', 'alt', 'shift', 'primary'])
+                  if (_mods.contains(m)) caps[m],
+                if (_key != null) _shortcutKeyCap(_key!),
+              ],
+              'empty': tr('请按下组合键…'),
+              'status': text,
+              if (symbol != null) 'symbol': symbol,
+              'symbolColor': color,
+            },
+          ],
+        },
+      ],
+      'buttons': [
+        {'id': 'cancel', 'label': tr('取消'), 'cancel': true},
+        {
+          'id': 'save',
+          'label': conflict != null ? tr('替换') : tr('保存'),
+          'primary': true,
+          'enabled': canSave,
+        },
+      ],
+    };
+  }
+}
+
+String _shortcutKeyCap(String k) {
+  const named = {
+    'delete': 'Del',
+    'backspace': '⌫',
+    'enter': '↩',
+    'tab': 'Tab',
+    'space': 'Space',
+    'arrow_left': '←',
+    'arrow_right': '→',
+    'arrow_up': '↑',
+    'arrow_down': '↓',
+    'home': 'Home',
+    'end': 'End',
+    'page_up': 'PgUp',
+    'page_down': 'PgDn',
+    'insert': 'Ins',
+  };
+  if (named.containsKey(k)) return named[k]!;
+  if (k.startsWith('digit')) return k.substring(5);
+  return k.toUpperCase();
 }
 
 class _Recorder extends StatefulWidget {
@@ -175,27 +351,7 @@ class _RecorderState extends State<_Recorder> {
     ];
   }
 
-  String _keyCap(String k) {
-    const named = {
-      'delete': 'Del',
-      'backspace': '⌫',
-      'enter': '↩',
-      'tab': 'Tab',
-      'space': 'Space',
-      'arrow_left': '←',
-      'arrow_right': '→',
-      'arrow_up': '↑',
-      'arrow_down': '↓',
-      'home': 'Home',
-      'end': 'End',
-      'page_up': 'PgUp',
-      'page_down': 'PgDn',
-      'insert': 'Ins',
-    };
-    if (named.containsKey(k)) return named[k]!;
-    if (k.startsWith('digit')) return k.substring(5);
-    return k.toUpperCase();
-  }
+  String _keyCap(String k) => _shortcutKeyCap(k);
 
   @override
   Widget build(BuildContext context) {
