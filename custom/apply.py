@@ -7632,6 +7632,21 @@ fn take_fast_refresh(
             }''')
 
 
+def patch_native_bot_toasts(overlay):
+    """Account / address book toasts go through mdBotToast (native HUD on
+    macOS with the native shell; BotToast otherwise)."""
+    imp = "import 'package:bot_toast/bot_toast.dart';\n"
+    for path, count in (("flutter/lib/models/user_model.dart", 1),
+                        ("flutter/lib/models/ab_model.dart", 14)):
+        overlay.literal(
+            path, "MyDesk native toast import", imp,
+            "// ignore: unused_import\n" + imp +
+            "import '../mydesk/native/md_native.dart' show mdBotToast; // MYDESK_UI\n",
+        )
+        overlay.literal(path, "MyDesk native toasts", "BotToast.showText(",
+                        "mdBotToast(", count=count)
+
+
 def patch_shared_login_and_password_dialogs(overlay):
     # The native login sheet (flutter/lib/mydesk/account/md_login_sheet.dart)
     # shares the in-flight login with upstream callers of loginDialog().
@@ -8076,6 +8091,7 @@ def main():
         patch_macos_quartz_capturer(overlay)
         patch_macos_clipboard(overlay)
         patch_shared_login_and_password_dialogs(overlay)
+        patch_native_bot_toasts(overlay)
         patch_servers(overlay, brand)
         patch_icons(overlay)
         patch_incoming_sessions(overlay)
