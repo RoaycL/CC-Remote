@@ -55,11 +55,31 @@ public struct MdBridgePeers: Codable, Equatable {
     }
 }
 
+public struct MdBridgeAccount: Codable, Equatable {
+    public let loggedIn: Bool
+    public let username: String
+    public let displayName: String
+
+    public init(loggedIn: Bool, username: String, displayName: String) {
+        self.loggedIn = loggedIn
+        self.username = username
+        self.displayName = displayName
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case loggedIn = "logged_in"
+        case username
+        case displayName = "display_name"
+    }
+}
+
 public enum MdBridgeEvent: Equatable {
     case peersChanged
     case onlineState(statusNum: Int32, online: Bool)
     /// Result of `queryOnlines`: ids reported online and offline.
     case peersOnline(onlines: [String], offlines: [String])
+    /// Result of `queryAccountDevices`: signed-in account's devices or an error.
+    case accountDevices(devices: [MdBridgePeer], error: String?)
     case unknown(type: String, rawJSON: String)
 
     static func decode(from rawJSON: String) -> MdBridgeEvent? {
@@ -72,6 +92,8 @@ public enum MdBridgeEvent: Equatable {
             let online: Bool?
             let onlines: [String]?
             let offlines: [String]?
+            let devices: [MdBridgePeer]?
+            let error: String?
 
             private enum CodingKeys: String, CodingKey {
                 case type
@@ -79,6 +101,8 @@ public enum MdBridgeEvent: Equatable {
                 case online
                 case onlines
                 case offlines
+                case devices
+                case error
             }
         }
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
@@ -97,6 +121,14 @@ public enum MdBridgeEvent: Equatable {
                 return nil
             }
             return .peersOnline(onlines: onlines, offlines: offlines)
+        case "account_devices":
+            if let error = envelope.error {
+                return .accountDevices(devices: [], error: error)
+            }
+            guard let devices = envelope.devices else {
+                return nil
+            }
+            return .accountDevices(devices: devices, error: nil)
         default:
             return .unknown(type: envelope.type, rawJSON: rawJSON)
         }
@@ -114,8 +146,9 @@ public enum MdBridgeEvent: Equatable {
 /// Blocking note: `myId()` runs IPC on Rust's dedicated bridge worker with a 5s
 /// timeout; `peers()`, `setLocalOption(_:_:)`, `setAlias(_:_:)`,
 /// `setFavorite(_:_:)`, and `removePeer(_:)` perform synchronous local disk
-/// I/O; first-call `option(_:)` / `localOption(_:)` may load local config from
-/// disk. Dispatch these off the main thread in UI code.
+/// I/O; first-call `option(_:)` / `localOption(_:)` / `account()` may load
+/// local config from disk; `queryOnlines(_:)` and `queryAccountDevices()` are
+/// non-blocking. Dispatch blocking calls off the main thread in UI code.
 public final class MdBridge {
     public static let shared = MdBridge()
 
@@ -173,6 +206,22 @@ public final class MdBridge {
 
     public func peers() throws -> MdBridgePeers {
         try call("peers")
+    }
+
+    /// Returns the signed-in account summary (never the access token or
+    /// authorization headers).
+    public func account() throws -> MdBridgeAccount {
+        try call("account")
+    }
+
+    /// Starts an asynchronous fetch of the signed-in account's devices without
+    /// blocking; the result arrives later as `MdBridgeEvent.accountDevices`.
+    /// Concurrent calls while a request is already in flight are coalesced.
+    public func queryAccountDevices() throws {
+        let ok: Bool = try call("query_account_devices")
+        if !ok {
+            throw MdBridgeError.decode("query_account_devices returned ok=false")
+        }
     }
 
     /// Sets or clears (`""`) a peer's local alias (trimmed, up to 64

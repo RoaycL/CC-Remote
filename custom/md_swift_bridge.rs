@@ -371,6 +371,16 @@ trait BridgeBackend {
     fn query_onlines(&self, _ids: Vec<String>) -> Result<(), String> {
         Err("query_onlines is not supported by this backend".to_owned())
     }
+    /// Returns the signed-in account summary (never tokens or headers).
+    /// Test backends keep the default.
+    fn account(&self) -> Result<crate::md_bridge_account::AccountState, String> {
+        Err("account is not supported by this backend".to_owned())
+    }
+    /// Starts an account-devices query; the result arrives as an
+    /// `account_devices` event. Test backends keep the default.
+    fn query_account_devices(&self) -> Result<(), String> {
+        Err("query_account_devices is not supported by this backend".to_owned())
+    }
     fn app_version(&self) -> String;
 }
 
@@ -517,6 +527,14 @@ impl BridgeBackend for RuntimeBackend {
         crate::md_bridge_onlines::query(ids)
     }
 
+    fn account(&self) -> Result<crate::md_bridge_account::AccountState, String> {
+        Ok(crate::md_bridge_account::account_state())
+    }
+
+    fn query_account_devices(&self) -> Result<(), String> {
+        crate::md_bridge_account::query_devices()
+    }
+
     fn remove_peer(&self, id: &str) -> Result<(), String> {
         #[cfg(feature = "flutter")]
         {
@@ -645,6 +663,12 @@ fn dispatch(
             let req: QueryOnlinesArgs =
                 serde_json::from_value(args).map_err(|err| format!("invalid args: {err}"))?;
             backend.query_onlines(req.ids)?;
+            Ok(Value::Bool(true))
+        }
+        "account" => serde_json::to_value(backend.account()?)
+            .map_err(|err| format!("failed to serialize account: {err}")),
+        "query_account_devices" => {
+            backend.query_account_devices()?;
             Ok(Value::Bool(true))
         }
         "remove_peer" => {
@@ -1839,5 +1863,82 @@ mod tests {
             *events.lock().unwrap(),
             vec![json!({ "type": "peers_changed" })]
         );
+    }
+
+    #[test]
+    fn account_and_query_account_devices_dispatch() {
+        let default_backend = MockBackend::default();
+        assert!(call_ffi(&default_backend, "account", None)
+            .get("error")
+            .is_some());
+        assert!(call_ffi(&default_backend, "query_account_devices", None)
+            .get("error")
+            .is_some());
+
+        struct AccountMockBackend {
+            inner: MockBackend,
+            queries: AtomicUsize,
+        }
+
+        impl BridgeBackend for AccountMockBackend {
+            fn my_id(&self) -> Result<String, String> {
+                self.inner.my_id()
+            }
+            fn get_option(&self, key: &str) -> String {
+                self.inner.get_option(key)
+            }
+            fn get_local_option(&self, key: &str) -> String {
+                self.inner.get_local_option(key)
+            }
+            fn set_local_option(&self, key: &str, value: &str) -> Result<(), String> {
+                self.inner.set_local_option(key, value)
+            }
+            fn peers(&self) -> PeersSnapshot {
+                self.inner.peers()
+            }
+            fn set_alias(&self, id: &str, alias: &str) -> Result<(), String> {
+                self.inner.set_alias(id, alias)
+            }
+            fn set_favorite(&self, id: &str, favorite: bool) -> Result<(), String> {
+                self.inner.set_favorite(id, favorite)
+            }
+            fn remove_peer(&self, id: &str) -> Result<(), String> {
+                self.inner.remove_peer(id)
+            }
+            fn account(&self) -> Result<crate::md_bridge_account::AccountState, String> {
+                Ok(crate::md_bridge_account::AccountState {
+                    logged_in: true,
+                    username: "alice".to_owned(),
+                    display_name: "Alice".to_owned(),
+                })
+            }
+            fn query_account_devices(&self) -> Result<(), String> {
+                self.queries.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn app_version(&self) -> String {
+                self.inner.app_version()
+            }
+        }
+
+        let backend = AccountMockBackend {
+            inner: MockBackend::default(),
+            queries: AtomicUsize::new(0),
+        };
+        assert_eq!(
+            call_ffi(&backend, "account", None),
+            json!({
+                "ok": {
+                    "logged_in": true,
+                    "username": "alice",
+                    "display_name": "Alice"
+                }
+            })
+        );
+        assert_eq!(
+            call_ffi(&backend, "query_account_devices", Some("{}")),
+            json!({ "ok": true })
+        );
+        assert_eq!(backend.queries.load(Ordering::SeqCst), 1);
     }
 }

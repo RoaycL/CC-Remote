@@ -7264,13 +7264,14 @@ def patch_macos_swift_bridge(overlay):
         anchor
         + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_swift_bridge.rs"]\nmod md_swift_bridge;'
         + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_events.rs"]\nmod md_bridge_events;'
+        + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_onlines.rs"]\nmod md_bridge_onlines;'
     )
     overlay.literal(
         "src/lib.rs",
         "Include the macOS Swift C-ABI bridge and event hooks",
         anchor,
         previous
-        + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_onlines.rs"]\nmod md_bridge_onlines;',
+        + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_account.rs"]\nmod md_bridge_account;',
         previous=previous,
     )
 
