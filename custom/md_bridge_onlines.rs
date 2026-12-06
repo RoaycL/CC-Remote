@@ -1,4 +1,7 @@
-use hbb_common::tokio::{self, sync::mpsc};
+use hbb_common::tokio::{
+    self,
+    sync::{mpsc, oneshot},
+};
 use std::{
     sync::{Arc, Mutex},
     thread,
@@ -10,6 +13,8 @@ static RUNNER: Mutex<Option<Runner>> = Mutex::new(None);
 struct Runner {
     #[cfg(feature = "flutter")]
     flutter: mpsc::Sender<Vec<String>>,
+    #[cfg(feature = "flutter")]
+    flutter_started: bool,
     bridge: mpsc::Sender<()>,
     bridge_ids: Arc<Mutex<Vec<String>>>,
 }
@@ -29,13 +34,15 @@ impl Runner {
         Ok(Self {
             #[cfg(feature = "flutter")]
             flutter,
+            #[cfg(feature = "flutter")]
+            flutter_started: false,
             bridge,
             bridge_ids,
         })
     }
 }
 
-fn ensure_runner(slot: &mut Option<Runner>) -> Result<&Runner, String> {
+fn ensure_runner(slot: &mut Option<Runner>) -> Result<&mut Runner, String> {
     if slot
         .as_ref()
         .is_some_and(|runner| runner.bridge.is_closed())
@@ -68,14 +75,17 @@ pub(crate) fn query(ids: Vec<String>) -> Result<(), String> {
 
 #[cfg(feature = "flutter")]
 pub(crate) fn start_flutter() {
-    if let Err(err) = ensure_runner(&mut RUNNER.lock().unwrap()) {
-        hbb_common::log::warn!("Could not start online query worker: {err}");
+    match ensure_runner(&mut RUNNER.lock().unwrap()) {
+        Ok(runner) => runner.flutter_started = true,
+        Err(err) => hbb_common::log::warn!("Could not start online query worker: {err}"),
     }
 }
 
 #[cfg(feature = "flutter")]
 pub(crate) fn stop_flutter() {
-    let _ = RUNNER.lock().unwrap().take();
+    if let Some(runner) = RUNNER.lock().unwrap().as_mut() {
+        runner.flutter_started = false;
+    }
 }
 
 #[cfg(feature = "flutter")]
@@ -83,6 +93,7 @@ pub(crate) fn query_flutter(ids: Vec<String>) -> hbb_common::ResultType<()> {
     let slot = RUNNER.lock().unwrap();
     let runner = slot
         .as_ref()
+        .filter(|runner| runner.flutter_started)
         .ok_or_else(|| hbb_common::anyhow::anyhow!("No tx_query_onlines"))?;
     runner.flutter.try_send(ids)?;
     Ok(())
@@ -94,29 +105,59 @@ async fn run(
     mut bridge: mpsc::Receiver<()>,
     bridge_ids: Arc<Mutex<Vec<String>>>,
 ) {
-    loop {
-        let (ids, from_bridge) = tokio::select! {
-            Some(ids) = flutter.recv() => (ids, false),
-            Some(()) = bridge.recv() => (std::mem::take(&mut *bridge_ids.lock().unwrap()), true),
-            else => break,
-        };
-        crate::client::peer_online::query_online_states(ids, move |onlines, offlines| {
-            let event = from_bridge.then(|| {
-                serde_json::json!({
-                    "type": "peers_online",
-                    "onlines": onlines,
-                    "offlines": offlines,
-                })
-            });
-            #[cfg(feature = "flutter")]
-            crate::flutter::async_tasks::handle_query_onlines(onlines, offlines);
-            if let Some(event) = event {
-                // Keep the batch in flight while the serial queue delivers it.
-                crate::md_bridge_events::event_queue()
-                    .exec_sync(move || crate::md_swift_bridge::emit_event(&event));
-            }
+    let mut delivery = None;
+    while let Some((ids, from_bridge)) =
+        next_query(&mut flutter, &mut bridge, &bridge_ids, &mut delivery).await
+    {
+        let mut result = None;
+        crate::client::peer_online::query_online_states(ids, |onlines, offlines| {
+            result = Some((onlines, offlines));
         })
         .await;
+
+        let event = from_bridge.then(|| terminal_event(result.as_ref()));
+        #[cfg(feature = "flutter")]
+        if let Some((onlines, offlines)) = result {
+            crate::flutter::async_tasks::handle_query_onlines(onlines, offlines);
+        }
+        if let Some(event) = event {
+            delivery = Some(crate::md_bridge_events::queue_peers_online(event));
+        }
+    }
+}
+
+async fn next_query(
+    flutter: &mut mpsc::Receiver<Vec<String>>,
+    bridge: &mut mpsc::Receiver<()>,
+    bridge_ids: &Mutex<Vec<String>>,
+    delivery: &mut Option<oneshot::Receiver<()>>,
+) -> Option<(Vec<String>, bool)> {
+    tokio::select! {
+        biased;
+        Some(ids) = flutter.recv() => Some((ids, false)),
+        Some(()) = async {
+            // Leave the next Swift batch mergeable until the previous callback returns.
+            if let Some(done) = delivery {
+                let _ = done.await;
+                *delivery = None;
+            }
+            bridge.recv().await
+        } => Some((std::mem::take(&mut *bridge_ids.lock().unwrap()), true)),
+        else => None,
+    }
+}
+
+fn terminal_event(result: Option<&(Vec<String>, Vec<String>)>) -> serde_json::Value {
+    match result {
+        Some((onlines, offlines)) => serde_json::json!({
+            "type": "peers_online",
+            "onlines": onlines,
+            "offlines": offlines,
+        }),
+        None => serde_json::json!({
+            "type": "peers_online",
+            "error": "No online query result",
+        }),
     }
 }
 
@@ -152,6 +193,61 @@ fn merge_ids(pending: &mut Vec<String>, validated: Vec<String>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hbb_common::futures::FutureExt;
+
+    #[tokio::test]
+    async fn flutter_has_priority_and_swift_waits_for_delivery() {
+        let (flutter_tx, mut flutter) = mpsc::channel(1);
+        let (bridge_tx, mut bridge) = mpsc::channel(1);
+        let (delivered, done) = oneshot::channel();
+        let mut delivery = Some(done);
+        let bridge_ids = Mutex::new(vec!["peer-a".to_owned()]);
+        bridge_tx.try_send(()).unwrap();
+
+        assert!(
+            next_query(&mut flutter, &mut bridge, &bridge_ids, &mut delivery)
+                .now_or_never()
+                .is_none()
+        );
+        let ids = vec!["peer-flutter".to_owned()];
+        flutter_tx.try_send(ids.clone()).unwrap();
+        assert_eq!(
+            next_query(&mut flutter, &mut bridge, &bridge_ids, &mut delivery).now_or_never(),
+            Some(Some((ids.clone(), false)))
+        );
+
+        merge_ids(&mut bridge_ids.lock().unwrap(), vec!["peer-b".to_owned()]).unwrap();
+        delivered.send(()).unwrap();
+        flutter_tx.try_send(ids.clone()).unwrap();
+        assert_eq!(
+            next_query(&mut flutter, &mut bridge, &bridge_ids, &mut delivery).now_or_never(),
+            Some(Some((ids, false)))
+        );
+        assert_eq!(
+            next_query(&mut flutter, &mut bridge, &bridge_ids, &mut delivery).now_or_never(),
+            Some(Some((vec!["peer-a".to_owned(), "peer-b".to_owned()], true)))
+        );
+    }
+
+    #[test]
+    fn swift_batch_has_a_terminal_event_with_or_without_a_result() {
+        let result = (vec!["peer-a".to_owned()], vec!["peer-b".to_owned()]);
+        assert_eq!(
+            terminal_event(Some(&result)),
+            serde_json::json!({
+                "type": "peers_online",
+                "onlines": ["peer-a"],
+                "offlines": ["peer-b"],
+            })
+        );
+        assert_eq!(
+            terminal_event(None),
+            serde_json::json!({
+                "type": "peers_online",
+                "error": "No online query result",
+            })
+        );
+    }
 
     #[test]
     fn validates_and_deduplicates_in_input_order() {

@@ -1,7 +1,7 @@
 use core_foundation::{array::CFArray, base::TCFType, string::CFString};
 use dispatch::{Queue, QueueAttribute};
 use fsevent_sys::{self as fs, core_foundation as cf};
-use hbb_common::{config::Config, log};
+use hbb_common::{config::Config, log, tokio::sync::oneshot};
 use std::{
     ffi::{c_char, c_void, CStr, OsStr},
     os::unix::ffi::OsStrExt,
@@ -21,6 +21,15 @@ static EVENT_QUEUE: OnceLock<Queue> = OnceLock::new();
 
 pub(crate) fn event_queue() -> &'static Queue {
     EVENT_QUEUE.get_or_init(|| Queue::create("mydesk.bridge.events", QueueAttribute::Serial))
+}
+
+pub(crate) fn queue_peers_online(event: serde_json::Value) -> oneshot::Receiver<()> {
+    let (delivered, done) = oneshot::channel();
+    event_queue().exec_async(move || {
+        crate::md_swift_bridge::emit_event(&event);
+        let _ = delivered.send(());
+    });
+    done
 }
 
 #[derive(Default)]
