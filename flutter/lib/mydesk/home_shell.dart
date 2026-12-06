@@ -33,6 +33,7 @@ import 'server_config.dart' show MdServerSettings;
 import 'settings/settings_model.dart' show MdSettings;
 import 'widgets/setup_cards.dart' show MdSetupState;
 import 'security/app_lock.dart';
+import 'security/lock_native.dart';
 import 'update.dart' show mdUpdatePending;
 import 'updater/update_model.dart';
 import 'wake/wake_model.dart' show MdWake;
@@ -103,6 +104,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     MdDevices.instance,
     MdIncomingState.instance,
     MdAppLock.instance,
+    MdLockNative.instance,
     MdRemoteSessions.instance,
     MdServiceReload.instance,
     MdUpdateModel.instance,
@@ -191,11 +193,21 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   void _report() {
     final native = shellNativePage(shellNav) && !shellFullWindow;
     _showNative(native ? mdHomePage(shellNav).page : null);
+    final routes = MdShellRouteObserver.instance;
+    if (MdLockNative.showing) {
+      // Native lock cover over the whole window (no sidebar or top bar).
+      MdShell.update({
+        'on': true,
+        'blocked': routes.blocked,
+        'dim': routes.dim,
+        'full': MdLockNative.instance.state(),
+      });
+      return;
+    }
     if (shellFullWindow) {
       MdShell.off();
       return;
     }
-    final routes = MdShellRouteObserver.instance;
     final current = mdHomePage(shellNav);
     final peer = current.peer;
     _peerItems = peer == null ? const [] : mdPeerMenuItems(peer);
@@ -359,6 +371,10 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
 
   Future<void> _onEvent(String type, String? id, Object? value) async {
     if (!mounted) return;
+    if (MdLockNative.showing) {
+      if (type == 'page') await MdLockNative.instance.onEvent(context, id);
+      return;
+    }
     switch (type) {
       case 'nav':
         if (id == null) return;

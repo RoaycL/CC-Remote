@@ -2,6 +2,7 @@
 // Hosted inside upstream DesktopHomePage (which keeps its lifecycle logic:
 // permission checks, service start, deep links), see custom/apply.py hook.
 import 'security/app_lock.dart';
+import 'security/lock_native.dart';
 import 'widgets/lock_view.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
@@ -134,6 +135,10 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
           animation: Listenable.merge([incoming, MdAppLock.instance]),
           builder: (_, __) => _withCaptions(() {
             if (MdAppLock.instance.locked) {
+              // macOS: the native lock page shows through (md_shell.swift).
+              if (shellOn && MdLockNative.supported) {
+                return const SizedBox.expand();
+              }
               return _opaque(const MdLockView());
             }
             if (incoming.expanded && incoming.count > 0) {

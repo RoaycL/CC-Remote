@@ -103,6 +103,8 @@ final class MdShellController: NSViewController {
     fileprivate let pageHost = MdPageHost()
     private var page: MdNativePage?
     private var on = false
+    /// A full-window native page (lock cover): no sidebar or top bar.
+    private var full = false
     fileprivate weak var channel: FlutterMethodChannel?
     fileprivate var blocked = false
     /// Images Flutter handed over once ("shellImage"), by name: key + image.
@@ -177,6 +179,11 @@ final class MdShellController: NSViewController {
             flutter.view.frame = bounds
             return
         }
+        if full {
+            flutter.view.frame = bounds
+            pageHost.frame = bounds
+            return
+        }
         let side = MdShellStyle.sidebarWidth, top = MdShellStyle.barHeight
         sidebar.frame = NSRect(x: 0, y: 0, width: side, height: bounds.height)
         bar.frame = NSRect(x: side, y: 0, width: bounds.width - side, height: top - 1)
@@ -194,9 +201,11 @@ final class MdShellController: NSViewController {
         self.channel = channel
         let state = state ?? [:]
         let enable = state["on"] as? Bool == true
-        if enable != on {
+        let fullPage = enable ? state["full"] as? [String: Any] : nil
+        if enable != on || (fullPage != nil) != full {
             on = enable
-            [sidebar, bar, barLine].forEach { $0.isHidden = !enable }
+            full = fullPage != nil
+            [sidebar, bar, barLine].forEach { $0.isHidden = !enable || full }
         }
         blocked = state["blocked"] as? Bool == true
         // Flutter's modal barrier only covers its own view: dim the native
@@ -204,8 +213,8 @@ final class MdShellController: NSViewController {
         let dim = enable ? (state["dim"] as? Double ?? 0) : 0
         sidebar.dimLayer(dim)
         bar.dimLayer(dim)
-        setPage(enable ? state["page"] as? [String: Any] : nil)
-        if enable {
+        setPage(fullPage ?? (enable ? state["page"] as? [String: Any] : nil))
+        if enable && !full {
             sidebar.update(state)
             bar.update(state["bar"] as? [String: Any] ?? [:], tools: state["tools"] as? [[String: Any]] ?? [])
         }
@@ -225,6 +234,7 @@ final class MdShellController: NSViewController {
             case "favorites": made = MdFavoritesPage()
             case "assist": made = MdAssistPage()
             case "account": made = MdAccountPage()
+            case "lock": made = MdLockPage()
             default: made = MdAllDevicesPage()
             }
             made.shell = self
@@ -924,6 +934,95 @@ private class MdNativePage: NSView {
     override var isFlipped: Bool { true }
     func update(_ state: [String: Any]) {}
     func send(_ id: String, _ value: Any? = nil) { shell?.send("page", id, value) }
+}
+
+/// 安全锁定 cover over the whole window: lock glyph, title, text, 解锁.
+/// Drags anywhere move the window (there is no title bar view above it).
+private final class MdLockPage: MdNativePage {
+    override var kind: String { "lock" }
+    private let circle = NSView()
+    private let glyph = NSImageView()
+    private let title = MdShellStyle.label("", .systemFont(ofSize: 18, weight: .semibold), MdShellStyle.text)
+    private let desc = NSTextField(wrappingLabelWithString: "")
+    private var button: MdFilledButton?
+    private let spinner = NSProgressIndicator()
+    private let error = MdShellStyle.label("", .systemFont(ofSize: 12), NSColor(md: 0xE63E2A))
+    private var buttonText = ""
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.white.cgColor
+        circle.wantsLayer = true
+        circle.layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
+        circle.layer?.cornerRadius = 32
+        glyph.contentTintColor = MdShellStyle.accent
+        circle.addSubview(glyph)
+        desc.font = .systemFont(ofSize: 12.5)
+        desc.textColor = MdShellStyle.textSecondary
+        desc.alignment = .center
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isHidden = true
+        desc.isSelectable = false
+        title.alignment = .center
+        error.alignment = .center
+        [circle, title, desc, error, spinner].forEach(addSubview)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+
+    override func update(_ state: [String: Any]) {
+        glyph.image = MdShellStyle.symbol(state["symbol"] as? String ?? "lock.fill", 28, weight: .medium)
+        title.stringValue = state["title"] as? String ?? ""
+        desc.stringValue = state["desc"] as? String ?? ""
+        let text = state["unlock"] as? String ?? ""
+        if button == nil || text != buttonText {
+            button?.removeFromSuperview()
+            let made = MdFilledButton(text, height: 38, minWidth: 160, font: .systemFont(ofSize: 14, weight: .semibold),
+                                      radius: 19)
+            addSubview(made)
+            button = made
+            buttonText = text
+        }
+        let busy = state["busy"] as? Bool == true
+        // Busy: a spinner in the button's place (system authentication or
+        // the PIN sheet is up).
+        button?.setEnabled(!busy) { [weak self] in self?.send("unlock") }
+        button?.isHidden = busy
+        spinner.isHidden = !busy
+        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        error.stringValue = state["error"] as? String ?? ""
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        desc.preferredMaxLayoutWidth = min(320, width - 40)
+        let descSize = desc.fittingSize
+        let titleHeight = ceil(title.fittingSize.height)
+        // 64 circle, 18, title, 8, text, 24, 38 button, 30 error line.
+        let total = 64 + 18 + titleHeight + 8 + ceil(descSize.height) + 24 + 38 + 30
+        var y = max(44, (bounds.height - total) / 2)
+        circle.frame = NSRect(x: (width - 64) / 2, y: y, width: 64, height: 64)
+        glyph.frame = circle.bounds
+        y += 64 + 18
+        title.frame = NSRect(x: 20, y: y, width: width - 40, height: titleHeight)
+        y += titleHeight + 8
+        let descWidth = min(320, width - 40)
+        desc.frame = NSRect(x: (width - descWidth) / 2, y: y, width: descWidth, height: ceil(descSize.height))
+        y += ceil(descSize.height) + 24
+        if let button = button {
+            button.frame.origin = NSPoint(x: (width - button.frame.width) / 2, y: y)
+            spinner.frame = NSRect(x: (width - 16) / 2, y: y + 11, width: 16, height: 16)
+        }
+        y += 38 + 12
+        error.frame = NSRect(x: 20, y: y, width: width - 40, height: 16)
+    }
 }
 
 /// A vertically scrolling page whose content is rebuilt from the state.
