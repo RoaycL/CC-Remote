@@ -224,6 +224,7 @@ final class MdShellController: NSViewController {
             case "device": made = MdDevicePage()
             case "favorites": made = MdFavoritesPage()
             case "assist": made = MdAssistPage()
+            case "account": made = MdAccountPage()
             default: made = MdAllDevicesPage()
             }
             made.shell = self
@@ -2243,6 +2244,329 @@ private final class MdSmallButton: MdHotView {
         frame.size = NSSize(width: label.frame.maxX + 10, height: 26)
         let paint: (Bool) -> Void = { [weak self] hot in
             self?.layer?.backgroundColor = NSColor(md: hot ? 0xDFE2E8 : 0xE9ECF1).cgColor
+        }
+        paint(false)
+        onHover = paint
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+/// 我的: profile header, then grouped sections (账号安全, 我的设备).
+private final class MdAccountPage: MdScrollPage {
+    override var kind: String { "account" }
+
+    override func build(_ state: [String: Any], width: CGFloat) -> CGFloat {
+        let cardWidth = min(680, width - 72)
+        let left = floor((width - cardWidth) / 2)
+        let header = headerCard(state, width: cardWidth)
+        header.frame.origin = NSPoint(x: left, y: 24)
+        content.addSubview(header)
+        var y = header.frame.maxY + 22
+        for section in state["sections"] as? [[String: Any]] ?? [] {
+            let view = sectionView(section, width: cardWidth)
+            view.frame.origin = NSPoint(x: left, y: y)
+            content.addSubview(view)
+            y = view.frame.maxY + 22
+        }
+        return y + 6
+    }
+
+    private static func card(width: CGFloat, height: CGFloat) -> MdFlippedView {
+        let card = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(md: 0xFAFAFA).cgColor
+        card.layer?.cornerRadius = 8
+        card.layer?.borderWidth = 1
+        card.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
+        card.layer?.masksToBounds = true
+        return card
+    }
+
+    private func headerCard(_ state: [String: Any], width: CGFloat) -> NSView {
+        let card = Self.card(width: width, height: 88)
+        let avatar = MdAvatarView(image: shell?.image(state["avatar"] as? String),
+                                  initial: state["initial"] as? String ?? "?",
+                                  busy: state["busy"] as? Bool == true,
+                                  change: state["avatarChange"] as? String ?? "")
+        avatar.frame = NSRect(x: 18, y: 16, width: 56, height: 56)
+        avatar.toolTip = state["avatarTip"] as? String
+        let menu = state["avatarMenu"] as? [[String: Any]]
+        if state["busy"] as? Bool != true {
+            avatar.onClick = { [weak self, weak avatar] in
+                guard let self = self else { return }
+                guard let menu = menu else { return self.send("avatar", 0) }
+                guard let avatar = avatar,
+                      let choice = MdNativeMenu.popUp(menu, below: avatar, alignLeft: true) else { return }
+                self.send("avatar", choice)
+            }
+        }
+        card.addSubview(avatar)
+
+        let signOut = MdSignOutButton(state["signOut"] as? String ?? "")
+        signOut.frame.origin = NSPoint(x: width - 16 - signOut.frame.width, y: 29)
+        signOut.onClick = { [weak self] in self?.send("signOut") }
+        card.addSubview(signOut)
+
+        let textLeft: CGFloat = 88, textWidth = signOut.frame.minX - 12 - 88
+        let name = MdNameLine(state["name"] as? String ?? "", maxWidth: textWidth)
+        name.frame.origin = NSPoint(x: textLeft, y: 22)
+        name.toolTip = state["nameTip"] as? String
+        name.onClick = { [weak self] in self?.send("nickname") }
+        card.addSubview(name)
+        let handle = MdShellStyle.label(state["handle"] as? String ?? "", .systemFont(ofSize: 12),
+                                        MdShellStyle.textSecondary)
+        handle.isSelectable = true
+        let handleWidth = min(ceil(handle.fittingSize.width) + 2, textWidth)
+        handle.frame = NSRect(x: textLeft, y: 47, width: handleWidth, height: 16)
+        card.addSubview(handle)
+        if let retry = state["retry"] as? String {
+            let link = MdHotView()
+            let label = MdShellStyle.label(retry, .systemFont(ofSize: 12), MdShellStyle.accent)
+            label.frame = NSRect(x: 0, y: 0, width: ceil(label.fittingSize.width) + 1, height: 16)
+            link.addSubview(label)
+            link.frame = NSRect(x: handle.frame.maxX, y: 47, width: label.frame.width, height: 16)
+            link.onClick = { [weak self] in self?.send("retry") }
+            card.addSubview(link)
+        }
+        return card
+    }
+
+    private func sectionView(_ section: [String: Any], width: CGFloat) -> NSView {
+        let view = MdFlippedView()
+        let title = MdShellStyle.label(section["title"] as? String ?? "", .systemFont(ofSize: 13, weight: .semibold),
+                                       MdShellStyle.textSecondary)
+        title.frame = NSRect(x: 4, y: 0, width: width - 8, height: 18)
+        view.addSubview(title)
+        if let trailing = section["trailing"] as? String {
+            let label = MdShellStyle.label(trailing, .systemFont(ofSize: 12), MdShellStyle.textMuted)
+            label.alignment = .right
+            label.frame = NSRect(x: width - 4 - 160, y: 1, width: 160, height: 16)
+            view.addSubview(label)
+        }
+        let rows = section["rows"] as? [[String: Any]] ?? []
+        var y: CGFloat = 0
+        let card = Self.card(width: width, height: 0)
+        if rows.isEmpty, let empty = section["empty"] as? String {
+            let label = MdShellStyle.label(empty, .systemFont(ofSize: 12), MdShellStyle.textSecondary)
+            label.frame = NSRect(x: 16, y: 16, width: width - 32, height: 16)
+            card.addSubview(label)
+            y = 48
+        }
+        for (index, row) in rows.enumerated() {
+            if index > 0 {
+                let line = NSView(frame: NSRect(x: 56, y: y, width: width - 56, height: 1))
+                line.wantsLayer = true
+                line.layer?.backgroundColor = NSColor(md: 0xF0F0F0).cgColor
+                card.addSubview(line)
+                y += 1
+            }
+            let rowView = row["id"] != nil ? linkRow(row, width: width) : deviceRow(row, width: width)
+            rowView.frame.origin = NSPoint(x: 0, y: y)
+            card.addSubview(rowView)
+            y += rowView.frame.height
+        }
+        card.frame = NSRect(x: 0, y: 26, width: width, height: y)
+        view.addSubview(card)
+        view.frame.size = NSSize(width: width, height: card.frame.maxY)
+        return view
+    }
+
+    private static func glyph(_ symbol: String, dim: Bool) -> NSView {
+        let tile = NSView(frame: NSRect(x: 14, y: 13, width: 28, height: 28))
+        tile.wantsLayer = true
+        tile.layer?.cornerRadius = 7
+        tile.layer?.backgroundColor = (dim ? NSColor(md: 0xF0F1F3) : MdShellStyle.accentSoft).cgColor
+        let icon = NSImageView(frame: NSRect(x: 4, y: 4, width: 20, height: 20))
+        icon.image = MdShellStyle.symbol(symbol, 13, weight: .medium, fallback: "desktopcomputer")
+        icon.contentTintColor = dim ? MdShellStyle.offlineTile : MdShellStyle.accent
+        tile.addSubview(icon)
+        return tile
+    }
+
+    private func linkRow(_ row: [String: Any], width: CGFloat) -> NSView {
+        let view = MdHotView(frame: NSRect(x: 0, y: 0, width: width, height: 54))
+        view.wantsLayer = true
+        view.addSubview(Self.glyph(row["symbol"] as? String ?? "lock", dim: false))
+        let arrow = NSImageView(frame: NSRect(x: width - 14 - 14, y: 20, width: 14, height: 14))
+        arrow.image = MdShellStyle.symbol("arrow.up.right", 10, weight: .semibold)
+        let value = MdShellStyle.label(row["value"] as? String ?? "", .systemFont(ofSize: 12.5), MdShellStyle.textMuted)
+        let valueWidth = ceil(value.fittingSize.width) + 1
+        value.frame = NSRect(x: arrow.frame.minX - 4 - valueWidth, y: 18, width: valueWidth, height: 17)
+        let label = MdShellStyle.label(row["label"] as? String ?? "", .systemFont(ofSize: 14, weight: .medium),
+                                       MdShellStyle.text)
+        label.frame = NSRect(x: 56, y: 17, width: value.frame.minX - 12 - 56, height: 19)
+        [arrow, value, label].forEach(view.addSubview)
+        let paint: (Bool) -> Void = { [weak view] hot in
+            view?.layer?.backgroundColor = hot ? NSColor(md: 0xF5F5F5).cgColor : nil
+            value.textColor = hot ? MdShellStyle.accent : MdShellStyle.textMuted
+            arrow.contentTintColor = hot ? MdShellStyle.accent : MdShellStyle.textMuted
+        }
+        paint(false)
+        view.onHover = paint
+        let id = row["id"] as? String ?? ""
+        view.onClick = { [weak self] in self?.send("row", id) }
+        return view
+    }
+
+    private func deviceRow(_ row: [String: Any], width: CGFloat) -> NSView {
+        let view = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 56))
+        let online = row["online"] as? Bool == true
+        view.addSubview(Self.glyph(row["symbol"] as? String ?? "desktopcomputer", dim: !online))
+        // Status chip: 22 high, green when online.
+        let status = MdShellStyle.label(row["status"] as? String ?? "", .systemFont(ofSize: 11.5, weight: .medium),
+                                        online ? NSColor(md: 0x248A3D) : MdShellStyle.textMuted)
+        let statusWidth = ceil(status.fittingSize.width) + 1
+        let chip = NSView(frame: NSRect(x: 0, y: 17, width: 8 + 6 + 5 + statusWidth + 8, height: 22))
+        chip.frame.origin.x = width - 14 - chip.frame.width
+        chip.wantsLayer = true
+        chip.layer?.cornerRadius = 11
+        chip.layer?.backgroundColor = NSColor(md: online ? 0xE8F8EC : 0xF0F1F3).cgColor
+        let dot = NSView(frame: NSRect(x: 8, y: 8, width: 6, height: 6))
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3
+        dot.layer?.backgroundColor = (online ? MdShellStyle.online : NSColor(md: 0xD0D2D6)).cgColor
+        status.frame = NSRect(x: 19, y: 3, width: statusWidth, height: 16)
+        chip.addSubview(dot)
+        chip.addSubview(status)
+        view.addSubview(chip)
+
+        let textRight = chip.frame.minX - 12
+        let name = MdShellStyle.label(row["label"] as? String ?? "", .systemFont(ofSize: 14, weight: .medium),
+                                      MdShellStyle.text)
+        var tag: NSView?
+        var tagWidth: CGFloat = 0
+        if let text = row["tag"] as? String {
+            let label = MdShellStyle.label(text, .systemFont(ofSize: 10.5), MdShellStyle.accent)
+            let size = label.fittingSize
+            let box = NSView(frame: NSRect(x: 0, y: 11, width: ceil(size.width) + 10, height: 16))
+            box.wantsLayer = true
+            box.layer?.cornerRadius = 4
+            box.layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
+            label.frame = NSRect(x: 5, y: (16 - ceil(size.height)) / 2, width: ceil(size.width) + 1, height: ceil(size.height))
+            box.addSubview(label)
+            tag = box
+            tagWidth = box.frame.width + 6
+        }
+        name.frame = NSRect(x: 56, y: 9, width: max(0, min(ceil(name.fittingSize.width) + 1, textRight - 56 - tagWidth)),
+                            height: 19)
+        view.addSubview(name)
+        if let tag = tag {
+            tag.frame.origin.x = name.frame.maxX + 6
+            view.addSubview(tag)
+        }
+        let detail = MdShellStyle.label(row["detail"] as? String ?? "", .monospacedDigitSystemFont(ofSize: 12, weight: .regular),
+                                        MdShellStyle.textMuted)
+        detail.frame = NSRect(x: 56, y: 30, width: textRight - 56, height: 16)
+        view.addSubview(detail)
+        return view
+    }
+}
+
+/// Round account avatar: the picture, else the initial on the brand
+/// gradient; a dark overlay with a camera on hover (spinner while busy).
+private final class MdAvatarView: MdHotView {
+    private let overlay = NSView()
+
+    init(image: NSImage?, initial: String, busy: Bool, change: String) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 56, height: 56))
+        wantsLayer = true
+        layer?.cornerRadius = 28
+        layer?.masksToBounds = true
+        if let image = image {
+            let face = CALayer()
+            face.frame = bounds
+            face.contents = image
+            face.contentsGravity = .resizeAspectFill
+            layer?.addSublayer(face)
+            layer?.borderWidth = 0.5
+            layer?.borderColor = NSColor.black.withAlphaComponent(0.06).cgColor
+        } else {
+            let gradient = CAGradientLayer()
+            gradient.frame = bounds
+            gradient.colors = [NSColor(md: 0x5397FF).cgColor, NSColor(md: 0x2678F6).cgColor]
+            gradient.startPoint = CGPoint(x: 0, y: 1)
+            gradient.endPoint = CGPoint(x: 1, y: 0)
+            layer?.addSublayer(gradient)
+            let letter = MdShellStyle.label(initial, .systemFont(ofSize: 56 * 0.42, weight: .semibold), .white)
+            letter.alignment = .center
+            let height = ceil(letter.fittingSize.height)
+            letter.frame = NSRect(x: 0, y: (56 - height) / 2, width: 56, height: height)
+            addSubview(letter)
+        }
+        overlay.frame = bounds
+        overlay.wantsLayer = true
+        overlay.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.42).cgColor
+        if busy {
+            let spinner = NSProgressIndicator(frame: NSRect(x: 19, y: 19, width: 18, height: 18))
+            spinner.style = .spinning
+            spinner.controlSize = .small
+            spinner.appearance = NSAppearance(named: .darkAqua)
+            spinner.startAnimation(nil)
+            overlay.addSubview(spinner)
+        } else {
+            let camera = NSImageView(frame: NSRect(x: 19, y: 11, width: 18, height: 18))
+            camera.image = MdShellStyle.symbol("camera", 13)
+            camera.contentTintColor = .white
+            let label = MdShellStyle.label(change, .systemFont(ofSize: 10.5, weight: .medium), .white)
+            label.alignment = .center
+            label.frame = NSRect(x: 0, y: 30, width: 56, height: 14)
+            overlay.addSubview(camera)
+            overlay.addSubview(label)
+        }
+        overlay.alphaValue = busy ? 1 : 0
+        addSubview(overlay)
+        onHover = { [weak self] hot in
+            guard let self = self, !busy else { return }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.12
+                self.overlay.animator().alphaValue = hot ? 1 : 0
+            }
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+/// Nickname with a pencil that brightens on hover.
+private final class MdNameLine: MdHotView {
+    init(_ name: String, maxWidth: CGFloat) {
+        super.init(frame: .zero)
+        let label = MdShellStyle.label(name, .systemFont(ofSize: 16, weight: .semibold), MdShellStyle.text)
+        let width = min(ceil(label.fittingSize.width) + 1, max(0, maxWidth - 20))
+        label.frame = NSRect(x: 0, y: 0, width: width, height: 21)
+        let pencil = NSImageView(frame: NSRect(x: width + 6, y: 3.5, width: 14, height: 14))
+        pencil.image = MdShellStyle.symbol("pencil", 11, weight: .medium)
+        addSubview(label)
+        addSubview(pencil)
+        frame.size = NSSize(width: pencil.frame.maxX, height: 21)
+        let paint: (Bool) -> Void = { hot in
+            pencil.contentTintColor = hot ? MdShellStyle.accent : MdShellStyle.textMuted
+            pencil.alphaValue = hot ? 1 : 0.45
+        }
+        paint(false)
+        onHover = paint
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+/// 退出登录: white pill that turns red on hover.
+private final class MdSignOutButton: MdHotView {
+    init(_ text: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 15
+        layer?.borderWidth = 1
+        let label = MdShellStyle.label(text, .systemFont(ofSize: 12.5, weight: .medium), MdShellStyle.textSecondary)
+        let size = label.fittingSize
+        label.frame = NSRect(x: 14, y: (30 - ceil(size.height)) / 2, width: ceil(size.width) + 1, height: ceil(size.height))
+        addSubview(label)
+        frame.size = NSSize(width: label.frame.maxX + 14, height: 30)
+        let paint: (Bool) -> Void = { [weak self] hot in
+            self?.layer?.backgroundColor = (hot ? NSColor(md: 0xFFF1F1) : .white).cgColor
+            self?.layer?.borderColor = NSColor(md: hot ? 0xF6C9CA : 0xEBEBEB).cgColor
+            label.textColor = hot ? NSColor(md: 0xE63E2A) : MdShellStyle.textSecondary
         }
         paint(false)
         onHover = paint

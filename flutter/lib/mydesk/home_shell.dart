@@ -21,6 +21,8 @@ import 'native/md_native.dart';
 import 'native/md_shell.dart';
 import 'pages/all_devices_page.dart'
     show mdAllDevicesNative, mdAllDevicesNativeEvent;
+import 'pages/account_page.dart'
+    show MdAccountNative, mdAccountNative, mdAccountNativeEvent;
 import 'pages/assist_page.dart' show mdAssistNative, mdAssistNativeEvent;
 import 'pages/device_page_native.dart'
     show MdDeviceNative, mdDeviceNative, mdDeviceNativeEvent;
@@ -83,6 +85,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     return current.page == MdNav.allDevices ||
         current.page == MdNav.favorites ||
         current.page == MdNav.assist ||
+        current.page == MdNav.account ||
         (current.page == MdNav.device && current.peer != null);
   }
 
@@ -114,19 +117,29 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     MdSettings.instance,
     MdServerSettings.instance,
     MdSetupState.instance,
+    MdAccountNative.instance,
   ];
-  bool _setupAttached = false;
 
-  /// MdSetupState polls only while the native 开始协助 page shows.
-  void _attachSetup(bool on) {
-    if (on == _setupAttached) return;
-    _setupAttached = on;
-    if (on) {
+  /// The native page on screen (page + account), for enter/leave work.
+  String? _shown;
+
+  void _showNative(MdNav? page) {
+    final username = gFFI.userModel.userName.value;
+    final key = page == null
+        ? null
+        : page == MdNav.account
+            ? '${page.name}:$username'
+            : page.name;
+    if (key == _shown) return;
+    final was = _shown;
+    _shown = key;
+    // MdSetupState polls only while the native 开始协助 page shows.
+    if (was == MdNav.assist.name) MdSetupState.instance.detach();
+    if (page == MdNav.assist) {
       MdSetupState.instance.attach();
       MdSettings.instance.load();
-    } else {
-      MdSetupState.instance.detach();
     }
+    if (page == MdNav.account) MdAccountNative.instance.enter(username);
   }
 
   bool _scheduled = false;
@@ -142,7 +155,10 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       }
       MdRemoteSessions.instance.watch();
       MdServiceReload.instance.start();
-      _subs.add(gFFI.userModel.userName.listen((_) => shellChanged()));
+      final user = gFFI.userModel;
+      for (final value in [user.userName, user.displayName, user.avatar]) {
+        _subs.add(value.listen((_) => shellChanged()));
+      }
       setState(() {});
       shellChanged();
     });
@@ -158,7 +174,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       unawaited(sub.cancel());
     }
     MdRemoteSessions.instance.unwatch();
-    _attachSetup(false);
+    _showNative(null);
     MdShell.off();
   }
 
@@ -176,7 +192,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
 
   void _report() {
     final native = shellNativePage(shellNav) && !shellFullWindow;
-    _attachSetup(native && mdHomePage(shellNav).page == MdNav.assist);
+    _showNative(native ? mdHomePage(shellNav).page : null);
     if (shellFullWindow) {
       MdShell.off();
       return;
@@ -229,6 +245,9 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         return mdFavoritesNative();
       case MdNav.assist:
         return mdAssistNative();
+      case MdNav.account:
+        return mdAccountNative(
+            gFFI.userModel.userName.value, MdDevices.instance.accountPeers);
       default:
         return mdAllDevicesNative(MdDevices.instance.all);
     }
@@ -379,6 +398,8 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         if (peer != null) {
           await mdDeviceNativeEvent(context, peer, id, value, _remoteBlocked);
         }
+      case 'page' when mdHomePage(shellNav).page == MdNav.account:
+        await mdAccountNativeEvent(context, id, value, _remoteBlocked);
       case 'page' when mdHomePage(shellNav).page == MdNav.assist:
         await mdAssistNativeEvent(
             context, id, value, _remoteBlocked, shellChanged);

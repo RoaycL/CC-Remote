@@ -6,14 +6,146 @@ import 'package:get/get.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../account.dart';
-import '../account/profile.dart' show MdProfile;
+import '../account/profile.dart' show MdProfile, mdAvatarImage;
 import '../account/profile_ui.dart';
 import '../devices.dart';
 import '../devices/device_actions.dart' show mdPeerOnline;
 import '../devices/device_groups.dart' show isThisDevice;
 import '../theme.dart';
 import '../i18n/i18n.dart';
+import '../native/md_shell.dart' show MdShell, mdPlatformSymbol;
 import '../widgets/incoming_banner.dart' show MdIncomingState;
+
+/// macOS native shell: what the native 「我的」 page needs beyond the
+/// models: the email lookup and the avatar upload state.
+class MdAccountNative extends ChangeNotifier {
+  MdAccountNative._();
+  static final instance = MdAccountNative._();
+
+  String _username = '';
+  int _lookup = 0;
+
+  /// The email; null while loading or after a failure ([_emailFailed]).
+  String? _email;
+  bool _emailFailed = false;
+  bool _busy = false;
+
+  /// The page was opened for [username]: refresh the profile and email.
+  void enter(String username) {
+    MdProfile.sync(force: true);
+    _username = username;
+    _load();
+  }
+
+  void _load() {
+    final lookup = ++_lookup;
+    _email = null;
+    _emailFailed = false;
+    notifyListeners();
+    fetchMdAccountEmail(_username).then((value) {
+      if (lookup != _lookup) return;
+      _email = value;
+      notifyListeners();
+    }, onError: (_) {
+      if (lookup != _lookup) return;
+      _emailFailed = true;
+      notifyListeners();
+    });
+  }
+
+  void _setBusy(bool busy) {
+    _busy = busy;
+    notifyListeners();
+  }
+}
+
+/// The native 「我的」 page's state (MdAccountPage in md_shell.swift).
+Map<String, Object?> mdAccountNative(String username, Iterable<Peer> peers) {
+  final user = gFFI.userModel;
+  final state = MdAccountNative.instance;
+  final image = mdAvatarImage(user.avatar.value);
+  final avatar =
+      image is MemoryImage ? MdShell.image('avatar', image.bytes) : null;
+  final devices = peers.toList()
+    ..sort((a, b) =>
+        isThisDevice(a) == isThisDevice(b) ? 0 : (isThisDevice(a) ? -1 : 1));
+  final handle = '@$username';
+  final email = state._email;
+  return {
+    'kind': 'account',
+    if (avatar != null) 'avatar': avatar,
+    'initial': mdAvatarInitial(user.displayNameOrUserName),
+    'busy': state._busy,
+    'avatarTip': tr('更换头像'),
+    'avatarChange': tr('更换'),
+    // Without a picture the avatar opens the file picker directly.
+    if (user.avatar.value.isNotEmpty)
+      'avatarMenu': [
+        {'t': 'item', 'id': 0, 'label': tr('更换头像…')},
+        {'t': 'item', 'id': 1, 'label': tr('移除头像'), 'destructive': true},
+      ],
+    'name': user.displayNameOrUserName,
+    'nameTip': tr('修改昵称'),
+    'handle': state._emailFailed
+        ? '$handle · '
+        : email == null
+            ? '$handle · ${tr('加载中…')}'
+            : '$handle · ${email.isEmpty ? tr('未设置邮箱') : email}',
+    if (state._emailFailed) 'retry': tr('邮箱加载失败，重试'),
+    'signOut': tr('退出登录'),
+    'sections': [
+      {
+        'title': tr('账号安全'),
+        'rows': [
+          {
+            'id': 'password',
+            'symbol': 'lock',
+            'label': tr('修改密码'),
+            'value': tr('网页账号中心'),
+          },
+        ],
+      },
+      {
+        'title': tr('我的设备'),
+        if (devices.isNotEmpty) 'trailing': tr('{0} 台', [devices.length]),
+        if (devices.isEmpty) 'empty': tr('暂无账号设备'),
+        'rows': [
+          for (final p in devices)
+            {
+              'symbol': mdPlatformSymbol(p),
+              'label': mdDisplayName(p),
+              if (isThisDevice(p)) 'tag': tr('本机'),
+              'detail': formatID(p.id),
+              'online': mdPeerOnline(p),
+              'status': mdPeerOnline(p) ? tr('在线') : tr('离线'),
+            },
+        ],
+      },
+    ],
+  };
+}
+
+/// Runs what the native 「我的」 page reports. The whole page sits behind
+/// mdRemoteConfigGuard ([blocked]).
+Future<void> mdAccountNativeEvent(BuildContext context, String? id,
+    Object? value, Future<bool> Function() blocked) async {
+  if (await blocked() || !context.mounted) return;
+  final state = MdAccountNative.instance;
+  switch (id) {
+    case 'avatar':
+      if (state._busy) return;
+      final action = value == 1 ? 'remove' : 'pick';
+      await mdAvatarAction(context, action, state._setBusy);
+    case 'nickname':
+      await showMdNicknameDialog(context);
+    case 'signOut':
+      logOutConfirmDialog();
+    case 'retry':
+      state._load();
+    case 'row':
+      if (value == 'password') await openMdAccountCenter();
+  }
+}
 
 /// 「我的」: a profile header, then grouped list sections in the style of
 /// macOS settings — whole rows are the click targets, with a quiet value and

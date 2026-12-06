@@ -12,7 +12,7 @@ import 'profile.dart';
 
 const int kMdNicknameMax = 24;
 
-String _initial(String s) {
+String mdAvatarInitial(String s) {
   final t = s.trim();
   return t.isEmpty ? '?' : t.characters.first.toUpperCase();
 }
@@ -39,7 +39,7 @@ class _MdAccountAvatarState extends State<MdAccountAvatar> {
     return Obx(() {
       final user = gFFI.userModel;
       final image = mdAvatarImage(user.avatar.value);
-      final letter = _initial(user.displayNameOrUserName);
+      final letter = mdAvatarInitial(user.displayNameOrUserName);
       Widget face = Container(
         width: size,
         height: size,
@@ -293,7 +293,13 @@ Future<void> mdChangeAvatar(
       ],
     );
   }
-  if (action == null) return;
+  if (action == null || !context.mounted) return;
+  await mdAvatarAction(context, action, onBusy);
+}
+
+/// Runs an avatar menu choice: 'pick' (更换头像…) or 'remove' (移除头像).
+Future<void> mdAvatarAction(
+    BuildContext context, String action, ValueChanged<bool> onBusy) async {
   if (action == 'remove') {
     if (!context.mounted) return;
     final ok = await showMdConfirm(context,
