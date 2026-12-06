@@ -56,8 +56,14 @@ fn try_hold_ui_lock() -> bool {
     }
     match try_lock(UI_LOCK) {
         Ok(Some(guard)) => {
+            #[cfg(target_os = "macos")]
+            let favorites_before = LocalConfig::get_fav();
             if LocalConfig::refresh_from_file(None).is_err() {
                 log::warn!("Could not refresh local settings after taking the relay lock");
+            }
+            #[cfg(target_os = "macos")]
+            if favorites_before != LocalConfig::get_fav() {
+                crate::md_bridge_events::peers_changed();
             }
             *held = Some(guard);
             true
@@ -210,8 +216,15 @@ async fn tick(client: &Client, cache: &mut Option<(Account, Snapshot)>) -> Resul
             }
             let scope = serde_json::to_string(&[&account.server, &account.user])?;
             if preferences.option(OWNER) != scope {
-                tokio::task::spawn_blocking(move || {
-                    LocalConfig::refresh_from_file(Some((OWNER, &scope)))
+                tokio::task::spawn_blocking(move || -> ResultType<()> {
+                    #[cfg(target_os = "macos")]
+                    let favorites_before = LocalConfig::get_fav();
+                    LocalConfig::refresh_from_file(Some((OWNER, &scope)))?;
+                    #[cfg(target_os = "macos")]
+                    if favorites_before != LocalConfig::get_fav() {
+                        crate::md_bridge_events::peers_changed();
+                    }
+                    Ok(())
                 })
                 .await??;
             }

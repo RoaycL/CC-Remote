@@ -7260,12 +7260,70 @@ def patch_file_list_mac_uu(overlay):
 
 def patch_macos_swift_bridge(overlay):
     anchor = '#[cfg(target_os = "macos")]\nmod manual_update;'
+    previous = (
+        anchor
+        + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_swift_bridge.rs"]\nmod md_swift_bridge;'
+    )
     overlay.literal(
         "src/lib.rs",
-        "Include the macOS Swift C-ABI bridge prototype",
+        "Include the macOS Swift C-ABI bridge and event hooks",
         anchor,
-        anchor
-        + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_swift_bridge.rs"]\nmod md_swift_bridge;',
+        previous
+        + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_events.rs"]\nmod md_bridge_events;',
+        previous=previous,
+    )
+
+    anchor = 'dispatch = "0.2"\ncore-foundation = "0.9"\n'
+    overlay.literal(
+        "Cargo.toml", "macOS peer config observer dependency", anchor,
+        anchor + 'fsevent-sys = "4.1"\n',
+    )
+    anchor = ' "fruitbasket",\n "gtk",\n "hbb_common",\n'
+    overlay.literal(
+        "Cargo.lock", "macOS peer config observer lock entry", anchor,
+        anchor.replace(' "gtk",\n', ' "fsevent-sys",\n "gtk",\n'),
+    )
+
+    path = "src/ui_interface.rs"
+    anchor = "pub fn store_fav(fav: Vec<String>) {\n    LocalConfig::set_fav(fav);\n"
+    overlay.literal(
+        path, "Invalidate Swift peers after storing favorites", anchor,
+        anchor + '    #[cfg(target_os = "macos")]\n    crate::md_bridge_events::peers_changed();\n',
+    )
+    anchor = "    let is_cm = crate::common::is_cm();\n\n    loop {\n"
+    overlay.literal(
+        path, "Start Swift event delivery with main IPC status sync", anchor,
+        anchor.replace(
+            "\n\n    loop {\n",
+            '\n    #[cfg(target_os = "macos")]\n'
+            "    let mut bridge_status = (!is_cm).then(|| {\n"
+            "        crate::md_bridge_events::start();\n"
+            "        UI_STATUS.lock().unwrap().status_num\n"
+            "    });\n\n    loop {\n",
+        ),
+    )
+    anchor = (
+        "                                };\n"
+        "                            }\n"
+        "                            Ok(Some(ipc::Data::ControlPermissionsRemoteModify(v))) => {\n"
+    )
+    overlay.literal(
+        path, "Publish Swift online status transitions", anchor,
+        anchor.replace(
+            "};\n",
+            '};\n                                #[cfg(target_os = "macos")]\n'
+            "                                crate::md_bridge_events::online_changed(&mut bridge_status, x as i32);\n",
+        ),
+    )
+    anchor = "        };\n        sleep(1.).await;\n    }\n}\n\n#[allow(dead_code)]\npub fn option_synced()"
+    overlay.literal(
+        path, "Publish Swift offline status after IPC failure", anchor,
+        anchor.replace(
+            "        sleep(1.).await;",
+            '        #[cfg(target_os = "macos")]\n'
+            "        crate::md_bridge_events::online_changed(&mut bridge_status, -1);\n"
+            "        sleep(1.).await;",
+        ),
     )
 
 
