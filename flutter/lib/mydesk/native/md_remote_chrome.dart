@@ -33,7 +33,8 @@ class MdRemoteChrome {
   static SessionID newSessionId() => Uuid().v4obj();
 
   static bool get requested =>
-      bind.mainGetLocalOption(key: 'md-native-remote-chrome') == 'Y';
+      mdNativeAvailable &&
+      bind.mainGetLocalOption(key: 'md-native-remote-chrome') != 'N';
 
   static Future<void> attach() async {
     _channel.setMethodCallHandler((call) async {
@@ -46,10 +47,11 @@ class MdRemoteChrome {
           throw MissingPluginException(call.method);
       }
     });
+    final panels = MdRemotePanels.requested;
     try {
       stateGlobal.nativeRemoteChrome = await mdNativeChannel.invokeMethod<bool>(
             'remoteChromeAttach',
-            {'height': kDesktopRemoteTabBarHeight},
+            {'height': kDesktopRemoteTabBarHeight, 'panels': panels},
           ) ==
           true;
     } on MissingPluginException {
@@ -57,10 +59,9 @@ class MdRemoteChrome {
     } on PlatformException catch (error) {
       debugPrint('Native remote chrome attach: $error');
     }
+    MdRemotePanels.enabled = stateGlobal.nativeRemoteChrome && panels;
     if (!stateGlobal.nativeRemoteChrome) {
       _channel.setMethodCallHandler(null);
-    } else if (MdRemotePanels.requested) {
-      MdRemotePanels.enabled = await _send<bool>('enablePanels') == true;
     }
   }
 
@@ -96,7 +97,12 @@ class MdRemoteChromeHost extends StatefulWidget {
 
 class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
   DesktopTabState get _state => widget.controller.state.value;
-  TabInfo? get _selected => _state.tabs.isEmpty ? null : _state.selectedTabInfo;
+  TabInfo? get _selected {
+    final state = _state;
+    return state.selected >= 0 && state.selected < state.tabs.length
+        ? state.tabs[state.selected]
+        : null;
+  }
   FFI? _watched;
   VoidCallback? _detachUnlock;
 
@@ -140,7 +146,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                 if (data?.speed != null) data!.speed!,
               ];
               WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (!mounted) return;
+                if (!mounted || !identical(page, _selected?.page)) return;
                 if (!identical(ffi, _watched)) {
                   _detachUnlock?.call();
                   _watched = ffi;
@@ -222,28 +228,37 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
     final ffi = session.connected.value;
     final tabMenu = action == 'tabMenu';
     final panels = MdRemotePanels.enabled;
+    final ready = ffi != null && ffi.ffiModel.waitForFirstImage.isFalse;
+    final manager = ffi?.dialogManager;
+    final generation = manager == null ? null : mdNativeDismissCount(manager);
     bool current() =>
         mounted &&
         _state.tabs.contains(target) &&
         (tabMenu || identical(_selected, target)) &&
-        ffi?.closed != true;
+        identical(session.connected.value, ffi) &&
+        ffi?.closed != true &&
+        (!ready || ffi.ffiModel.waitForFirstImage.isFalse) &&
+        (manager == null || mdNativeDismissCount(manager) == generation);
     bool unblocked() =>
         current() &&
         ModalRoute.of(context)?.isCurrent != false &&
-        ffi?.dialogManager.hasOverlays != true;
+        (tabMenu || manager?.hasOverlays != true);
     bool panelCurrent() =>
         unblocked() && ffi?.ffiModel.waitForFirstImage.isFalse == true;
     if (!current()) return;
 
-    Future<int?> present(List<Map<String, Object?>> items) => current()
-        ? MdRemoteChrome._send<int>(
-            'menu', {'sessionID': sessionID, 'items': items})
-        : Future.value();
+    Future<int?> present(List<Map<String, Object?>> items) async {
+      if (!unblocked()) return null;
+      final choice = await MdRemoteChrome._send<int>(
+          'menu', {'sessionID': sessionID, 'items': items});
+      // macOS replies -1 on dismissal; null means presentation failed.
+      if (choice != null || !isMacOS || !unblocked()) return choice;
+      return _flutterMenu(items);
+    }
 
-    final ready = ffi != null && ffi.ffiModel.waitForFirstImage.isFalse;
     Future<int?> presentPanel(Map<String, Object?> state) =>
         !panelCurrent() || ffi == null
-            ? Future.value()
+            ? Future.value(-1)
             : mdWhileRemoteUnblocked(
                 ffi,
                 panelCurrent,
@@ -256,12 +271,27 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                     'panelDismiss', {'sessionID': sessionID})),
               );
 
-    if (panels && !unblocked()) return;
+    Future<int?> panelWithFallback(Map<String, Object?> state) async {
+      final choice = await presentPanel(state);
+      if (choice != null || !isMacOS || !panelCurrent()) return choice;
+      return _flutterMenu(
+        (state['items'] as List).cast<Map<String, Object?>>(),
+        title: state['title'] as String?,
+      );
+    }
+
+    if (!unblocked()) return;
     if (panels && action == 'info' && ready) {
       await showMdNativeConnectionInfo(
         ffi,
         session,
-        present: presentPanel,
+        present: (state) async {
+          final choice = await presentPanel(state);
+          if (choice == null && isMacOS && panelCurrent()) {
+            await showMdConnectionInfo(context, ffi, session, centered: true);
+          }
+          return choice;
+        },
         update: (state) => MdRemoteChrome._send<void>(
             'panelUpdate', {...state, 'sessionID': sessionID}),
         current: panelCurrent,
@@ -294,8 +324,8 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         ffi,
         session,
         present: present,
-        current: panels ? panelCurrent : current,
-        panel: panels ? presentPanel : null,
+        current: panelCurrent,
+        panel: panels ? panelWithFallback : null,
         confirmLock: panels ? (run) => confirm(ffi, run) : null,
         customQuality: panels
             ? (fallback) => mdShowRemoteCustomQuality(ffi, panelCurrent, fallback)
@@ -314,9 +344,12 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         final pi = ffi.ffiModel.pi;
         final canSwitch = myDeskCanSwitchDisplay(ffi);
         void select(int index) {
+          final live = ffi.ffiModel.pi;
           if (myDeskCanSwitchDisplay(ffi) &&
-              pi.currentDisplay != index &&
-              (index == kAllDisplayValue || index < pi.displays.length)) {
+              live.currentDisplay != index &&
+              (index == kAllDisplayValue
+                  ? live.isSupportMultiDisplay && live.displays.length > 1
+                  : index < live.displays.length)) {
             myDeskSwitchDisplay(ffi, index);
           }
         }
@@ -430,17 +463,56 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
     ];
     final displayPanel = panels && action == 'display';
     final chosen = displayPanel
-        ? await presentPanel({
+        ? await panelWithFallback({
             'title': translate('Select Monitor'),
             'items': items,
           })
         : await present(items);
-    final valid =
-        displayPanel ? panelCurrent() : (panels ? unblocked() : current());
+    final valid = displayPanel ? panelCurrent() : unblocked();
     if (valid && chosen != null && chosen >= 0 && chosen < options.length) {
       await options[chosen].$2?.call();
     }
   }
+
+  Future<int?> _flutterMenu(List<Map<String, Object?>> items, {String? title}) =>
+      showDialog<int>(
+        context: context,
+        builder: (dialog) {
+          Widget row(Map<String, Object?> item) {
+            final label = Text(item['label'] as String? ?? '');
+            switch (item['t']) {
+              case 'sep':
+                return const Divider();
+              case 'header':
+                return ListTile(title: label);
+              case 'sub':
+                return ExpansionTile(
+                  title: label,
+                  children: (item['children'] as List)
+                      .cast<Map<String, Object?>>()
+                      .map(row)
+                      .toList(),
+                );
+              default:
+                return ListTile(
+                  title: label,
+                  subtitle:
+                      item['hint'] is String ? Text(item['hint'] as String) : null,
+                  trailing: item['checked'] == true ? const Icon(Icons.check) : null,
+                  enabled: item['enabled'] == true,
+                  onTap: item['enabled'] == true
+                      ? () => Navigator.of(dialog).pop(item['id'] as int?)
+                      : null,
+                );
+            }
+          }
+
+          return SimpleDialog(
+            title: title == null ? null : Text(title),
+            children: items.map(row).toList(),
+          );
+        },
+      );
 
   Future<void> _closeTab(TabInfo tab) async {
     if (tab.onTabCloseButton == null) return;

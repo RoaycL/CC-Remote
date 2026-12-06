@@ -33,19 +33,20 @@ final class MdRemotePanel: NSObject, NSPopoverDelegate {
     func show(below anchor: NSView) {
         popover.show(relativeTo: anchor.bounds, of: anchor,
                      preferredEdge: anchor.isFlipped ? .maxY : .minY)
-        if !popover.isShown { finish() }
+        if !popover.isShown { finish(nil) }
     }
 
     func close() {
         if popover.isShown { popover.close() }
+        else { finish(-1) }
     }
 
-    func popoverDidClose(_ notification: Notification) { finish() }
+    func popoverDidClose(_ notification: Notification) { finish(selection ?? -1) }
 
-    private func finish() {
+    private func finish(_ answer: Int?) {
         let reply = done
         done = nil
-        reply?(selection)
+        reply?(answer)
     }
 
     private final class Model: ObservableObject {

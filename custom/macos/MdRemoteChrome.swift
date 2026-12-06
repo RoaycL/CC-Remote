@@ -24,15 +24,16 @@ final class MdRemoteChrome: NSVisualEffectView {
         ("more", "ellipsis"), ("close", "power"),
     ]
 
-    private weak var flutterRoot: NSView?
     private weak var flutterResponder: NSView?
     private let channel: FlutterMethodChannel
+    private let releaseRelativeCapture: () -> Void
     private let strip = MdRemoteTabScrollView()
     private let tabs = NSStackView()
     private let signal = NSTextField(labelWithString: "")
     private let info = MdRemoteChromeButton(symbol: nil)
     private var panelsEnabled = false
     private var panel: MdRemotePanel?
+    private weak var trackedMenu: NSMenu?
     private let leading: NSLayoutConstraint
     private var buttons: [String: MdRemoteChromeButton] = [:]
     private var observers: [NSObjectProtocol] = []
@@ -41,25 +42,37 @@ final class MdRemoteChrome: NSVisualEffectView {
     private var pending: (sessionID: String, anchor: NSView)?
     private var canvasFocused: Bool?
     private var sheetBeginning = false
+    private var closing = false
+    private var lastSnapshot: NSDictionary?
 
-    static func attach(_ registrar: FlutterPluginRegistrar, height: CGFloat) -> Bool {
-        guard let controller = registrar.view?.window?.contentViewController as? FlutterViewController
+    static func attach(_ registrar: FlutterPluginRegistrar, height: CGFloat, panels: Bool,
+                       releaseRelativeCapture: @escaping () -> Void) -> Bool {
+        guard Thread.isMainThread, let responder = registrar.view, responder.acceptsFirstResponder,
+              let controller = responder.window?.contentViewController as? FlutterViewController
         else { return false }
         let root = controller.view
+        guard responder === root || responder.isDescendant(of: root) else { return false }
         if root.subviews.contains(where: { $0 is MdRemoteChrome }) { return true }
-        let bar = MdRemoteChrome(root: root, messenger: registrar.messenger, height: height)
+        let bar = MdRemoteChrome(root: root, responder: responder, messenger: registrar.messenger,
+                                 height: height, releaseRelativeCapture: releaseRelativeCapture)
+        if panels && !bar.enablePanels() {
+            bar.channel.setMethodCallHandler(nil)
+            bar.removeFromSuperview()
+            return false
+        }
         bar.observeWindow()
         return true
     }
 
-    private init(root: NSView, messenger: FlutterBinaryMessenger, height: CGFloat) {
+    private init(root: NSView, responder: NSView, messenger: FlutterBinaryMessenger,
+                 height: CGFloat, releaseRelativeCapture: @escaping () -> Void) {
+        self.releaseRelativeCapture = releaseRelativeCapture
         let row = NSStackView()
         leading = row.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 88)
         channel = FlutterMethodChannel(name: "mydesk/remote_chrome", binaryMessenger: messenger)
         super.init(frame: .zero)
 
-        flutterRoot = root
-        flutterResponder = findResponder(in: root)
+        flutterResponder = responder
         material = .titlebar
         blendingMode = .withinWindow
         translatesAutoresizingMaskIntoConstraints = false
@@ -109,7 +122,7 @@ final class MdRemoteChrome: NSVisualEffectView {
         buttons["close"]?.contentTintColor = MdPalette.danger
 
         channel.setMethodCallHandler { [weak self] call, result in
-            guard let self = self else { result(nil); return }
+            guard let self = self, !self.closing else { result(nil); return }
             let args = call.arguments as? [String: Any] ?? [:]
             switch call.method {
             case "snapshot":
@@ -117,8 +130,6 @@ final class MdRemoteChrome: NSVisualEffectView {
                 result(nil)
             case "menu":
                 self.showMenu(args, result: result)
-            case "enablePanels":
-                result(self.enablePanels())
             case "panel":
                 self.showPanel(args, result: result)
             case "panelUpdate":
@@ -151,6 +162,7 @@ final class MdRemoteChrome: NSVisualEffectView {
             NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
             NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification,
             NSWindow.willCloseNotification,
+            NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification,
             NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
         ].map { name in
             nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
@@ -159,14 +171,29 @@ final class MdRemoteChrome: NSVisualEffectView {
                 case NSWindow.willBeginSheetNotification:
                     self.sheetBeginning = true
                     self.publishFocus(false)
+                    self.trackedMenu?.cancelTracking()
+                    self.panel?.close()
+                case NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification:
+                    self.publishFocus(false)
+                    self.trackedMenu?.cancelTracking()
                     self.panel?.close()
                 case NSWindow.willCloseNotification:
+                    self.closing = true
+                    self.publishFocus(false)
+                    self.trackedMenu?.cancelTracking()
+                    self.panel?.close()
+                    self.pending = nil
+                    if let window = self.window { _ = MdFormSheet.dismissRemoteForm(in: window) }
+                    self.channel.setMethodCallHandler(nil)
+                    self.observers.forEach { nc.removeObserver($0) }
+                    self.observers.removeAll()
                     self.panel?.close()
                 case NSWindow.didEndSheetNotification:
                     self.sheetBeginning = false
                     DispatchQueue.main.async { [weak self] in self?.restoreCanvas() }
                 case NSWindow.didResignKeyNotification:
                     self.publishFocus(false)
+                    self.trackedMenu?.cancelTracking()
                 default:
                     self.restoreCanvas()
                     self.updateLeadingInset()
@@ -187,10 +214,11 @@ final class MdRemoteChrome: NSVisualEffectView {
 
     private var canUseCanvas: Bool {
         guard let window = window else { return false }
-        return window.isKeyWindow && !sheetBeginning && window.attachedSheet == nil && pending == nil
+        return !closing && window.isKeyWindow && !sheetBeginning && window.attachedSheet == nil && pending == nil
     }
 
     private func publishFocus(_ focused: Bool) {
+        if !focused { releaseRelativeCapture() }
         guard canvasFocused != focused else { return }
         canvasFocused = focused
         channel.invokeMethod("canvasFocus", arguments: focused)
@@ -198,22 +226,12 @@ final class MdRemoteChrome: NSVisualEffectView {
 
     private func restoreCanvas() {
         guard canUseCanvas, let window = window else { return }
-        let target = flutterResponder ?? flutterRoot.flatMap { findResponder(in: $0) }
-        if let target = target, target.window === window, window.makeFirstResponder(target) {
-            flutterResponder = target
-            publishFocus(true)
+        guard let target = flutterResponder, target.window === window else {
+            publishFocus(false)
+            return
         }
-    }
-
-    private func findResponder(in root: NSView) -> NSView? {
-        guard root !== self else { return nil }
-        if root.acceptsFirstResponder && NSStringFromClass(type(of: root)) == "FlutterView" {
-            return root
-        }
-        for child in root.subviews {
-            if let responder = findResponder(in: child) { return responder }
-        }
-        return root.acceptsFirstResponder ? root : nil
+        if window.firstResponder !== target { _ = window.makeFirstResponder(target) }
+        publishFocus(window.firstResponder === target)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -223,6 +241,9 @@ final class MdRemoteChrome: NSVisualEffectView {
     }
 
     private func update(_ args: [String: Any]) {
+        let snapshot = NSDictionary(dictionary: args)
+        guard lastSnapshot != snapshot else { return }
+        lastSnapshot = snapshot
         let nextRows = (args["tabs"] as? [[String: Any]] ?? []).compactMap(Tab.init)
         let nextSelected = args["selected"] as? String
         let labels = args["labels"] as? [String: String] ?? [:]
@@ -230,7 +251,10 @@ final class MdRemoteChrome: NSVisualEffectView {
             let switched = selected != nextSelected
             rows = nextRows
             selected = nextSelected
-            if switched { panel?.close() }
+            if switched {
+                trackedMenu?.cancelTracking()
+                panel?.close()
+            }
             rebuildTabs(closeLabel: labels["close"] ?? "")
             if switched { restoreCanvas() }
         }
@@ -290,27 +314,44 @@ final class MdRemoteChrome: NSVisualEffectView {
     }
 
     private func canPresentPanel(_ id: String) -> Bool {
-        guard panelsEnabled, let pending = pending, pending.sessionID == id,
+        guard !closing, panelsEnabled, let pending = pending, pending.sessionID == id,
               selected == id, let window = window, window.isKeyWindow,
               pending.anchor.window === window, !sheetBeginning, window.attachedSheet == nil
         else { return false }
         return true
     }
 
+    private static func chrome(in window: NSWindow?) -> MdRemoteChrome? {
+        window?.contentViewController?.view.subviews.compactMap { $0 as? MdRemoteChrome }.first
+    }
+
+    static func canCaptureRelativeMouse(in window: NSWindow?) -> Bool {
+        guard let window = window else { return false }
+        return chrome(in: window)?.canUseCanvas ?? true
+    }
+
     static func canShowForm(_ id: String, in window: NSWindow?) -> Bool {
-        let chrome = window?.contentViewController?.view.subviews
-            .compactMap { $0 as? MdRemoteChrome }.first
+        let chrome = chrome(in: window)
         return chrome?.canPresentPanel(id) == true && chrome?.panel == nil
     }
 
     private func showPanel(_ args: [String: Any], result: @escaping FlutterResult) {
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, let id = args["sessionID"] as? String,
+            guard let self = self, !self.closing, let window = self.window,
+                  window.isKeyWindow, !self.sheetBeginning, window.attachedSheet == nil
+            else { result(-1); return }
+            guard let id = args["sessionID"] as? String,
                   self.canPresentPanel(id), self.panel == nil, let anchor = self.pending?.anchor
             else { result(nil); return }
             let panel = MdRemotePanel(args) { [weak self] answer in
                 self?.panel = nil
-                DispatchQueue.main.async { result(answer) }
+                DispatchQueue.main.async { [weak self] in
+                    if let choice = answer, choice >= 0, self?.canPresentPanel(id) != true {
+                        result(-1)
+                    } else {
+                        result(answer)
+                    }
+                }
             }
             self.panel = panel
             panel.show(below: anchor)
@@ -363,11 +404,9 @@ final class MdRemoteChrome: NSVisualEffectView {
         publishFocus(false)
         channel.invokeMethod("action", arguments: ["sessionID": sessionID, "action": action]) {
             [weak self] _ in
-            guard let self = self else { return }
-            self.pending = nil
-            if self.panelsEnabled {
-                DispatchQueue.main.async { [weak self] in self?.restoreCanvas() }
-            } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, !self.closing else { return }
+                self.pending = nil
                 self.restoreCanvas()
             }
         }
@@ -375,14 +414,20 @@ final class MdRemoteChrome: NSVisualEffectView {
 
     private func showMenu(_ args: [String: Any], result: @escaping FlutterResult) {
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, let pending = self.pending,
-                  args["sessionID"] as? String == pending.sessionID,
-                  self.rows.contains(where: { $0.id == pending.sessionID }),
-                  let window = self.window, window.isKeyWindow, !self.sheetBeginning,
-                  window.attachedSheet == nil, pending.anchor.window === window,
-                  let items = args["items"] as? [[String: Any]]
+            guard let self = self, !self.closing, let window = self.window,
+                  window.isKeyWindow, !self.sheetBeginning, window.attachedSheet == nil,
+                  let pending = self.pending, args["sessionID"] as? String == pending.sessionID,
+                  self.rows.contains(where: { $0.id == pending.sessionID })
+            else { result(-1); return }
+            guard pending.anchor.window === window, let items = args["items"] as? [[String: Any]]
             else { result(nil); return }
-            result(MdNativeMenu.popUp(items, below: pending.anchor, alignLeft: false))
+            let choice = MdNativeMenu.popUp(items, below: pending.anchor, alignLeft: false) {
+                self.trackedMenu = $0
+            }
+            self.trackedMenu = nil
+            guard !self.closing, window.isKeyWindow, !self.sheetBeginning, window.attachedSheet == nil
+            else { result(-1); return }
+            result(choice ?? -1)
         }
     }
 }

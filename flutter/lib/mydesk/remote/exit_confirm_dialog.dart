@@ -17,26 +17,29 @@ Future<bool> canCloseMyDeskSession(
   final page = controller.widget(id);
   if (!context.mounted || page is! RemotePage) return false;
 
+  bool current() => context.mounted && identical(controller.widget(id), page);
   if (bind.getLocalFlutterOption(k: _skipExitConfirm) != 'Y' &&
-      !await _confirmExit(context, page)) {
+      !await _confirmExit(context, page, current)) {
     return false;
   }
-  if (!context.mounted || !identical(controller.widget(id), page)) {
-    return false;
-  }
+  if (!current()) return false;
   final cancelled = await desktopTryShowTabAuditDialogCloseCancelled(
     id: id,
     tabController: controller,
   );
-  return !cancelled &&
-      context.mounted &&
-      identical(controller.widget(id), page);
+  return !cancelled && current();
 }
 
-Future<bool> _confirmExit(BuildContext context, RemotePage page) async {
+Future<bool> _confirmExit(
+    BuildContext context, RemotePage page, bool Function() current) async {
   final state = page.toolbarState as MyDeskSessionState;
-  state.connected.value?.inputModel.enterOrLeave(false);
-  final deviceName = myDeskDeviceName(page.id, state.connected.value);
+  final ffi = state.connected.value;
+  ffi?.inputModel.enterOrLeave(false);
+  final owner = MdRemotePanels.enabled ? ffi?.dialogManager : null;
+  final generation = owner == null ? null : mdNativeDismissCount(owner);
+  bool valid() =>
+      current() && (owner == null || mdNativeDismissCount(owner) == generation);
+  final deviceName = myDeskDeviceName(page.id, ffi);
   // macOS: a native sheet on the session window.
   final native = await mdNativeAlert(
     title: tr('退出远程连接'),
@@ -44,8 +47,9 @@ Future<bool> _confirmExit(BuildContext context, RemotePage page) async {
     buttons: [tr('确定'), tr('取消')],
     cancel: 1,
     checkbox: tr('不再提示'),
-    owner: MdRemotePanels.enabled ? state.connected.value?.dialogManager : null,
+    owner: owner,
   );
+  if (!valid()) return false;
   if (native != null) {
     if (native.button != 0) return false;
     if (native.checked) {
@@ -61,6 +65,7 @@ Future<bool> _confirmExit(BuildContext context, RemotePage page) async {
       child: _ExitConfirmDialog(deviceName: deviceName),
     ),
   );
+  if (!valid()) return false;
   if (skip == true) {
     await bind.setLocalFlutterOption(k: _skipExitConfirm, v: 'Y');
   }

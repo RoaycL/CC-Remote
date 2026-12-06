@@ -2,7 +2,8 @@
 // Channel "mydesk/native" is registered for the main window and every
 // multi-window engine (remote sessions, file transfer).
 enum MdNative {
-    static func register(_ registrar: FlutterPluginRegistrar) {
+    static func register(_ registrar: FlutterPluginRegistrar,
+                         releaseRelativeCapture: @escaping () -> Void) {
         MdAppearance.apply()
         if #available(macOS 11, *) { MdFileTransferWindowController.register(registrar) }
         let channel = FlutterMethodChannel(name: "mydesk/native", binaryMessenger: registrar.messenger)
@@ -11,9 +12,12 @@ enum MdNative {
             case "remoteChromeAttach":
                 guard #available(macOS 11, *),
                       let args = call.arguments as? [String: Any],
-                      let height = args["height"] as? NSNumber, height.doubleValue > 0
+                      let height = args["height"] as? NSNumber,
+                      height.doubleValue.isFinite, height.doubleValue > 0
                 else { result(false); return }
-                result(MdRemoteChrome.attach(registrar, height: CGFloat(height.doubleValue)))
+                result(MdRemoteChrome.attach(registrar, height: CGFloat(height.doubleValue),
+                                             panels: args["panels"] as? Bool == true,
+                                             releaseRelativeCapture: releaseRelativeCapture))
             case "popUpMenu":
                 guard let args = call.arguments as? [String: Any],
                       let view = registrar.view else {
@@ -85,7 +89,7 @@ enum MdNative {
                 let args = call.arguments as? [String: Any] ?? [:]
                 let parent = registrar.view?.window
                 if let id = args["remoteSessionID"] as? String,
-                   !MdRemoteChrome.canShowForm(id, in: parent) {
+                   (args["parent"] != nil || !MdRemoteChrome.canShowForm(id, in: parent)) {
                     result(false)
                     return
                 }
@@ -173,9 +177,11 @@ final class MdNativeMenu: NSObject {
     }
 
     /// Pops a menu up below [view] and returns the chosen id.
-    static func popUp(_ items: [[String: Any]], below view: NSView, alignLeft: Bool) -> Int? {
+    static func popUp(_ items: [[String: Any]], below view: NSView, alignLeft: Bool,
+                      tracking: ((NSMenu) -> Void)? = nil) -> Int? {
         let target = MdNativeMenu()
         let menu = target.build(items)
+        tracking?(menu)
         let x = alignLeft ? 0 : view.bounds.width - menu.size.width
         let y: CGFloat = view.isFlipped ? view.bounds.height + 4 : -4
         menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: view)
@@ -421,13 +427,19 @@ final class MdNativeAlert: NSObject {
             // The window goes away: answer everything still waiting.
             lane.observer = NotificationCenter.default.addObserver(
                 forName: NSWindow.willCloseNotification, object: window, queue: .main
-            ) { _ in
+            ) { [weak lane] _ in
+                guard let lane = lane else { return }
                 lane.closing = true
                 for waiting in lane.waiting { waiting.finish(button: -1) }
                 lane.waiting.removeAll()
-                if let current = lane.current, let parent = current.alert.window.sheetParent {
+                if let current = lane.current {
                     current.dismissed = true
-                    parent.endSheet(current.alert.window, returnCode: .abort)
+                    if let parent = current.alert.window.sheetParent {
+                        parent.endSheet(current.alert.window, returnCode: .abort)
+                    } else {
+                        lane.current = nil
+                        current.finish(button: -1)
+                    }
                 }
                 if lane.current == nil { lanes[key] = nil }
             }

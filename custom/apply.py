@@ -4429,8 +4429,15 @@ def patch_macos_native(overlay):
     overlay.literal(tab, "MyDesk native shell import", anchor_import,
                     anchor_import + "import 'package:flutter_hbb/mydesk/native/md_shell.dart' show MdShell; // MYDESK_UI\n")
     anchor = "    public func setMethodHandler(registrar: FlutterPluginRegistrar) {\n"
-    overlay.literal(swift, "MyDesk native bridge registration", anchor,
-                    anchor + "        MdNative.register(registrar) // MYDESK_UI\n")
+    host_channel = ('        let channel = FlutterMethodChannel(name: '
+                    '"org.rustdesk.rustdesk/host", binaryMessenger: registrar.messenger)\n')
+    overlay.literal(swift, "MyDesk native bridge registration", anchor + host_channel,
+                    anchor + host_channel + """        MdNative.register(registrar) { [weak self] in // MYDESK_UI
+            if RelativeMouseState.shared.deltaChannel === channel {
+                self?.disableNativeRelativeMouseMode()
+            }
+        }
+""", previous=anchor + "        MdNative.register(registrar) // MYDESK_UI\n" + host_channel)
     common = "flutter/lib/common.dart"
     anchor = "import 'package:flutter_hbb/mydesk/widgets/md_legacy_dialog.dart'; // MYDESK_UI\n"
     overlay.literal(common, "MyDesk native dialogs import", anchor,
@@ -8531,6 +8538,14 @@ def patch_macos_remote_chrome(overlay):
     anchor = "import 'package:bot_toast/bot_toast.dart';\n"
     overlay.literal(remote_tab, "import the native tab projection", anchor,
                     anchor + adapter + " show MdRemoteChromeHost;\n")
+    anchor = """          final ffi = remotePage.ffi;
+          bind.setCurSessionId(sessionId: ffi.sessionId);
+"""
+    overlay.literal(remote_tab, "select a native tab before its page has mounted", anchor, """          final sessionId = stateGlobal.nativeRemoteChrome
+              ? remotePage.sessionId
+              : remotePage.ffi.sessionId;
+          if (sessionId != null) bind.setCurSessionId(sessionId: sessionId);
+""")
 
     remote_page = "flutter/lib/desktop/pages/remote_page.dart"
     anchor = "import '../../models/shortcut_model.dart';\n"
@@ -8571,7 +8586,7 @@ def patch_macos_remote_chrome(overlay):
     }
 """)
     anchor = "  void _releaseMacOSRemoteInput() {\n"
-    overlay.literal(remote_page, "apply native focus to the visible selected session", anchor, """  bool get _wantsNativeCanvasFocus {
+    previous_focus = """  bool get _wantsNativeCanvasFocus {
     if (!_isSelectedTab || !MdRemoteChrome.canvasFocused.value) return false;
     final tabs = widget.tabController?.state.value;
     final pages = tabs?.pageController;
@@ -8596,7 +8611,29 @@ def patch_macos_remote_chrome(overlay):
     });
   }
 
-""" + anchor)
+""" + anchor
+    native_focus = previous_focus.replace(
+        "    if (!_isSelectedTab || !MdRemoteChrome.canvasFocused.value) return false;",
+        """    if (_macOSInputSuppressed ||
+        !_isSelectedTab ||
+        !MdRemoteChrome.canvasFocused.value) return false;""",
+    ).replace(
+        "        _handleWindowBlur();",
+        """        _handleWindowBlur();
+        if (_ffi.inputModel.relativeMouseMode.value) {
+          _ffi.inputModel.setRelativeMouseMode(false);
+        }""",
+    ).replace(
+        "      _handleWindowFocus();",
+        """      if (_cursorOverImage.value &&
+          !_ffi.dialogManager.hasOverlays &&
+          ModalRoute.of(context)?.isCurrent != false) {
+        _macOSLocalFocusLost = false;
+      }
+      _handleWindowFocus();""",
+    )
+    overlay.literal(remote_page, "apply native focus to the visible selected session",
+                    anchor, native_focus, previous=previous_focus)
     for event in ("Blur", "Focus"):
         anchor = f"  void onWindow{event}() {{\n    super.onWindow{event}();\n"
         overlay.literal(remote_page, f"share the existing remote window {event.lower()} transition",
@@ -8604,6 +8641,13 @@ def patch_macos_remote_chrome(overlay):
   }}
 
   void _handleWindow{event}() {{
+""")
+    anchor = "    _macOSInputSuppressed = true;\n"
+    overlay.literal(remote_page, "release native capture before moving or disposing a tab",
+                    anchor, anchor + """    if (stateGlobal.nativeRemoteChrome &&
+        _ffi.inputModel.relativeMouseMode.value) {
+      _ffi.inputModel.setRelativeMouseMode(false);
+    }
 """)
     anchor = "      _tabStateSubscription?.cancel();\n"
     overlay.literal(remote_page, "remove this session's native focus listeners", anchor,
@@ -8619,6 +8663,31 @@ def patch_macos_remote_chrome(overlay):
             unawaited(MdRemoteChrome.restoreCanvas());
           }
 """)
+
+    swift = "flutter/macos/Runner/MainFlutterWindow.swift"
+    anchor = '                case "enableNativeRelativeMouseMode":\n'
+    overlay.literal(swift, "require the native session canvas to own new capture",
+                    anchor, anchor + """                    if let owner = RelativeMouseState.shared.deltaChannel, owner !== channel {
+                        result(false)
+                        return
+                    }
+                    if #available(macOS 11, *),
+                       !MdRemoteChrome.canCaptureRelativeMouse(in: registrar.view?.window) {
+                        result(false)
+                        return
+                    }
+""")
+    anchor = """                case "disableNativeRelativeMouseMode":
+                    self.disableNativeRelativeMouseMode()
+"""
+    overlay.literal(swift, "release relative capture only from its owning engine", anchor, """                case "disableNativeRelativeMouseMode":
+                    if RelativeMouseState.shared.deltaChannel === channel {
+                        self.disableNativeRelativeMouseMode()
+                    }
+""")
+    anchor = "                let retryResult = CGAssociateMouseAndMouseCursorPosition(1)\n"
+    overlay.literal(swift, "keep a cursor release retry from interrupting newer capture",
+                    anchor, "                guard !state.enabled else { return }\n" + anchor)
 
 
 def patch_macos_file_transfer_window(overlay):

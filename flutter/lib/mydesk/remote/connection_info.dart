@@ -19,14 +19,28 @@ import 'network_status.dart' show mdBitrate, mdClock;
 import 'session_state.dart';
 
 Future<void> showMdConnectionInfo(
-        BuildContext anchor, FFI ffi, MyDeskSessionState session) =>
-    showMdPopover<void>(
-      anchor: anchor,
-      alignLeft: true,
-      width: 320,
-      gap: 6,
-      builder: (_) => _ConnectionInfo(ffi: ffi, session: session),
+    BuildContext anchor, FFI ffi, MyDeskSessionState session,
+    {bool centered = false}) {
+  Widget content(BuildContext _) => _ConnectionInfo(ffi: ffi, session: session);
+  if (centered) {
+    return showDialog<void>(
+      context: anchor,
+      builder: (context) => Dialog(
+        child: SizedBox(
+          width: 320,
+          child: SingleChildScrollView(child: content(context)),
+        ),
+      ),
     );
+  }
+  return showMdPopover<void>(
+    anchor: anchor,
+    alignLeft: true,
+    width: 320,
+    gap: 6,
+    builder: content,
+  );
+}
 
 Future<void> showMdNativeConnectionInfo(
   FFI ffi,
