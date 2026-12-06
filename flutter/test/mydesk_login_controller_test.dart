@@ -139,6 +139,22 @@ void main() {
     expect(backend.refreshes, 1);
   });
 
+  test('a malformed OIDC result remains a login failure', () async {
+    addTearDown(controller.dispose);
+    final login = controller.loginWithOidc('azure');
+    await backend.oidcPolling.future;
+    backend.oidcReply.complete(jsonEncode({
+      'state_msg': 'Waiting account auth',
+      'failed_msg': '',
+      'auth_body': 'invalid',
+    }));
+
+    expect(await login, isFalse);
+    expect(controller.oidcResponseProvider, isNull);
+    expect(controller.oidcError, 'Failed');
+    expect(backend.refreshes, 0);
+  });
+
   test('reset cancels OIDC and disposal ignores a late result', () async {
     await controller.loadOidcProviders();
     expect(controller.oidcProviders, [

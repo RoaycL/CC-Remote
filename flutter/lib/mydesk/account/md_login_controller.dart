@@ -418,12 +418,15 @@ class MdLoginController extends ChangeNotifier {
       final body = jsonDecode(result) as Map<String, dynamic>?;
       if (body == null) return;
 
-      final authBody = body['auth_body'];
+      final String state = body['state_msg'];
+      final String failed = body['failed_msg'];
+      final String? url = body['url'];
+      final urlLaunched = (body['url_launched'] as bool?) ?? false;
+      final authBody = body['auth_body'] as Map<String, dynamic>?;
       if (authBody != null) {
         await _completeOidc(provider, authBody);
         return;
       }
-      final String failed = body['failed_msg'];
       if (failed.isNotEmpty) {
         _oidcErrorProvider = provider;
         _oidcError = _translate(failed);
@@ -431,8 +434,6 @@ class MdLoginController extends ChangeNotifier {
         _changed();
         return;
       }
-      final String? url = body['url'];
-      final String state = body['state_msg'];
       final status = _translate(
           state == 'Requesting account auth' && (url == null || url.isEmpty)
               ? 'Waiting account auth'
@@ -442,7 +443,7 @@ class MdLoginController extends ChangeNotifier {
         _oidcStatus = status;
         if (newUrl) _oidcUrl = url;
         _changed();
-        if (newUrl && body['url_launched'] != true && _isCurrent(attempt)) {
+        if (newUrl && !urlLaunched && _isCurrent(attempt)) {
           unawaited(_openOidcUrl(url));
         }
       }
@@ -453,11 +454,12 @@ class MdLoginController extends ChangeNotifier {
     }
   }
 
-  Future<void> _completeOidc(String provider, Object body) async {
+  Future<void> _completeOidc(
+      String provider, Map<String, dynamic> body) async {
     // The backend stores OIDC tokens before returning the body.
     var loggedIn = false;
     try {
-      final response = _backend.parseOidc(body as Map<String, dynamic>);
+      final response = _backend.parseOidc(body);
       loggedIn = response.type == HttpType.kAuthResTypeToken &&
           response.access_token != null;
       if (response.type == HttpType.kAuthResTypeEmailCheck) {
