@@ -2574,3 +2574,428 @@ private final class MdSignOutButton: MdHotView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 }
+
+// MARK: - Settings window
+
+/// 设置 as a real preferences window: toolbar tabs, grouped cards of native
+/// controls. Flutter sends each tab as a form ("settingsShow"/"settingsUpdate")
+/// and runs what comes back ("settingsEvent" {id, value}). Text fields keep
+/// their text across updates; it is replaced only when a field's "rev" moves.
+final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
+    static private(set) var shared: MdSettingsWindow?
+    private weak var channel: FlutterMethodChannel?
+    private var state: [String: Any] = [:]
+    private let scroll = NSScrollView()
+    private let content = MdFlippedView()
+    private var fields: [String: (field: NSTextField, rev: String)] = [:]
+    private var actions: [ObjectIdentifier: (id: String, kind: String)] = [:]
+    private var tab = ""
+    private static let width: CGFloat = 640
+
+    static func show(_ state: [String: Any], channel: FlutterMethodChannel, parent: NSWindow?) {
+        let controller = shared ?? MdSettingsWindow()
+        shared = controller
+        controller.channel = channel
+        let first = controller.window?.isVisible != true
+        controller.update(state)
+        if first, let window = controller.window {
+            if let parent = parent {
+                let frame = parent.frame
+                window.setFrameTopLeftPoint(NSPoint(x: frame.midX - window.frame.width / 2, y: frame.maxY - 60))
+            } else {
+                window.center()
+            }
+        }
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+    }
+
+    private init() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 480),
+                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = .white
+        super.init(window: window)
+        window.delegate = self
+        let toolbar = NSToolbar(identifier: "MdSettingsToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconAndLabel
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+        if #available(macOS 11.0, *) { window.toolbarStyle = .preference }
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.documentView = content
+        window.contentView = scroll
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    private var tabs: [[String: Any]] { state["tabs"] as? [[String: Any]] ?? [] }
+
+    func update(_ state: [String: Any]) {
+        let oldTabs = tabs.map { $0["id"] as? String ?? "" }
+        self.state = state
+        let newTabs = tabs.map { $0["id"] as? String ?? "" }
+        if let toolbar = window?.toolbar, oldTabs != newTabs {
+            while !toolbar.items.isEmpty { toolbar.removeItem(at: 0) }
+            for (index, id) in newTabs.enumerated() {
+                toolbar.insertItem(withItemIdentifier: NSToolbarItem.Identifier(id), at: index)
+            }
+        }
+        let current = state["tab"] as? String ?? ""
+        let switched = current != tab
+        tab = current
+        window?.toolbar?.selectedItemIdentifier = NSToolbarItem.Identifier(current)
+        window?.title = tabs.first { $0["id"] as? String == current }?["label"] as? String
+            ?? state["title"] as? String ?? ""
+        rebuild(resize: switched)
+    }
+
+    // MARK: Toolbar
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        tabs.map { NSToolbarItem.Identifier($0["id"] as? String ?? "") }
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarAllowedItemIdentifiers(toolbar)
+    }
+
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarAllowedItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard let tab = tabs.first(where: { $0["id"] as? String == id.rawValue }) else { return nil }
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.label = tab["label"] as? String ?? ""
+        item.image = MdShellStyle.symbol(tab["symbol"] as? String ?? "gearshape", 17)
+        item.target = self
+        item.action = #selector(tabClicked(_:))
+        return item
+    }
+
+    @objc private func tabClicked(_ sender: NSToolbarItem) {
+        send("_tab", sender.itemIdentifier.rawValue)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        send("_closed")
+        fields = [:]
+        MdSettingsWindow.shared = nil
+    }
+
+    // MARK: Events
+
+    private func send(_ id: String, _ value: Any? = nil) {
+        var args: [String: Any] = ["id": id]
+        if let value = value { args["value"] = value }
+        channel?.invokeMethod("settingsEvent", arguments: args)
+    }
+
+    /// Buttons carry what is typed in the fields (the network tab's draft).
+    private func fieldValues() -> [String: String] {
+        fields.mapValues { $0.field.stringValue }
+    }
+
+    @objc private func controlChanged(_ sender: NSControl) {
+        guard let action = actions[ObjectIdentifier(sender)] else { return }
+        switch action.kind {
+        case "toggle":
+            var on = (sender as? NSButton)?.state == .on
+            if #available(macOS 10.15, *), let toggle = sender as? NSSwitch { on = toggle.state == .on }
+            send(action.id, on)
+        case "select":
+            send(action.id, (sender as? NSPopUpButton)?.indexOfSelectedItem ?? -1)
+        default:
+            send(action.id, ["fields": fieldValues()])
+        }
+    }
+
+    // MARK: Layout
+
+    private func rebuild(resize: Bool) {
+        let responder = window?.firstResponder as? NSTextView
+        let focused = fields.first { $0.value.field.currentEditor() != nil && $0.value.field.currentEditor() === responder }
+        let selection = responder?.selectedRange()
+        content.subviews.forEach { $0.removeFromSuperview() }
+        actions = [:]
+        let width = Self.width
+        var y: CGFloat = 16
+        var bannerShown = false
+        for group in state["groups"] as? [[String: Any]] ?? [] {
+            if group["locked"] as? Bool == true, !bannerShown, let lock = state["lock"] as? [String: Any] {
+                let banner = lockBanner(lock, width: width - 40)
+                banner.frame.origin = NSPoint(x: 20, y: y)
+                content.addSubview(banner)
+                y = banner.frame.maxY + 14
+                bannerShown = true
+            }
+            let view = groupView(group, width: width - 40, locked: group["locked"] as? Bool == true
+                                 && state["lock"] != nil)
+            view.frame.origin = NSPoint(x: 20, y: y)
+            content.addSubview(view)
+            y = view.frame.maxY + 10
+        }
+        let height = y + 10
+        content.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        if let focused = focused, window?.makeFirstResponder(focused.value.field) == true, let range = selection {
+            focused.value.field.currentEditor()?.selectedRange = range
+        }
+        guard let window = window else { return }
+        if resize || !window.isVisible {
+            let visible = window.screen?.visibleFrame.height ?? 800
+            let target = min(height, min(580, visible - 120))
+            var frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: max(target, 160)))
+            frame.origin.x = window.frame.minX
+            frame.origin.y = window.frame.maxY - frame.height
+            window.setFrame(frame, display: true, animate: window.isVisible)
+            content.scroll(.zero)
+        }
+    }
+
+    private func lockBanner(_ lock: [String: Any], width: CGFloat) -> NSView {
+        let banner = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 46))
+        banner.wantsLayer = true
+        banner.layer?.cornerRadius = 10
+        banner.layer?.backgroundColor = MdShellStyle.accent.withAlphaComponent(0.08).cgColor
+        banner.layer?.borderWidth = 1
+        banner.layer?.borderColor = MdShellStyle.accent.withAlphaComponent(0.18).cgColor
+        let icon = NSImageView(frame: NSRect(x: 14, y: 14, width: 18, height: 18))
+        icon.image = MdShellStyle.symbol("lock", 13)
+        icon.contentTintColor = MdShellStyle.accent
+        let button = NSButton(title: lock["button"] as? String ?? "", target: self, action: #selector(controlChanged(_:)))
+        button.bezelStyle = .rounded
+        button.bezelColor = MdShellStyle.accent
+        button.sizeToFit()
+        button.frame.origin = NSPoint(x: width - 10 - button.frame.width, y: (46 - button.frame.height) / 2)
+        actions[ObjectIdentifier(button)] = ("_unlock", "button")
+        let text = MdShellStyle.label(lock["text"] as? String ?? "", .systemFont(ofSize: 13), MdShellStyle.text)
+        text.frame = NSRect(x: 40, y: 14, width: button.frame.minX - 48, height: 18)
+        [icon, text, button].forEach(banner.addSubview)
+        return banner
+    }
+
+    private func groupView(_ group: [String: Any], width: CGFloat, locked: Bool) -> NSView {
+        let view = MdFlippedView()
+        var y: CGFloat = 0
+        if group["header"] != nil || group["action"] != nil {
+            if let header = group["header"] as? String {
+                let label = MdShellStyle.label(header, .systemFont(ofSize: 13, weight: .semibold), MdShellStyle.text)
+                label.frame = NSRect(x: 4, y: 0, width: width - 120, height: 18)
+                view.addSubview(label)
+            }
+            if let action = group["action"] as? [String: Any] {
+                let link = MdHotView()
+                let label = MdShellStyle.label(action["label"] as? String ?? "", .systemFont(ofSize: 12), MdShellStyle.accent)
+                let size = ceil(label.fittingSize.width) + 1
+                label.frame = NSRect(x: 0, y: 0, width: size, height: 16)
+                link.addSubview(label)
+                link.frame = NSRect(x: width - 2 - size, y: 1, width: size, height: 16)
+                let id = action["id"] as? String ?? ""
+                link.onClick = { [weak self] in self?.send(id, ["fields": self?.fieldValues() ?? [:]]) }
+                view.addSubview(link)
+            }
+            y = 26
+        }
+        let card: NSView = locked ? MdBlockingView() : MdFlippedView()
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(md: 0xFAFAFA).cgColor
+        card.layer?.cornerRadius = 8
+        card.layer?.borderWidth = 0.5
+        card.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
+        var rowY: CGFloat = 0
+        for (index, row) in (group["rows"] as? [[String: Any]] ?? []).enumerated() {
+            if index > 0 {
+                let hairline = 1 / (window?.backingScaleFactor ?? 2)
+                let line = NSView(frame: NSRect(x: 10, y: rowY, width: width - 20, height: hairline))
+                line.wantsLayer = true
+                line.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.08).cgColor
+                card.addSubview(line)
+                rowY += hairline
+            }
+            let rowView = self.row(row, width: width)
+            rowView.frame.origin = NSPoint(x: 0, y: rowY)
+            card.addSubview(rowView)
+            rowY += rowView.frame.height
+        }
+        card.frame = NSRect(x: 0, y: y, width: width, height: rowY)
+        if locked { card.alphaValue = 0.55 }
+        view.addSubview(card)
+        y = card.frame.maxY
+        if let footer = group["footer"] as? String, !footer.isEmpty {
+            let label = NSTextField(wrappingLabelWithString: footer)
+            label.font = .systemFont(ofSize: 11.5)
+            label.textColor = MdShellStyle.textMuted
+            label.preferredMaxLayoutWidth = width - 8
+            let height = ceil(label.fittingSize.height)
+            label.frame = NSRect(x: 4, y: y + 7, width: width - 8, height: height)
+            view.addSubview(label)
+            y = label.frame.maxY
+        }
+        view.frame.size = NSSize(width: width, height: y)
+        return view
+    }
+
+    // MARK: Rows (UU Mac: 40-pt rows, 13-pt titles 10 from the card edge)
+
+    private func row(_ row: [String: Any], width: CGFloat) -> NSView {
+        if row["t"] as? String == "field" { return fieldRow(row, width: width) }
+        let view = MdFlippedView()
+        var trailing: [NSView] = []
+        let id = row["id"] as? String ?? ""
+        switch row["t"] as? String {
+        case "toggle":
+            let control: NSControl
+            let on: NSControl.StateValue = row["value"] as? Bool == true ? .on : .off
+            if #available(macOS 10.15, *) {
+                let toggle = NSSwitch()
+                toggle.state = on
+                control = toggle
+            } else {
+                let box = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+                box.state = on
+                control = box
+            }
+            control.target = self
+            control.action = #selector(controlChanged(_:))
+            control.sizeToFit()
+            actions[ObjectIdentifier(control)] = (id, "toggle")
+            trailing = [control]
+        case "select":
+            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            popup.addItems(withTitles: row["options"] as? [String] ?? [])
+            popup.selectItem(at: row["index"] as? Int ?? -1)
+            popup.target = self
+            popup.action = #selector(controlChanged(_:))
+            popup.sizeToFit()
+            popup.frame.size.width = max(popup.frame.width, 150)
+            actions[ObjectIdentifier(popup)] = (id, "select")
+            trailing = [popup]
+        case "keys":
+            let keys = row["keys"] as? [String] ?? []
+            if keys.isEmpty {
+                let empty = MdShellStyle.label(row["empty"] as? String ?? "", .systemFont(ofSize: 12), MdShellStyle.textMuted)
+                empty.sizeToFit()
+                trailing.append(empty)
+            }
+            trailing += keys.map(Self.keycap)
+            trailing += buttons(row["buttons"] as? [[String: Any]] ?? [])
+        default:
+            trailing = buttons(row["buttons"] as? [[String: Any]] ?? [])
+        }
+        // Trailing controls, right to left, 8 apart (4 between keycaps).
+        var x = width - 10
+        for control in trailing.reversed() {
+            x -= control.frame.width
+            control.frame.origin.x = x
+            view.addSubview(control)
+            x -= control is MdKeycap ? 4 : 8
+        }
+        let textWidth = x - 10 - 8
+        let muted = row["muted"] as? Bool == true
+        let title = NSTextField(wrappingLabelWithString: row["title"] as? String ?? "")
+        title.font = .systemFont(ofSize: 13, weight: muted ? .regular : .medium)
+        title.textColor = muted ? MdShellStyle.textMuted : MdShellStyle.text
+        title.isSelectable = false
+        title.preferredMaxLayoutWidth = textWidth
+        let titleHeight = ceil(title.fittingSize.height)
+        var textHeight = titleHeight
+        var desc: NSTextField?
+        if let text = row["desc"] as? String, !text.isEmpty {
+            let label = NSTextField(wrappingLabelWithString: text)
+            label.font = .systemFont(ofSize: 11)
+            label.textColor = MdShellStyle.textMuted
+            label.isSelectable = false
+            label.preferredMaxLayoutWidth = textWidth
+            textHeight += 3 + ceil(label.fittingSize.height)
+            desc = label
+        }
+        let height = max(40, textHeight + 16)
+        var ty = (height - textHeight) / 2
+        title.frame = NSRect(x: 10, y: ty, width: textWidth, height: titleHeight)
+        view.addSubview(title)
+        if let desc = desc {
+            ty += titleHeight + 3
+            desc.frame = NSRect(x: 10, y: ty, width: textWidth, height: ceil(desc.fittingSize.height))
+            view.addSubview(desc)
+        }
+        for control in view.subviews where trailing.contains(control) {
+            control.frame.origin.y = round((height - control.frame.height) / 2)
+        }
+        view.frame.size = NSSize(width: width, height: height)
+        return view
+    }
+
+    private func buttons(_ specs: [[String: Any]]) -> [NSView] {
+        specs.map { spec in
+            let button = NSButton(title: spec["label"] as? String ?? "", target: self,
+                                  action: #selector(controlChanged(_:)))
+            button.bezelStyle = .rounded
+            if spec["primary"] as? Bool == true { button.bezelColor = MdShellStyle.accent }
+            button.isEnabled = spec["enabled"] as? Bool ?? true
+            button.sizeToFit()
+            actions[ObjectIdentifier(button)] = (spec["id"] as? String ?? "", "button")
+            return button
+        }
+    }
+
+    private static func keycap(_ cap: String) -> NSView { MdKeycap(cap) }
+
+    private func fieldRow(_ row: [String: Any], width: CGFloat) -> NSView {
+        let view = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 38))
+        let label = MdShellStyle.label(row["label"] as? String ?? "", .systemFont(ofSize: 13, weight: .medium),
+                                       MdShellStyle.text)
+        label.frame = NSRect(x: 14, y: 10, width: 92, height: 18)
+        view.addSubview(label)
+        let id = row["id"] as? String ?? ""
+        let rev = row["rev"] as? String ?? ""
+        let secure = row["secure"] as? Bool == true
+        var entry = fields[id]
+        if entry == nil || (entry!.field is NSSecureTextField) != secure {
+            let field = secure ? NSSecureTextField() : NSTextField()
+            field.bezelStyle = .roundedBezel
+            field.font = .systemFont(ofSize: 13)
+            field.stringValue = row["value"] as? String ?? ""
+            entry = (field, rev)
+        } else if entry!.rev != rev {
+            entry!.field.stringValue = row["value"] as? String ?? ""
+            entry!.rev = rev
+        }
+        let field = entry!.field
+        fields[id] = entry
+        field.placeholderString = row["placeholder"] as? String
+        field.frame = NSRect(x: 14 + 92, y: 8, width: width - 14 - 92 - 14, height: 22)
+        view.addSubview(field)
+        return view
+    }
+}
+
+/// A view that keeps clicks from the (locked, dimmed) controls inside it.
+private final class MdBlockingView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        frame.contains(point) ? self : nil
+    }
+}
+
+/// A shortcut key cap (accent soft, 12-pt semibold, 22 high).
+private final class MdKeycap: NSView {
+    init(_ cap: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 5
+        layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
+        let label = MdShellStyle.label(cap, .systemFont(ofSize: 12, weight: .semibold), MdShellStyle.accent)
+        label.alignment = .center
+        let width = max(24, ceil(label.fittingSize.width) + 12)
+        label.frame = NSRect(x: 0, y: 3, width: width, height: 16)
+        addSubview(label)
+        frame.size = NSSize(width: width, height: 22)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}

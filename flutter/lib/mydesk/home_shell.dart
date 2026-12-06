@@ -4,13 +4,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart'
-    show canBeBlocked, gFFI, shouldBeBlocked;
+import 'package:flutter_hbb/common.dart' show gFFI;
 import 'package:flutter_hbb/common/widgets/login.dart'
     show loginDialog, logOutConfirmDialog;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
-import 'package:get/get.dart';
 
 import 'devices.dart';
 import 'devices/device_groups.dart' show MdDevicePrefs;
@@ -396,13 +394,13 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       case 'page' when mdHomePage(shellNav).page == MdNav.device:
         final peer = mdHomePage(shellNav).peer;
         if (peer != null) {
-          await mdDeviceNativeEvent(context, peer, id, value, _remoteBlocked);
+          await mdDeviceNativeEvent(context, peer, id, value, mdRemoteBlocked);
         }
       case 'page' when mdHomePage(shellNav).page == MdNav.account:
-        await mdAccountNativeEvent(context, id, value, _remoteBlocked);
+        await mdAccountNativeEvent(context, id, value, mdRemoteBlocked);
       case 'page' when mdHomePage(shellNav).page == MdNav.assist:
         await mdAssistNativeEvent(
-            context, id, value, _remoteBlocked, shellChanged);
+            context, id, value, mdRemoteBlocked, shellChanged);
       case 'page' when mdHomePage(shellNav).page == MdNav.favorites:
         await mdFavoritesNativeEvent(
             context, id, value, (p) => shellGo(MdNavState(MdNav.device, p.id)));
@@ -419,7 +417,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     }
     // Same rule as mdRemoteConfigGuard: a controller may not change this
     // machine's account or settings.
-    if (await _remoteBlocked() || !mounted) return;
+    if (await mdRemoteBlocked() || !mounted) return;
     switch (id) {
       case 'login':
         await loginDialog();
@@ -431,12 +429,4 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         if (value != null) mdSettingsMenuRun(context, value, shellOpenSettings);
     }
   }
-}
-
-Future<bool> _remoteBlocked() async {
-  final block = false.obs;
-  await shouldBeBlocked(block, canBeBlocked);
-  // shouldBeBlocked settles after its 120 ms mouse-time probe.
-  await Future<void>.delayed(const Duration(milliseconds: 160));
-  return block.value;
 }

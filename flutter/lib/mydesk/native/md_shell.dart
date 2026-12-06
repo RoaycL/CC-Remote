@@ -5,6 +5,7 @@ import 'dart:convert' show jsonEncode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart' show canBeBlocked, shouldBeBlocked;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
@@ -22,6 +23,16 @@ String mdPlatformSymbol(Peer p) {
 }
 
 typedef MdShellEvent = void Function(String type, String? id, Object? value);
+
+/// The mdRemoteConfigGuard rule for native UI: true while a controller may
+/// not change this machine's account or settings.
+Future<bool> mdRemoteBlocked() async {
+  final block = false.obs;
+  await shouldBeBlocked(block, canBeBlocked);
+  // shouldBeBlocked settles after its 120 ms mouse-time probe.
+  await Future<void>.delayed(const Duration(milliseconds: 160));
+  return block.value;
+}
 
 class MdShell {
   MdShell._();
@@ -58,14 +69,25 @@ class MdShell {
       }();
 
   static Future<Object?> _handle(MethodCall call) async {
-    if (call.method != 'shellEvent') return null;
     final args = (call.arguments as Map?) ?? const {};
+    if (call.method == 'settingsEvent') {
+      _onSettingsEvent?.call(args['id'] as String?, args['value']);
+      return null;
+    }
+    if (call.method != 'shellEvent') return null;
     _onEvent?.call(
         args['type'] as String? ?? '', args['id'] as String?, args['value']);
     return null;
   }
 
   static set onEvent(MdShellEvent? handler) => _onEvent = handler;
+
+  static void Function(String? id, Object? value)? _onSettingsEvent;
+
+  /// Events of the native settings window (settings_native.dart).
+  static set onSettingsEvent(
+          void Function(String? id, Object? value)? handler) =>
+      _onSettingsEvent = handler;
 
   /// Sends [state] unless it equals what was sent last.
   static void update(Map<String, Object?> state) {

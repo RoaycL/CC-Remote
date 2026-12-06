@@ -17,6 +17,7 @@ import '../widgets/relay_guide.dart';
 import '../widgets/popover.dart';
 import '../widgets/wake_setup_sheet.dart';
 import 'settings_model.dart';
+import 'settings_native.dart' show MdNativeSettings;
 import '../remote/auto_unlock.dart'
     show mdAutoUnlockEnabled, mdSetAutoUnlockEnabled;
 import '../i18n/i18n.dart';
@@ -41,6 +42,8 @@ bool get _mac => Platform.isMacOS;
 /// [MdSettingsPage] inside the main window instead (sidebar 「设置」).
 Future<void> showMdSettings(BuildContext context,
     {MdSettingsTab tab = MdSettingsTab.general}) {
+  // macOS 11+ with the native shell: a real preferences window.
+  if (MdNativeSettings.available) return MdNativeSettings.open(context, tab);
   MdSettings.instance.load();
   MdServerSettings.instance.reload();
   return showGeneralDialog(
@@ -61,6 +64,41 @@ Future<void> showMdSettings(BuildContext context,
     },
   ).whenComplete(MdSettings.instance.lock);
 }
+
+/// 远程开机 footer while the wake agent is on; null when it is off.
+String? mdWakeAgentStatus() {
+  final agent = MdWakeAgent.instance;
+  String two(int v) => v.toString().padLeft(2, '0');
+  String? status;
+  if (agent.enabled) {
+    if (agent.running && agent.lastError == null) {
+      final t = agent.lastWakeAt?.toLocal();
+      status = t == null
+          ? tr('代理运行中，正在等待开机请求。')
+          : tr('代理运行中 · 上次代为开机 {0}月{1}日 {2}:{3}',
+              [t.month, t.day, two(t.hour), two(t.minute)]);
+    } else {
+      status = switch (agent.lastError) {
+        'sync_unavailable' || 'poll_unavailable' => tr('暂时连不上服务器，稍后会自动重试。'),
+        'preference_write_failed' => tr('设置保存失败，请重试。'),
+        'udp_send_failed' => tr('开机指令发送失败，请检查本机网络连接。'),
+        'local_network_denied' =>
+          tr('没有本地网络权限。请在「系统设置 → 隐私与安全性 → 本地网络」中允许 {0}。', [mdAppName]),
+        'unauthorized' => tr('登录已过期，请重新登录账号。'),
+        'starting' => tr('正在启动唤醒代理…'),
+        'forbidden' => tr('这台设备的唤醒代理正由另一次登录使用，请稍后再试或在那边关闭。'),
+        'limit_exceeded' => tr('这个账号的唤醒代理数量已达上限，请先在其他设备上关闭「作为唤醒代理」。'),
+        'invalid_interface' => tr('没有找到可用的有线或无线网卡，暂时无法代为开机。'),
+        'rate_limited' || 'too_many_polls' => tr('请求过于频繁，已暂停一会儿，稍后会自动恢复。'),
+        _ => tr('登录账号后开始工作。'),
+      };
+    }
+  }
+  return status;
+}
+
+String mdWakeAgentHint() =>
+    tr('开启后，同一局域网内、登录同一账号的其他设备关机或睡眠时，可以通过这台设备发送开机指令。适合一直开机的电脑，如 Mac mini。');
 
 // ---------------------------------------------------------------- macOS shell
 
@@ -454,36 +492,10 @@ class _TabBody extends StatelessWidget {
 
   Widget _wakeAgentGroup(BuildContext context) {
     final agent = MdWakeAgent.instance;
-    String two(int v) => v.toString().padLeft(2, '0');
-    String? status;
-    if (agent.enabled) {
-      if (agent.running && agent.lastError == null) {
-        final t = agent.lastWakeAt?.toLocal();
-        status = t == null
-            ? tr('代理运行中，正在等待开机请求。')
-            : tr('代理运行中 · 上次代为开机 {0}月{1}日 {2}:{3}',
-                [t.month, t.day, two(t.hour), two(t.minute)]);
-      } else {
-        status = switch (agent.lastError) {
-          'sync_unavailable' || 'poll_unavailable' => tr('暂时连不上服务器，稍后会自动重试。'),
-          'preference_write_failed' => tr('设置保存失败，请重试。'),
-          'udp_send_failed' => tr('开机指令发送失败，请检查本机网络连接。'),
-          'local_network_denied' =>
-            tr('没有本地网络权限。请在「系统设置 → 隐私与安全性 → 本地网络」中允许 {0}。', [mdAppName]),
-          'unauthorized' => tr('登录已过期，请重新登录账号。'),
-          'starting' => tr('正在启动唤醒代理…'),
-          'forbidden' => tr('这台设备的唤醒代理正由另一次登录使用，请稍后再试或在那边关闭。'),
-          'limit_exceeded' => tr('这个账号的唤醒代理数量已达上限，请先在其他设备上关闭「作为唤醒代理」。'),
-          'invalid_interface' => tr('没有找到可用的有线或无线网卡，暂时无法代为开机。'),
-          'rate_limited' || 'too_many_polls' => tr('请求过于频繁，已暂停一会儿，稍后会自动恢复。'),
-          _ => tr('登录账号后开始工作。'),
-        };
-      }
-    }
+    final status = mdWakeAgentStatus();
     return _Group(
       header: tr('远程开机'),
-      footer: status ??
-          tr('开启后，同一局域网内、登录同一账号的其他设备关机或睡眠时，可以通过这台设备发送开机指令。适合一直开机的电脑，如 Mac mini。'),
+      footer: status ?? mdWakeAgentHint(),
       children: [
         _Row(
           icon: Icons.settings_remote_outlined,

@@ -39,6 +39,16 @@ enum MdNative {
                 } else {
                     result(false)
                 }
+            case "settingsShow":
+                MdSettingsWindow.show(call.arguments as? [String: Any] ?? [:], channel: channel,
+                                      parent: registrar.view?.window)
+                result(true)
+            case "settingsUpdate":
+                MdSettingsWindow.shared?.update(call.arguments as? [String: Any] ?? [:])
+                result(nil)
+            case "mainWindowFront":
+                registrar.view?.window?.makeKeyAndOrderFront(nil)
+                result(nil)
             case "shellImage":
                 (registrar.view?.window?.contentViewController as? MdShellController)?
                     .setImage(call.arguments as? [String: Any])
