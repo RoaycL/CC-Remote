@@ -94,6 +94,18 @@ private class MdHotView: NSView {
     }
 }
 
+@MainActor
+private protocol MdShellSidebarPart: AnyObject {
+    var shell: MdShellController? { get set }
+    func update(_ state: [String: Any])
+}
+
+@MainActor
+private protocol MdShellBarPart: AnyObject {
+    var shell: MdShellController? { get set }
+    func update(_ bar: [String: Any], tools: [[String: Any]])
+}
+
 final class MdShellController: NSViewController {
     static let swiftUIPages: Bool = {
         guard #available(macOS 11, *),
@@ -102,8 +114,14 @@ final class MdShellController: NSViewController {
     }()
 
     private let flutter: NSViewController
-    private let sidebar = MdShellSidebar()
-    private let bar = MdShellBar()
+    private let sidebar: MdDimmable & MdShellSidebarPart = {
+        if #available(macOS 11, *), MdShellController.swiftUIPages { return MdSwiftShellSidebar() }
+        return MdShellSidebar()
+    }()
+    private let bar: MdDimmable & MdShellBarPart = {
+        if #available(macOS 11, *), MdShellController.swiftUIPages { return MdSwiftShellBar() }
+        return MdShellBar()
+    }()
     private let barLine = NSView()
     /// Native page under the (then transparent) Flutter view.
     fileprivate let pageHost = MdPageHost()
@@ -211,7 +229,7 @@ final class MdShellController: NSViewController {
         if enable != on || (fullPage != nil) != full {
             on = enable
             full = fullPage != nil
-            [sidebar, bar, barLine].forEach { $0.isHidden = !enable || full }
+            ([sidebar, bar, barLine] as [NSView]).forEach { $0.isHidden = !enable || full }
         }
         blocked = state["blocked"] as? Bool == true
         // Flutter's modal barrier only covers its own view: dim the native
@@ -357,7 +375,7 @@ private class MdDimmable: MdDragView {
 
 // MARK: - Sidebar
 
-private final class MdShellSidebar: MdDimmable {
+private final class MdShellSidebar: MdDimmable, MdShellSidebarPart {
     weak var shell: MdShellController?
     private let scroll = NSScrollView()
     private let list = MdFlippedView()
@@ -731,7 +749,7 @@ private final class MdPillButton: MdHotView {
 
 // MARK: - Top bar
 
-private final class MdShellBar: MdDimmable {
+private final class MdShellBar: MdDimmable, MdShellBarPart {
     weak var shell: MdShellController?
     private let pill = MdStatusPill()
     private let title = MdShellStyle.label("", .systemFont(ofSize: 16, weight: .semibold), MdShellStyle.text)
@@ -790,7 +808,7 @@ private final class MdShellBar: MdDimmable {
     }
 
     /// UU's ⋮: SF Symbols has only the horizontal ellipsis, so turn it.
-    private static func vertical(_ image: NSImage?) -> NSImage? {
+    fileprivate static func vertical(_ image: NSImage?) -> NSImage? {
         guard let image = image else { return nil }
         let size = NSSize(width: image.size.height, height: image.size.width)
         let turned = NSImage(size: size, flipped: false) { rect in
