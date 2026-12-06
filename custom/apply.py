@@ -4000,8 +4000,24 @@ def patch_wake(overlay, brand):
         await reset(resetOther: true);
       } finally {
         MdWakeAgent.instance.afterLogout();
+        if (tag != null) gFFI.dialogManager.dismissByTag(tag);
+      }''',
+        previous='''      try {
+        await reset(resetOther: true);
+      } finally {
+        MdWakeAgent.instance.afterLogout();
         gFFI.dialogManager.dismissByTag(tag);
       }''',
+    )
+    overlay.literal(
+        "flutter/lib/models/user_model.dart", "logout without the Flutter Waiting dialog",
+        '''  Future<void> logOut({String? apiServer}) async {
+    final tag = gFFI.dialogManager.showLoading(translate('Waiting'));''',
+        '''  Future<void> logOut({String? apiServer, bool showWaiting = true}) async {
+    // MyDesk: macOS shows its own native progress sheet instead.
+    final tag = showWaiting
+        ? gFFI.dialogManager.showLoading(translate('Waiting'))
+        : null;''',
     )
     overlay.literal(
         "flutter/lib/models/user_model.dart", "invalidate incoming-session reads on account reset",

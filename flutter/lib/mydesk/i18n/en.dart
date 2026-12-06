@@ -1026,4 +1026,6 @@ const Map<String, String> mdEn = {
   '正在验证…': 'Verifying…',
   '浏览器未打开？复制链接后在浏览器中打开。':
       'If your browser didn’t open, copy the link and open it in your browser.',
+  '更新内容': 'What’s new',
+  '正在退出登录…': 'Signing out…',
 };

@@ -38,14 +38,18 @@ class MdSheet {
   /// nothing) when sheets are unavailable, so callers fall back to Flutter.
   /// [build] runs again on [refresh] and whenever one of [listen] changes.
   /// [waitForEventOnClose] lets an in-flight write finish before disposal.
+  /// [onCreate] gets the sheet right away, e.g. to close it when work that
+  /// runs meanwhile is done.
   static Future<bool> show({
     required Map<String, Object?> Function() build,
     required MdSheetEvent onEvent,
     List<Listenable> listen = const [],
     bool waitForEventOnClose = false,
+    void Function(MdSheet sheet)? onCreate,
   }) async {
     if (!available) return false;
     final sheet = MdSheet._('$_salt-${++_next}', build, onEvent, listen);
+    onCreate?.call(sheet);
     MdShell.listen();
     MdShell.onSheetEvent = _dispatch;
     // Close the previous sheet too when it sits on another window.
