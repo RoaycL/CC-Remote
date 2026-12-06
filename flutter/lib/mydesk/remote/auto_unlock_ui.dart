@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common.dart' show showToast;
 import 'package:flutter_hbb/models/model.dart' show FFI;
 
 import '../i18n/i18n.dart';
+import '../native/md_native.dart';
 import '../theme.dart';
 import '../widgets/md_dialog.dart';
 import 'auto_unlock.dart';
@@ -41,7 +42,43 @@ Future<MdOsPasswordAction?> showMdOsPasswordDialog(
   String? cancelLabel,
   bool canClear = false,
   String? error,
-}) {
+}) async {
+  // macOS: a native alert sheet with a secure field. Buttons: confirm,
+  // cancel, then 清除已保存的密码 (shown on the left by AppKit).
+  if (mdNativeAvailable) {
+    var hint = error;
+    while (true) {
+      final reply = await mdNativeAlert(
+        title: title,
+        message: [
+          if (hint != null) hint,
+          message,
+          tr('密码加密保存在本机，只在连接时加密发给对方用于解锁，不会上传到服务器。'),
+        ].join('\n\n'),
+        buttons: [
+          confirmLabel ?? tr('保存'),
+          cancelLabel ?? tr('取消'),
+          if (canClear) tr('清除已保存的密码'),
+        ],
+        style: hint == null ? 'info' : 'warning',
+        cancel: 1,
+        input: (secure: true, placeholder: tr('对方电脑的锁屏密码'), value: ''),
+      );
+      if (reply == null) break; // native unavailable: Flutter fallback
+      switch (reply.button) {
+        case 0:
+          // Lock-screen passwords may legitimately start or end with spaces.
+          if (reply.text.isNotEmpty) return MdOsPasswordSave(reply.text);
+          hint = tr('请输入锁屏密码');
+          continue;
+        case 2:
+          return const MdOsPasswordClear();
+        default:
+          return null;
+      }
+    }
+    if (!context.mounted) return null;
+  }
   return showMdDialog<MdOsPasswordAction>(
     context,
     builder: (_) => _OsPasswordDialog(

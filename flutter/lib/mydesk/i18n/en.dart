@@ -1005,4 +1005,6 @@ const Map<String, String> mdEn = {
       'Setup time',
   '建立过程':
       'Setup phases',
+  '请输入锁屏密码':
+      'Enter the lock-screen password',
 };
