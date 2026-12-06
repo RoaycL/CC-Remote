@@ -20,6 +20,7 @@ import 'pages/assist_page.dart';
 import 'pages/device_page.dart';
 import 'pages/favorites_page.dart';
 import 'pages/server_settings_page.dart';
+import 'settings/settings_native.dart' show MdNativeSettings;
 import 'settings/settings_page.dart';
 import 'widgets/service_reload_notice.dart';
 import 'widgets/incoming_banner.dart';
@@ -154,12 +155,16 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
                 animation: devices,
                 builder: (_, __) => Obx(() {
                   shellChanged();
-                  // A native page shows through; Flutter draws only dialogs.
+                  // A native page fills the content area; Flutter draws only dialogs.
+                  // On Windows the Flutter HWND is opaque, so paint MdWin.content
+                  // behind modal dialogs instead of transparent black.
                   if (shellNativePage(nav.value)) {
-                    return const SizedBox.expand();
+                    return MdWin.on
+                        ? const ColoredBox(color: MdWin.content)
+                        : const SizedBox.expand();
                   }
                   return ColoredBox(
-                    color: MdColors.contentBg,
+                    color: MdWin.on ? MdWin.content : MdColors.contentBg,
                     child: _body(nav.value),
                   );
                 }),
@@ -218,14 +223,16 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
     );
   }
 
-  Widget _opaque(Widget child) =>
-      shellOn ? ColoredBox(color: MdColors.contentBg, child: child) : child;
+  Widget _opaque(Widget child) => shellOn
+      ? ColoredBox(
+          color: MdWin.on ? MdWin.content : MdColors.contentBg, child: child)
+      : child;
 
   /// Windows / Linux: native caption buttons pinned to the top-right corner
   /// over every home state (devices, lock screen, being-controlled view).
   Widget _withCaptions(Widget Function() build) {
     final child = build();
-    if (!MdWindowCaptions.shown) return child;
+    if (!MdWindowCaptions.shown || (shellOn && !shellFullWindow)) return child;
     return Stack(fit: StackFit.expand, children: [
       child,
       const Positioned(top: 0, right: 0, child: MdWindowCaptions()),
@@ -235,6 +242,10 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
   void _openSettings([MdSettingsTab tab = MdSettingsTab.general]) {
     if (Platform.isMacOS) {
       showMdSettings(context, tab: tab);
+    } else if (MdNativeSettings.available) {
+      MdNativeSettings.open(context, tab).then((ok) {
+        if (!ok && mounted) _go(const MdNavState(MdNav.settings));
+      });
     } else {
       _go(const MdNavState(MdNav.settings));
     }

@@ -1,0 +1,177 @@
+#pragma once
+
+#include "pch.h"
+#include "md_json.h"
+#include "md_symbols.h"
+
+namespace md_winui_internal {
+
+namespace MUD = winrt::Microsoft::UI::Dispatching;
+namespace MUX = winrt::Microsoft::UI::Xaml;
+namespace MUXC = winrt::Microsoft::UI::Xaml::Controls;
+namespace MUXCP = winrt::Microsoft::UI::Xaml::Controls::Primitives;
+namespace MUXI = winrt::Microsoft::UI::Xaml::Input;
+namespace MUXMedia = winrt::Microsoft::UI::Xaml::Media;
+namespace MUXImaging = winrt::Microsoft::UI::Xaml::Media::Imaging;
+namespace MUXS = winrt::Microsoft::UI::Xaml::Shapes;
+namespace WUI = winrt::Windows::UI;
+namespace WUIT = winrt::Windows::UI::Text;
+
+// UU Windows 4.50 palette (theme.dart MdWin / MdColors + GameViewer.exe QSS).
+inline constexpr WUI::Color kColorTransparent{0, 0, 0, 0};
+inline constexpr WUI::Color kColorWhite{255, 0xFF, 0xFF, 0xFF};
+inline constexpr WUI::Color kColorChrome{255, 0xF0, 0xF5, 0xF8};
+inline constexpr WUI::Color kColorChromeLine{255, 0xEB, 0xEE, 0xF0};
+inline constexpr WUI::Color kColorContentBg{255, 0xF8, 0xFB, 0xFD};
+inline constexpr WUI::Color kColorSelected{255, 0xE4, 0xE9, 0xEB};
+inline constexpr WUI::Color kColorHover{255, 0xE9, 0xEE, 0xF1};
+inline constexpr WUI::Color kColorPressed{255, 0xDF, 0xE5, 0xE8};
+inline constexpr WUI::Color kColorCardBg{255, 0xFA, 0xFA, 0xFA};
+inline constexpr WUI::Color kColorCardHover{255, 0xF5, 0xF5, 0xF5};
+inline constexpr WUI::Color kColorCardBorder{255, 0xEB, 0xEB, 0xEB};
+inline constexpr WUI::Color kColorWinCardBorder{255, 0xE4, 0xE4, 0xE4};
+inline constexpr WUI::Color kColorDivider{255, 0xF0, 0xF0, 0xF0};
+inline constexpr WUI::Color kColorToolSep{255, 0xDF, 0xE1, 0xE3};
+inline constexpr WUI::Color kColorFieldBorder{0x18, 0x00, 0x00, 0x00};
+inline constexpr WUI::Color kColorSoftBorder{0x0F, 0x00, 0x00, 0x00};
+inline constexpr WUI::Color kColorAccent{255, 0x3A, 0x7B, 0xFC};
+inline constexpr WUI::Color kColorAccentHover{255, 0x27, 0x5B, 0xD6};
+inline constexpr WUI::Color kColorAccentPressed{255, 0x17, 0x40, 0xB0};
+inline constexpr WUI::Color kColorAccentSoft{255, 0xDE, 0xEA, 0xFF};
+inline constexpr WUI::Color kColorTextPrimary{255, 0x26, 0x26, 0x26};
+inline constexpr WUI::Color kColorTextSecondary{255, 0x60, 0x62, 0x66};
+inline constexpr WUI::Color kColorTextMuted{255, 0x8A, 0x8D, 0x91};
+inline constexpr WUI::Color kColorActionDisabled{255, 0xB0, 0xB3, 0xB8};
+inline constexpr WUI::Color kColorOnline{255, 0x33, 0xDD, 0x36};
+inline constexpr WUI::Color kColorOfflineDot{255, 0xD0, 0xD2, 0xD6};
+inline constexpr WUI::Color kColorOfflineTile{255, 0xB0, 0xB3, 0xB8};
+inline constexpr WUI::Color kColorPillDark{255, 0x26, 0x26, 0x26};
+inline constexpr WUI::Color kColorPillGrey{255, 0xE9, 0xEC, 0xF1};
+inline constexpr WUI::Color kColorGreyBtn{255, 0xE9, 0xEB, 0xEE};
+inline constexpr WUI::Color kColorGreyBtnHover{255, 0xDF, 0xE1, 0xE5};
+inline constexpr WUI::Color kColorFavRowBg{255, 0xF7, 0xF8, 0xFA};
+inline constexpr WUI::Color kColorFavRowHover{255, 0xF2, 0xF3, 0xF5};
+inline constexpr WUI::Color kColorFavRowBorder{255, 0xEB, 0xED, 0xF0};
+inline constexpr WUI::Color kColorDanger{255, 0xE6, 0x3E, 0x2A};
+inline constexpr WUI::Color kColorDangerHover{255, 0xCC, 0x32, 0x20};
+inline constexpr WUI::Color kColorDangerPressed{255, 0xB0, 0x26, 0x16};
+inline constexpr WUI::Color kColorDangerSoft{255, 0xFF, 0xEC, 0xEA};
+inline constexpr WUI::Color kColorShellBorder{0x73, 0x75, 0x75, 0x75};
+inline constexpr WUI::Color kColorBannerStart{255, 0x26, 0x78, 0xF6};
+inline constexpr WUI::Color kColorBannerEnd{255, 0x53, 0x97, 0xFF};
+inline constexpr WUI::Color kColorSessionsBar{255, 0xDE, 0xF0, 0xFF};
+inline constexpr WUI::Color kColorSessionsBorder{255, 0xD6, 0xED, 0xFF};
+inline constexpr WUI::Color kColorOutlineBorder{255, 0xC3, 0xC8, 0xD0};
+inline constexpr WUI::Color kColorOutlineHoverBg{255, 0xF5, 0xF8, 0xFF};
+inline constexpr WUI::Color kColorWarnBg{255, 0xFE, 0xF3, 0xC7};
+inline constexpr WUI::Color kColorWarnAccent{255, 0xD9, 0x77, 0x06};
+inline constexpr WUI::Color kColorOnlineChipBg{255, 0xE8, 0xF8, 0xEC};
+inline constexpr WUI::Color kColorOnlineChipText{255, 0x24, 0x8A, 0x3D};
+inline constexpr WUI::Color kColorOfflineChipBg{255, 0xF0, 0xF1, 0xF3};
+inline constexpr WUI::Color kColorSignOutHoverBg{255, 0xFF, 0xF1, 0xF1};
+inline constexpr WUI::Color kColorSignOutHoverBorder{255, 0xF6, 0xC9, 0xCA};
+inline constexpr WUI::Color kColorErrorText{255, 0xB4, 0x23, 0x2A};
+inline constexpr WUI::Color kColorTagOutline{255, 0xC9, 0xCD, 0xD4};
+
+inline constexpr WUIT::FontWeight kWeightNormal{400};
+inline constexpr WUIT::FontWeight kWeightMedium{500};
+inline constexpr WUIT::FontWeight kWeightSemiBold{600};
+inline constexpr WUIT::FontWeight kWeightBold{700};
+
+// Shared utilities implemented in md_winui.cpp.
+void LogDebug(const char* message);
+void LogHresult(const char* context, HRESULT hr);
+std::wstring Utf8ToWide(std::string_view utf8);
+std::string WideToUtf8(std::wstring_view wide);
+MUXMedia::FontFamily UiFont();
+MUXMedia::FontFamily IconFont();
+MUXMedia::SolidColorBrush Brush(WUI::Color c);
+MUX::CornerRadius UniformRadius(double r);
+void SetTooltipIfNonEmpty(MUX::DependencyObject const& target,
+                          std::string_view text);
+void StyleFlatButton(MUXC::Button const& btn,
+                     WUI::Color normal_bg,
+                     WUI::Color hover_bg,
+                     WUI::Color pressed_bg,
+                     WUI::Color normal_fg,
+                     WUI::Color hover_fg,
+                     WUI::Color pressed_fg);
+void PopulateMenuItems(
+    winrt::Windows::Foundation::Collections::IVector<
+        MUXC::MenuFlyoutItemBase> const& target,
+    const MdJsonValue& nodes,
+    const std::function<void(int64_t)>& on_pick);
+void ShowMenuFlyoutAt(MUX::FrameworkElement const& anchor,
+                      const MdJsonValue& nodes,
+                      MUXCP::FlyoutPlacementMode placement,
+                      std::function<void(int64_t)> on_pick);
+
+void EmitShellEvent(std::string_view type,
+                    const std::string* id = nullptr,
+                    const int64_t* int_value = nullptr);
+void EmitShellEventString(std::string_view type,
+                          std::string_view id,
+                          std::string_view value);
+void EmitShellEventBool(std::string_view type,
+                        std::string_view id,
+                        bool value);
+void EmitShellEventRawValue(std::string_view type,
+                            std::string_view id,
+                            std::string_view raw_json_value);
+
+MUXImaging::BitmapImage FindCachedImage(std::string_view key_or_name);
+MUD::DispatcherQueue GetDispatcherQueue();
+std::shared_ptr<std::atomic<bool>> GetLifetime();
+bool IsShellBlocked();
+HMODULE GetDllModule();
+HWND GetHostHwnd();
+std::wstring LoadXamlResource(int resource_id);
+void EmitSettingsEvent(std::string_view id,
+                       std::string_view raw_json_value = {});
+void EmitSheetEvent(std::string_view sheet_token,
+                    std::string_view id,
+                    std::string_view raw_json_value = {});
+void EmitAlertResult(int64_t request_id,
+                     bool ok,
+                     int button = -1,
+                     std::string_view text = {},
+                     bool checked = false);
+void EmitMenuResult(int64_t request_id,
+                    bool ok,
+                    const int64_t* chosen_id = nullptr);
+MUX::XamlRoot GetMainPageXamlRoot();
+bool GetVisibleMenuAnchor(MUX::FrameworkElement* out_element, HWND* out_hwnd);
+void NotifyMainModalStateChanged();
+
+// Page island hooks implemented in md_pages.cpp.
+MUXC::Grid BuildFallbackPageHost();
+void InitPageHost(MUX::FrameworkElement const& page_fe);
+void UpdateNativePage(const MdJsonValue& full_shell_state);
+void OnPageImageUpdated(std::string_view name, std::string_view key);
+void DetachPageHost();
+
+// Settings window hooks implemented in md_settings.cpp.
+bool ShowSettingsWindow(const MdJsonValue& state);
+void UpdateSettingsWindow(const MdJsonValue& state);
+bool CloseSettingsWindow(bool emit_closed);
+bool IsSettingsWindowOpen();
+HWND GetSettingsHwnd();
+MUX::XamlRoot GetSettingsXamlRoot();
+void OnMainShellBlockingChanged(bool shell_on, bool blocked);
+void ShutdownSettingsWindow();
+
+// Dialog / sheet / alert / popup menu / toast hooks implemented in md_dialogs.cpp.
+bool ShowFormSheet(const MdJsonValue& state);
+void UpdateFormSheet(const MdJsonValue& state);
+bool CloseFormSheet(const MdJsonValue& args);
+bool ShowNativeAlert(const MdJsonValue& args);
+void DismissNativeAlerts(const MdJsonValue& args);
+bool ShowNativePopUpMenu(const MdJsonValue& args);
+bool ShowNativeToast(const MdJsonValue& args);
+bool IsMainModalDialogOpen();
+bool IsAnyDialogWindowOpen();
+void OnSettingsWindowClosing();
+void OnMainShellDeactivated();
+void ShutdownDialogs();
+
+}  // namespace md_winui_internal

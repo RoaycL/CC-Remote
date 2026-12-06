@@ -16,9 +16,11 @@ typedef MdSheetEvent = FutureOr<void> Function(
 class MdSheet {
   MdSheet._(this._token, this._build, this._onEvent, this._listen);
 
-  /// Whether sheets can be tried: on macOS, unless the main window's shell
-  /// was turned off. Session windows never probe the shell (null).
-  static bool get available => mdNativeAvailable && MdShell.available != false;
+  /// Whether sheets can be tried: on macOS, or on Windows when md_winui.dll
+  /// reports sheet support, unless the main window's shell was turned off.
+  /// Session windows never probe the shell (null).
+  static bool get available =>
+      mdNativeSheetsAvailable && MdShell.available != false;
 
   // Each window is its own engine: the salt keeps tokens unique app-wide.
   static final _salt = Random().nextInt(1 << 30).toRadixString(36);

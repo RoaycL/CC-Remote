@@ -43,9 +43,8 @@ Future<MdOsPasswordAction?> showMdOsPasswordDialog(
   bool canClear = false,
   String? error,
 }) async {
-  // macOS: a native alert sheet with a secure field. Buttons: confirm,
-  // cancel, then 清除已保存的密码 (shown on the left by AppKit).
-  if (mdNativeAvailable) {
+  // Native alert sheet with a secure field when supported by the window's host.
+  if (mdNativeAlertsAvailable) {
     var hint = error;
     while (true) {
       final reply = await mdNativeAlert(

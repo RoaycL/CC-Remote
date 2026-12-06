@@ -1,0 +1,3321 @@
+#include "pch.h"
+
+#include "md_json.h"
+#include "md_symbols.h"
+#include "md_winui_internal.h"
+
+namespace md_winui_internal {
+namespace {
+
+namespace MUXH = winrt::Microsoft::UI::Xaml::Hosting;
+namespace WSS = winrt::Windows::Storage::Streams;
+namespace WSys = winrt::Windows::System;
+
+constexpr wchar_t kAlertWindowClass[] = L"MyDeskWinuiStackedAlert";
+
+// UU Windows 4.50 dialog / toast specific palette (shared tokens in
+// md_winui_internal.h).
+constexpr WUI::Color kColorSecBtnBg{255, 0xFF, 0xFF, 0xFF};
+constexpr WUI::Color kColorSecBtnHover{255, 0xF2, 0xF4, 0xF7};
+constexpr WUI::Color kColorSecBtnPressed{255, 0xE4, 0xE8, 0xEE};
+constexpr WUI::Color kColorSecBtnBorder{255, 0xD0, 0xD4, 0xDC};
+constexpr WUI::Color kColorKeycapBg{255, 0xF2, 0xF4, 0xF7};
+constexpr WUI::Color kColorKeycapBorder{255, 0xD5, 0xDA, 0xE2};
+constexpr WUI::Color kColorCodeBg{255, 0xF4, 0xF5, 0xF7};
+constexpr WUI::Color kColorCodeBorder{255, 0xE5, 0xE6, 0xEB};
+constexpr WUI::Color kColorStatusOk{255, 0x2E, 0x9F, 0x5B};
+constexpr WUI::Color kColorStatusWarn{255, 0xE0, 0x8A, 0x1E};
+constexpr WUI::Color kColorToastBg{0xE6, 0x22, 0x25, 0x2A};
+constexpr WUI::Color kColorToastBorder{0x24, 0xFF, 0xFF, 0xFF};
+constexpr WUI::Color kColorCaptureBorderEmpty{0x0F, 0x00, 0x00, 0x00};
+
+using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+using AdjustWindowRectExForDpiFn = BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+
+UINT QueryDpi(HWND hwnd) {
+  static GetDpiForWindowFn fn = []() -> GetDpiForWindowFn {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    return user32 ? reinterpret_cast<GetDpiForWindowFn>(
+                        GetProcAddress(user32, "GetDpiForWindow"))
+                  : nullptr;
+  }();
+  if (fn && hwnd && IsWindow(hwnd)) {
+    UINT dpi = fn(hwnd);
+    if (dpi >= 96) {
+      return dpi;
+    }
+  }
+  return 96;
+}
+
+void AdjustRectDpi(RECT* rc, DWORD style, DWORD ex_style, UINT dpi) {
+  static AdjustWindowRectExForDpiFn fn = []() -> AdjustWindowRectExForDpiFn {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    return user32 ? reinterpret_cast<AdjustWindowRectExForDpiFn>(
+                        GetProcAddress(user32, "AdjustWindowRectExForDpi"))
+                  : nullptr;
+  }();
+  if (fn) {
+    fn(rc, style, FALSE, ex_style, dpi);
+  } else {
+    AdjustWindowRectEx(rc, style, FALSE, ex_style);
+  }
+}
+
+void TryLightTitleBar(HWND hwnd) {
+  if (!hwnd) {
+    return;
+  }
+  HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+  if (!dwm) {
+    return;
+  }
+  auto set_attr = reinterpret_cast<DwmSetWindowAttributeFn>(
+      GetProcAddress(dwm, "DwmSetWindowAttribute"));
+  if (!set_attr) {
+    return;
+  }
+  BOOL dark = FALSE;
+  set_attr(hwnd, 20, &dark, sizeof(dark));
+  DWORD caption_bg = 0x00FFFFFF;
+  DWORD caption_fg = 0x00262626;
+  set_attr(hwnd, 35, &caption_bg, sizeof(caption_bg));
+  set_attr(hwnd, 36, &caption_fg, sizeof(caption_fg));
+}
+
+MUXC::TextBlock MakeText(std::string_view text,
+                         double size,
+                         WUIT::FontWeight weight,
+                         WUI::Color color,
+                         bool wrap = false) {
+  MUXC::TextBlock tb;
+  tb.Text(Utf8ToWide(text));
+  tb.FontFamily(UiFont());
+  tb.FontSize(size);
+  tb.FontWeight(weight);
+  tb.Foreground(Brush(color));
+  if (wrap) {
+    tb.TextWrapping(MUX::TextWrapping::Wrap);
+  }
+  return tb;
+}
+
+MUXC::FontIcon MakeIcon(std::string_view sf_symbol,
+                        double size,
+                        WUI::Color color) {
+  MUXC::FontIcon icon;
+  icon.FontFamily(IconFont());
+  icon.Glyph(MdMapSfSymbol(sf_symbol));
+  icon.FontSize(size);
+  icon.Foreground(Brush(color));
+  icon.VerticalAlignment(MUX::VerticalAlignment::Center);
+  return icon;
+}
+
+WUI::Color StatusColor(std::string_view name) {
+  if (name == "ok") return kColorStatusOk;
+  if (name == "warn") return kColorStatusWarn;
+  if (name == "error") return kColorDanger;
+  return kColorTextMuted;
+}
+
+MUXC::Border MakeDivider(double inset_h) {
+  MUXC::Border line;
+  line.Height(1.0);
+  line.Background(Brush(kColorDivider));
+  line.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+  line.Margin(MUX::Thickness{inset_h, 0, inset_h, 0});
+  return line;
+}
+
+MUXC::Border MakeBadge(std::string_view text) {
+  MUXC::Border chip;
+  chip.Background(Brush(kColorAccentSoft));
+  chip.CornerRadius(UniformRadius(4.0));
+  chip.Padding(MUX::Thickness{6, 2, 6, 2});
+  chip.VerticalAlignment(MUX::VerticalAlignment::Center);
+  chip.Child(MakeText(text, 11.0, kWeightNormal, kColorAccent));
+  return chip;
+}
+
+MUXC::Border MakeKeycap(std::string_view key, bool large) {
+  MUXC::Border cap;
+  if (large) {
+    cap.Background(Brush(kColorAccentSoft));
+    cap.BorderBrush(Brush(WUI::Color{0x40, 0x3A, 0x7B, 0xFC}));
+    cap.BorderThickness(MUX::Thickness{0, 0, 0, 2});
+    cap.CornerRadius(UniformRadius(6.0));
+    cap.Padding(MUX::Thickness{10, 4, 10, 4});
+    cap.MinWidth(34.0);
+    cap.Height(34.0);
+    cap.VerticalAlignment(MUX::VerticalAlignment::Center);
+    auto tb = MakeText(key, 16.0, kWeightSemiBold, kColorAccent);
+    tb.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    tb.VerticalAlignment(MUX::VerticalAlignment::Center);
+    cap.Child(tb);
+  } else {
+    cap.Background(Brush(kColorKeycapBg));
+    cap.BorderBrush(Brush(kColorKeycapBorder));
+    cap.BorderThickness(MUX::Thickness{1, 1, 1, 2});
+    cap.CornerRadius(UniformRadius(4.0));
+    cap.Padding(MUX::Thickness{7, 2, 7, 2});
+    cap.MinWidth(24.0);
+    cap.VerticalAlignment(MUX::VerticalAlignment::Center);
+    auto tb = MakeText(key, 12.0, kWeightSemiBold, kColorTextPrimary);
+    tb.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    cap.Child(tb);
+  }
+  return cap;
+}
+
+void StyleSecondaryButton(MUXC::Button const& btn) {
+  btn.Background(Brush(kColorSecBtnBg));
+  btn.Foreground(Brush(kColorTextPrimary));
+  btn.BorderBrush(Brush(kColorSecBtnBorder));
+  btn.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  auto res = btn.Resources();
+  res.Insert(winrt::box_value(L"ButtonBackgroundPointerOver"),
+             Brush(kColorSecBtnHover));
+  res.Insert(winrt::box_value(L"ButtonBackgroundPressed"),
+             Brush(kColorSecBtnPressed));
+  res.Insert(winrt::box_value(L"ButtonForegroundPointerOver"),
+             Brush(kColorTextPrimary));
+  res.Insert(winrt::box_value(L"ButtonForegroundPressed"),
+             Brush(kColorTextPrimary));
+  res.Insert(winrt::box_value(L"ButtonBorderBrushPointerOver"),
+             Brush(kColorSecBtnBorder));
+  res.Insert(winrt::box_value(L"ButtonBorderBrushPressed"),
+             Brush(kColorSecBtnBorder));
+  res.Insert(winrt::box_value(L"ButtonBackgroundDisabled"),
+             Brush(kColorCardBg));
+  res.Insert(winrt::box_value(L"ButtonForegroundDisabled"),
+             Brush(kColorActionDisabled));
+  res.Insert(winrt::box_value(L"ButtonBorderBrushDisabled"),
+             Brush(kColorCardBorder));
+}
+
+void StylePrimaryButton(MUXC::Button const& btn) {
+  StyleFlatButton(btn, kColorAccent, kColorAccentHover, kColorAccentPressed,
+                  kColorWhite, kColorWhite, kColorWhite);
+  auto res = btn.Resources();
+  res.Insert(winrt::box_value(L"ButtonBackgroundDisabled"),
+             Brush(kColorAccentSoft));
+  res.Insert(winrt::box_value(L"ButtonForegroundDisabled"), Brush(kColorWhite));
+}
+
+void StyleDangerButton(MUXC::Button const& btn) {
+  StyleFlatButton(btn, kColorDanger, kColorDangerHover, kColorDangerPressed,
+                  kColorWhite, kColorWhite, kColorWhite);
+  auto res = btn.Resources();
+  res.Insert(winrt::box_value(L"ButtonBackgroundDisabled"),
+             Brush(kColorDangerSoft));
+  res.Insert(winrt::box_value(L"ButtonForegroundDisabled"),
+             Brush(kColorDanger));
+}
+
+void StyleToggleSwitch(MUXC::ToggleSwitch const& sw) {
+  auto res = sw.Resources();
+  res.Insert(winrt::box_value(L"ToggleSwitchFillOn"), Brush(kColorAccent));
+  res.Insert(winrt::box_value(L"ToggleSwitchFillOnPointerOver"),
+             Brush(kColorAccentHover));
+  res.Insert(winrt::box_value(L"ToggleSwitchFillOnPressed"),
+             Brush(kColorAccentPressed));
+}
+
+void DetachElement(MUX::FrameworkElement const& elem) {
+  if (!elem) {
+    return;
+  }
+  try {
+    if (auto parent = elem.Parent().try_as<MUXC::Panel>()) {
+      uint32_t idx = 0;
+      if (parent.Children().IndexOf(elem, idx)) {
+        parent.Children().RemoveAt(idx);
+      }
+    }
+  } catch (...) {
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Captcha base64 PNG cache (shared by sheet field rows with "image")
+// ---------------------------------------------------------------------------
+
+struct CaptchaCacheEntry {
+  std::string b64;
+  MUXImaging::BitmapImage bitmap{nullptr};
+};
+
+std::vector<CaptchaCacheEntry> g_captcha_cache;
+
+MUXImaging::BitmapImage LookupCaptchaCache(std::string_view b64) {
+  for (const auto& entry : g_captcha_cache) {
+    if (entry.b64 == b64 && entry.bitmap) {
+      return entry.bitmap;
+    }
+  }
+  return nullptr;
+}
+
+void StoreCaptchaCache(std::string b64, MUXImaging::BitmapImage const& bmp) {
+  if (b64.empty() || !bmp) {
+    return;
+  }
+  for (auto& entry : g_captcha_cache) {
+    if (entry.b64 == b64) {
+      entry.bitmap = bmp;
+      return;
+    }
+  }
+  if (g_captcha_cache.size() >= 4) {
+    g_captcha_cache.erase(g_captcha_cache.begin());
+  }
+  g_captcha_cache.push_back(CaptchaCacheEntry{std::move(b64), bmp});
+}
+
+void DecodeCaptchaAsync(std::string b64, MUXC::Image const& target_image) {
+  auto alive = GetLifetime();
+  auto dq = GetDispatcherQueue();
+  if (!alive || !dq || b64.empty()) {
+    return;
+  }
+  std::vector<uint8_t> bytes;
+  if (!MdBase64Decode(b64, &bytes) || bytes.empty()) {
+    return;
+  }
+  auto weak_img = winrt::make_weak(target_image);
+  try {
+    WSS::InMemoryRandomAccessStream stream;
+    WSS::DataWriter writer(stream.GetOutputStreamAt(0));
+    writer.WriteBytes(winrt::array_view<uint8_t const>(
+        bytes.data(), bytes.data() + bytes.size()));
+    auto store_op = writer.StoreAsync();
+    store_op.Completed([writer, stream, dq, alive, weak_img,
+                        b64 = std::move(b64)](
+                           auto const& op,
+                           winrt::Windows::Foundation::AsyncStatus status) {
+      if (status != winrt::Windows::Foundation::AsyncStatus::Completed ||
+          !alive->load()) {
+        return;
+      }
+      try {
+        (void)op.GetResults();
+        writer.DetachStream();
+        stream.Seek(0);
+      } catch (...) {
+        return;
+      }
+      dq.TryEnqueue([stream, alive, weak_img, b64 = std::move(b64)]() mutable {
+        if (!alive->load()) {
+          return;
+        }
+        try {
+          MUXImaging::BitmapImage bmp;
+          bmp.DecodePixelWidth(192);
+          bmp.SetSource(stream);
+          StoreCaptchaCache(std::move(b64), bmp);
+          if (auto img = weak_img.get()) {
+            img.Source(bmp);
+          }
+        } catch (...) {
+        }
+      });
+    });
+  } catch (...) {
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Form Sheets (MdFormSheet / MdForm via WinUI ContentDialog)
+// ---------------------------------------------------------------------------
+
+enum class SheetTarget {
+  Main = 0,
+  Settings = 1,
+};
+
+struct SheetField {
+  std::string rev;
+  bool secure = false;
+  bool live = false;
+  MUXC::TextBox text_box{nullptr};
+  MUXC::PasswordBox pass_box{nullptr};
+};
+
+struct SheetSlot {
+  bool dialog_showing = false;
+  bool programmatic_close = false;
+  bool notify_on_close = false;
+  bool building = false;
+  bool capture = false;
+  bool has_buttons = false;
+  bool cancel_btn_enabled = false;
+  bool primary_btn_enabled = false;
+  uint64_t generation = 0;
+
+  std::string token;
+  std::string cancel_btn_id;
+  std::string primary_btn_id;
+  std::string last_state_sig;
+
+  MUXC::ContentDialog dialog{nullptr};
+  MUXC::Grid container{nullptr};
+  MUXC::StackPanel title_row{nullptr};
+  MUXC::TextBlock message_text{nullptr};
+  MUXC::ScrollViewer body_scroll{nullptr};
+  MUXC::StackPanel groups_host{nullptr};
+  MUXC::TextBlock error_text{nullptr};
+  MUXC::Grid buttons_row{nullptr};
+  MUXC::ContentControl capture_focus_host{nullptr};
+
+  MUXC::ContentDialog::Closing_revoker closing_revoker;
+  MUXC::ContentDialog::Opened_revoker opened_revoker;
+  MUX::UIElement::PreviewKeyDown_revoker key_down_revoker;
+  MUX::UIElement::PreviewKeyUp_revoker key_up_revoker;
+
+  std::unordered_map<std::string, SheetField> fields;
+  std::vector<std::string> field_order;
+
+  bool has_pending = false;
+  MdJsonValue pending_state;
+};
+
+SheetSlot g_sheets[2];
+
+SheetSlot& SlotFor(SheetTarget target) {
+  return g_sheets[static_cast<int>(target)];
+}
+
+struct SheetBuildingScope {
+  SheetSlot& slot;
+  bool prev = false;
+  explicit SheetBuildingScope(SheetSlot& s) : slot(s), prev(s.building) {
+    slot.building = true;
+  }
+  ~SheetBuildingScope() { slot.building = prev; }
+};
+
+bool IsAlertContentDialogShowingOnMain();
+
+std::string BuildSheetFieldsJson(const SheetSlot& slot,
+                                 std::string_view live_field_id = {}) {
+  std::string json = "{";
+  if (!live_field_id.empty()) {
+    json += "\"id\":\"";
+    json += MdJsonEscape(live_field_id);
+    json += "\",";
+  }
+  json += "\"fields\":{";
+  bool first = true;
+  for (const auto& kv : slot.fields) {
+    std::string val;
+    try {
+      if (kv.second.secure && kv.second.pass_box) {
+        val = WideToUtf8(kv.second.pass_box.Password());
+      } else if (!kv.second.secure && kv.second.text_box) {
+        val = WideToUtf8(kv.second.text_box.Text());
+      }
+    } catch (...) {
+    }
+    if (!first) {
+      json.push_back(',');
+    }
+    first = false;
+    json.push_back('"');
+    json += MdJsonEscape(kv.first);
+    json += "\":\"";
+    json += MdJsonEscape(val);
+    json.push_back('"');
+  }
+  json += "}}";
+  return json;
+}
+
+bool IsModifierVirtualKey(WSys::VirtualKey vk) {
+  switch (vk) {
+    case WSys::VirtualKey::Control:
+    case WSys::VirtualKey::LeftControl:
+    case WSys::VirtualKey::RightControl:
+    case WSys::VirtualKey::Menu:
+    case WSys::VirtualKey::LeftMenu:
+    case WSys::VirtualKey::RightMenu:
+    case WSys::VirtualKey::Shift:
+    case WSys::VirtualKey::LeftShift:
+    case WSys::VirtualKey::RightShift:
+    case WSys::VirtualKey::LeftWindows:
+    case WSys::VirtualKey::RightWindows:
+      return true;
+    default:
+      return false;
+  }
+}
+
+std::string BuildCaptureModsJson() {
+  bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+  bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+  bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+  bool win = ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0;
+
+  // On Windows keyboards with AltGr, pressing AltGr sets both LCtrl and RAlt.
+  bool alt_gr = ((GetKeyState(VK_RMENU) & 0x8000) != 0) &&
+                ((GetKeyState(VK_LCONTROL) & 0x8000) != 0);
+  if (alt_gr) {
+    ctrl = false;
+    alt = false;
+  }
+
+  std::string out = "[";
+  bool first = true;
+  auto add = [&](const char* name) {
+    if (!first) out.push_back(',');
+    first = false;
+    out.push_back('"');
+    out += name;
+    out.push_back('"');
+  };
+  if (win) add("cmd");
+  if (ctrl) add("ctrl");
+  if (alt) add("alt");
+  if (shift) add("shift");
+  out.push_back(']');
+  return out;
+}
+
+std::string VirtualKeyFallbackChars(WSys::VirtualKey vk) {
+  UINT code = static_cast<UINT>(vk);
+  UINT ch = MapVirtualKeyW(code, MAPVK_VK_TO_CHAR) & 0xFFFFu;
+  if (ch >= 0x20 && ch < 0x7F) {
+    char c = static_cast<char>(ch);
+    return std::string(1, c);
+  }
+  return {};
+}
+
+void HandleSheetCaptureKey(SheetTarget target,
+                           MUXI::KeyRoutedEventArgs const& args,
+                           bool is_down) {
+  auto& slot = SlotFor(target);
+  if (!slot.capture || slot.token.empty()) {
+    return;
+  }
+  auto vk = args.Key();
+  if (is_down && vk == WSys::VirtualKey::Escape) {
+    // Let ContentDialog handle Esc to trigger the cancel button.
+    return;
+  }
+  auto status = args.KeyStatus();
+  if (is_down && status.WasKeyDown) {
+    args.Handled(true);
+    return;
+  }
+
+  bool is_mod = IsModifierVirtualKey(vk);
+  if (!is_down && !is_mod) {
+    return;
+  }
+
+  args.Handled(true);
+  bool alt_gr = ((GetKeyState(VK_RMENU) & 0x8000) != 0) &&
+                ((GetKeyState(VK_LCONTROL) & 0x8000) != 0);
+
+  std::string json = "{\"mods\":";
+  json += BuildCaptureModsJson();
+  if (is_down && !is_mod) {
+    int scan = static_cast<int>(status.ScanCode) |
+               (status.IsExtendedKey ? 0xE000 : 0);
+    json += ",\"keyCode\":";
+    json += std::to_string(scan);
+    std::string chars = VirtualKeyFallbackChars(vk);
+    if (!chars.empty()) {
+      json += ",\"chars\":\"";
+      json += MdJsonEscape(chars);
+      json.push_back('"');
+    }
+    if (alt_gr) {
+      json += ",\"altGr\":true";
+    }
+  }
+  json.push_back('}');
+  EmitSheetEvent(slot.token, "key", json);
+}
+
+MUXC::Button MakeSheetRowButton(SheetTarget target,
+                                const MdJsonValue& spec,
+                                bool locked) {
+  std::string id = spec.GetString("id");
+  std::string label = spec.GetString("label");
+  std::string symbol = spec.GetString("symbol");
+  bool primary = spec.GetBool("primary", false);
+  bool enabled = !locked && spec.GetBool("enabled", true);
+
+  MUXC::Button btn;
+  btn.CornerRadius(UniformRadius(4.0));
+  btn.VerticalAlignment(MUX::VerticalAlignment::Center);
+  btn.IsEnabled(enabled);
+
+  if (!symbol.empty()) {
+    btn.Width(28.0);
+    btn.Height(28.0);
+    btn.Padding(MUX::Thickness{0, 0, 0, 0});
+    StyleFlatButton(btn, kColorTransparent, kColorHover, kColorPressed,
+                    kColorTextSecondary, kColorTextPrimary, kColorTextPrimary);
+    btn.Content(MakeIcon(symbol, 13.0,
+                         enabled ? kColorTextSecondary : kColorActionDisabled));
+    SetTooltipIfNonEmpty(btn, label);
+  } else {
+    btn.MinHeight(30.0);
+    btn.Padding(MUX::Thickness{14, 4, 14, 4});
+    btn.Content(MakeText(label, 13.0, kWeightNormal,
+                         primary ? kColorWhite : kColorTextPrimary));
+    if (primary) {
+      StylePrimaryButton(btn);
+    } else {
+      StyleSecondaryButton(btn);
+    }
+  }
+
+  btn.Click([target, id](winrt::Windows::Foundation::IInspectable const&,
+                         MUX::RoutedEventArgs const&) {
+    try {
+      auto& slot = SlotFor(target);
+      if (slot.building || slot.token.empty() || id.empty()) {
+        return;
+      }
+      EmitSheetEvent(slot.token, id, BuildSheetFieldsJson(slot));
+    } catch (...) {
+    }
+  });
+  return btn;
+}
+
+void AppendSheetButtons(SheetTarget target,
+                        MUXC::StackPanel const& host,
+                        const MdJsonValue* buttons_arr,
+                        bool locked) {
+  if (!buttons_arr || !buttons_arr->IsArray()) {
+    return;
+  }
+  for (const auto& spec : buttons_arr->array_val) {
+    if (!spec.IsObject()) {
+      continue;
+    }
+    host.Children().Append(MakeSheetRowButton(target, spec, locked));
+  }
+}
+
+MUX::UIElement BuildSheetFieldRow(SheetTarget target,
+                                  const MdJsonValue& row,
+                                  bool locked) {
+  auto& slot = SlotFor(target);
+  std::string id = row.GetString("id");
+  std::string label = row.GetString("label");
+  std::string placeholder = row.GetString("placeholder");
+  std::string value = row.GetString("value");
+  std::string rev = row.GetString("rev");
+  bool secure = row.GetBool("secure", false);
+  bool live = row.GetBool("live", false);
+  int64_t max_len = row.GetInt("maxLength", 0);
+  if (max_len < 0) max_len = 0;
+
+  bool has_image = (row.Find("image") != nullptr) ||
+                   (row.Find("imageText") != nullptr);
+
+  if (!id.empty()) {
+    slot.field_order.push_back(id);
+  }
+
+  MUXC::Grid grid;
+  grid.Padding(MUX::Thickness{14, 9, 14, 9});
+  grid.MinHeight(48.0);
+
+  int col_field = 0;
+  if (!label.empty()) {
+    MUXC::ColumnDefinition c_lbl;
+    c_lbl.Width(MUX::GridLength{108.0, MUX::GridUnitType::Pixel});
+    grid.ColumnDefinitions().Append(c_lbl);
+    col_field = 1;
+  }
+  MUXC::ColumnDefinition c_fld;
+  c_fld.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+  grid.ColumnDefinitions().Append(c_fld);
+  int col_img = col_field + 1;
+  if (has_image) {
+    MUXC::ColumnDefinition c_img;
+    c_img.Width(MUX::GridLengthHelper::Auto());
+    grid.ColumnDefinitions().Append(c_img);
+  }
+
+  if (!label.empty()) {
+    auto lbl = MakeText(label, 13.0, kWeightMedium, kColorTextPrimary, true);
+    lbl.VerticalAlignment(MUX::VerticalAlignment::Center);
+    lbl.Margin(MUX::Thickness{0, 0, 10, 0});
+    MUXC::Grid::SetColumn(lbl, 0);
+    grid.Children().Append(lbl);
+  }
+
+  auto it = slot.fields.find(id);
+  bool need_create = (it == slot.fields.end()) ||
+                     (it->second.secure != secure) ||
+                     (secure ? !it->second.pass_box : !it->second.text_box);
+  if (need_create) {
+    SheetField entry;
+    entry.rev = rev;
+    entry.secure = secure;
+    entry.live = live;
+    if (secure) {
+      MUXC::PasswordBox pb;
+      pb.Height(34.0);
+      pb.FontFamily(UiFont());
+      pb.FontSize(13.0);
+      pb.Foreground(Brush(kColorTextPrimary));
+      pb.Background(Brush(kColorWhite));
+      pb.BorderBrush(Brush(kColorFieldBorder));
+      pb.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+      pb.CornerRadius(UniformRadius(4.0));
+      pb.Padding(MUX::Thickness{10, 5, 10, 5});
+      pb.VerticalContentAlignment(MUX::VerticalAlignment::Center);
+      pb.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+      pb.PasswordRevealMode(MUXC::PasswordRevealMode::Peek);
+      pb.Password(Utf8ToWide(value));
+      pb.PasswordChanged([target, id](
+                             winrt::Windows::Foundation::IInspectable const&,
+                             MUX::RoutedEventArgs const&) {
+        try {
+          auto& s = SlotFor(target);
+          if (s.building || s.token.empty()) return;
+          auto fit = s.fields.find(id);
+          if (fit == s.fields.end() || !fit->second.live) return;
+          EmitSheetEvent(s.token, "_field", BuildSheetFieldsJson(s, id));
+        } catch (...) {
+        }
+      });
+      pb.KeyDown([target](winrt::Windows::Foundation::IInspectable const&,
+                          MUXI::KeyRoutedEventArgs const& args) {
+        try {
+          if (args.Key() != WSys::VirtualKey::Enter) return;
+          auto& s = SlotFor(target);
+          if (s.capture || s.token.empty() || !s.primary_btn_enabled ||
+              s.primary_btn_id.empty()) {
+            return;
+          }
+          args.Handled(true);
+          EmitSheetEvent(s.token, s.primary_btn_id, BuildSheetFieldsJson(s));
+        } catch (...) {
+        }
+      });
+      entry.pass_box = pb;
+    } else {
+      MUXC::TextBox tb;
+      tb.Height(34.0);
+      tb.FontFamily(UiFont());
+      tb.FontSize(13.0);
+      tb.Foreground(Brush(kColorTextPrimary));
+      tb.Background(Brush(kColorWhite));
+      tb.BorderBrush(Brush(kColorFieldBorder));
+      tb.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+      tb.CornerRadius(UniformRadius(4.0));
+      tb.Padding(MUX::Thickness{10, 5, 10, 5});
+      tb.VerticalContentAlignment(MUX::VerticalAlignment::Center);
+      tb.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+      tb.Text(Utf8ToWide(value));
+      tb.TextChanged([target, id](
+                         winrt::Windows::Foundation::IInspectable const&,
+                         MUXC::TextChangedEventArgs const&) {
+        try {
+          auto& s = SlotFor(target);
+          if (s.building || s.token.empty()) return;
+          auto fit = s.fields.find(id);
+          if (fit == s.fields.end() || !fit->second.live) return;
+          EmitSheetEvent(s.token, "_field", BuildSheetFieldsJson(s, id));
+        } catch (...) {
+        }
+      });
+      tb.KeyDown([target](winrt::Windows::Foundation::IInspectable const&,
+                          MUXI::KeyRoutedEventArgs const& args) {
+        try {
+          if (args.Key() != WSys::VirtualKey::Enter) return;
+          auto& s = SlotFor(target);
+          if (s.capture || s.token.empty() || !s.primary_btn_enabled ||
+              s.primary_btn_id.empty()) {
+            return;
+          }
+          args.Handled(true);
+          EmitSheetEvent(s.token, s.primary_btn_id, BuildSheetFieldsJson(s));
+        } catch (...) {
+        }
+      });
+      entry.text_box = tb;
+    }
+    it = slot.fields.insert_or_assign(id, std::move(entry)).first;
+  } else {
+    it->second.live = live;
+    if (it->second.rev != rev) {
+      it->second.rev = rev;
+      if (secure && it->second.pass_box) {
+        it->second.pass_box.Password(Utf8ToWide(value));
+      } else if (!secure && it->second.text_box) {
+        it->second.text_box.Text(Utf8ToWide(value));
+      }
+    }
+  }
+
+  MUX::FrameworkElement control{nullptr};
+  if (secure) {
+    auto pb = it->second.pass_box;
+    DetachElement(pb);
+    pb.PlaceholderText(Utf8ToWide(placeholder));
+    pb.MaxLength(static_cast<int32_t>(max_len));
+    pb.IsEnabled(!locked);
+    control = pb;
+  } else {
+    auto tb = it->second.text_box;
+    DetachElement(tb);
+    tb.PlaceholderText(Utf8ToWide(placeholder));
+    tb.MaxLength(static_cast<int32_t>(max_len));
+    tb.IsEnabled(!locked);
+    control = tb;
+  }
+
+  MUXC::Grid::SetColumn(control, col_field);
+  grid.Children().Append(control);
+
+  if (has_image) {
+    std::string image_b64 = row.GetString("image");
+    std::string image_text = row.GetString("imageText");
+    std::string image_id = row.GetString("imageId");
+    std::string image_tip = row.GetString("imageTip");
+    bool image_enabled = !locked && row.GetBool("imageEnabled", true);
+
+    MUXC::Button img_btn;
+    img_btn.Width(100.0);
+    img_btn.Height(34.0);
+    img_btn.Margin(MUX::Thickness{8, 0, 0, 0});
+    img_btn.Padding(MUX::Thickness{2, 2, 2, 2});
+    img_btn.CornerRadius(UniformRadius(4.0));
+    img_btn.Background(Brush(kColorCodeBg));
+    img_btn.BorderBrush(Brush(kColorCodeBorder));
+    img_btn.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+    img_btn.IsEnabled(image_enabled);
+    SetTooltipIfNonEmpty(img_btn, image_tip);
+
+    if (!image_b64.empty()) {
+      MUXC::Image img;
+      img.Width(94.0);
+      img.Height(28.0);
+      img.Stretch(MUXMedia::Stretch::Uniform);
+      if (auto cached = LookupCaptchaCache(image_b64)) {
+        img.Source(cached);
+      } else {
+        DecodeCaptchaAsync(image_b64, img);
+      }
+      img_btn.Content(img);
+    } else {
+      auto txt = MakeText(image_text, 12.0, kWeightNormal, kColorAccent);
+      txt.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      txt.VerticalAlignment(MUX::VerticalAlignment::Center);
+      img_btn.Content(txt);
+    }
+
+    img_btn.Click([target, image_id](
+                      winrt::Windows::Foundation::IInspectable const&,
+                      MUX::RoutedEventArgs const&) {
+      try {
+        auto& s = SlotFor(target);
+        if (s.building || s.token.empty() || image_id.empty()) return;
+        EmitSheetEvent(s.token, image_id, BuildSheetFieldsJson(s));
+      } catch (...) {
+      }
+    });
+    MUXC::Grid::SetColumn(img_btn, col_img);
+    grid.Children().Append(img_btn);
+  }
+
+  return grid;
+}
+
+MUX::UIElement BuildSheetInfoRow(SheetTarget target,
+                                 const MdJsonValue& row,
+                                 bool locked) {
+  MUXC::Grid grid;
+  grid.Padding(MUX::Thickness{14, 10, 14, 10});
+  grid.MinHeight(42.0);
+
+  MUXC::ColumnDefinition c0;
+  c0.Width(MUX::GridLength{92.0, MUX::GridUnitType::Pixel});
+  MUXC::ColumnDefinition c1;
+  c1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+  MUXC::ColumnDefinition c2;
+  c2.Width(MUX::GridLengthHelper::Auto());
+  grid.ColumnDefinitions().Append(c0);
+  grid.ColumnDefinitions().Append(c1);
+  grid.ColumnDefinitions().Append(c2);
+
+  auto lbl =
+      MakeText(row.GetString("label"), 13.0, kWeightNormal, kColorTextMuted, true);
+  lbl.VerticalAlignment(MUX::VerticalAlignment::Center);
+  lbl.Margin(MUX::Thickness{0, 0, 10, 0});
+  MUXC::Grid::SetColumn(lbl, 0);
+  grid.Children().Append(lbl);
+
+  WUI::Color val_color = (row.GetString("color") == "online")
+                             ? kColorOnlineChipText
+                             : kColorTextPrimary;
+  auto val =
+      MakeText(row.GetString("value"), 13.0, kWeightNormal, val_color, true);
+  val.IsTextSelectionEnabled(true);
+  val.VerticalAlignment(MUX::VerticalAlignment::Center);
+  MUXC::Grid::SetColumn(val, 1);
+  grid.Children().Append(val);
+
+  if (const MdJsonValue* btns = row.Find("buttons");
+      btns && btns->IsArray() && !btns->array_val.empty()) {
+    MUXC::StackPanel right;
+    right.Orientation(MUXC::Orientation::Horizontal);
+    right.Spacing(8.0);
+    right.Margin(MUX::Thickness{10, 0, 0, 0});
+    right.VerticalAlignment(MUX::VerticalAlignment::Center);
+    AppendSheetButtons(target, right, btns, locked);
+    MUXC::Grid::SetColumn(right, 2);
+    grid.Children().Append(right);
+  }
+  return grid;
+}
+
+MUX::UIElement BuildSheetStepRow(SheetTarget target,
+                                 const MdJsonValue& row,
+                                 bool locked) {
+  MUXC::Grid grid;
+  grid.Padding(MUX::Thickness{2, 8, 2, 10});
+
+  MUXC::ColumnDefinition c0;
+  c0.Width(MUX::GridLength{34.0, MUX::GridUnitType::Pixel});
+  MUXC::ColumnDefinition c1;
+  c1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+  grid.ColumnDefinitions().Append(c0);
+  grid.ColumnDefinitions().Append(c1);
+
+  MUXC::Border badge;
+  badge.Width(22.0);
+  badge.Height(22.0);
+  badge.CornerRadius(UniformRadius(11.0));
+  badge.Background(Brush(kColorAccent));
+  badge.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+  badge.VerticalAlignment(MUX::VerticalAlignment::Top);
+  badge.Margin(MUX::Thickness{0, 1, 0, 0});
+  auto num = MakeText(std::to_string(row.GetInt("n", 0)), 12.0,
+                      kWeightSemiBold, kColorWhite);
+  num.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+  num.VerticalAlignment(MUX::VerticalAlignment::Center);
+  badge.Child(num);
+  MUXC::Grid::SetColumn(badge, 0);
+  grid.Children().Append(badge);
+
+  MUXC::StackPanel col;
+  col.Spacing(4.0);
+
+  std::string title = row.GetString("title");
+  if (!title.empty()) {
+    col.Children().Append(
+        MakeText(title, 13.5, kWeightSemiBold, kColorTextPrimary, true));
+  }
+  std::string desc = row.GetString("desc");
+  if (!desc.empty()) {
+    col.Children().Append(
+        MakeText(desc, 12.5, kWeightNormal, kColorTextSecondary, true));
+  }
+
+  std::string code = row.GetString("code");
+  if (!code.empty()) {
+    MUXC::Border box;
+    box.Margin(MUX::Thickness{0, 4, 0, 0});
+    box.Background(Brush(kColorCodeBg));
+    box.BorderBrush(Brush(kColorCodeBorder));
+    box.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+    box.CornerRadius(UniformRadius(6.0));
+    box.Padding(MUX::Thickness{12, 9, 8, 9});
+
+    MUXC::Grid code_grid;
+    MUXC::ColumnDefinition cc0;
+    cc0.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+    MUXC::ColumnDefinition cc1;
+    cc1.Width(MUX::GridLengthHelper::Auto());
+    code_grid.ColumnDefinitions().Append(cc0);
+    code_grid.ColumnDefinitions().Append(cc1);
+
+    MUXC::TextBlock code_tb;
+    code_tb.Text(Utf8ToWide(code));
+    code_tb.FontFamily(MUXMedia::FontFamily(L"Consolas, Cascadia Mono"));
+    code_tb.FontSize(12.0);
+    code_tb.Foreground(Brush(kColorTextPrimary));
+    code_tb.TextWrapping(MUX::TextWrapping::Wrap);
+    code_tb.IsTextSelectionEnabled(true);
+    MUXC::Grid::SetColumn(code_tb, 0);
+    code_grid.Children().Append(code_tb);
+
+    std::string copy_id = row.GetString("copy");
+    if (!copy_id.empty()) {
+      MdJsonValue copy_spec;
+      copy_spec.type = MdJsonValue::Type::kObject;
+      MdJsonValue id_v;
+      id_v.type = MdJsonValue::Type::kString;
+      id_v.string_val = copy_id;
+      MdJsonValue sym_v;
+      sym_v.type = MdJsonValue::Type::kString;
+      sym_v.string_val = "doc.on.doc";
+      MdJsonValue lbl_v;
+      lbl_v.type = MdJsonValue::Type::kString;
+      lbl_v.string_val = row.GetString("copyLabel");
+      copy_spec.object_val["id"] = std::move(id_v);
+      copy_spec.object_val["symbol"] = std::move(sym_v);
+      copy_spec.object_val["label"] = std::move(lbl_v);
+
+      auto copy_btn = MakeSheetRowButton(target, copy_spec, locked);
+      copy_btn.VerticalAlignment(MUX::VerticalAlignment::Top);
+      copy_btn.Margin(MUX::Thickness{6, -3, 0, 0});
+      MUXC::Grid::SetColumn(copy_btn, 1);
+      code_grid.Children().Append(copy_btn);
+    }
+
+    box.Child(code_grid);
+    col.Children().Append(box);
+  }
+
+  MUXC::Grid::SetColumn(col, 1);
+  grid.Children().Append(col);
+  return grid;
+}
+
+MUX::UIElement BuildSheetCaptureRow(SheetTarget target, const MdJsonValue& row) {
+  auto& slot = SlotFor(target);
+  MUXC::StackPanel col;
+  col.Spacing(10.0);
+
+  const MdJsonValue* caps = row.Find("caps");
+  bool has_caps = caps && caps->IsArray() && !caps->array_val.empty();
+
+  MUXC::Border box;
+  box.Height(72.0);
+  box.CornerRadius(UniformRadius(4.0));
+  box.Background(Brush(kColorWhite));
+  box.BorderBrush(
+      Brush(has_caps ? kColorAccent : kColorCaptureBorderEmpty));
+  box.BorderThickness(
+      has_caps ? MUX::Thickness{1.5, 1.5, 1.5, 1.5}
+               : MUX::Thickness{1.0, 1.0, 1.0, 1.0});
+  box.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+
+  if (!has_caps) {
+    auto empty = MakeText(row.GetString("empty"), 14.0, kWeightNormal,
+                          kColorTextMuted);
+    empty.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    empty.VerticalAlignment(MUX::VerticalAlignment::Center);
+    box.Child(empty);
+  } else {
+    MUXC::StackPanel row_caps;
+    row_caps.Orientation(MUXC::Orientation::Horizontal);
+    row_caps.Spacing(6.0);
+    row_caps.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    row_caps.VerticalAlignment(MUX::VerticalAlignment::Center);
+    for (const auto& cap : caps->array_val) {
+      if (cap.IsString() && !cap.string_val.empty()) {
+        row_caps.Children().Append(MakeKeycap(cap.string_val, /*large=*/true));
+      }
+    }
+    box.Child(row_caps);
+  }
+
+  // Wrap capture box in a focusable ContentControl so PreviewKeyDown fires
+  // immediately when the recorder dialog opens.
+  MUXC::ContentControl focus_host;
+  focus_host.IsTabStop(true);
+  focus_host.HorizontalContentAlignment(MUX::HorizontalAlignment::Stretch);
+  focus_host.Content(box);
+  slot.capture_focus_host = focus_host;
+  col.Children().Append(focus_host);
+
+  MUXC::StackPanel status_row;
+  status_row.Orientation(MUXC::Orientation::Horizontal);
+  status_row.Spacing(6.0);
+  status_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+
+  WUI::Color status_color = StatusColor(row.GetString("symbolColor"));
+  std::string symbol = row.GetString("symbol");
+  if (!symbol.empty()) {
+    status_row.Children().Append(MakeIcon(symbol, 13.0, status_color));
+  }
+  auto status_tb =
+      MakeText(row.GetString("status"), 12.0, kWeightNormal, status_color);
+  status_tb.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  status_row.Children().Append(status_tb);
+  col.Children().Append(status_row);
+
+  return col;
+}
+
+MUX::UIElement BuildSheetStandardRow(SheetTarget target,
+                                     const MdJsonValue& row,
+                                     bool locked) {
+  std::string kind = row.GetString("t");
+  std::string id = row.GetString("id");
+  std::string title = row.GetString("title");
+  std::string desc = row.GetString("desc");
+  std::string symbol = row.GetString("symbol");
+  std::string symbol_color = row.GetString("symbolColor");
+  std::string badge = row.GetString("badge");
+  bool muted = row.GetBool("muted", false);
+  bool enabled = !locked && row.GetBool("enabled", true);
+
+  MUXC::Grid grid;
+  grid.Padding(MUX::Thickness{14, 10, 14, 10});
+  grid.MinHeight(44.0);
+
+  MUXC::ColumnDefinition c_icon;
+  c_icon.Width(MUX::GridLengthHelper::Auto());
+  MUXC::ColumnDefinition c_text;
+  c_text.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+  MUXC::ColumnDefinition c_trail;
+  c_trail.Width(MUX::GridLengthHelper::Auto());
+  grid.ColumnDefinitions().Append(c_icon);
+  grid.ColumnDefinitions().Append(c_text);
+  grid.ColumnDefinitions().Append(c_trail);
+
+  if (!symbol.empty()) {
+    auto ic = MakeIcon(symbol, 15.0, StatusColor(symbol_color));
+    ic.VerticalAlignment(MUX::VerticalAlignment::Top);
+    ic.Margin(MUX::Thickness{0, 2, 10, 0});
+    MUXC::Grid::SetColumn(ic, 0);
+    grid.Children().Append(ic);
+  }
+
+  MUXC::StackPanel text_col;
+  text_col.Spacing(3.0);
+  text_col.VerticalAlignment(MUX::VerticalAlignment::Center);
+  text_col.Margin(MUX::Thickness{0, 0, 12, 0});
+  text_col.Children().Append(
+      MakeText(title, 13.0, muted ? kWeightNormal : kWeightMedium,
+               muted ? kColorTextMuted : kColorTextPrimary, true));
+  if (!desc.empty()) {
+    auto desc_tb =
+        MakeText(desc, 11.5, kWeightNormal, kColorTextMuted, true);
+    desc_tb.IsTextSelectionEnabled(true);
+    text_col.Children().Append(desc_tb);
+  }
+  MUXC::Grid::SetColumn(text_col, 1);
+  grid.Children().Append(text_col);
+
+  MUXC::StackPanel trailing;
+  trailing.Orientation(MUXC::Orientation::Horizontal);
+  trailing.Spacing(8.0);
+  trailing.VerticalAlignment(MUX::VerticalAlignment::Center);
+
+  if (!badge.empty()) {
+    trailing.Children().Append(MakeBadge(badge));
+  }
+
+  if (kind == "toggle") {
+    AppendSheetButtons(target, trailing, row.Find("buttons"), locked);
+    MUXC::ToggleSwitch sw;
+    sw.OnContent(winrt::box_value(L""));
+    sw.OffContent(winrt::box_value(L""));
+    sw.MinWidth(0.0);
+    sw.Padding(MUX::Thickness{0, 0, 0, 0});
+    sw.VerticalAlignment(MUX::VerticalAlignment::Center);
+    sw.IsOn(row.GetBool("value", false));
+    sw.IsEnabled(enabled);
+    StyleToggleSwitch(sw);
+    sw.Toggled([target, id](winrt::Windows::Foundation::IInspectable const& s,
+                            MUX::RoutedEventArgs const&) {
+      try {
+        auto& slot = SlotFor(target);
+        if (slot.building || slot.token.empty() || id.empty()) return;
+        if (auto toggle = s.try_as<MUXC::ToggleSwitch>()) {
+          EmitSheetEvent(slot.token, id, toggle.IsOn() ? "true" : "false");
+        }
+      } catch (...) {
+      }
+    });
+    trailing.Children().Append(sw);
+  } else if (kind == "select") {
+    MUXC::ComboBox cb;
+    cb.MinWidth(150.0);
+    cb.Height(32.0);
+    cb.FontFamily(UiFont());
+    cb.FontSize(13.0);
+    cb.CornerRadius(UniformRadius(4.0));
+    cb.IsEnabled(enabled);
+    if (const MdJsonValue* opts = row.Find("options"); opts && opts->IsArray()) {
+      for (const auto& opt : opts->array_val) {
+        if (opt.IsString()) {
+          cb.Items().Append(winrt::box_value(Utf8ToWide(opt.string_val)));
+        }
+      }
+    }
+    int64_t idx = row.GetInt("index", -1);
+    if (idx >= 0 && static_cast<uint32_t>(idx) < cb.Items().Size()) {
+      cb.SelectedIndex(static_cast<int32_t>(idx));
+    }
+    cb.SelectionChanged([target, id](
+                            winrt::Windows::Foundation::IInspectable const& s,
+                            MUXC::SelectionChangedEventArgs const&) {
+      try {
+        auto& slot = SlotFor(target);
+        if (slot.building || slot.token.empty() || id.empty()) return;
+        if (auto box = s.try_as<MUXC::ComboBox>()) {
+          int32_t sel = box.SelectedIndex();
+          if (sel >= 0) {
+            EmitSheetEvent(slot.token, id, std::to_string(sel));
+          }
+        }
+      } catch (...) {
+      }
+    });
+    trailing.Children().Append(cb);
+  } else if (kind == "keys") {
+    const MdJsonValue* keys = row.Find("keys");
+    if (!keys || !keys->IsArray() || keys->array_val.empty()) {
+      std::string empty_text = row.GetString("empty");
+      if (!empty_text.empty()) {
+        auto empty = MakeText(empty_text, 12.0, kWeightNormal, kColorTextMuted);
+        empty.VerticalAlignment(MUX::VerticalAlignment::Center);
+        trailing.Children().Append(empty);
+      }
+    } else {
+      MUXC::StackPanel caps;
+      caps.Orientation(MUXC::Orientation::Horizontal);
+      caps.Spacing(4.0);
+      caps.VerticalAlignment(MUX::VerticalAlignment::Center);
+      for (const auto& k : keys->array_val) {
+        if (k.IsString() && !k.string_val.empty()) {
+          caps.Children().Append(MakeKeycap(k.string_val, /*large=*/false));
+        }
+      }
+      trailing.Children().Append(caps);
+    }
+    AppendSheetButtons(target, trailing, row.Find("buttons"), locked);
+  } else {
+    AppendSheetButtons(target, trailing, row.Find("buttons"), locked);
+  }
+
+  MUXC::Grid::SetColumn(trailing, 2);
+  grid.Children().Append(trailing);
+  return grid;
+}
+
+MUX::UIElement BuildSheetGroup(SheetTarget target, const MdJsonValue& group) {
+  bool locked = group.GetBool("locked", false);
+  bool plain = group.GetBool("plain", false);
+
+  MUXC::StackPanel wrapper;
+  wrapper.Spacing(6.0);
+
+  std::string header = group.GetString("header");
+  const MdJsonValue* action = group.Find("action");
+  bool has_action = action && action->IsObject();
+  if (!header.empty() || has_action) {
+    MUXC::Grid hdr;
+    MUXC::ColumnDefinition c0;
+    c0.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+    MUXC::ColumnDefinition c1;
+    c1.Width(MUX::GridLengthHelper::Auto());
+    hdr.ColumnDefinitions().Append(c0);
+    hdr.ColumnDefinitions().Append(c1);
+
+    if (!header.empty()) {
+      auto h = MakeText(header, 13.0, kWeightSemiBold, kColorTextPrimary, true);
+      h.Margin(MUX::Thickness{2, 0, 8, 0});
+      h.VerticalAlignment(MUX::VerticalAlignment::Center);
+      MUXC::Grid::SetColumn(h, 0);
+      hdr.Children().Append(h);
+    }
+    if (has_action) {
+      std::string action_id = action->GetString("id");
+      std::string action_lbl = action->GetString("label");
+      MUXC::Button link;
+      link.Padding(MUX::Thickness{6, 2, 6, 2});
+      link.CornerRadius(UniformRadius(4.0));
+      StyleFlatButton(link, kColorTransparent, kColorAccentSoft,
+                      kColorAccentSoft, kColorAccent, kColorAccentHover,
+                      kColorAccentPressed);
+      link.Content(MakeText(action_lbl, 12.0, kWeightNormal, kColorAccent));
+      link.Click([target, action_id](
+                     winrt::Windows::Foundation::IInspectable const&,
+                     MUX::RoutedEventArgs const&) {
+        try {
+          auto& slot = SlotFor(target);
+          if (slot.building || slot.token.empty() || action_id.empty()) return;
+          EmitSheetEvent(slot.token, action_id, BuildSheetFieldsJson(slot));
+        } catch (...) {
+        }
+      });
+      MUXC::Grid::SetColumn(link, 1);
+      hdr.Children().Append(link);
+    }
+    wrapper.Children().Append(hdr);
+  }
+
+  MUXC::StackPanel rows_host;
+  if (const MdJsonValue* rows = group.Find("rows"); rows && rows->IsArray()) {
+    bool first = true;
+    for (const auto& row : rows->array_val) {
+      if (!row.IsObject()) {
+        continue;
+      }
+      if (!first && !plain) {
+        rows_host.Children().Append(MakeDivider(14.0));
+      }
+      first = false;
+      std::string t = row.GetString("t");
+      if (t == "field") {
+        rows_host.Children().Append(BuildSheetFieldRow(target, row, locked));
+      } else if (t == "info") {
+        rows_host.Children().Append(BuildSheetInfoRow(target, row, locked));
+      } else if (t == "step") {
+        rows_host.Children().Append(BuildSheetStepRow(target, row, locked));
+      } else if (t == "capture") {
+        rows_host.Children().Append(BuildSheetCaptureRow(target, row));
+      } else {
+        rows_host.Children().Append(BuildSheetStandardRow(target, row, locked));
+      }
+    }
+  }
+
+  if (plain) {
+    wrapper.Children().Append(rows_host);
+  } else {
+    MUXC::Border card;
+    card.Background(Brush(kColorCardBg));
+    card.BorderBrush(Brush(kColorFieldBorder));
+    card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+    card.CornerRadius(UniformRadius(4.0));
+    if (locked) {
+      card.Opacity(0.55);
+      card.IsHitTestVisible(false);
+    }
+    card.Child(rows_host);
+    wrapper.Children().Append(card);
+  }
+
+  std::string footer = group.GetString("footer");
+  if (!footer.empty()) {
+    auto ft = MakeText(footer, 11.5, kWeightNormal, kColorTextMuted, true);
+    ft.Margin(MUX::Thickness{4, 1, 4, 0});
+    wrapper.Children().Append(ft);
+  }
+
+  return wrapper;
+}
+
+void RebuildSheetContent(SheetSlot& slot,
+                         SheetTarget target,
+                         const MdJsonValue& state,
+                         MUX::XamlRoot const& xaml_root) {
+  if (!slot.container) {
+    return;
+  }
+
+  std::string sig = MdJsonStringify(state);
+  if (sig == slot.last_state_sig) {
+    return;
+  }
+  slot.last_state_sig = std::move(sig);
+
+  SheetBuildingScope scope(slot);
+  slot.capture = state.GetBool("capture", false);
+  slot.capture_focus_host = nullptr;
+
+  // Save currently focused field + text selection before detaching controls.
+  std::string focused_field_id;
+  int32_t sel_start = 0;
+  int32_t sel_len = 0;
+  bool focused_is_text = false;
+  for (auto& kv : slot.fields) {
+    try {
+      if (kv.second.secure && kv.second.pass_box) {
+        if (kv.second.pass_box.FocusState() != MUX::FocusState::Unfocused) {
+          focused_field_id = kv.first;
+        }
+        DetachElement(kv.second.pass_box);
+      } else if (!kv.second.secure && kv.second.text_box) {
+        if (kv.second.text_box.FocusState() != MUX::FocusState::Unfocused) {
+          focused_field_id = kv.first;
+          sel_start = kv.second.text_box.SelectionStart();
+          sel_len = kv.second.text_box.SelectionLength();
+          focused_is_text = true;
+        }
+        DetachElement(kv.second.text_box);
+      }
+    } catch (...) {
+    }
+  }
+  slot.field_order.clear();
+
+  // Compute safe inner width and max body height from current XamlRoot size.
+  double root_w = 720.0;
+  double root_h = 560.0;
+  if (xaml_root) {
+    auto sz = xaml_root.Size();
+    if (sz.Width > 0) root_w = sz.Width;
+    if (sz.Height > 0) root_h = sz.Height;
+  }
+  double req_width = state.GetDouble("width", 420.0);
+  double max_inner_w = std::max(260.0, root_w - 88.0);
+  double inner_w = std::clamp(req_width - 48.0, 260.0, max_inner_w);
+  slot.container.Width(inner_w);
+
+  double req_max_h = state.GetDouble("maxHeight", 460.0);
+  double avail_h = std::max(140.0, root_h - 210.0);
+  slot.body_scroll.MaxHeight(std::min(req_max_h, avail_h));
+
+  // 1. Title + optional busy spinner.
+  slot.title_row.Children().Clear();
+  std::string title = state.GetString("title");
+  bool busy = state.GetBool("busy", false);
+  if (!title.empty()) {
+    auto title_tb =
+        MakeText(title, 16.0, kWeightSemiBold, kColorTextPrimary, true);
+    title_tb.VerticalAlignment(MUX::VerticalAlignment::Center);
+    slot.title_row.Children().Append(title_tb);
+    if (busy) {
+      MUXC::ProgressRing ring;
+      ring.Width(16.0);
+      ring.Height(16.0);
+      ring.IsActive(true);
+      ring.Foreground(Brush(kColorAccent));
+      ring.VerticalAlignment(MUX::VerticalAlignment::Center);
+      slot.title_row.Children().Append(ring);
+    }
+    slot.title_row.Visibility(MUX::Visibility::Visible);
+  } else {
+    slot.title_row.Visibility(MUX::Visibility::Collapsed);
+  }
+
+  // 2. Message.
+  std::string message = state.GetString("message");
+  if (!message.empty()) {
+    slot.message_text.Text(Utf8ToWide(message));
+    slot.message_text.Visibility(MUX::Visibility::Visible);
+  } else {
+    slot.message_text.Text(L"");
+    slot.message_text.Visibility(MUX::Visibility::Collapsed);
+  }
+
+  // 3. Groups.
+  slot.groups_host.Children().Clear();
+  bool has_groups = false;
+  if (const MdJsonValue* groups = state.Find("groups");
+      groups && groups->IsArray() && !groups->array_val.empty()) {
+    for (const auto& group : groups->array_val) {
+      if (!group.IsObject()) continue;
+      slot.groups_host.Children().Append(BuildSheetGroup(target, group));
+      has_groups = true;
+    }
+  }
+  slot.body_scroll.Visibility(has_groups ? MUX::Visibility::Visible
+                                         : MUX::Visibility::Collapsed);
+
+  // 4. Error line.
+  std::string error = state.GetString("error");
+  if (!error.empty()) {
+    slot.error_text.Text(Utf8ToWide(error));
+    slot.error_text.Visibility(MUX::Visibility::Visible);
+  } else {
+    slot.error_text.Text(L"");
+    slot.error_text.Visibility(MUX::Visibility::Collapsed);
+  }
+
+  // 5. Footer buttons (leading left, normal/primary right; UU Windows 68x32 R4).
+  slot.buttons_row.Children().Clear();
+  slot.has_buttons = false;
+  slot.cancel_btn_id.clear();
+  slot.cancel_btn_enabled = false;
+  slot.primary_btn_id.clear();
+  slot.primary_btn_enabled = false;
+
+  if (const MdJsonValue* buttons = state.Find("buttons");
+      buttons && buttons->IsArray() && !buttons->array_val.empty()) {
+    MUXC::StackPanel left_panel;
+    left_panel.Orientation(MUXC::Orientation::Horizontal);
+    left_panel.Spacing(8.0);
+    left_panel.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+    MUXC::Grid::SetColumn(left_panel, 0);
+
+    MUXC::StackPanel right_panel;
+    right_panel.Orientation(MUXC::Orientation::Horizontal);
+    right_panel.Spacing(8.0);
+    right_panel.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+    MUXC::Grid::SetColumn(right_panel, 1);
+
+    for (const auto& spec : buttons->array_val) {
+      if (!spec.IsObject()) continue;
+      slot.has_buttons = true;
+      std::string bid = spec.GetString("id");
+      std::string blabel = spec.GetString("label");
+      bool primary = spec.GetBool("primary", false);
+      bool cancel = spec.GetBool("cancel", false);
+      bool leading = spec.GetBool("leading", false);
+      bool enabled = spec.GetBool("enabled", true);
+
+      if (cancel && slot.cancel_btn_id.empty()) {
+        slot.cancel_btn_id = bid;
+        slot.cancel_btn_enabled = enabled;
+      }
+      if (primary && slot.primary_btn_id.empty()) {
+        slot.primary_btn_id = bid;
+        slot.primary_btn_enabled = enabled;
+      }
+
+      MUXC::Button btn;
+      btn.MinWidth(leading ? 0.0 : 68.0);
+      btn.Height(32.0);
+      btn.Padding(MUX::Thickness{14, 0, 14, 0});
+      btn.CornerRadius(UniformRadius(4.0));
+      btn.IsEnabled(enabled);
+      btn.Content(MakeText(blabel, 13.0, kWeightNormal,
+                           primary ? kColorWhite : kColorTextPrimary));
+      if (primary) {
+        StylePrimaryButton(btn);
+      } else {
+        StyleSecondaryButton(btn);
+      }
+
+      btn.Click([target, bid](winrt::Windows::Foundation::IInspectable const&,
+                              MUX::RoutedEventArgs const&) {
+        try {
+          auto& s = SlotFor(target);
+          if (s.building || s.token.empty() || bid.empty()) return;
+          EmitSheetEvent(s.token, bid, BuildSheetFieldsJson(s));
+        } catch (...) {
+        }
+      });
+
+      if (leading) {
+        left_panel.Children().Append(btn);
+      } else {
+        right_panel.Children().Append(btn);
+      }
+    }
+
+    slot.buttons_row.Children().Append(left_panel);
+    slot.buttons_row.Children().Append(right_panel);
+    slot.buttons_row.Visibility(MUX::Visibility::Visible);
+  } else {
+    slot.buttons_row.Visibility(MUX::Visibility::Collapsed);
+  }
+
+  // Restore focus & selection if a field was focused before rebuild.
+  if (!focused_field_id.empty()) {
+    auto it = slot.fields.find(focused_field_id);
+    if (it != slot.fields.end()) {
+      try {
+        if (it->second.secure && it->second.pass_box &&
+            it->second.pass_box.Parent()) {
+          it->second.pass_box.Focus(MUX::FocusState::Programmatic);
+        } else if (!it->second.secure && it->second.text_box &&
+                   it->second.text_box.Parent()) {
+          it->second.text_box.Focus(MUX::FocusState::Programmatic);
+          if (focused_is_text) {
+            int32_t text_len =
+                static_cast<int32_t>(it->second.text_box.Text().size());
+            int32_t c_start = std::clamp(sel_start, 0, text_len);
+            int32_t c_len = std::clamp(sel_len, 0, text_len - c_start);
+            it->second.text_box.Select(c_start, c_len);
+          }
+        }
+      } catch (...) {
+      }
+    }
+  }
+}
+
+void ClearSheetControls(SheetSlot& slot) {
+  SheetBuildingScope scope(slot);
+  slot.closing_revoker.revoke();
+  slot.opened_revoker.revoke();
+  slot.key_down_revoker.revoke();
+  slot.key_up_revoker.revoke();
+
+  for (auto& kv : slot.fields) {
+    if (kv.second.text_box) {
+      DetachElement(kv.second.text_box);
+      kv.second.text_box = nullptr;
+    }
+    if (kv.second.pass_box) {
+      DetachElement(kv.second.pass_box);
+      kv.second.pass_box = nullptr;
+    }
+  }
+  slot.fields.clear();
+  slot.field_order.clear();
+  slot.capture_focus_host = nullptr;
+  slot.container = nullptr;
+  slot.title_row = nullptr;
+  slot.message_text = nullptr;
+  slot.body_scroll = nullptr;
+  slot.groups_host = nullptr;
+  slot.error_text = nullptr;
+  slot.buttons_row = nullptr;
+  slot.dialog = nullptr;
+  slot.last_state_sig.clear();
+  slot.capture = false;
+  slot.has_buttons = false;
+  slot.cancel_btn_id.clear();
+  slot.cancel_btn_enabled = false;
+  slot.primary_btn_id.clear();
+  slot.primary_btn_enabled = false;
+}
+
+bool CreateAndShowSheetDialog(SheetTarget target,
+                              MUX::XamlRoot const& xaml_root,
+                              const MdJsonValue& state) {
+  auto& slot = SlotFor(target);
+  ClearSheetControls(slot);
+
+  std::string token = state.GetString("sheet");
+  uint64_t gen = ++slot.generation;
+
+  try {
+    MUXC::ContentDialog dialog;
+    dialog.XamlRoot(xaml_root);
+    dialog.RequestedTheme(MUX::ElementTheme::Light);
+    dialog.Background(Brush(kColorWhite));
+    dialog.BorderBrush(Brush(kColorShellBorder));
+    dialog.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+    dialog.CornerRadius(UniformRadius(7.0));
+    dialog.PrimaryButtonText(L"");
+    dialog.SecondaryButtonText(L"");
+    dialog.CloseButtonText(L"");
+    auto res = dialog.Resources();
+    res.Insert(winrt::box_value(L"ContentDialogMaxWidth"),
+               winrt::box_value(640.0));
+    res.Insert(winrt::box_value(L"ContentDialogMinWidth"),
+               winrt::box_value(280.0));
+
+    MUXC::Grid container;
+    for (int i = 0; i < 5; ++i) {
+      MUXC::RowDefinition rd;
+      rd.Height(i == 2 ? MUX::GridLength{1.0, MUX::GridUnitType::Star}
+                       : MUX::GridLengthHelper::Auto());
+      container.RowDefinitions().Append(rd);
+    }
+
+    MUXC::StackPanel title_row;
+    title_row.Orientation(MUXC::Orientation::Horizontal);
+    title_row.Spacing(8.0);
+    title_row.Margin(MUX::Thickness{0, 0, 0, 10});
+    MUXC::Grid::SetRow(title_row, 0);
+    container.Children().Append(title_row);
+
+    MUXC::TextBlock message_text;
+    message_text.FontFamily(UiFont());
+    message_text.FontSize(12.5);
+    message_text.Foreground(Brush(kColorTextSecondary));
+    message_text.TextWrapping(MUX::TextWrapping::Wrap);
+    message_text.Margin(MUX::Thickness{0, 0, 0, 12});
+    MUXC::Grid::SetRow(message_text, 1);
+    container.Children().Append(message_text);
+
+    MUXC::ScrollViewer body_scroll;
+    body_scroll.VerticalScrollBarVisibility(MUXC::ScrollBarVisibility::Auto);
+    body_scroll.HorizontalScrollBarVisibility(
+        MUXC::ScrollBarVisibility::Disabled);
+    MUXC::StackPanel groups_host;
+    groups_host.Spacing(10.0);
+    body_scroll.Content(groups_host);
+    MUXC::Grid::SetRow(body_scroll, 2);
+    container.Children().Append(body_scroll);
+
+    MUXC::TextBlock error_text;
+    error_text.FontFamily(UiFont());
+    error_text.FontSize(12.0);
+    error_text.Foreground(Brush(kColorDanger));
+    error_text.TextWrapping(MUX::TextWrapping::Wrap);
+    error_text.Margin(MUX::Thickness{2, 8, 2, 0});
+    MUXC::Grid::SetRow(error_text, 3);
+    container.Children().Append(error_text);
+
+    MUXC::Grid buttons_row;
+    buttons_row.Margin(MUX::Thickness{0, 18, 0, 0});
+    MUXC::ColumnDefinition bc0;
+    bc0.Width(MUX::GridLengthHelper::Auto());
+    MUXC::ColumnDefinition bc1;
+    bc1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+    buttons_row.ColumnDefinitions().Append(bc0);
+    buttons_row.ColumnDefinitions().Append(bc1);
+    MUXC::Grid::SetRow(buttons_row, 4);
+    container.Children().Append(buttons_row);
+
+    dialog.Content(container);
+
+    slot.dialog = dialog;
+    slot.container = container;
+    slot.title_row = title_row;
+    slot.message_text = message_text;
+    slot.body_scroll = body_scroll;
+    slot.groups_host = groups_host;
+    slot.error_text = error_text;
+    slot.buttons_row = buttons_row;
+    slot.token = token;
+    slot.programmatic_close = false;
+    slot.notify_on_close = true;
+
+    RebuildSheetContent(slot, target, state, xaml_root);
+
+    slot.key_down_revoker = dialog.PreviewKeyDown(
+        winrt::auto_revoke,
+        [target](winrt::Windows::Foundation::IInspectable const&,
+                 MUXI::KeyRoutedEventArgs const& args) {
+          try {
+            HandleSheetCaptureKey(target, args, /*is_down=*/true);
+          } catch (...) {
+          }
+        });
+    slot.key_up_revoker = dialog.PreviewKeyUp(
+        winrt::auto_revoke,
+        [target](winrt::Windows::Foundation::IInspectable const&,
+                 MUXI::KeyRoutedEventArgs const& args) {
+          try {
+            HandleSheetCaptureKey(target, args, /*is_down=*/false);
+          } catch (...) {
+          }
+        });
+
+    slot.opened_revoker = dialog.Opened(
+        winrt::auto_revoke,
+        [target, gen](MUXC::ContentDialog const&,
+                      MUXC::ContentDialogOpenedEventArgs const&) {
+          try {
+            auto& s = SlotFor(target);
+            if (s.generation != gen) return;
+            if (s.capture && s.capture_focus_host) {
+              s.capture_focus_host.Focus(MUX::FocusState::Programmatic);
+              return;
+            }
+            for (const auto& fid : s.field_order) {
+              auto it = s.fields.find(fid);
+              if (it == s.fields.end()) continue;
+              if (it->second.secure && it->second.pass_box &&
+                  it->second.pass_box.IsEnabled()) {
+                it->second.pass_box.Focus(MUX::FocusState::Programmatic);
+                return;
+              }
+              if (!it->second.secure && it->second.text_box &&
+                  it->second.text_box.IsEnabled()) {
+                it->second.text_box.Focus(MUX::FocusState::Programmatic);
+                return;
+              }
+            }
+          } catch (...) {
+          }
+        });
+
+    slot.closing_revoker = dialog.Closing(
+        winrt::auto_revoke,
+        [target, gen](MUXC::ContentDialog const&,
+                      MUXC::ContentDialogClosingEventArgs const& args) {
+          try {
+            auto& s = SlotFor(target);
+            if (s.generation != gen || s.programmatic_close) {
+              return;
+            }
+            // User pressed Esc: route to the designated cancel button if any.
+            if (!s.cancel_btn_id.empty()) {
+              args.Cancel(true);
+              if (s.cancel_btn_enabled && !s.token.empty()) {
+                EmitSheetEvent(s.token, s.cancel_btn_id,
+                               BuildSheetFieldsJson(s));
+              }
+              return;
+            }
+            // Buttonless progress sheets (e.g. logging out / installing) cannot
+            // be dismissed with Esc.
+            if (!s.has_buttons) {
+              args.Cancel(true);
+              return;
+            }
+          } catch (...) {
+          }
+        });
+
+    auto alive = GetLifetime();
+    auto dq = GetDispatcherQueue();
+    auto op = dialog.ShowAsync();
+    slot.dialog_showing = true;
+    if (target == SheetTarget::Main) {
+      NotifyMainModalStateChanged();
+    }
+
+    op.Completed([target, gen, alive, dq](
+                     winrt::Windows::Foundation::IAsyncOperation<
+                         MUXC::ContentDialogResult> const&,
+                     winrt::Windows::Foundation::AsyncStatus) {
+      if (!alive || !alive->load() || !dq) {
+        return;
+      }
+      dq.TryEnqueue([target, gen, alive]() {
+        if (!alive->load()) {
+          return;
+        }
+        auto& s = SlotFor(target);
+        if (s.generation != gen) {
+          return;
+        }
+        std::string closed_token = s.token;
+        bool should_notify = s.notify_on_close && !closed_token.empty();
+        s.dialog_showing = false;
+        s.programmatic_close = false;
+        s.notify_on_close = false;
+        s.token.clear();
+        ClearSheetControls(s);
+
+        if (should_notify) {
+          EmitSheetEvent(closed_token, "_closed");
+        }
+        if (target == SheetTarget::Main) {
+          NotifyMainModalStateChanged();
+        }
+
+        if (s.has_pending) {
+          MdJsonValue next = std::move(s.pending_state);
+          s.has_pending = false;
+          s.pending_state.Clear();
+          MUX::XamlRoot next_root = (target == SheetTarget::Settings)
+                                        ? GetSettingsXamlRoot()
+                                        : GetMainPageXamlRoot();
+          if (!next_root ||
+              (target == SheetTarget::Main &&
+               IsAlertContentDialogShowingOnMain()) ||
+              !CreateAndShowSheetDialog(target, next_root, next)) {
+            std::string failed_token = next.GetString("sheet");
+            if (!failed_token.empty()) {
+              EmitSheetEvent(failed_token, "_closed");
+            }
+          }
+        }
+      });
+    });
+
+    return true;
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("CreateAndShowSheetDialog failed", e.code());
+  } catch (...) {
+    LogDebug("CreateAndShowSheetDialog failed with unknown exception.");
+  }
+
+  slot.dialog_showing = false;
+  slot.token.clear();
+  ClearSheetControls(slot);
+  if (target == SheetTarget::Main) {
+    NotifyMainModalStateChanged();
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Native Alerts (ContentDialog + Stacked WinUI Window when Sheet is open)
+// ---------------------------------------------------------------------------
+
+struct AlertRequest {
+  int64_t request_id = 0;
+  std::string alert_id;
+  std::string title;
+  std::string message;
+  std::string style;
+  std::vector<std::string> buttons;
+  int cancel_index = -1;
+  int destructive_index = -1;
+  bool has_checkbox = false;
+  std::string checkbox_label;
+  bool checkbox_checked = false;
+  bool has_input = false;
+  bool input_secure = false;
+  std::string input_placeholder;
+  std::string input_value;
+  bool has_countdown = false;
+  int countdown_index = -1;
+  int countdown_seconds = 0;
+  bool countdown_auto = false;
+};
+
+struct ActiveAlert {
+  AlertRequest req;
+  bool answered = false;
+  bool dismissed = false;
+  bool programmatic_close = false;
+  bool using_stacked_window = false;
+  bool host_disabled = false;
+  int chosen_button = -1;
+  int countdown_remaining = 0;
+  uint64_t generation = 0;
+
+  MUXC::ContentDialog dialog{nullptr};
+  HWND stacked_hwnd = nullptr;
+  MUXH::DesktopWindowXamlSource stacked_source{nullptr};
+  MUXH::DesktopWindowXamlSource::TakeFocusRequested_revoker stacked_focus_revoker;
+
+  MUXC::TextBox input_tb{nullptr};
+  MUXC::PasswordBox input_pb{nullptr};
+  MUXC::CheckBox check_box{nullptr};
+  MUXC::Button primary_btn{nullptr};
+  MUXC::TextBlock countdown_label{nullptr};
+  MUD::DispatcherQueueTimer countdown_timer{nullptr};
+  MUD::DispatcherQueueTimer::Tick_revoker countdown_revoker;
+
+  MUXC::ContentDialog::Closing_revoker closing_revoker;
+  MUXC::ContentDialog::Opened_revoker opened_revoker;
+};
+
+struct AlertLane {
+  bool closing = false;
+  bool stacked_class_registered = false;
+  uint64_t next_gen = 0;
+  std::unique_ptr<ActiveAlert> current;
+  std::deque<AlertRequest> waiting;
+};
+
+AlertLane g_alert_lane;
+
+bool IsAlertContentDialogShowingOnMain() {
+  return g_alert_lane.current && !g_alert_lane.current->using_stacked_window;
+}
+
+void PresentNextWaitingAlert();
+
+void StopAlertCountdown(ActiveAlert& alert) {
+  alert.countdown_revoker.revoke();
+  if (alert.countdown_timer) {
+    try {
+      alert.countdown_timer.Stop();
+    } catch (...) {
+    }
+    alert.countdown_timer = nullptr;
+  }
+}
+
+void ReadAlertValues(const ActiveAlert& alert,
+                     std::string* out_text,
+                     bool* out_checked) {
+  out_text->clear();
+  *out_checked = false;
+  try {
+    if (alert.req.has_input) {
+      if (alert.req.input_secure && alert.input_pb) {
+        *out_text = WideToUtf8(alert.input_pb.Password());
+      } else if (!alert.req.input_secure && alert.input_tb) {
+        *out_text = WideToUtf8(alert.input_tb.Text());
+      }
+    }
+    if (alert.req.has_checkbox && alert.check_box) {
+      auto ref = alert.check_box.IsChecked();
+      *out_checked = ref && ref.Value();
+    }
+  } catch (...) {
+  }
+}
+
+void FinishActiveAlert(ActiveAlert* alert, bool ok) {
+  if (!alert) {
+    return;
+  }
+  StopAlertCountdown(*alert);
+  if (!alert->answered) {
+    alert->answered = true;
+    if (!ok) {
+      EmitAlertResult(alert->req.request_id, false);
+    } else {
+      std::string text;
+      bool checked = false;
+      ReadAlertValues(*alert, &text, &checked);
+      int btn = alert->dismissed ? -1 : alert->chosen_button;
+      if (btn < 0 || btn >= static_cast<int>(alert->req.buttons.size())) {
+        btn = -1;
+      }
+      EmitAlertResult(alert->req.request_id, true, btn, text, checked);
+    }
+  }
+}
+
+void CloseActiveAlertVisual(ActiveAlert& alert) {
+  alert.programmatic_close = true;
+  StopAlertCountdown(alert);
+  if (alert.using_stacked_window) {
+    alert.stacked_focus_revoker.revoke();
+    if (alert.stacked_source) {
+      try {
+        alert.stacked_source.Content(nullptr);
+        alert.stacked_source.Close();
+      } catch (...) {
+      }
+      alert.stacked_source = nullptr;
+    }
+    HWND hwnd = alert.stacked_hwnd;
+    alert.stacked_hwnd = nullptr;
+    if (alert.host_disabled) {
+      alert.host_disabled = false;
+      HWND host = GetHostHwnd();
+      if (host && IsWindow(host)) {
+        EnableWindow(host, TRUE);
+        SetForegroundWindow(host);
+      }
+    }
+    if (hwnd && IsWindow(hwnd)) {
+      DestroyWindow(hwnd);
+    }
+  } else if (alert.dialog) {
+    try {
+      alert.dialog.Hide();
+    } catch (...) {
+    }
+  }
+}
+
+void ScheduleNextAlert() {
+  auto alive = GetLifetime();
+  auto dq = GetDispatcherQueue();
+  if (!alive || !alive->load() || !dq) {
+    return;
+  }
+  dq.TryEnqueue([alive]() {
+    if (!alive->load()) {
+      return;
+    }
+    PresentNextWaitingAlert();
+  });
+}
+
+void TriggerAlertButton(uint64_t gen, int button_index) {
+  if (!g_alert_lane.current || g_alert_lane.current->generation != gen) {
+    return;
+  }
+  auto& active = *g_alert_lane.current;
+  active.chosen_button = button_index;
+  if (active.using_stacked_window) {
+    FinishActiveAlert(&active, /*ok=*/true);
+    CloseActiveAlertVisual(active);
+    g_alert_lane.current.reset();
+    NotifyMainModalStateChanged();
+    ScheduleNextAlert();
+  } else {
+    active.programmatic_close = true;
+    try {
+      if (active.dialog) {
+        active.dialog.Hide();
+      }
+    } catch (...) {
+    }
+  }
+}
+
+void StartAlertCountdown(ActiveAlert& active) {
+  if (!active.req.has_countdown || !active.countdown_label ||
+      active.req.countdown_seconds <= 0) {
+    return;
+  }
+  auto dq = GetDispatcherQueue();
+  auto alive = GetLifetime();
+  if (!dq || !alive) {
+    return;
+  }
+  active.countdown_remaining = active.req.countdown_seconds;
+  uint64_t gen = active.generation;
+
+  try {
+    auto timer = dq.CreateTimer();
+    timer.Interval(std::chrono::seconds(1));
+    timer.IsRepeating(true);
+    active.countdown_revoker = timer.Tick(
+        winrt::auto_revoke,
+        [gen, alive](MUD::DispatcherQueueTimer const&,
+                     winrt::Windows::Foundation::IInspectable const&) {
+          if (!alive->load() || !g_alert_lane.current ||
+              g_alert_lane.current->generation != gen) {
+            return;
+          }
+          auto& cur = *g_alert_lane.current;
+          if (cur.dismissed || cur.answered) {
+            StopAlertCountdown(cur);
+            return;
+          }
+          cur.countdown_remaining -= 1;
+          const std::string& base =
+              cur.req.buttons[static_cast<size_t>(cur.req.countdown_index)];
+          if (cur.countdown_remaining > 0) {
+            std::string label = base + " (" +
+                                std::to_string(cur.countdown_remaining) + "s)";
+            try {
+              if (cur.countdown_label) {
+                cur.countdown_label.Text(Utf8ToWide(label));
+              }
+            } catch (...) {
+            }
+            return;
+          }
+          StopAlertCountdown(cur);
+          try {
+            if (cur.countdown_label) {
+              cur.countdown_label.Text(Utf8ToWide(base));
+            }
+          } catch (...) {
+          }
+          if (cur.req.countdown_auto) {
+            TriggerAlertButton(gen, cur.req.countdown_index);
+          }
+        });
+    active.countdown_timer = timer;
+    timer.Start();
+  } catch (...) {
+  }
+}
+
+MUXC::StackPanel BuildAlertContent(ActiveAlert& active, double inner_width) {
+  const auto& req = active.req;
+  uint64_t gen = active.generation;
+
+  MUXC::StackPanel root;
+  root.Width(inner_width);
+  root.Spacing(12.0);
+
+  // Header: optional warning/critical icon + bold title.
+  if (!req.title.empty()) {
+    MUXC::StackPanel hdr;
+    hdr.Orientation(MUXC::Orientation::Horizontal);
+    hdr.Spacing(10.0);
+    hdr.VerticalAlignment(MUX::VerticalAlignment::Center);
+
+    if (req.style == "warning" || req.style == "critical") {
+      bool critical = (req.style == "critical");
+      MUXC::Border icon_box;
+      icon_box.Width(28.0);
+      icon_box.Height(28.0);
+      icon_box.CornerRadius(UniformRadius(6.0));
+      icon_box.Background(Brush(critical ? kColorDangerSoft : kColorWarnBg));
+      icon_box.VerticalAlignment(MUX::VerticalAlignment::Center);
+      auto ic = MakeIcon(
+          critical ? "exclamationmark.circle.fill"
+                   : "exclamationmark.triangle.fill",
+          15.0, critical ? kColorDanger : kColorWarnAccent);
+      ic.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      icon_box.Child(ic);
+      hdr.Children().Append(icon_box);
+    }
+
+    auto title_tb =
+        MakeText(req.title, 16.0, kWeightSemiBold, kColorTextPrimary, true);
+    title_tb.VerticalAlignment(MUX::VerticalAlignment::Center);
+    hdr.Children().Append(title_tb);
+    root.Children().Append(hdr);
+  }
+
+  // Message text (scrollable if very long).
+  if (!req.message.empty()) {
+    MUXC::ScrollViewer msg_scroll;
+    msg_scroll.MaxHeight(260.0);
+    msg_scroll.VerticalScrollBarVisibility(MUXC::ScrollBarVisibility::Auto);
+    msg_scroll.HorizontalScrollBarVisibility(
+        MUXC::ScrollBarVisibility::Disabled);
+    auto msg_tb =
+        MakeText(req.message, 13.0, kWeightNormal, kColorTextSecondary, true);
+    msg_tb.IsTextSelectionEnabled(true);
+    msg_scroll.Content(msg_tb);
+    root.Children().Append(msg_scroll);
+  }
+
+  // Optional text or password input.
+  if (req.has_input) {
+    if (req.input_secure) {
+      MUXC::PasswordBox pb;
+      pb.Height(34.0);
+      pb.FontFamily(UiFont());
+      pb.FontSize(13.0);
+      pb.Foreground(Brush(kColorTextPrimary));
+      pb.Background(Brush(kColorWhite));
+      pb.BorderBrush(Brush(kColorFieldBorder));
+      pb.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+      pb.CornerRadius(UniformRadius(4.0));
+      pb.Padding(MUX::Thickness{10, 5, 10, 5});
+      pb.VerticalContentAlignment(MUX::VerticalAlignment::Center);
+      pb.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+      pb.PasswordRevealMode(MUXC::PasswordRevealMode::Peek);
+      pb.PlaceholderText(Utf8ToWide(req.input_placeholder));
+      pb.Password(Utf8ToWide(req.input_value));
+      pb.KeyDown([gen](winrt::Windows::Foundation::IInspectable const&,
+                       MUXI::KeyRoutedEventArgs const& args) {
+        if (args.Key() == WSys::VirtualKey::Enter) {
+          args.Handled(true);
+          TriggerAlertButton(gen, 0);
+        }
+      });
+      active.input_pb = pb;
+      root.Children().Append(pb);
+    } else {
+      MUXC::TextBox tb;
+      tb.Height(34.0);
+      tb.FontFamily(UiFont());
+      tb.FontSize(13.0);
+      tb.Foreground(Brush(kColorTextPrimary));
+      tb.Background(Brush(kColorWhite));
+      tb.BorderBrush(Brush(kColorFieldBorder));
+      tb.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+      tb.CornerRadius(UniformRadius(4.0));
+      tb.Padding(MUX::Thickness{10, 5, 10, 5});
+      tb.VerticalContentAlignment(MUX::VerticalAlignment::Center);
+      tb.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+      tb.PlaceholderText(Utf8ToWide(req.input_placeholder));
+      tb.Text(Utf8ToWide(req.input_value));
+      tb.KeyDown([gen](winrt::Windows::Foundation::IInspectable const&,
+                       MUXI::KeyRoutedEventArgs const& args) {
+        if (args.Key() == WSys::VirtualKey::Enter) {
+          args.Handled(true);
+          TriggerAlertButton(gen, 0);
+        }
+      });
+      active.input_tb = tb;
+      root.Children().Append(tb);
+    }
+  }
+
+  // Optional suppression checkbox.
+  if (req.has_checkbox) {
+    MUXC::CheckBox cb;
+    cb.Content(
+        MakeText(req.checkbox_label, 13.0, kWeightNormal, kColorTextPrimary, true));
+    cb.IsChecked(req.checkbox_checked);
+    active.check_box = cb;
+    root.Children().Append(cb);
+  }
+
+  // Action buttons: index 0 is the primary/default button on the far right,
+  // matching AppKit order reversed to Windows/UU right-aligned primary layout.
+  MUXC::StackPanel btn_bar;
+  btn_bar.Orientation(MUXC::Orientation::Horizontal);
+  btn_bar.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+  btn_bar.Spacing(8.0);
+  btn_bar.Margin(MUX::Thickness{0, 6, 0, 0});
+
+  for (int i = static_cast<int>(req.buttons.size()) - 1; i >= 0; --i) {
+    bool is_primary = (i == 0);
+    bool is_destructive = (i == req.destructive_index);
+
+    std::string label = req.buttons[static_cast<size_t>(i)];
+    bool is_countdown_btn =
+        req.has_countdown && req.countdown_index == i && req.countdown_seconds > 0;
+    if (is_countdown_btn) {
+      label += " (" + std::to_string(req.countdown_seconds) + "s)";
+    }
+
+    MUXC::Button btn;
+    btn.MinWidth(68.0);
+    btn.Height(32.0);
+    btn.Padding(MUX::Thickness{14, 0, 14, 0});
+    btn.CornerRadius(UniformRadius(4.0));
+
+    auto txt = MakeText(
+        label, 13.0, kWeightNormal,
+        (is_primary || is_destructive) ? kColorWhite : kColorTextPrimary);
+    if (is_countdown_btn) {
+      active.countdown_label = txt;
+    }
+    btn.Content(txt);
+
+    if (is_destructive) {
+      StyleDangerButton(btn);
+    } else if (is_primary) {
+      StylePrimaryButton(btn);
+    } else {
+      StyleSecondaryButton(btn);
+    }
+
+    btn.Click([gen, i](winrt::Windows::Foundation::IInspectable const&,
+                       MUX::RoutedEventArgs const&) {
+      TriggerAlertButton(gen, i);
+    });
+    if (is_primary) {
+      active.primary_btn = btn;
+    }
+    btn_bar.Children().Append(btn);
+  }
+  root.Children().Append(btn_bar);
+
+  return root;
+}
+
+LRESULT CALLBACK StackedAlertWndProc(HWND hwnd,
+                                     UINT msg,
+                                     WPARAM wparam,
+                                     LPARAM lparam) {
+  switch (msg) {
+    case WM_SIZE:
+      if (g_alert_lane.current && g_alert_lane.current->using_stacked_window &&
+          g_alert_lane.current->stacked_hwnd == hwnd &&
+          g_alert_lane.current->stacked_source) {
+        RECT rc{};
+        if (GetClientRect(hwnd, &rc)) {
+          try {
+            if (auto b = g_alert_lane.current->stacked_source.SiteBridge()) {
+              b.MoveAndResize(winrt::Windows::Graphics::RectInt32{
+                  0, 0, std::max(0, static_cast<int>(rc.right - rc.left)),
+                  std::max(0, static_cast<int>(rc.bottom - rc.top))});
+              b.Show();
+            }
+          } catch (...) {
+          }
+        }
+        return 0;
+      }
+      break;
+
+    case WM_CLOSE:
+      if (g_alert_lane.current && g_alert_lane.current->using_stacked_window &&
+          g_alert_lane.current->stacked_hwnd == hwnd) {
+        auto& cur = *g_alert_lane.current;
+        if (cur.req.cancel_index >= 0) {
+          TriggerAlertButton(cur.generation, cur.req.cancel_index);
+        } else if (cur.req.buttons.size() == 1) {
+          TriggerAlertButton(cur.generation, 0);
+        } else {
+          cur.dismissed = true;
+          FinishActiveAlert(&cur, /*ok=*/true);
+          CloseActiveAlertVisual(cur);
+          g_alert_lane.current.reset();
+          NotifyMainModalStateChanged();
+          ScheduleNextAlert();
+        }
+        return 0;
+      }
+      break;
+
+    case WM_DESTROY:
+      if (g_alert_lane.current && g_alert_lane.current->using_stacked_window &&
+          g_alert_lane.current->stacked_hwnd == hwnd) {
+        g_alert_lane.current->stacked_hwnd = nullptr;
+      }
+      break;
+
+    default:
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+bool EnsureAlertWindowClass() {
+  if (g_alert_lane.stacked_class_registered) {
+    return true;
+  }
+  HMODULE mod = GetDllModule();
+  if (!mod) {
+    return false;
+  }
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.style = CS_HREDRAW | CS_VREDRAW;
+  wc.lpfnWndProc = StackedAlertWndProc;
+  wc.hInstance = mod;
+  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+  wc.lpszClassName = kAlertWindowClass;
+  if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+    return false;
+  }
+  g_alert_lane.stacked_class_registered = true;
+  return true;
+}
+
+bool PresentStackedAlertWindow(std::unique_ptr<ActiveAlert> active) {
+  if (!EnsureAlertWindowClass()) {
+    return false;
+  }
+  HWND owner = GetHostHwnd();
+  if (!owner || !IsWindow(owner)) {
+    return false;
+  }
+
+  active->using_stacked_window = true;
+  uint64_t gen = active->generation;
+
+  int logical_w = (active->req.buttons.size() >= 3) ? 440 : 400;
+  int logical_h = 180;
+  if (!active->req.message.empty()) {
+    logical_h += std::min(160, static_cast<int>(active->req.message.size() / 22) * 20 + 28);
+  }
+  if (active->req.has_input) logical_h += 48;
+  if (active->req.has_checkbox) logical_h += 34;
+
+  DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+  DWORD ex_style = WS_EX_DLGMODALFRAME;
+  UINT dpi = QueryDpi(owner);
+  int client_w = MulDiv(logical_w, static_cast<int>(dpi), 96);
+  int client_h = MulDiv(logical_h, static_cast<int>(dpi), 96);
+  RECT adj{0, 0, client_w, client_h};
+  AdjustRectDpi(&adj, style, ex_style, dpi);
+  int win_w = adj.right - adj.left;
+  int win_h = adj.bottom - adj.top;
+
+  RECT owner_rc{0, 0, 800, 600};
+  GetWindowRect(owner, &owner_rc);
+  int x = owner_rc.left + ((owner_rc.right - owner_rc.left) - win_w) / 2;
+  int y = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - win_h) / 2;
+
+  std::wstring caption = Utf8ToWide(active->req.title);
+  HWND hwnd = CreateWindowExW(ex_style, kAlertWindowClass, caption.c_str(),
+                              style, x, y, win_w, win_h, owner, nullptr,
+                              GetDllModule(), nullptr);
+  if (!hwnd) {
+    return false;
+  }
+  TryLightTitleBar(hwnd);
+
+  try {
+    winrt::Microsoft::UI::WindowId win_id =
+        winrt::Microsoft::UI::GetWindowIdFromWindow(hwnd);
+    MUXH::DesktopWindowXamlSource source;
+    source.Initialize(win_id);
+
+    MUXC::Grid wrapper;
+    wrapper.RequestedTheme(MUX::ElementTheme::Light);
+    wrapper.Background(Brush(kColorWhite));
+    wrapper.Padding(MUX::Thickness{22, 18, 22, 18});
+
+    auto body = BuildAlertContent(*active, static_cast<double>(logical_w - 44));
+    wrapper.Children().Append(body);
+
+    wrapper.PreviewKeyDown([gen](winrt::Windows::Foundation::IInspectable const&,
+                                 MUXI::KeyRoutedEventArgs const& args) {
+      if (!g_alert_lane.current || g_alert_lane.current->generation != gen) {
+        return;
+      }
+      if (args.Key() == WSys::VirtualKey::Escape) {
+        args.Handled(true);
+        auto& cur = *g_alert_lane.current;
+        if (cur.req.cancel_index >= 0) {
+          TriggerAlertButton(gen, cur.req.cancel_index);
+        } else if (cur.req.buttons.size() == 1) {
+          TriggerAlertButton(gen, 0);
+        }
+      }
+    });
+
+    active->stacked_focus_revoker = source.TakeFocusRequested(
+        winrt::auto_revoke,
+        [](MUXH::DesktopWindowXamlSource const& src,
+           MUXH::DesktopWindowXamlSourceTakeFocusRequestedEventArgs const&
+               args) {
+          try {
+            auto reason = args.Request().Reason();
+            auto next =
+                (reason == MUXH::XamlSourceFocusNavigationReason::Last ||
+                 reason == MUXH::XamlSourceFocusNavigationReason::Left ||
+                 reason == MUXH::XamlSourceFocusNavigationReason::Up)
+                    ? MUXH::XamlSourceFocusNavigationReason::Last
+                    : MUXH::XamlSourceFocusNavigationReason::First;
+            MUXH::XamlSourceFocusNavigationRequest wrap(next);
+            src.NavigateFocus(wrap);
+          } catch (...) {
+          }
+        });
+
+    source.Content(wrapper);
+    auto bridge = source.SiteBridge();
+    if (!bridge) {
+      source.Close();
+      DestroyWindow(hwnd);
+      return false;
+    }
+    RECT crc{};
+    GetClientRect(hwnd, &crc);
+    bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{
+        0, 0, std::max(0, static_cast<int>(crc.right - crc.left)),
+        std::max(0, static_cast<int>(crc.bottom - crc.top))});
+    bridge.Show();
+
+    active->stacked_hwnd = hwnd;
+    active->stacked_source = std::move(source);
+    EnableWindow(owner, FALSE);
+    active->host_disabled = true;
+
+    g_alert_lane.current = std::move(active);
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+
+    auto& cur = *g_alert_lane.current;
+    if (cur.req.has_input) {
+      if (cur.req.input_secure && cur.input_pb) {
+        cur.input_pb.Focus(MUX::FocusState::Programmatic);
+        cur.input_pb.SelectAll();
+      } else if (!cur.req.input_secure && cur.input_tb) {
+        cur.input_tb.Focus(MUX::FocusState::Programmatic);
+        cur.input_tb.SelectAll();
+      }
+    } else if (cur.primary_btn) {
+      cur.primary_btn.Focus(MUX::FocusState::Programmatic);
+    }
+    StartAlertCountdown(cur);
+    return true;
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("PresentStackedAlertWindow failed", e.code());
+  } catch (...) {
+  }
+
+  DestroyWindow(hwnd);
+  return false;
+}
+
+bool PresentAlert(AlertRequest req) {
+  MUX::XamlRoot xaml_root = GetMainPageXamlRoot();
+  if (!xaml_root) {
+    return false;
+  }
+
+  auto active = std::make_unique<ActiveAlert>();
+  active->req = std::move(req);
+  active->generation = ++g_alert_lane.next_gen;
+
+  // WinUI allows at most one ContentDialog per XamlRoot. If a form sheet
+  // ContentDialog is open on the main window (e.g. Device Info -> Rename),
+  // present the alert in an owned WinUI modal dialog window above the sheet.
+  if (g_sheets[static_cast<int>(SheetTarget::Main)].dialog_showing) {
+    return PresentStackedAlertWindow(std::move(active));
+  }
+
+  uint64_t gen = active->generation;
+  try {
+    MUXC::ContentDialog dialog;
+    dialog.XamlRoot(xaml_root);
+    dialog.RequestedTheme(MUX::ElementTheme::Light);
+    dialog.Background(Brush(kColorWhite));
+    dialog.BorderBrush(Brush(kColorShellBorder));
+    dialog.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+    dialog.CornerRadius(UniformRadius(7.0));
+    dialog.PrimaryButtonText(L"");
+    dialog.SecondaryButtonText(L"");
+    dialog.CloseButtonText(L"");
+    auto res = dialog.Resources();
+    res.Insert(winrt::box_value(L"ContentDialogMaxWidth"),
+               winrt::box_value(540.0));
+    res.Insert(winrt::box_value(L"ContentDialogMinWidth"),
+               winrt::box_value(300.0));
+
+    double root_w = xaml_root.Size().Width;
+    double desired_w = (active->req.buttons.size() >= 3) ? 420.0 : 380.0;
+    double inner_w =
+        std::clamp(desired_w - 48.0, 260.0, std::max(260.0, root_w - 88.0));
+
+    auto body = BuildAlertContent(*active, inner_w);
+    dialog.Content(body);
+
+    active->opened_revoker = dialog.Opened(
+        winrt::auto_revoke,
+        [gen](MUXC::ContentDialog const&,
+              MUXC::ContentDialogOpenedEventArgs const&) {
+          try {
+            if (!g_alert_lane.current ||
+                g_alert_lane.current->generation != gen) {
+              return;
+            }
+            auto& cur = *g_alert_lane.current;
+            if (cur.req.has_input) {
+              if (cur.req.input_secure && cur.input_pb) {
+                cur.input_pb.Focus(MUX::FocusState::Programmatic);
+                cur.input_pb.SelectAll();
+              } else if (!cur.req.input_secure && cur.input_tb) {
+                cur.input_tb.Focus(MUX::FocusState::Programmatic);
+                cur.input_tb.SelectAll();
+              }
+            } else if (cur.primary_btn) {
+              cur.primary_btn.Focus(MUX::FocusState::Programmatic);
+            }
+          } catch (...) {
+          }
+        });
+
+    active->closing_revoker = dialog.Closing(
+        winrt::auto_revoke,
+        [gen](MUXC::ContentDialog const&,
+              MUXC::ContentDialogClosingEventArgs const& args) {
+          try {
+            if (!g_alert_lane.current ||
+                g_alert_lane.current->generation != gen) {
+              return;
+            }
+            auto& cur = *g_alert_lane.current;
+            if (cur.programmatic_close || cur.dismissed) {
+              return;
+            }
+            // User pressed Esc.
+            if (cur.req.cancel_index >= 0) {
+              cur.chosen_button = cur.req.cancel_index;
+              return;
+            }
+            if (cur.req.buttons.size() == 1) {
+              cur.chosen_button = 0;
+              return;
+            }
+            // No cancel button and multiple choices: keep alert open.
+            args.Cancel(true);
+          } catch (...) {
+          }
+        });
+
+    active->dialog = dialog;
+    auto alive = GetLifetime();
+    auto dq = GetDispatcherQueue();
+    auto op = dialog.ShowAsync();
+
+    g_alert_lane.current = std::move(active);
+    NotifyMainModalStateChanged();
+    StartAlertCountdown(*g_alert_lane.current);
+
+    op.Completed([gen, alive, dq](
+                     winrt::Windows::Foundation::IAsyncOperation<
+                         MUXC::ContentDialogResult> const&,
+                     winrt::Windows::Foundation::AsyncStatus status) {
+      if (!alive || !alive->load() || !dq) {
+        return;
+      }
+      dq.TryEnqueue([gen, alive, status]() {
+        if (!alive->load()) {
+          return;
+        }
+        if (!g_alert_lane.current || g_alert_lane.current->generation != gen) {
+          return;
+        }
+        auto finished = std::move(g_alert_lane.current);
+        bool ok = (status == winrt::Windows::Foundation::AsyncStatus::Completed) ||
+                  finished->dismissed || finished->chosen_button >= 0;
+        FinishActiveAlert(finished.get(), ok);
+        finished->closing_revoker.revoke();
+        finished->opened_revoker.revoke();
+        finished->dialog = nullptr;
+        finished.reset();
+        NotifyMainModalStateChanged();
+        PresentNextWaitingAlert();
+      });
+    });
+    return true;
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("PresentAlert failed", e.code());
+  } catch (...) {
+    LogDebug("PresentAlert failed with unknown exception.");
+  }
+  return false;
+}
+
+void PresentNextWaitingAlert() {
+  if (g_alert_lane.current) {
+    return;
+  }
+  while (!g_alert_lane.waiting.empty()) {
+    AlertRequest next = std::move(g_alert_lane.waiting.front());
+    g_alert_lane.waiting.pop_front();
+    if (g_alert_lane.closing) {
+      EmitAlertResult(next.request_id, true, -1);
+      continue;
+    }
+    int64_t req_id = next.request_id;
+    if (PresentAlert(std::move(next))) {
+      return;
+    }
+    // Presentation failed (e.g. XamlRoot went away): let Dart fall back.
+    EmitAlertResult(req_id, false);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Popup Menu (MenuFlyout with async menuResult)
+// ---------------------------------------------------------------------------
+
+struct ActiveMenu {
+  int64_t request_id = 0;
+  bool replied = false;
+  uint64_t generation = 0;
+  MUXC::MenuFlyout flyout{nullptr};
+  MUXC::MenuFlyout::Closed_revoker closed_revoker;
+  MUD::DispatcherQueueTimer grace_timer{nullptr};
+  MUD::DispatcherQueueTimer::Tick_revoker grace_revoker;
+};
+
+std::shared_ptr<ActiveMenu> g_active_menu;
+uint64_t g_menu_gen = 0;
+
+void ResolveActiveMenu(const std::shared_ptr<ActiveMenu>& menu,
+                       bool ok,
+                       const int64_t* chosen_id) {
+  if (!menu || menu->replied) {
+    return;
+  }
+  menu->replied = true;
+  menu->grace_revoker.revoke();
+  if (menu->grace_timer) {
+    try {
+      menu->grace_timer.Stop();
+    } catch (...) {
+    }
+    menu->grace_timer = nullptr;
+  }
+  menu->closed_revoker.revoke();
+  EmitMenuResult(menu->request_id, ok, chosen_id);
+  if (g_active_menu == menu) {
+    g_active_menu.reset();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Toast HUD (Click-through WinUI Popup overlay)
+// ---------------------------------------------------------------------------
+
+struct ToastState {
+  bool on_settings = false;
+  uint64_t generation = 0;
+  MUXCP::Popup popup{nullptr};
+  MUD::DispatcherQueueTimer timer{nullptr};
+  MUD::DispatcherQueueTimer::Tick_revoker timer_revoker;
+};
+
+ToastState g_toast;
+
+void HideActiveToast() {
+  g_toast.generation++;
+  g_toast.timer_revoker.revoke();
+  if (g_toast.timer) {
+    try {
+      g_toast.timer.Stop();
+    } catch (...) {
+    }
+    g_toast.timer = nullptr;
+  }
+  if (g_toast.popup) {
+    try {
+      g_toast.popup.IsOpen(false);
+      g_toast.popup.Child(nullptr);
+    } catch (...) {
+    }
+    g_toast.popup = nullptr;
+  }
+  g_toast.on_settings = false;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Public internal API called from md_winui.cpp / md_settings.cpp
+// ---------------------------------------------------------------------------
+
+bool ShowFormSheet(const MdJsonValue& state) {
+  if (!state.IsObject()) {
+    return false;
+  }
+  bool for_settings = (state.GetString("parent") == "settings");
+  SheetTarget target = for_settings ? SheetTarget::Settings : SheetTarget::Main;
+  MUX::XamlRoot xaml_root{nullptr};
+
+  if (for_settings) {
+    if (!IsSettingsWindowOpen()) {
+      return false;
+    }
+    HWND sh = GetSettingsHwnd();
+    if (!sh || !IsWindowVisible(sh)) {
+      return false;
+    }
+    if (IsIconic(sh)) {
+      ShowWindow(sh, SW_RESTORE);
+    }
+    SetForegroundWindow(sh);
+    xaml_root = GetSettingsXamlRoot();
+  } else {
+    if (IsAlertContentDialogShowingOnMain()) {
+      return false;
+    }
+    xaml_root = GetMainPageXamlRoot();
+  }
+
+  if (!xaml_root) {
+    return false;
+  }
+
+  auto& slot = SlotFor(target);
+  if (slot.dialog_showing) {
+    // A previous sheet is still showing or finishing Hide() on this window:
+    // notify _closed if still active, hide it, and queue the replacement.
+    if (!slot.token.empty()) {
+      std::string old_token = slot.token;
+      slot.token.clear();
+      slot.programmatic_close = true;
+      slot.notify_on_close = false;
+      slot.capture = false;
+      EmitSheetEvent(old_token, "_closed");
+      if (slot.dialog) {
+        try {
+          slot.dialog.Hide();
+        } catch (...) {
+        }
+      }
+    }
+    slot.has_pending = true;
+    slot.pending_state = state;
+    return true;
+  }
+
+  return CreateAndShowSheetDialog(target, xaml_root, state);
+}
+
+void UpdateFormSheet(const MdJsonValue& state) {
+  if (!state.IsObject()) {
+    return;
+  }
+  std::string token = state.GetString("sheet");
+  if (token.empty()) {
+    return;
+  }
+  for (int i = 0; i < 2; ++i) {
+    auto target = static_cast<SheetTarget>(i);
+    auto& slot = g_sheets[i];
+    if (slot.has_pending && slot.pending_state.GetString("sheet") == token) {
+      slot.pending_state = state;
+      return;
+    }
+    if (slot.token == token && slot.dialog) {
+      MUX::XamlRoot root = (target == SheetTarget::Settings)
+                               ? GetSettingsXamlRoot()
+                               : GetMainPageXamlRoot();
+      RebuildSheetContent(slot, target, state, root);
+      return;
+    }
+  }
+}
+
+bool CloseFormSheet(const MdJsonValue& args) {
+  std::string token = args.IsObject() ? args.GetString("sheet") : std::string{};
+  for (int i = 0; i < 2; ++i) {
+    auto& slot = g_sheets[i];
+    if (slot.has_pending &&
+        (token.empty() || slot.pending_state.GetString("sheet") == token)) {
+      slot.has_pending = false;
+      slot.pending_state.Clear();
+    }
+    if (!slot.token.empty() && (token.empty() || slot.token == token)) {
+      slot.token.clear();
+      slot.programmatic_close = true;
+      slot.notify_on_close = false;
+      slot.capture = false;
+      if (slot.dialog) {
+        try {
+          slot.dialog.Hide();
+        } catch (...) {
+        }
+      }
+    }
+  }
+  // Matches Swift MdFormSheet ("sheetClose" always returns true).
+  return true;
+}
+
+bool ShowNativeAlert(const MdJsonValue& args) {
+  if (!args.IsObject() || g_alert_lane.closing) {
+    return false;
+  }
+  if (!GetMainPageXamlRoot()) {
+    return false;
+  }
+
+  AlertRequest req;
+  req.request_id = args.GetInt("requestId", 0);
+  if (req.request_id <= 0) {
+    return false;
+  }
+  req.alert_id = args.GetString("id");
+  req.title = args.GetString("title");
+  req.message = args.GetString("message");
+  req.style = args.GetString("style", "info");
+
+  if (const MdJsonValue* btns = args.Find("buttons");
+      btns && btns->IsArray()) {
+    for (const auto& b : btns->array_val) {
+      if (b.IsString()) {
+        req.buttons.push_back(b.string_val);
+      }
+    }
+  }
+  if (req.buttons.empty()) {
+    req.buttons.push_back("OK");
+  }
+
+  if (const MdJsonValue* c = args.Find("cancel"); c && c->IsNumber()) {
+    int idx = static_cast<int>(c->AsInt(-1));
+    if (idx >= 0 && idx < static_cast<int>(req.buttons.size())) {
+      req.cancel_index = idx;
+    }
+  }
+  if (const MdJsonValue* d = args.Find("destructive"); d && d->IsNumber()) {
+    int idx = static_cast<int>(d->AsInt(-1));
+    if (idx >= 0 && idx < static_cast<int>(req.buttons.size())) {
+      req.destructive_index = idx;
+    }
+  }
+
+  if (const MdJsonValue* cb = args.Find("checkbox"); cb && cb->IsString()) {
+    req.has_checkbox = true;
+    req.checkbox_label = cb->string_val;
+    req.checkbox_checked = args.GetBool("checked", false);
+  }
+
+  if (const MdJsonValue* inp = args.Find("input"); inp && inp->IsObject()) {
+    req.has_input = true;
+    req.input_secure = inp->GetBool("secure", false);
+    req.input_placeholder = inp->GetString("placeholder");
+    req.input_value = inp->GetString("value");
+  }
+
+  if (const MdJsonValue* cd = args.Find("countdown"); cd && cd->IsObject()) {
+    int idx = static_cast<int>(cd->GetInt("index", -1));
+    int secs = static_cast<int>(cd->GetInt("seconds", 0));
+    if (idx >= 0 && idx < static_cast<int>(req.buttons.size()) && secs > 0) {
+      req.has_countdown = true;
+      req.countdown_index = idx;
+      req.countdown_seconds = secs;
+      req.countdown_auto = cd->GetBool("auto", false);
+    }
+  }
+
+  if (!g_alert_lane.current) {
+    return PresentAlert(std::move(req));
+  }
+  g_alert_lane.waiting.push_back(std::move(req));
+  return true;
+}
+
+void DismissNativeAlerts(const MdJsonValue& args) {
+  bool filter = false;
+  std::vector<std::string> ids;
+  if (args.IsObject()) {
+    if (const MdJsonValue* arr = args.Find("ids"); arr && arr->IsArray()) {
+      filter = true;
+      for (const auto& v : arr->array_val) {
+        if (v.IsString()) {
+          ids.push_back(v.string_val);
+        }
+      }
+    }
+  }
+
+  auto matches = [&](const std::string& alert_id) -> bool {
+    if (!filter) return true;
+    for (const auto& id : ids) {
+      if (id == alert_id) return true;
+    }
+    return false;
+  };
+
+  // Drop matching queued alerts.
+  for (auto it = g_alert_lane.waiting.begin();
+       it != g_alert_lane.waiting.end();) {
+    if (matches(it->alert_id)) {
+      EmitAlertResult(it->request_id, true, -1);
+      it = g_alert_lane.waiting.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
+  // Dismiss current alert if it matches.
+  if (g_alert_lane.current && matches(g_alert_lane.current->req.alert_id) &&
+      !g_alert_lane.current->dismissed) {
+    auto& cur = *g_alert_lane.current;
+    cur.dismissed = true;
+    if (cur.using_stacked_window) {
+      FinishActiveAlert(&cur, /*ok=*/true);
+      CloseActiveAlertVisual(cur);
+      g_alert_lane.current.reset();
+      NotifyMainModalStateChanged();
+      ScheduleNextAlert();
+    } else {
+      CloseActiveAlertVisual(cur);
+    }
+  }
+}
+
+bool ShowNativePopUpMenu(const MdJsonValue& args) {
+  if (!args.IsObject()) {
+    return false;
+  }
+  int64_t request_id = args.GetInt("requestId", 0);
+  if (request_id <= 0) {
+    return false;
+  }
+  const MdJsonValue* items = args.Find("items");
+  const MdJsonValue* anchor = args.Find("anchor");
+  if (!items || !items->IsArray() || items->array_val.empty() || !anchor ||
+      !anchor->IsArray() || anchor->array_val.size() < 4) {
+    return false;
+  }
+
+  MUX::FrameworkElement target_el{nullptr};
+  HWND target_hwnd = nullptr;
+  if (!GetVisibleMenuAnchor(&target_el, &target_hwnd) || !target_el ||
+      !target_hwnd) {
+    return false;
+  }
+
+  // Close any previous popup menu cleanly first.
+  if (g_active_menu) {
+    auto old = g_active_menu;
+    try {
+      if (old->flyout) old->flyout.Hide();
+    } catch (...) {
+    }
+    ResolveActiveMenu(old, /*ok=*/true, nullptr);
+  }
+
+  double dpi = args.GetDouble("dpi", static_cast<double>(QueryDpi(target_hwnd)));
+  if (dpi < 96.0) dpi = 96.0;
+  double scale = dpi / 96.0;
+
+  double view_origin_x = 0.0;
+  double view_origin_y = 0.0;
+  if (const MdJsonValue* origin = args.Find("viewOrigin");
+      origin && origin->IsArray() && origin->array_val.size() >= 2) {
+    view_origin_x = origin->array_val[0].AsDouble(0.0);
+    view_origin_y = origin->array_val[1].AsDouble(0.0);
+  } else {
+    POINT host_origin{0, 0};
+    HWND host = GetHostHwnd();
+    if (host) {
+      ClientToScreen(host, &host_origin);
+      view_origin_x = static_cast<double>(host_origin.x);
+      view_origin_y = static_cast<double>(host_origin.y);
+    }
+  }
+
+  double left = anchor->array_val[0].AsDouble(0.0);
+  double right = anchor->array_val[2].AsDouble(0.0);
+  double bottom = anchor->array_val[3].AsDouble(0.0);
+  double gap = args.GetDouble("gap", 3.0);
+  bool align_right = (args.GetString("align") == "right");
+
+  double screen_x = view_origin_x + (align_right ? right : left) * scale;
+  double screen_y = view_origin_y + (bottom + gap) * scale;
+
+  POINT target_origin{0, 0};
+  ClientToScreen(target_hwnd, &target_origin);
+  float rel_x = static_cast<float>((screen_x - target_origin.x) / scale);
+  float rel_y = static_cast<float>((screen_y - target_origin.y) / scale);
+
+  auto session = std::make_shared<ActiveMenu>();
+  session->request_id = request_id;
+  session->generation = ++g_menu_gen;
+
+  try {
+    MUXC::MenuFlyout flyout;
+    auto placement = align_right
+                         ? MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight
+                         : MUXCP::FlyoutPlacementMode::BottomEdgeAlignedLeft;
+    flyout.Placement(placement);
+    flyout.ShouldConstrainToRootBounds(false);
+
+    std::weak_ptr<ActiveMenu> weak_session = session;
+    PopulateMenuItems(flyout.Items(), *items,
+                      [weak_session](int64_t chosen_id) {
+                        if (auto s = weak_session.lock()) {
+                          ResolveActiveMenu(s, /*ok=*/true, &chosen_id);
+                        }
+                      });
+
+    auto alive = GetLifetime();
+    auto dq = GetDispatcherQueue();
+    session->closed_revoker = flyout.Closed(
+        winrt::auto_revoke,
+        [weak_session, alive, dq](
+            winrt::Windows::Foundation::IInspectable const&,
+            winrt::Windows::Foundation::IInspectable const&) {
+          auto s = weak_session.lock();
+          if (!s || s->replied) {
+            return;
+          }
+          if (!alive || !alive->load() || !dq) {
+            ResolveActiveMenu(s, /*ok=*/true, nullptr);
+            return;
+          }
+          // WinUI MenuFlyout::Closed can fire slightly before
+          // MenuFlyoutItem::Click; defer null dismissal briefly so Click wins.
+          try {
+            auto timer = dq.CreateTimer();
+            timer.Interval(std::chrono::milliseconds(40));
+            timer.IsRepeating(false);
+            s->grace_revoker = timer.Tick(
+                winrt::auto_revoke,
+                [weak_session, alive](
+                    MUD::DispatcherQueueTimer const&,
+                    winrt::Windows::Foundation::IInspectable const&) {
+                  if (!alive->load()) return;
+                  if (auto locked = weak_session.lock()) {
+                    ResolveActiveMenu(locked, /*ok=*/true, nullptr);
+                  }
+                });
+            s->grace_timer = timer;
+            timer.Start();
+          } catch (...) {
+            ResolveActiveMenu(s, /*ok=*/true, nullptr);
+          }
+        });
+
+    session->flyout = flyout;
+    g_active_menu = session;
+
+    MUXCP::FlyoutShowOptions opts;
+    opts.Placement(placement);
+    opts.Position(winrt::Windows::Foundation::Point{rel_x, rel_y});
+    flyout.ShowAt(target_el, opts);
+    return true;
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("ShowNativePopUpMenu failed", e.code());
+  } catch (...) {
+    LogDebug("ShowNativePopUpMenu failed with unknown exception.");
+  }
+
+  if (g_active_menu == session) {
+    g_active_menu.reset();
+  }
+  return false;
+}
+
+bool ShowNativeToast(const MdJsonValue& args) {
+  if (!args.IsObject()) {
+    return false;
+  }
+  std::string text = args.GetString("text");
+  if (text.empty()) {
+    return true;
+  }
+  double seconds = std::clamp(args.GetDouble("seconds", 3.0), 1.0, 15.0);
+
+  // Show on Settings window when Settings is the active foreground window,
+  // otherwise on the main window native PageHost island.
+  MUX::XamlRoot xaml_root{nullptr};
+  bool on_settings = false;
+  HWND fg = GetForegroundWindow();
+  HWND settings_hwnd = GetSettingsHwnd();
+  if (IsSettingsWindowOpen() && settings_hwnd && fg == settings_hwnd) {
+    xaml_root = GetSettingsXamlRoot();
+    on_settings = (xaml_root != nullptr);
+  }
+  if (!xaml_root) {
+    xaml_root = GetMainPageXamlRoot();
+    on_settings = false;
+  }
+  if (!xaml_root && IsSettingsWindowOpen()) {
+    xaml_root = GetSettingsXamlRoot();
+    on_settings = (xaml_root != nullptr);
+  }
+  if (!xaml_root) {
+    return false;
+  }
+
+  auto root_size = xaml_root.Size();
+  if (root_size.Width <= 0.0f || root_size.Height <= 0.0f) {
+    return false;
+  }
+
+  HideActiveToast();
+
+  auto alive = GetLifetime();
+  auto dq = GetDispatcherQueue();
+  if (!alive || !dq) {
+    return false;
+  }
+
+  try {
+    MUXC::Border pill;
+    pill.Background(Brush(kColorToastBg));
+    pill.BorderBrush(Brush(kColorToastBorder));
+    pill.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+    pill.CornerRadius(UniformRadius(6.0));
+    pill.Padding(MUX::Thickness{16, 10, 16, 10});
+    pill.MaxWidth(std::min(360.0, std::max(120.0, root_size.Width - 32.0)));
+    pill.IsHitTestVisible(false);
+
+    auto label = MakeText(text, 13.0, kWeightNormal, kColorWhite, true);
+    label.TextAlignment(MUX::TextAlignment::Center);
+    label.IsHitTestVisible(false);
+    pill.Child(label);
+
+    pill.Measure(winrt::Windows::Foundation::Size{
+        static_cast<float>(pill.MaxWidth()), 200.0f});
+    auto desired = pill.DesiredSize();
+    double w = std::max(64.0, static_cast<double>(desired.Width));
+    double h = std::max(36.0, static_cast<double>(desired.Height));
+    double left = std::max(16.0, (static_cast<double>(root_size.Width) - w) / 2.0);
+    double max_top =
+        std::max(16.0, static_cast<double>(root_size.Height) - h - 20.0);
+    double top = std::clamp(static_cast<double>(root_size.Height) * 0.88 - h / 2.0,
+                            16.0, max_top);
+
+    MUXCP::Popup popup;
+    popup.XamlRoot(xaml_root);
+    popup.IsLightDismissEnabled(false);
+    popup.ShouldConstrainToRootBounds(true);
+    popup.IsHitTestVisible(false);
+    popup.HorizontalOffset(left);
+    popup.VerticalOffset(top);
+    popup.Child(pill);
+    popup.IsOpen(true);
+
+    uint64_t gen = ++g_toast.generation;
+    g_toast.popup = popup;
+    g_toast.on_settings = on_settings;
+
+    auto timer = dq.CreateTimer();
+    timer.Interval(std::chrono::milliseconds(
+        static_cast<int64_t>(seconds * 1000.0)));
+    timer.IsRepeating(false);
+    g_toast.timer_revoker = timer.Tick(
+        winrt::auto_revoke,
+        [gen, alive](MUD::DispatcherQueueTimer const&,
+                     winrt::Windows::Foundation::IInspectable const&) {
+          if (!alive->load() || g_toast.generation != gen) {
+            return;
+          }
+          HideActiveToast();
+        });
+    g_toast.timer = timer;
+    timer.Start();
+    return true;
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("ShowNativeToast failed", e.code());
+  } catch (...) {
+  }
+
+  HideActiveToast();
+  return false;
+}
+
+bool IsMainModalDialogOpen() {
+  return g_sheets[static_cast<int>(SheetTarget::Main)].dialog_showing ||
+         (g_alert_lane.current != nullptr);
+}
+
+bool IsAnyDialogWindowOpen() {
+  return g_alert_lane.current && g_alert_lane.current->using_stacked_window &&
+         g_alert_lane.current->stacked_hwnd != nullptr;
+}
+
+void OnSettingsWindowClosing() {
+  if (g_toast.on_settings) {
+    HideActiveToast();
+  }
+  auto& slot = SlotFor(SheetTarget::Settings);
+  if (slot.has_pending) {
+    std::string pending_token = slot.pending_state.GetString("sheet");
+    slot.has_pending = false;
+    slot.pending_state.Clear();
+    if (!pending_token.empty()) {
+      EmitSheetEvent(pending_token, "_closed");
+    }
+  }
+  if (!slot.token.empty() || slot.dialog_showing) {
+    slot.generation++;
+    std::string old_token = slot.token;
+    slot.token.clear();
+    slot.programmatic_close = true;
+    slot.notify_on_close = false;
+    slot.dialog_showing = false;
+    if (slot.dialog) {
+      try {
+        slot.dialog.Hide();
+      } catch (...) {
+      }
+    }
+    ClearSheetControls(slot);
+    if (!old_token.empty()) {
+      EmitSheetEvent(old_token, "_closed");
+    }
+  }
+}
+
+void OnMainShellDeactivated() {
+  if (!g_toast.on_settings) {
+    HideActiveToast();
+  }
+  if (g_active_menu) {
+    auto old = g_active_menu;
+    try {
+      if (old->flyout) old->flyout.Hide();
+    } catch (...) {
+    }
+    ResolveActiveMenu(old, /*ok=*/true, nullptr);
+  }
+  auto& slot = SlotFor(SheetTarget::Main);
+  if (slot.has_pending) {
+    std::string pending_token = slot.pending_state.GetString("sheet");
+    slot.has_pending = false;
+    slot.pending_state.Clear();
+    if (!pending_token.empty()) {
+      EmitSheetEvent(pending_token, "_closed");
+    }
+  }
+  if (!slot.token.empty() || slot.dialog_showing) {
+    slot.generation++;
+    std::string old_token = slot.token;
+    slot.token.clear();
+    slot.programmatic_close = true;
+    slot.notify_on_close = false;
+    slot.dialog_showing = false;
+    if (slot.dialog) {
+      try {
+        slot.dialog.Hide();
+      } catch (...) {
+      }
+    }
+    ClearSheetControls(slot);
+    if (!old_token.empty()) {
+      EmitSheetEvent(old_token, "_closed");
+    }
+  }
+  DismissNativeAlerts(MdJsonValue{});
+}
+
+void ShutdownDialogs() {
+  g_alert_lane.closing = true;
+  HideActiveToast();
+  g_captcha_cache.clear();
+
+  if (g_active_menu) {
+    auto old = g_active_menu;
+    try {
+      if (old->flyout) old->flyout.Hide();
+    } catch (...) {
+    }
+    ResolveActiveMenu(old, /*ok=*/true, nullptr);
+  }
+
+  for (int i = 0; i < 2; ++i) {
+    auto& slot = g_sheets[i];
+    slot.generation++;
+    slot.has_pending = false;
+    slot.pending_state.Clear();
+    slot.token.clear();
+    slot.programmatic_close = true;
+    slot.notify_on_close = false;
+    slot.dialog_showing = false;
+    if (slot.dialog) {
+      try {
+        slot.dialog.Hide();
+      } catch (...) {
+      }
+    }
+    ClearSheetControls(slot);
+  }
+
+  while (!g_alert_lane.waiting.empty()) {
+    auto req = std::move(g_alert_lane.waiting.front());
+    g_alert_lane.waiting.pop_front();
+    EmitAlertResult(req.request_id, true, -1);
+  }
+  if (g_alert_lane.current) {
+    auto cur = std::move(g_alert_lane.current);
+    cur->dismissed = true;
+    FinishActiveAlert(cur.get(), /*ok=*/true);
+    CloseActiveAlertVisual(*cur);
+    cur.reset();
+  }
+  g_alert_lane.closing = false;
+}
+
+}  // namespace md_winui_internal

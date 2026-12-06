@@ -67,8 +67,12 @@ class _NativeRecorder {
   String? _key;
   String? _unsupported;
 
-  // Caps Lock, Shift, Ctrl, Option, Cmd, Fn (left/right).
-  static const _modifierCodes = {
+  bool get _isMac =>
+      defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.iOS;
+
+  // macOS: Caps Lock, Shift, Ctrl, Option, Cmd, Fn (left/right).
+  static const _macModifierCodes = {
     0x39,
     0x38,
     0x3C,
@@ -81,14 +85,31 @@ class _NativeRecorder {
     0x3F
   };
 
+  // Windows hardware scan codes for modifier/lock keys.
+  static const _winModifierCodes = {
+    0x2A,
+    0x36,
+    0x1D,
+    0xE01D,
+    0x38,
+    0xE038,
+    0xE05B,
+    0xE05C,
+    0x3A,
+    0x45,
+    0xE045,
+    0x46,
+  };
+
   void onKey(Object? value) {
     if (value is! Map) return;
     final raw = (value['mods'] as List?)?.cast<String>() ?? const [];
     final mods = {
       if (raw.contains('alt')) 'alt',
       if (raw.contains('shift')) 'shift',
-      if (raw.contains('cmd')) 'primary',
-      if (raw.contains('ctrl')) 'ctrl',
+      if (_isMac && raw.contains('cmd')) 'primary',
+      if (_isMac && raw.contains('ctrl')) 'ctrl',
+      if (!_isMac && raw.contains('ctrl')) 'primary',
     };
     final code = value['keyCode'];
     if (code is! int) {
@@ -98,11 +119,18 @@ class _NativeRecorder {
       return;
     }
     _mods = mods;
-    final physical = kMacOsToPhysicalKey[code];
+    if (!_isMac && value['altGr'] == true) {
+      _key = null;
+      _unsupported = 'AltGr';
+      return;
+    }
+    final physical =
+        _isMac ? kMacOsToPhysicalKey[code] : kWindowsToPhysicalKey[code];
     final name = physical == null ? null : physicalKeyName(physical);
     _key = name;
     _unsupported = null;
-    if (name == null && !_modifierCodes.contains(code)) {
+    final modCodes = _isMac ? _macModifierCodes : _winModifierCodes;
+    if (name == null && !modCodes.contains(code)) {
       final chars = '${value['chars'] ?? ''}'.trim();
       _unsupported = chars.isNotEmpty ? chars.toUpperCase() : '#$code';
     }
@@ -145,7 +173,8 @@ class _NativeRecorder {
       _ when _key != null && _mods.isEmpty => (
           'exclamationmark.circle.fill',
           'error',
-          tr('需要包含至少一个修饰键（{0}）', ['⌘ / ⌃ / ⌥ / ⇧'])
+          tr('需要包含至少一个修饰键（{0}）',
+              [_isMac ? '⌘ / ⌃ / ⌥ / ⇧' : 'Ctrl / Alt / Shift'])
         ),
       _ when conflict != null => (
           'exclamationmark.triangle.fill',
@@ -155,7 +184,9 @@ class _NativeRecorder {
       _ when canSave => ('checkmark.circle.fill', 'ok', tr('可以使用')),
       _ => (null, 'muted', tr('按 Esc 取消')),
     };
-    const caps = {'primary': '⌘', 'ctrl': '⌃', 'alt': '⌥', 'shift': '⇧'};
+    const macCaps = {'primary': '⌘', 'ctrl': '⌃', 'alt': '⌥', 'shift': '⇧'};
+    const pcCaps = {'primary': 'Ctrl', 'alt': 'Alt', 'shift': 'Shift'};
+    final caps = _isMac ? macCaps : pcCaps;
     return {
       if (MdNativeSettings.isOpen) 'parent': 'settings',
       'title': tr('设置快捷键'),

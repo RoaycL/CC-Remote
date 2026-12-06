@@ -1,0 +1,6 @@
+#pragma once
+
+#define IDR_SIDEBAR_XAML 101
+#define IDR_TOPBAR_XAML 102
+#define IDR_PAGEHOST_XAML 103
+#define IDR_SETTINGS_XAML 104

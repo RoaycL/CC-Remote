@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Grid
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    x:Name="SidebarRoot"
+    RequestedTheme="Light"
+    Background="#FFF0F5F8"
+    BorderBrush="#FFEBEEF0"
+    BorderThickness="0,0,1,0">
+  <Grid.RowDefinitions>
+    <RowDefinition Height="48"/>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="*"/>
+  </Grid.RowDefinitions>
+
+  <!-- UU Windows 48px brand title row (draggable caption area) -->
+  <Grid
+      x:Name="BrandDragArea"
+      Grid.Row="0"
+      Background="Transparent">
+    <StackPanel
+        Orientation="Horizontal"
+        VerticalAlignment="Center"
+        Margin="17,0,12,0"
+        Spacing="11">
+      <Border
+          x:Name="BrandIconHost"
+          Width="16"
+          Height="16"
+          CornerRadius="3"
+          Background="#FF3A7BFC"
+          VerticalAlignment="Center">
+        <FontIcon
+            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+            Glyph="&#xE7F4;"
+            FontSize="10"
+            Foreground="#FFFFFFFF"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"/>
+      </Border>
+      <TextBlock
+          x:Name="BrandTitleText"
+          Text="CC远程"
+          FontFamily="Microsoft YaHei UI"
+          FontSize="12"
+          Foreground="#FF262626"
+          VerticalAlignment="Center"
+          TextTrimming="CharacterEllipsis"/>
+    </StackPanel>
+  </Grid>
+
+  <!-- Dynamic top cards: incoming control banner + service reload notice -->
+  <StackPanel
+      x:Name="CardsHost"
+      Grid.Row="1"
+      Spacing="6"
+      Margin="10,4,10,4"
+      Visibility="Collapsed"/>
+
+  <!-- Scrollable device groups & remote assist sections -->
+  <ScrollViewer
+      Grid.Row="2"
+      VerticalScrollBarVisibility="Auto"
+      HorizontalScrollBarVisibility="Disabled">
+    <StackPanel
+        x:Name="SectionsHost"
+        Margin="3,6,6,16"/>
+  </ScrollViewer>
+
+  <!-- Modal barrier dim overlay (matches Flutter's dialog barrier) -->
+  <Border
+      x:Name="SidebarDimOverlay"
+      Grid.Row="0"
+      Grid.RowSpan="3"
+      Background="#FF000000"
+      Opacity="0"
+      Visibility="Collapsed"/>
+</Grid>

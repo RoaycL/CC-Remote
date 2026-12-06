@@ -5,7 +5,8 @@ import 'dart:convert' show jsonEncode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart' show canBeBlocked, shouldBeBlocked;
+import 'package:flutter_hbb/common.dart'
+    show canBeBlocked, isWindows, shouldBeBlocked;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
@@ -64,9 +65,12 @@ class MdShell {
         } catch (_) {
           ok = false;
         }
+        if (ok && isWindows) {
+          await mdNativeProbeCapabilities();
+        }
         available = ok;
         active.value = ok;
-        mdNativeToasts = ok;
+        mdNativeToasts = ok && mdNativeToastsAvailable;
         if (ok) {
           // The main window's engine has no other handler on this channel.
           mdNativeChannel.setMethodCallHandler(_handle);
@@ -132,6 +136,7 @@ class MdShell {
     available = false;
     active.value = false;
     mdNativeToasts = false;
+    mdNativeResetCapabilities();
   }
 
   static void off() {
@@ -186,7 +191,9 @@ class MdShellRouteObserver extends NavigatorObserver {
 
   /// An overlay dialog (OverlayDialogManager) is up until [done] completes.
   void trackOverlay(Future<Object?> done) {
-    if (!MdShell.active.value) return;
+    if (!MdShell.active.value && (!isWindows || MdShell.available == false)) {
+      return;
+    }
     _formOverlays++;
     _changed();
     done.then<void>((_) {}, onError: (_) {}).whenComplete(() {

@@ -1,0 +1,2675 @@
+#include "pch.h"
+
+#include "md_winui_internal.h"
+
+namespace md_winui_internal {
+namespace {
+
+struct ElapsedEntry {
+  MUXC::TextBlock label{nullptr};
+  int64_t since_ms = 0;
+  std::string format;
+};
+
+struct PageState {
+  MUXC::Grid root{nullptr};
+  MUXC::ScrollViewer scroll{nullptr};
+  MUXC::Grid content_host{nullptr};
+
+  std::string current_kind;
+  std::string last_sig;
+  MdJsonValue last_shell_state;
+  uint64_t generation = 0;
+
+  // DevicePage local UI state.
+  std::string device_id;
+  bool device_sessions_open = false;
+  MUD::DispatcherQueueTimer session_clock{nullptr};
+  MUD::DispatcherQueueTimer::Tick_revoker session_clock_revoker;
+  std::vector<ElapsedEntry> elapsed_entries;
+
+  // AssistPage local UI state (kept across rebuilds so typing/focus survive).
+  bool assist_show_code = true;
+  MUXC::TextBox assist_partner_box{nullptr};
+  MUXC::TextBox::TextChanged_revoker assist_text_revoker;
+  MUX::UIElement::KeyDown_revoker assist_key_revoker;
+  MUXC::Button assist_connect_btn{nullptr};
+
+  // Single-vs-double-tap debounce timer for AllDevices / Favorites rows.
+  MUD::DispatcherQueueTimer click_timer{nullptr};
+  MUD::DispatcherQueueTimer::Tick_revoker click_timer_revoker;
+};
+
+PageState g_pages;
+
+void EmitPageEvent(std::string_view id) {
+  std::string owned(id);
+  EmitShellEvent("page", &owned);
+}
+
+void EmitPageEventInt(std::string_view id, int64_t value) {
+  std::string owned(id);
+  EmitShellEvent("page", &owned, &value);
+}
+
+void EmitPageEventString(std::string_view id, std::string_view value) {
+  EmitShellEventString("page", id, value);
+}
+
+void EmitPageEventBool(std::string_view id, bool value) {
+  EmitShellEventBool("page", id, value);
+}
+
+void StopClickTimer() {
+  g_pages.click_timer_revoker.revoke();
+  if (g_pages.click_timer) {
+    try {
+      g_pages.click_timer.Stop();
+    } catch (...) {
+    }
+    g_pages.click_timer = nullptr;
+  }
+}
+
+void StopSessionClock() {
+  g_pages.session_clock_revoker.revoke();
+  if (g_pages.session_clock) {
+    try {
+      g_pages.session_clock.Stop();
+    } catch (...) {
+    }
+    g_pages.session_clock = nullptr;
+  }
+  g_pages.elapsed_entries.clear();
+}
+
+std::string FormatElapsedText(int64_t since_ms, std::string_view format_tpl) {
+  using namespace std::chrono;
+  int64_t now_ms =
+      duration_cast<milliseconds>(system_clock::now().time_since_epoch())
+          .count();
+  int64_t diff_sec = (now_ms - since_ms) / 1000;
+  if (diff_sec < 0) {
+    diff_sec = 0;
+  }
+  int64_t hours = diff_sec / 3600;
+  int64_t mins = (diff_sec / 60) % 60;
+  int64_t secs = diff_sec % 60;
+  char time_buf[32];
+  std::snprintf(time_buf, sizeof(time_buf), "%02lld:%02lld:%02lld",
+                static_cast<long long>(hours), static_cast<long long>(mins),
+                static_cast<long long>(secs));
+  std::string out(format_tpl);
+  size_t pos = out.find("{0}");
+  if (pos != std::string::npos) {
+    out.replace(pos, 3, time_buf);
+  } else if (out.empty()) {
+    out = time_buf;
+  }
+  return out;
+}
+
+void StartSessionClockIfNeeded() {
+  if (g_pages.elapsed_entries.empty()) {
+    return;
+  }
+  auto dq = GetDispatcherQueue();
+  auto alive = GetLifetime();
+  if (!dq || !alive) {
+    return;
+  }
+  uint64_t gen = g_pages.generation;
+  auto timer = dq.CreateTimer();
+  timer.Interval(std::chrono::milliseconds(1000));
+  timer.IsRepeating(true);
+  g_pages.session_clock_revoker = timer.Tick(
+      winrt::auto_revoke,
+      [alive, gen](MUD::DispatcherQueueTimer const&,
+                   winrt::Windows::Foundation::IInspectable const&) {
+        if (!alive->load() || g_pages.generation != gen) {
+          return;
+        }
+        for (const auto& entry : g_pages.elapsed_entries) {
+          if (entry.label) {
+            entry.label.Text(
+                Utf8ToWide(FormatElapsedText(entry.since_ms, entry.format)));
+          }
+        }
+      });
+  g_pages.session_clock = timer;
+  timer.Start();
+}
+
+void ScheduleSingleClick(std::function<void()> action) {
+  StopClickTimer();
+  auto dq = GetDispatcherQueue();
+  auto alive = GetLifetime();
+  if (!dq || !alive) {
+    action();
+    return;
+  }
+  uint64_t gen = g_pages.generation;
+  UINT dbl_ms = GetDoubleClickTime();
+  auto timer = dq.CreateTimer();
+  timer.Interval(std::chrono::milliseconds(dbl_ms > 0 ? dbl_ms : 500));
+  timer.IsRepeating(false);
+  g_pages.click_timer_revoker = timer.Tick(
+      winrt::auto_revoke,
+      [alive, gen, action = std::move(action)](
+          MUD::DispatcherQueueTimer const& sender,
+          winrt::Windows::Foundation::IInspectable const&) {
+        if (!alive->load() || g_pages.generation != gen ||
+            sender != g_pages.click_timer) {
+          return;
+        }
+        StopClickTimer();
+        if (!IsShellBlocked()) {
+          action();
+        }
+      });
+  g_pages.click_timer = timer;
+  timer.Start();
+}
+
+void SuppressCardTapOnButton(MUXC::Button const& btn) {
+  btn.Tapped([](winrt::Windows::Foundation::IInspectable const&,
+                MUXI::TappedRoutedEventArgs const& e) { e.Handled(true); });
+  btn.DoubleTapped([](winrt::Windows::Foundation::IInspectable const&,
+                      MUXI::DoubleTappedRoutedEventArgs const& e) {
+    e.Handled(true);
+  });
+}
+
+void StyleBorderedButton(MUXC::Button const& btn,
+                         WUI::Color normal_bg,
+                         WUI::Color hover_bg,
+                         WUI::Color pressed_bg,
+                         WUI::Color disabled_bg,
+                         WUI::Color normal_fg,
+                         WUI::Color hover_fg,
+                         WUI::Color pressed_fg,
+                         WUI::Color disabled_fg,
+                         WUI::Color normal_border,
+                         WUI::Color hover_border,
+                         WUI::Color pressed_border,
+                         double border_thickness = 1.0) {
+  btn.Background(Brush(normal_bg));
+  btn.Foreground(Brush(normal_fg));
+  btn.BorderBrush(Brush(normal_border));
+  btn.BorderThickness(MUX::Thickness{border_thickness, border_thickness,
+                                     border_thickness, border_thickness});
+  auto res = btn.Resources();
+  res.Insert(winrt::box_value(L"ButtonBackgroundPointerOver"), Brush(hover_bg));
+  res.Insert(winrt::box_value(L"ButtonBackgroundPressed"), Brush(pressed_bg));
+  res.Insert(winrt::box_value(L"ButtonBackgroundDisabled"), Brush(disabled_bg));
+  res.Insert(winrt::box_value(L"ButtonForegroundPointerOver"), Brush(hover_fg));
+  res.Insert(winrt::box_value(L"ButtonForegroundPressed"), Brush(pressed_fg));
+  res.Insert(winrt::box_value(L"ButtonForegroundDisabled"), Brush(disabled_fg));
+  res.Insert(winrt::box_value(L"ButtonBorderBrushPointerOver"),
+             Brush(hover_border));
+  res.Insert(winrt::box_value(L"ButtonBorderBrushPressed"),
+             Brush(pressed_border));
+  res.Insert(winrt::box_value(L"ButtonBorderBrushDisabled"),
+             Brush(normal_border));
+}
+
+MUXC::TextBlock MakeText(std::string_view utf8,
+                         double size,
+                         WUIT::FontWeight weight,
+                         WUI::Color color) {
+  MUXC::TextBlock tb;
+  tb.Text(Utf8ToWide(utf8));
+  tb.FontFamily(UiFont());
+  tb.FontSize(size);
+  tb.FontWeight(weight);
+  tb.Foreground(Brush(color));
+  tb.VerticalAlignment(MUX::VerticalAlignment::Center);
+  return tb;
+}
+
+MUXC::FontIcon MakeIcon(std::string_view symbol,
+                        double size,
+                        WUI::Color color,
+                        std::string_view fallback = {}) {
+  MUXC::FontIcon icon;
+  icon.FontFamily(IconFont());
+  icon.Glyph(MdMapSfSymbol(symbol, fallback));
+  icon.FontSize(size);
+  icon.Foreground(Brush(color));
+  icon.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+  icon.VerticalAlignment(MUX::VerticalAlignment::Center);
+  return icon;
+}
+
+MUXC::Border MakePlatformTile(std::string_view symbol,
+                              double box_size,
+                              double radius,
+                              double glyph_size,
+                              WUI::Color bg = kColorAccent,
+                              WUI::Color fg = kColorWhite) {
+  MUXC::Border tile;
+  tile.Width(box_size);
+  tile.Height(box_size);
+  tile.CornerRadius(UniformRadius(radius));
+  tile.Background(Brush(bg));
+  tile.VerticalAlignment(MUX::VerticalAlignment::Center);
+  tile.Child(MakeIcon(symbol, glyph_size, fg, "desktopcomputer"));
+  return tile;
+}
+
+MUXC::Button MakeGreyButton(std::string_view label,
+                            double height,
+                            double min_width,
+                            double font_size = 13.0,
+                            double pad_x = 14.0,
+                            bool soft_border = false) {
+  MUXC::Button btn;
+  btn.Height(height);
+  if (min_width > 0.0) {
+    btn.MinWidth(min_width);
+  }
+  btn.Padding(MUX::Thickness{pad_x, 0, pad_x, 0});
+  btn.CornerRadius(UniformRadius(4.0));
+  btn.VerticalAlignment(MUX::VerticalAlignment::Center);
+  btn.FontFamily(UiFont());
+  btn.FontSize(font_size);
+  btn.FontWeight(soft_border ? kWeightMedium : kWeightNormal);
+  if (soft_border) {
+    StyleBorderedButton(btn, kColorPillGrey, kColorGreyBtnHover, kColorPressed,
+                        kColorOfflineChipBg, kColorTextPrimary,
+                        kColorTextPrimary, kColorTextPrimary,
+                        kColorActionDisabled, kColorSoftBorder,
+                        kColorSoftBorder, kColorSoftBorder, 1.0);
+  } else {
+    StyleFlatButton(btn, kColorGreyBtn, kColorGreyBtnHover, kColorPressed,
+                    kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
+  }
+  btn.Content(winrt::box_value(winrt::hstring(Utf8ToWide(label))));
+  return btn;
+}
+
+MUXC::Button MakeFilledBlueButton(std::string_view label,
+                                  double height,
+                                  double min_width,
+                                  double font_size = 14.0,
+                                  WUIT::FontWeight weight = kWeightNormal,
+                                  double pad_x = 16.0,
+                                  double radius = 4.0) {
+  MUXC::Button btn;
+  btn.Height(height);
+  if (min_width > 0.0) {
+    btn.MinWidth(min_width);
+  }
+  btn.Padding(MUX::Thickness{pad_x, 0, pad_x, 0});
+  btn.CornerRadius(UniformRadius(radius));
+  btn.VerticalAlignment(MUX::VerticalAlignment::Center);
+  btn.FontFamily(UiFont());
+  btn.FontSize(font_size);
+  btn.FontWeight(weight);
+  StyleBorderedButton(btn, kColorAccent, kColorAccentHover, kColorAccentPressed,
+                      kColorPillGrey, kColorWhite, kColorWhite, kColorWhite,
+                      kColorTextMuted, kColorTransparent, kColorTransparent,
+                      kColorTransparent, 0.0);
+  btn.Content(winrt::box_value(winrt::hstring(Utf8ToWide(label))));
+  return btn;
+}
+
+MUXC::Button MakeOutlineButton(std::string_view label,
+                               double height,
+                               double min_width,
+                               bool enabled) {
+  MUXC::Button btn;
+  btn.Height(height);
+  if (min_width > 0.0) {
+    btn.MinWidth(min_width);
+  }
+  double pad_x = height < 28.0 ? 8.0 : 12.0;
+  btn.Padding(MUX::Thickness{pad_x, 0, pad_x, 0});
+  btn.CornerRadius(UniformRadius(4.0));
+  btn.VerticalAlignment(MUX::VerticalAlignment::Center);
+  btn.FontFamily(UiFont());
+  btn.FontSize(13.0);
+  btn.FontWeight(kWeightNormal);
+  btn.IsEnabled(enabled);
+  StyleBorderedButton(btn, kColorWhite, kColorOutlineHoverBg, kColorSessionsBar,
+                      kColorWhite, kColorTextPrimary, kColorTextPrimary,
+                      kColorTextPrimary, kColorTextMuted, kColorOutlineBorder,
+                      kColorSessionsBorder, kColorSessionsBorder, 1.0);
+  btn.Content(winrt::box_value(winrt::hstring(Utf8ToWide(label))));
+  return btn;
+}
+
+MUXC::Border MakeDivider(double margin_v = 0.0,
+                         double margin_l = 0.0,
+                         WUI::Color color = kColorCardBorder) {
+  MUXC::Border line;
+  line.Height(1.0);
+  line.Background(Brush(color));
+  line.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+  line.Margin(MUX::Thickness{margin_l, margin_v, 0, margin_v});
+  return line;
+}
+
+void DetachAssistPartnerBox() {
+  if (!g_pages.assist_partner_box) {
+    return;
+  }
+  try {
+    if (auto parent = g_pages.assist_partner_box.Parent().try_as<MUXC::Panel>()) {
+      uint32_t idx = 0;
+      if (parent.Children().IndexOf(g_pages.assist_partner_box, idx)) {
+        parent.Children().RemoveAt(idx);
+      }
+    }
+  } catch (...) {
+  }
+}
+
+void ResetAssistPartnerBox() {
+  g_pages.assist_text_revoker.revoke();
+  g_pages.assist_key_revoker.revoke();
+  DetachAssistPartnerBox();
+  g_pages.assist_partner_box = nullptr;
+  g_pages.assist_connect_btn = nullptr;
+}
+
+std::string TrimSpaces(std::string_view s) {
+  size_t b = 0;
+  while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) {
+    ++b;
+  }
+  size_t e = s.size();
+  while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) {
+    --e;
+  }
+  return std::string(s.substr(b, e - b));
+}
+
+std::string StripSpaces(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (char c : s) {
+    if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+
+// Forward declaration for local toggle rebuilds.
+void RebuildCurrentPage(bool reset_scroll);
+
+// ---------------------------------------------------------------------------
+// Page 1: AllDevices (全部设备)
+// ---------------------------------------------------------------------------
+
+MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
+  MUXC::StackPanel outer;
+  outer.Padding(MUX::Thickness{40, 24, 40, 28});
+  outer.MaxWidth(1080.0 + 80.0);
+  outer.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+
+  if (const MdJsonValue* tip = page.Find("tip"); tip && tip->IsObject()) {
+    MUXC::Border card;
+    card.Background(Brush(kColorCardBg));
+    card.BorderBrush(Brush(kColorCardBorder));
+    card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+    card.CornerRadius(UniformRadius(6.0));
+    card.Padding(MUX::Thickness{16, 14, 12, 14});
+    card.Margin(MUX::Thickness{0, 0, 0, 20});
+
+    MUXC::Grid row;
+    MUXC::ColumnDefinition c0;
+    c0.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+    MUXC::ColumnDefinition c1;
+    c1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+    MUXC::ColumnDefinition c2;
+    c2.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+    row.ColumnDefinitions().Append(c0);
+    row.ColumnDefinitions().Append(c1);
+    row.ColumnDefinitions().Append(c2);
+
+    auto info_icon = MakeIcon("info.circle.fill", 16.0, kColorAccent);
+    info_icon.VerticalAlignment(MUX::VerticalAlignment::Top);
+    info_icon.Margin(MUX::Thickness{0, 2, 10, 0});
+    MUXC::Grid::SetColumn(info_icon, 0);
+
+    MUXC::StackPanel text_col;
+    text_col.Spacing(5.0);
+    auto title = MakeText(tip->GetString("title"), 14.0, kWeightSemiBold,
+                          kColorTextPrimary);
+    auto body = MakeText(tip->GetString("body"), 12.5, kWeightNormal,
+                         kColorTextSecondary);
+    body.TextWrapping(MUX::TextWrapping::Wrap);
+    text_col.Children().Append(title);
+    text_col.Children().Append(body);
+    MUXC::Grid::SetColumn(text_col, 1);
+
+    MUXC::Button close_btn;
+    close_btn.Width(30.0);
+    close_btn.Height(24.0);
+    close_btn.Padding(MUX::Thickness{0, 0, 0, 0});
+    close_btn.CornerRadius(UniformRadius(6.0));
+    close_btn.VerticalAlignment(MUX::VerticalAlignment::Top);
+    close_btn.Margin(MUX::Thickness{8, 0, 0, 0});
+    StyleFlatButton(close_btn, kColorTransparent, kColorHover, kColorPressed,
+                    kColorTextMuted, kColorTextPrimary, kColorTextPrimary);
+    SetTooltipIfNonEmpty(close_btn, tip->GetString("close"));
+    close_btn.Content(MakeIcon("xmark", 11.0, kColorTextMuted));
+    close_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+                       MUX::RoutedEventArgs const&) { EmitPageEvent("tip"); });
+    MUXC::Grid::SetColumn(close_btn, 2);
+
+    row.Children().Append(info_icon);
+    row.Children().Append(text_col);
+    row.Children().Append(close_btn);
+    card.Child(row);
+    outer.Children().Append(card);
+  }
+
+  const MdJsonValue* groups = page.Find("groups");
+  bool has_groups = groups && groups->IsArray() && !groups->array_val.empty();
+  if (!has_groups) {
+    if (const MdJsonValue* empty = page.Find("empty");
+        empty && empty->IsObject()) {
+      MUXC::StackPanel box;
+      box.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      box.Margin(MUX::Thickness{0, 56, 0, 0});
+      box.Spacing(8.0);
+
+      MUXC::Border circle;
+      circle.Width(52.0);
+      circle.Height(52.0);
+      circle.CornerRadius(UniformRadius(26.0));
+      circle.Background(Brush(kColorChrome));
+      circle.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      circle.Child(MakeIcon(empty->GetString("symbol", "macbook.and.iphone"),
+                            24.0, kColorTextMuted, "desktopcomputer"));
+
+      auto title = MakeText(empty->GetString("title"), 16.0, kWeightSemiBold,
+                            kColorTextPrimary);
+      title.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      title.Margin(MUX::Thickness{0, 6, 0, 0});
+
+      auto hint = MakeText(empty->GetString("hint"), 12.5, kWeightNormal,
+                           kColorTextSecondary);
+      hint.MaxWidth(360.0);
+      hint.TextWrapping(MUX::TextWrapping::Wrap);
+      hint.TextAlignment(MUX::TextAlignment::Center);
+      hint.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+
+      box.Children().Append(circle);
+      box.Children().Append(title);
+      box.Children().Append(hint);
+      outer.Children().Append(box);
+    }
+    return outer;
+  }
+
+  for (const auto& group : groups->array_val) {
+    if (!group.IsObject()) {
+      continue;
+    }
+    std::string group_id = group.GetString("id");
+    bool open = group.GetBool("open", true);
+    int64_t count = group.GetInt("count", 0);
+
+    MUXC::Button hdr_btn;
+    hdr_btn.Height(32.0);
+    hdr_btn.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+    hdr_btn.HorizontalContentAlignment(MUX::HorizontalAlignment::Left);
+    hdr_btn.Padding(MUX::Thickness{4, 0, 8, 0});
+    hdr_btn.CornerRadius(UniformRadius(6.0));
+    StyleFlatButton(hdr_btn, kColorTransparent, kColorHover, kColorPressed,
+                    kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
+
+    MUXC::StackPanel hdr_row;
+    hdr_row.Orientation(MUXC::Orientation::Horizontal);
+    hdr_row.Spacing(6.0);
+    hdr_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+    hdr_row.Children().Append(
+        MakeIcon(open ? "chevron.down" : "chevron.right", 11.0,
+                 kColorTextSecondary));
+    hdr_row.Children().Append(MakeText(group.GetString("label"), 14.0,
+                                       kWeightMedium, kColorTextPrimary));
+    hdr_row.Children().Append(
+        MakeText(std::to_string(count), 14.0, kWeightNormal, kColorTextMuted));
+    hdr_btn.Content(hdr_row);
+    hdr_btn.Click([group_id](winrt::Windows::Foundation::IInspectable const&,
+                             MUX::RoutedEventArgs const&) {
+      EmitPageEventString("group", group_id);
+    });
+    outer.Children().Append(hdr_btn);
+
+    if (open) {
+      if (const MdJsonValue* rows = group.Find("rows");
+          rows && rows->IsArray()) {
+        MUXC::StackPanel rows_col;
+        rows_col.Margin(MUX::Thickness{0, 8, 0, 0});
+        for (const auto& row_val : rows->array_val) {
+          if (!row_val.IsObject()) {
+            continue;
+          }
+          std::string peer_id = row_val.GetString("id");
+          bool is_self = row_val.GetBool("self", false);
+          bool can_connect = row_val.GetBool("canConnect", false);
+
+          // UU: 56-high cards every 64 (8px bottom margin).
+          MUXC::Border card;
+          card.Height(56.0);
+          card.Margin(MUX::Thickness{0, 0, 0, 8});
+          card.Padding(MUX::Thickness{16, 0, 12, 0});
+          card.Background(Brush(kColorCardBg));
+          card.BorderBrush(Brush(kColorCardBorder));
+          card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+          card.CornerRadius(UniformRadius(6.0));
+
+          card.PointerEntered([](winrt::Windows::Foundation::IInspectable const& sender,
+                                 MUXI::PointerRoutedEventArgs const&) {
+            if (auto b = sender.try_as<MUXC::Border>()) {
+              b.Background(Brush(kColorCardHover));
+            }
+          });
+          card.PointerExited([](winrt::Windows::Foundation::IInspectable const& sender,
+                                MUXI::PointerRoutedEventArgs const&) {
+            if (auto b = sender.try_as<MUXC::Border>()) {
+              b.Background(Brush(kColorCardBg));
+            }
+          });
+
+          if (can_connect && !is_self) {
+            card.Tapped([peer_id](winrt::Windows::Foundation::IInspectable const&,
+                                  MUXI::TappedRoutedEventArgs const& e) {
+              if (e.Handled()) return;
+              ScheduleSingleClick(
+                  [peer_id]() { EmitPageEventString("open", peer_id); });
+            });
+            card.DoubleTapped(
+                [peer_id](winrt::Windows::Foundation::IInspectable const&,
+                          MUXI::DoubleTappedRoutedEventArgs const& e) {
+                  if (e.Handled()) return;
+                  StopClickTimer();
+                  EmitPageEventString("connect", peer_id);
+                });
+          } else {
+            card.Tapped([peer_id, is_self](
+                            winrt::Windows::Foundation::IInspectable const&,
+                            MUXI::TappedRoutedEventArgs const& e) {
+              if (e.Handled()) return;
+              EmitPageEventString(is_self ? "info" : "open", peer_id);
+            });
+          }
+
+          MUXC::Grid grid;
+          MUXC::ColumnDefinition gc0;
+          gc0.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+          MUXC::ColumnDefinition gc1;
+          gc1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+          MUXC::ColumnDefinition gc2;
+          gc2.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+          MUXC::ColumnDefinition gc3;
+          gc3.Width(MUX::GridLength{26.0, MUX::GridUnitType::Pixel});
+          grid.ColumnDefinitions().Append(gc0);
+          grid.ColumnDefinitions().Append(gc1);
+          grid.ColumnDefinitions().Append(gc2);
+          grid.ColumnDefinitions().Append(gc3);
+
+          auto tile = MakePlatformTile(
+              row_val.GetString("symbol", "desktopcomputer"), 32.0, 7.0, 16.0);
+          MUXC::Grid::SetColumn(tile, 0);
+
+          MUXC::Grid name_row;
+          name_row.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+          name_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+          name_row.Margin(MUX::Thickness{10, 0, 10, 0});
+          MUXC::ColumnDefinition nc0;
+          nc0.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+          MUXC::ColumnDefinition nc1;
+          nc1.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+          name_row.ColumnDefinitions().Append(nc0);
+          name_row.ColumnDefinitions().Append(nc1);
+          auto name_txt = MakeText(row_val.GetString("name"), 14.0,
+                                   kWeightMedium, kColorTextPrimary);
+          name_txt.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+          name_txt.MaxLines(1);
+          MUXC::Grid::SetColumn(name_txt, 0);
+          name_row.Children().Append(name_txt);
+
+          std::string tag = row_val.GetString("tag");
+          if (!tag.empty()) {
+            MUXC::Border tag_box;
+            tag_box.CornerRadius(UniformRadius(4.0));
+            tag_box.Background(Brush(kColorAccentSoft));
+            tag_box.Padding(MUX::Thickness{6, 2, 6, 2});
+            tag_box.Margin(MUX::Thickness{8, 0, 0, 0});
+            tag_box.VerticalAlignment(MUX::VerticalAlignment::Center);
+            tag_box.Child(MakeText(tag, 11.0, kWeightMedium, kColorAccent));
+            MUXC::Grid::SetColumn(tag_box, 1);
+            name_row.Children().Append(tag_box);
+          }
+          MUXC::Grid::SetColumn(name_row, 1);
+
+          // UU: 26x26 row info button.
+          MUXC::Button info_btn;
+          info_btn.Width(26.0);
+          info_btn.Height(26.0);
+          info_btn.Padding(MUX::Thickness{0, 0, 0, 0});
+          info_btn.CornerRadius(UniformRadius(13.0));
+          info_btn.VerticalAlignment(MUX::VerticalAlignment::Center);
+          info_btn.Margin(MUX::Thickness{0, 0, 6, 0});
+          StyleFlatButton(info_btn, kColorTransparent, kColorSelected,
+                          kColorPressed, kColorTextSecondary, kColorTextPrimary,
+                          kColorTextPrimary);
+          SetTooltipIfNonEmpty(info_btn, row_val.GetString("tooltip"));
+          info_btn.Content(MakeIcon("info.circle", 15.0, kColorTextSecondary));
+          SuppressCardTapOnButton(info_btn);
+          info_btn.Click([peer_id](winrt::Windows::Foundation::IInspectable const&,
+                                   MUX::RoutedEventArgs const&) {
+            StopClickTimer();
+            EmitPageEventString("info", peer_id);
+          });
+          MUXC::Grid::SetColumn(info_btn, 2);
+
+          grid.Children().Append(tile);
+          grid.Children().Append(name_row);
+          grid.Children().Append(info_btn);
+
+          if (!is_self) {
+            auto chev = MakeIcon("chevron.right", 12.0, kColorTextMuted);
+            MUXC::Grid::SetColumn(chev, 3);
+            grid.Children().Append(chev);
+          }
+
+          card.Child(grid);
+          rows_col.Children().Append(card);
+        }
+        outer.Children().Append(rows_col);
+      }
+    }
+
+    MUXC::Border spacer;
+    spacer.Height(10.0);
+    outer.Children().Append(spacer);
+  }
+
+  return outer;
+}
+
+// ---------------------------------------------------------------------------
+// Page 2: Favorites (收藏设备)
+// ---------------------------------------------------------------------------
+
+MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
+  MUXC::StackPanel outer;
+  outer.Padding(MUX::Thickness{40, 15, 40, 28});
+  outer.MaxWidth(1080.0 + 80.0);
+  outer.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+
+  // UU Windows add_favorite asset: 122x32, right-aligned.
+  auto add_btn = MakeGreyButton(page.GetString("add"), 32.0, 122.0);
+  add_btn.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+  add_btn.Margin(MUX::Thickness{0, 0, 0, 10});
+  add_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+                   MUX::RoutedEventArgs const&) { EmitPageEvent("add"); });
+  outer.Children().Append(add_btn);
+
+  const MdJsonValue* rows = page.Find("rows");
+  bool has_rows = rows && rows->IsArray() && !rows->array_val.empty();
+  if (!has_rows) {
+    if (const MdJsonValue* empty = page.Find("empty");
+        empty && empty->IsObject()) {
+      MUXC::StackPanel box;
+      box.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      box.Margin(MUX::Thickness{0, 80, 0, 0});
+      box.Spacing(8.0);
+
+      auto icon = MakeIcon("bookmark", 34.0, kColorTextMuted);
+      auto title = MakeText(empty->GetString("title"), 14.0, kWeightMedium,
+                            kColorTextPrimary);
+      title.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      title.Margin(MUX::Thickness{0, 4, 0, 0});
+      auto hint = MakeText(empty->GetString("hint"), 12.5, kWeightNormal,
+                           kColorTextMuted);
+      hint.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      hint.TextWrapping(MUX::TextWrapping::Wrap);
+      hint.TextAlignment(MUX::TextAlignment::Center);
+
+      box.Children().Append(icon);
+      box.Children().Append(title);
+      box.Children().Append(hint);
+      outer.Children().Append(box);
+    }
+    return outer;
+  }
+
+  std::string connect_label = page.GetString("connect");
+  const MdJsonValue* menu_ptr = page.Find("menu");
+  MdJsonValue menu_copy =
+      (menu_ptr && menu_ptr->IsArray()) ? *menu_ptr : MdJsonValue{};
+
+  for (const auto& row_val : rows->array_val) {
+    if (!row_val.IsObject()) {
+      continue;
+    }
+    std::string peer_id = row_val.GetString("id");
+
+    MUXC::Border card;
+    card.Height(56.0);
+    card.Margin(MUX::Thickness{0, 0, 0, 8});
+    card.Padding(MUX::Thickness{15, 0, 14, 0});
+    card.Background(Brush(kColorFavRowBg));
+    card.BorderBrush(Brush(kColorFavRowBorder));
+    card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+    card.CornerRadius(UniformRadius(6.0));
+
+    card.PointerEntered([](winrt::Windows::Foundation::IInspectable const& sender,
+                           MUXI::PointerRoutedEventArgs const&) {
+      if (auto b = sender.try_as<MUXC::Border>()) {
+        b.Background(Brush(kColorFavRowHover));
+      }
+    });
+    card.PointerExited([](winrt::Windows::Foundation::IInspectable const& sender,
+                          MUXI::PointerRoutedEventArgs const&) {
+      if (auto b = sender.try_as<MUXC::Border>()) {
+        b.Background(Brush(kColorFavRowBg));
+      }
+    });
+    card.Tapped([peer_id](winrt::Windows::Foundation::IInspectable const&,
+                          MUXI::TappedRoutedEventArgs const& e) {
+      if (e.Handled()) return;
+      ScheduleSingleClick([peer_id]() { EmitPageEventString("open", peer_id); });
+    });
+    card.DoubleTapped([peer_id](winrt::Windows::Foundation::IInspectable const&,
+                                MUXI::DoubleTappedRoutedEventArgs const& e) {
+      if (e.Handled()) return;
+      StopClickTimer();
+      EmitPageEventString("connect", peer_id);
+    });
+
+    MUXC::Grid grid;
+    MUXC::ColumnDefinition gc0;
+    gc0.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+    MUXC::ColumnDefinition gc1;
+    gc1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+    MUXC::ColumnDefinition gc2;
+    gc2.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+    MUXC::ColumnDefinition gc3;
+    gc3.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+    grid.ColumnDefinitions().Append(gc0);
+    grid.ColumnDefinitions().Append(gc1);
+    grid.ColumnDefinitions().Append(gc2);
+    grid.ColumnDefinitions().Append(gc3);
+
+    auto tile = MakePlatformTile(
+        row_val.GetString("symbol", "desktopcomputer"), 32.0, 6.0, 16.0);
+    MUXC::Grid::SetColumn(tile, 0);
+
+    auto name = MakeText(row_val.GetString("name"), 14.0, kWeightNormal,
+                         kColorTextPrimary);
+    name.Margin(MUX::Thickness{10, 0, 12, 0});
+    name.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+    MUXC::Grid::SetColumn(name, 1);
+
+    auto conn_btn = MakeGreyButton(connect_label, 24.0, 72.0);
+    SuppressCardTapOnButton(conn_btn);
+    conn_btn.Click([peer_id](winrt::Windows::Foundation::IInspectable const&,
+                             MUX::RoutedEventArgs const&) {
+      StopClickTimer();
+      EmitPageEventString("connect", peer_id);
+    });
+    MUXC::Grid::SetColumn(conn_btn, 2);
+
+    MUXC::Button more_btn;
+    more_btn.Width(24.0);
+    more_btn.Height(24.0);
+    more_btn.Padding(MUX::Thickness{0, 0, 0, 0});
+    more_btn.Margin(MUX::Thickness{6, 0, 0, 0});
+    more_btn.CornerRadius(UniformRadius(4.0));
+    more_btn.VerticalAlignment(MUX::VerticalAlignment::Center);
+    StyleFlatButton(more_btn, kColorTransparent, WUI::Color{0x0F, 0, 0, 0},
+                    WUI::Color{0x1A, 0, 0, 0}, kColorTextMuted,
+                    kColorTextPrimary, kColorTextPrimary);
+    more_btn.Content(MakeIcon("ellipsis", 14.0, kColorTextMuted));
+    SuppressCardTapOnButton(more_btn);
+    more_btn.Click([peer_id, menu_copy](
+                       winrt::Windows::Foundation::IInspectable const& sender,
+                       MUX::RoutedEventArgs const&) {
+      StopClickTimer();
+      if (auto anchor = sender.try_as<MUX::FrameworkElement>()) {
+        ShowMenuFlyoutAt(
+            anchor, menu_copy, MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight,
+            [peer_id](int64_t choice) {
+              std::string payload = "{\"peer\":\"";
+              payload += MdJsonEscape(peer_id);
+              payload += "\",\"choice\":";
+              payload += std::to_string(choice);
+              payload += "}";
+              EmitShellEventRawValue("page", "menu", payload);
+            });
+      }
+    });
+    MUXC::Grid::SetColumn(more_btn, 3);
+
+    grid.Children().Append(tile);
+    grid.Children().Append(name);
+    grid.Children().Append(conn_btn);
+    grid.Children().Append(more_btn);
+
+    card.Child(grid);
+    outer.Children().Append(card);
+  }
+
+  return outer;
+}
+
+// ---------------------------------------------------------------------------
+// Page 3: Device (设备详情)
+// ---------------------------------------------------------------------------
+
+MUXMedia::LinearGradientBrush MakeHeroGradient(std::string_view platform) {
+  MUXMedia::LinearGradientBrush grad;
+  auto add_stop = [&](double offset, WUI::Color color) {
+    MUXMedia::GradientStop s;
+    s.Offset(offset);
+    s.Color(color);
+    grad.GradientStops().Append(s);
+  };
+  if (platform == "mac") {
+    grad.StartPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+    grad.EndPoint(winrt::Windows::Foundation::Point{1.0f, 1.0f});
+    add_stop(0.0, WUI::Color{255, 0x2B, 0x5D, 0xD9});
+    add_stop(0.35, WUI::Color{255, 0x5F, 0x8B, 0xF0});
+    add_stop(0.62, WUI::Color{255, 0xF2, 0xA6, 0x5A});
+    add_stop(0.80, WUI::Color{255, 0xF7, 0xC9, 0x8C});
+    add_stop(1.0, WUI::Color{255, 0x3A, 0x66, 0xD8});
+  } else if (platform == "mobile") {
+    grad.StartPoint(winrt::Windows::Foundation::Point{0.5f, 0.0f});
+    grad.EndPoint(winrt::Windows::Foundation::Point{0.5f, 1.0f});
+    add_stop(0.0, WUI::Color{255, 0xCF, 0xE0, 0xFA});
+    add_stop(1.0, WUI::Color{255, 0xA9, 0xC4, 0xF0});
+  } else if (platform == "linux") {
+    grad.StartPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+    grad.EndPoint(winrt::Windows::Foundation::Point{1.0f, 1.0f});
+    add_stop(0.0, WUI::Color{255, 0x12, 0x34, 0x3B});
+    add_stop(0.5, WUI::Color{255, 0x1F, 0x6F, 0x78});
+    add_stop(1.0, WUI::Color{255, 0x4F, 0xB3, 0xA9});
+  } else {
+    grad.StartPoint(winrt::Windows::Foundation::Point{0.7f, 0.15f});
+    grad.EndPoint(winrt::Windows::Foundation::Point{0.0f, 1.0f});
+    add_stop(0.0, WUI::Color{255, 0x3D, 0x7B, 0xFF});
+    add_stop(0.35, WUI::Color{255, 0x1C, 0x3F, 0xBF});
+    add_stop(0.75, WUI::Color{255, 0x0B, 0x16, 0x40});
+    add_stop(1.0, WUI::Color{255, 0x07, 0x0B, 0x1E});
+  }
+  return grad;
+}
+
+std::string HeroPlatformSymbol(std::string_view platform) {
+  if (platform == "mac") return "laptopcomputer";
+  if (platform == "mobile") return "iphone";
+  if (platform == "linux") return "terminal";
+  return "pc";
+}
+
+MUX::UIElement BuildDevicePeerHeader(const MdJsonValue& bar) {
+  // UU Windows MdPeerHeader: 24px status pill, 11px gap, 26px bold name, 8px, ⋮.
+  MUXC::Grid row;
+  row.MinHeight(32.0);
+  row.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+  row.Margin(MUX::Thickness{0, 0, 0, 24});
+  MUXC::ColumnDefinition c0;
+  c0.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+  MUXC::ColumnDefinition c1;
+  c1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+  MUXC::ColumnDefinition c2;
+  c2.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+  row.ColumnDefinitions().Append(c0);
+  row.ColumnDefinitions().Append(c1);
+  row.ColumnDefinitions().Append(c2);
+
+  std::string status = bar.GetString("status");
+  if (!status.empty()) {
+    bool online = (status == "online");
+    MUXC::Border pill;
+    pill.Height(24.0);
+    pill.CornerRadius(UniformRadius(12.0));
+    pill.Padding(MUX::Thickness{online ? 9.0 : 10.0, 0, online ? 9.0 : 10.0, 0});
+    pill.Background(Brush(online ? kColorPillDark : kColorPillGrey));
+    pill.VerticalAlignment(MUX::VerticalAlignment::Center);
+    pill.Margin(MUX::Thickness{0, 0, 11, 0});
+
+    MUXC::StackPanel pill_row;
+    pill_row.Orientation(MUXC::Orientation::Horizontal);
+    pill_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+    pill_row.Spacing(5.0);
+    if (online) {
+      MUXS::Ellipse dot;
+      dot.Width(6.0);
+      dot.Height(6.0);
+      dot.Fill(Brush(kColorOnline));
+      dot.VerticalAlignment(MUX::VerticalAlignment::Center);
+      pill_row.Children().Append(dot);
+    }
+    pill_row.Children().Append(
+        MakeText(bar.GetString("statusText"), 12.0, kWeightMedium,
+                 online ? kColorWhite : kColorTextMuted));
+    pill.Child(pill_row);
+    MUXC::Grid::SetColumn(pill, 0);
+    row.Children().Append(pill);
+  }
+
+  bool dimmed = bar.GetBool("dim", false);
+  auto title = MakeText(bar.GetString("title"), 26.0, kWeightBold,
+                        dimmed ? kColorTextSecondary : kColorTextPrimary);
+  title.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  title.MaxLines(1);
+  MUXC::Grid::SetColumn(title, 1);
+  row.Children().Append(title);
+
+  const MdJsonValue* peer_menu = bar.Find("peerMenu");
+  if (peer_menu && peer_menu->IsArray() && !peer_menu->array_val.empty()) {
+    MdJsonValue menu_copy = *peer_menu;
+    MUXC::Button more_btn;
+    more_btn.Width(28.0);
+    more_btn.Height(28.0);
+    more_btn.Padding(MUX::Thickness{0, 0, 0, 0});
+    more_btn.CornerRadius(UniformRadius(7.0));
+    more_btn.VerticalAlignment(MUX::VerticalAlignment::Center);
+    more_btn.Margin(MUX::Thickness{8, 0, 0, 0});
+    StyleFlatButton(more_btn, kColorTransparent, WUI::Color{0x0F, 0, 0, 0},
+                    WUI::Color{0x1A, 0, 0, 0}, kColorTextSecondary,
+                    kColorTextPrimary, kColorTextPrimary);
+    SetTooltipIfNonEmpty(more_btn, bar.GetString("peerMenuTooltip"));
+
+    auto icon = MakeIcon("ellipsis", 15.0, kColorTextSecondary);
+    MUXMedia::RotateTransform rot;
+    rot.Angle(90.0);
+    icon.RenderTransformOrigin(winrt::Windows::Foundation::Point{0.5f, 0.5f});
+    icon.RenderTransform(rot);
+    more_btn.Content(icon);
+
+    more_btn.Click([menu_copy](
+                       winrt::Windows::Foundation::IInspectable const& sender,
+                       MUX::RoutedEventArgs const&) {
+      if (auto anchor = sender.try_as<MUX::FrameworkElement>()) {
+        ShowMenuFlyoutAt(
+            anchor, menu_copy, MUXCP::FlyoutPlacementMode::BottomEdgeAlignedLeft,
+            [](int64_t choice) { EmitShellEvent("peerMenu", nullptr, &choice); });
+      }
+    });
+    MUXC::Grid::SetColumn(more_btn, 2);
+    row.Children().Append(more_btn);
+  }
+
+  return row;
+}
+
+MUXC::Border MakeSmallTag(std::string_view text, bool filled) {
+  MUXC::Border box;
+  box.Height(18.0);
+  box.CornerRadius(UniformRadius(2.0));
+  box.Padding(MUX::Thickness{4, 0, 4, 0});
+  box.VerticalAlignment(MUX::VerticalAlignment::Center);
+  if (filled) {
+    box.Background(Brush(kColorAccentSoft));
+  } else {
+    box.BorderBrush(Brush(kColorTagOutline));
+    box.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  }
+  box.Child(MakeText(text, 11.0, kWeightNormal,
+                     filled ? kColorAccent : kColorTextSecondary));
+  return box;
+}
+
+MUX::UIElement BuildSessionsPanel(const MdJsonValue& sessions) {
+  // UU Windows: #DEF0FF bar (56px high), #D6EDFF border, radius 4.
+  MUXC::Border panel;
+  panel.Background(Brush(kColorWhite));
+  panel.BorderBrush(Brush(kColorSessionsBorder));
+  panel.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  panel.CornerRadius(UniformRadius(4.0));
+  panel.Margin(MUX::Thickness{0, 0, 0, 16});
+
+  MUXC::StackPanel col;
+
+  MUXC::Border bar;
+  bar.Height(56.0);
+  bar.Background(Brush(kColorSessionsBar));
+  bar.Padding(MUX::Thickness{16, 0, 12, 0});
+  bar.Tapped([](winrt::Windows::Foundation::IInspectable const&,
+                MUXI::TappedRoutedEventArgs const& e) {
+    if (e.Handled() || IsShellBlocked()) return;
+    g_pages.device_sessions_open = !g_pages.device_sessions_open;
+    auto dq = GetDispatcherQueue();
+    auto alive = GetLifetime();
+    uint64_t gen = g_pages.generation;
+    if (dq && alive) {
+      dq.TryEnqueue([alive, gen]() {
+        if (!alive->load() || g_pages.generation != gen) return;
+        RebuildCurrentPage(false);
+      });
+    } else {
+      RebuildCurrentPage(false);
+    }
+  });
+
+  MUXC::Grid bar_grid;
+  MUXC::ColumnDefinition bc0;
+  bc0.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+  MUXC::ColumnDefinition bc1;
+  bc1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+  MUXC::ColumnDefinition bc2;
+  bc2.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+  MUXC::ColumnDefinition bc3;
+  bc3.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+  bar_grid.ColumnDefinitions().Append(bc0);
+  bar_grid.ColumnDefinitions().Append(bc1);
+  bar_grid.ColumnDefinitions().Append(bc2);
+  bar_grid.ColumnDefinitions().Append(bc3);
+
+  MUXC::StackPanel lead;
+  lead.Orientation(MUXC::Orientation::Horizontal);
+  lead.VerticalAlignment(MUX::VerticalAlignment::Center);
+  lead.Children().Append(MakeIcon("display", 18.0, kColorAccent));
+  auto title =
+      MakeText(sessions.GetString("title"), 16.0, kWeightBold, kColorAccent);
+  title.Margin(MUX::Thickness{10, 0, 12, 0});
+  lead.Children().Append(title);
+  MUXC::Border sep;
+  sep.Width(1.0);
+  sep.Height(14.0);
+  sep.Background(Brush(WUI::Color{0x4D, 0x3A, 0x7B, 0xFC}));
+  sep.VerticalAlignment(MUX::VerticalAlignment::Center);
+  sep.Margin(MUX::Thickness{0, 0, 12, 0});
+  lead.Children().Append(sep);
+  MUXC::Grid::SetColumn(lead, 0);
+
+  auto headline = MakeText(sessions.GetString("headline"), 14.0, kWeightNormal,
+                           kColorAccent);
+  headline.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  headline.MaxLines(1);
+  headline.Margin(MUX::Thickness{0, 0, 10, 0});
+  MUXC::Grid::SetColumn(headline, 1);
+
+  bool all_busy = sessions.GetBool("allBusy", false);
+  auto all_btn = MakeOutlineButton(sessions.GetString("all"), 24.0, 0.0, !all_busy);
+  SuppressCardTapOnButton(all_btn);
+  if (!all_busy) {
+    all_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+                     MUX::RoutedEventArgs const&) {
+      EmitPageEvent("disconnectAll");
+    });
+  }
+  MUXC::Grid::SetColumn(all_btn, 2);
+
+  auto chev = MakeIcon(
+      g_pages.device_sessions_open ? "chevron.up" : "chevron.down", 12.0,
+      kColorAccent);
+  chev.Margin(MUX::Thickness{10, 0, 4, 0});
+  MUXC::Grid::SetColumn(chev, 3);
+
+  bar_grid.Children().Append(lead);
+  bar_grid.Children().Append(headline);
+  bar_grid.Children().Append(all_btn);
+  bar_grid.Children().Append(chev);
+  bar.Child(bar_grid);
+  col.Children().Append(bar);
+
+  if (g_pages.device_sessions_open) {
+    std::string elapsed_tpl = sessions.GetString("elapsed", "{0}");
+    MUXC::StackPanel body;
+    body.Padding(MUX::Thickness{16, 6, 12, 8});
+
+    if (const MdJsonValue* groups = sessions.Find("groups");
+        groups && groups->IsArray()) {
+      for (const auto& grp : groups->array_val) {
+        if (!grp.IsObject()) {
+          continue;
+        }
+        auto glabel = MakeText(grp.GetString("label"), 12.0, kWeightMedium,
+                               kColorTextMuted);
+        glabel.Margin(MUX::Thickness{0, 6, 0, 2});
+        body.Children().Append(glabel);
+
+        if (const MdJsonValue* rows = grp.Find("rows");
+            rows && rows->IsArray()) {
+          for (const auto& r : rows->array_val) {
+            if (!r.IsObject()) {
+              continue;
+            }
+            MUXC::Grid srow;
+            srow.Height(58.0);
+            MUXC::ColumnDefinition sc0;
+            sc0.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+            MUXC::ColumnDefinition sc1;
+            sc1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+            MUXC::ColumnDefinition sc2;
+            sc2.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+            srow.ColumnDefinitions().Append(sc0);
+            srow.ColumnDefinitions().Append(sc1);
+            srow.ColumnDefinitions().Append(sc2);
+
+            auto tile = MakePlatformTile(r.GetString("symbol", "pc"), 40.0, 4.0,
+                                         20.0);
+            MUXC::Grid::SetColumn(tile, 0);
+
+            MUXC::StackPanel info_col;
+            info_col.VerticalAlignment(MUX::VerticalAlignment::Center);
+            info_col.Margin(MUX::Thickness{12, 0, 12, 0});
+            info_col.Spacing(4.0);
+
+            MUXC::Grid line1;
+            line1.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+            MUXC::ColumnDefinition l1c0;
+            l1c0.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+            MUXC::ColumnDefinition l1c1;
+            l1c1.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+            line1.ColumnDefinitions().Append(l1c0);
+            line1.ColumnDefinitions().Append(l1c1);
+            auto rname = MakeText(r.GetString("name"), 15.0, kWeightNormal,
+                                  kColorTextPrimary);
+            rname.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+            rname.MaxLines(1);
+            MUXC::Grid::SetColumn(rname, 0);
+            line1.Children().Append(rname);
+            std::string me = r.GetString("me");
+            if (!me.empty()) {
+              auto me_tag = MakeSmallTag(me, true);
+              me_tag.Margin(MUX::Thickness{6, 0, 0, 0});
+              MUXC::Grid::SetColumn(me_tag, 1);
+              line1.Children().Append(me_tag);
+            }
+
+            MUXC::StackPanel line2;
+            line2.Orientation(MUXC::Orientation::Horizontal);
+            line2.Spacing(6.0);
+            line2.Children().Append(MakeSmallTag(r.GetString("type"), false));
+            int64_t since_ms = r.GetInt("since", 0);
+            auto elapsed_tb = MakeText(FormatElapsedText(since_ms, elapsed_tpl),
+                                       12.0, kWeightNormal,
+                                       kColorTextSecondary);
+            line2.Children().Append(elapsed_tb);
+            g_pages.elapsed_entries.push_back(
+                ElapsedEntry{elapsed_tb, since_ms, elapsed_tpl});
+
+            info_col.Children().Append(line1);
+            info_col.Children().Append(line2);
+            MUXC::Grid::SetColumn(info_col, 1);
+
+            bool busy = r.GetBool("busy", false);
+            std::string session_id = r.GetString("id");
+            // UU Windows disconnect_btn_normal: 80x28.
+            auto disc_btn =
+                MakeOutlineButton(r.GetString("disconnect"), 28.0, 80.0, !busy);
+            if (!busy) {
+              disc_btn.Click(
+                  [session_id](winrt::Windows::Foundation::IInspectable const&,
+                               MUX::RoutedEventArgs const&) {
+                    EmitPageEventString("disconnect", session_id);
+                  });
+            }
+            MUXC::Grid::SetColumn(disc_btn, 2);
+
+            srow.Children().Append(tile);
+            srow.Children().Append(info_col);
+            srow.Children().Append(disc_btn);
+            body.Children().Append(srow);
+          }
+        }
+      }
+    }
+    col.Children().Append(body);
+  }
+
+  panel.Child(col);
+  return panel;
+}
+
+MUX::UIElement BuildHeroView(const MdJsonValue& hero) {
+  bool online = hero.GetBool("online", false);
+  bool is_self = hero.GetBool("self", false);
+  bool connected = hero.GetBool("connected", false);
+  bool can_wake = hero.GetBool("canWake", false);
+  std::string platform = hero.GetString("platform", "windows");
+  std::string wp_key = hero.GetString("wallpaper");
+  auto wp_bmp = FindCachedImage(wp_key);
+
+  MUXC::Border clip_box;
+  clip_box.Height(240.0);
+  clip_box.CornerRadius(MUX::CornerRadius{3, 3, 0, 0});
+
+  MUXC::Grid stack;
+  stack.Height(240.0);
+  if (wp_bmp) {
+    MUXC::Image img;
+    img.Source(wp_bmp);
+    img.Height(240.0);
+    img.Stretch(MUXMedia::Stretch::UniformToFill);
+    img.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    img.VerticalAlignment(MUX::VerticalAlignment::Center);
+    stack.Children().Append(img);
+  } else {
+    stack.Background(MakeHeroGradient(platform));
+  }
+
+  if (!online) {
+    MUXC::Border scrim;
+    scrim.Background(Brush(WUI::Color{0x38, 0xFF, 0xFF, 0xFF}));
+    stack.Children().Append(scrim);
+  }
+
+  if (!can_wake && !wp_bmp) {
+    auto glyph = MakeIcon(HeroPlatformSymbol(platform), 56.0,
+                          WUI::Color{0x73, 0xFF, 0xFF, 0xFF}, "desktopcomputer");
+    stack.Children().Append(glyph);
+  }
+
+  if (online && !connected) {
+    MUXC::Grid hover_layer;
+    hover_layer.Background(Brush(WUI::Color{0x1A, 0x00, 0x00, 0x00}));
+    hover_layer.Opacity(0.0);
+
+    MUXC::StackPanel enter_row;
+    enter_row.Orientation(MUXC::Orientation::Horizontal);
+    enter_row.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    enter_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+    enter_row.Spacing(8.0);
+    enter_row.Children().Append(
+        MakeText(hero.GetString("enter"), 16.0, kWeightSemiBold, kColorWhite));
+    enter_row.Children().Append(MakeIcon("arrow.right", 16.0, kColorWhite));
+    hover_layer.Children().Append(enter_row);
+    stack.Children().Append(hover_layer);
+
+    auto weak_hover = winrt::make_weak(hover_layer);
+    stack.PointerEntered([weak_hover](
+                             winrt::Windows::Foundation::IInspectable const&,
+                             MUXI::PointerRoutedEventArgs const&) {
+      if (auto h = weak_hover.get()) {
+        h.Opacity(1.0);
+      }
+    });
+    stack.PointerExited([weak_hover](
+                            winrt::Windows::Foundation::IInspectable const&,
+                            MUXI::PointerRoutedEventArgs const&) {
+      if (auto h = weak_hover.get()) {
+        h.Opacity(0.0);
+      }
+    });
+    stack.Tapped([](winrt::Windows::Foundation::IInspectable const&,
+                    MUXI::TappedRoutedEventArgs const& e) {
+      if (e.Handled()) return;
+      EmitPageEvent("enter");
+    });
+  }
+
+  if (connected) {
+    MUXC::Border dark;
+    dark.Background(Brush(WUI::Color{0x8C, 0x00, 0x00, 0x00}));
+    stack.Children().Append(dark);
+
+    MUXC::StackPanel col;
+    col.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    col.VerticalAlignment(MUX::VerticalAlignment::Center);
+
+    // UU desktop_connected.svg (80x80): wifi arcs above outlined 68x40 monitor.
+    MUXC::Grid icon_box;
+    icon_box.Width(80.0);
+    icon_box.Height(76.0);
+    icon_box.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    auto wifi = MakeIcon("wifi", 26.0, WUI::Color{0xD1, 0xFF, 0xFF, 0xFF});
+    wifi.VerticalAlignment(MUX::VerticalAlignment::Top);
+    wifi.Margin(MUX::Thickness{0, 2, 0, 0});
+    MUXC::Border monitor;
+    monitor.Width(68.0);
+    monitor.Height(40.0);
+    monitor.CornerRadius(UniformRadius(7.0));
+    monitor.BorderBrush(Brush(WUI::Color{0xD1, 0xFF, 0xFF, 0xFF}));
+    monitor.BorderThickness(MUX::Thickness{3, 3, 3, 3});
+    monitor.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    monitor.VerticalAlignment(MUX::VerticalAlignment::Bottom);
+    icon_box.Children().Append(wifi);
+    icon_box.Children().Append(monitor);
+
+    auto cap = MakeText(hero.GetString("connectedText"), 13.0, kWeightNormal,
+                        WUI::Color{0xC7, 0xFF, 0xFF, 0xFF});
+    cap.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    cap.Margin(MUX::Thickness{0, 10, 0, 20});
+
+    auto show_btn = MakeFilledBlueButton(hero.GetString("showWindow"), 30.0,
+                                         124.0, 14.0, kWeightNormal, 16.0, 4.0);
+    show_btn.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    SuppressCardTapOnButton(show_btn);
+    show_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+                      MUX::RoutedEventArgs const&) {
+      EmitPageEvent("showWindow");
+    });
+
+    col.Children().Append(icon_box);
+    col.Children().Append(cap);
+    col.Children().Append(show_btn);
+    stack.Children().Append(col);
+  }
+
+  if (can_wake) {
+    bool waking = hero.GetBool("waking", false);
+    MUXC::Button power_btn;
+    power_btn.Width(72.0);
+    power_btn.Height(72.0);
+    power_btn.Padding(MUX::Thickness{0, 0, 0, 0});
+    power_btn.CornerRadius(UniformRadius(36.0));
+    power_btn.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    power_btn.VerticalAlignment(MUX::VerticalAlignment::Center);
+    power_btn.IsEnabled(!waking);
+    StyleBorderedButton(power_btn, WUI::Color{0xEB, 0xFF, 0xFF, 0xFF},
+                        kColorWhite, kColorChrome,
+                        WUI::Color{0xEB, 0xFF, 0xFF, 0xFF}, kColorAccent,
+                        kColorAccentHover, kColorAccentPressed, kColorAccent,
+                        kColorWhite, kColorWhite, kColorWhite, 1.5);
+    SetTooltipIfNonEmpty(power_btn, hero.GetString("powerTip"));
+
+    MUXC::Grid p_inner;
+    if (waking) {
+      MUXC::ProgressRing ring;
+      ring.Width(60.0);
+      ring.Height(60.0);
+      ring.IsActive(true);
+      ring.IsIndeterminate(true);
+      ring.Foreground(Brush(kColorAccent));
+      ring.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      ring.VerticalAlignment(MUX::VerticalAlignment::Center);
+      p_inner.Children().Append(ring);
+    }
+    p_inner.Children().Append(MakeIcon(
+        "power", 28.0,
+        waking ? WUI::Color{0x8C, 0x3A, 0x7B, 0xFC} : kColorAccent));
+    power_btn.Content(p_inner);
+    SuppressCardTapOnButton(power_btn);
+    if (!waking) {
+      power_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+                         MUX::RoutedEventArgs const&) { EmitPageEvent("wake"); });
+    }
+    stack.Children().Append(power_btn);
+
+    bool is_err = hero.GetBool("captionError", false);
+    auto cap = MakeText(hero.GetString("caption"), 12.0, kWeightNormal,
+                        is_err ? kColorErrorText : kColorTextSecondary);
+    cap.TextWrapping(MUX::TextWrapping::Wrap);
+    cap.TextAlignment(MUX::TextAlignment::Center);
+    cap.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    cap.VerticalAlignment(MUX::VerticalAlignment::Bottom);
+    cap.Margin(MUX::Thickness{32, 0, 32, 16});
+    stack.Children().Append(cap);
+  }
+
+  if (is_self) {
+    auto self_txt = MakeText(hero.GetString("selfText"), 12.0, kWeightNormal,
+                             kColorTextMuted);
+    self_txt.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    self_txt.VerticalAlignment(MUX::VerticalAlignment::Bottom);
+    self_txt.Margin(MUX::Thickness{16, 0, 16, 30});
+    stack.Children().Append(self_txt);
+  }
+
+  clip_box.Child(stack);
+  return clip_box;
+}
+
+MUX::UIElement BuildDeviceToolRow(const MdJsonValue& page) {
+  // UU Windows: 50px high tool strip, gradient #F5F4F4 -> #FFFFFF.
+  MUXMedia::LinearGradientBrush bg_grad;
+  bg_grad.StartPoint(winrt::Windows::Foundation::Point{0.5f, 0.0f});
+  bg_grad.EndPoint(winrt::Windows::Foundation::Point{0.5f, 1.0f});
+  MUXMedia::GradientStop gs0;
+  gs0.Offset(0.0);
+  gs0.Color(WUI::Color{255, 0xF5, 0xF4, 0xF4});
+  MUXMedia::GradientStop gs1;
+  gs1.Offset(1.0);
+  gs1.Color(kColorWhite);
+  bg_grad.GradientStops().Append(gs0);
+  bg_grad.GradientStops().Append(gs1);
+
+  MUXC::Border strip;
+  strip.Height(50.0);
+  strip.Background(bg_grad);
+
+  MUXC::Grid grid;
+  const MdJsonValue* tools = page.Find("tools");
+  size_t tool_count = (tools && tools->IsArray()) ? tools->array_val.size() : 0;
+
+  int col_idx = 0;
+  auto add_sep = [&]() {
+    MUXC::ColumnDefinition cs;
+    cs.Width(MUX::GridLength{1.0, MUX::GridUnitType::Pixel});
+    grid.ColumnDefinitions().Append(cs);
+    MUXC::Border sep;
+    sep.Width(1.0);
+    sep.Height(18.0);
+    sep.Background(Brush(kColorToolSep));
+    sep.VerticalAlignment(MUX::VerticalAlignment::Center);
+    MUXC::Grid::SetColumn(sep, col_idx);
+    grid.Children().Append(sep);
+    ++col_idx;
+  };
+
+  if (tool_count > 0) {
+    for (size_t i = 0; i < tool_count; ++i) {
+      if (i > 0) {
+        add_sep();
+      }
+      const auto& t = tools->array_val[i];
+      MUXC::ColumnDefinition ct;
+      ct.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+      grid.ColumnDefinitions().Append(ct);
+
+      bool enabled = t.GetBool("enabled", false);
+      std::string tool_id = t.GetString("id");
+      WUI::Color fg = enabled ? kColorTextSecondary : kColorActionDisabled;
+
+      MUXC::Button btn;
+      btn.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+      btn.VerticalAlignment(MUX::VerticalAlignment::Stretch);
+      btn.Padding(MUX::Thickness{4, 0, 4, 0});
+      btn.CornerRadius(UniformRadius(0.0));
+      btn.IsEnabled(enabled);
+      StyleBorderedButton(btn, kColorTransparent, kColorChrome, kColorHover,
+                          kColorTransparent, fg, kColorTextPrimary,
+                          kColorTextPrimary, kColorActionDisabled,
+                          kColorTransparent, kColorTransparent,
+                          kColorTransparent, 0.0);
+
+      MUXC::StackPanel inner;
+      inner.Orientation(MUXC::Orientation::Horizontal);
+      inner.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      inner.VerticalAlignment(MUX::VerticalAlignment::Center);
+      inner.Spacing(10.0);
+      auto t_icon = MakeIcon(t.GetString("symbol"), 16.0, fg);
+      auto lbl = MakeText(t.GetString("label"), 14.0, kWeightNormal, fg);
+      lbl.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+      inner.Children().Append(t_icon);
+      inner.Children().Append(lbl);
+      btn.Content(inner);
+
+      if (enabled) {
+        auto weak_icon = winrt::make_weak(t_icon);
+        auto weak_lbl = winrt::make_weak(lbl);
+        btn.PointerEntered([weak_icon, weak_lbl](
+                               winrt::Windows::Foundation::IInspectable const&,
+                               MUXI::PointerRoutedEventArgs const&) {
+          if (auto ic = weak_icon.get()) ic.Foreground(Brush(kColorTextPrimary));
+          if (auto lb = weak_lbl.get()) lb.Foreground(Brush(kColorTextPrimary));
+        });
+        btn.PointerExited([weak_icon, weak_lbl](
+                              winrt::Windows::Foundation::IInspectable const&,
+                              MUXI::PointerRoutedEventArgs const&) {
+          if (auto ic = weak_icon.get()) ic.Foreground(Brush(kColorTextSecondary));
+          if (auto lb = weak_lbl.get()) lb.Foreground(Brush(kColorTextSecondary));
+        });
+        btn.Click([tool_id](winrt::Windows::Foundation::IInspectable const&,
+                            MUX::RoutedEventArgs const&) {
+          EmitPageEventString("tool", tool_id);
+        });
+      }
+      MUXC::Grid::SetColumn(btn, col_idx);
+      grid.Children().Append(btn);
+      ++col_idx;
+    }
+  } else {
+    MUXC::ColumnDefinition sp;
+    sp.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+    grid.ColumnDefinitions().Append(sp);
+    ++col_idx;
+  }
+
+  add_sep();
+
+  MUXC::ColumnDefinition cm;
+  cm.Width(MUX::GridLength{52.0, MUX::GridUnitType::Pixel});
+  grid.ColumnDefinitions().Append(cm);
+
+  MUXC::Button more_btn;
+  more_btn.Width(52.0);
+  more_btn.VerticalAlignment(MUX::VerticalAlignment::Stretch);
+  more_btn.Padding(MUX::Thickness{0, 0, 0, 0});
+  more_btn.CornerRadius(UniformRadius(0.0));
+  StyleFlatButton(more_btn, kColorTransparent, kColorChrome, kColorHover,
+                  kColorTextSecondary, kColorTextPrimary, kColorTextPrimary);
+  SetTooltipIfNonEmpty(more_btn, page.GetString("more"));
+  more_btn.Content(MakeIcon("square.grid.2x2", 16.0, kColorTextSecondary));
+
+  const MdJsonValue* more_menu = page.Find("moreMenu");
+  MdJsonValue more_menu_copy =
+      (more_menu && more_menu->IsArray()) ? *more_menu : MdJsonValue{};
+  more_btn.Click([more_menu_copy](
+                     winrt::Windows::Foundation::IInspectable const& sender,
+                     MUX::RoutedEventArgs const&) {
+    if (more_menu_copy.IsArray() && !more_menu_copy.array_val.empty()) {
+      if (auto anchor = sender.try_as<MUX::FrameworkElement>()) {
+        ShowMenuFlyoutAt(
+            anchor, more_menu_copy,
+            MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight,
+            [](int64_t choice) { EmitPageEventInt("moreMenu", choice); });
+        return;
+      }
+    }
+    EmitPageEvent("more");
+  });
+  MUXC::Grid::SetColumn(more_btn, col_idx);
+  grid.Children().Append(more_btn);
+
+  strip.Child(grid);
+  return strip;
+}
+
+MUX::UIElement BuildDevicePage(const MdJsonValue& page,
+                               const MdJsonValue* bar) {
+  std::string id = page.GetString("id");
+  if (id != g_pages.device_id) {
+    g_pages.device_id = id;
+    g_pages.device_sessions_open = false;
+  }
+
+  MUXC::Grid wrapper;
+  wrapper.Padding(MUX::Thickness{40, 23, 40, 28});
+
+  MUXC::StackPanel col;
+  col.MaxWidth(600.0);
+  col.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+
+  if (bar && bar->IsObject() && !bar->GetString("title").empty()) {
+    col.Children().Append(BuildDevicePeerHeader(*bar));
+  }
+
+  if (const MdJsonValue* sessions = page.Find("sessions");
+      sessions && sessions->IsObject()) {
+    col.Children().Append(BuildSessionsPanel(*sessions));
+  } else {
+    g_pages.device_sessions_open = false;
+  }
+
+  // UU Windows preview card: flat white card, radius 4, 1px #E4E4E4 border.
+  MUXC::Border card;
+  card.Background(Brush(kColorWhite));
+  card.BorderBrush(Brush(kColorWinCardBorder));
+  card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  card.CornerRadius(UniformRadius(4.0));
+
+  MUXC::StackPanel card_col;
+  if (const MdJsonValue* hero = page.Find("hero"); hero && hero->IsObject()) {
+    card_col.Children().Append(BuildHeroView(*hero));
+  }
+  card_col.Children().Append(MakeDivider(0.0, 0.0, kColorCardBorder));
+  card_col.Children().Append(BuildDeviceToolRow(page));
+
+  card.Child(card_col);
+  col.Children().Append(card);
+  wrapper.Children().Append(col);
+  return wrapper;
+}
+
+// ---------------------------------------------------------------------------
+// Page 4: Assist (远程协助 / 开始协助)
+// ---------------------------------------------------------------------------
+
+void UpdateAssistConnectEnabled() {
+  if (!g_pages.assist_partner_box || !g_pages.assist_connect_btn) {
+    return;
+  }
+  std::string text = WideToUtf8(std::wstring_view(g_pages.assist_partner_box.Text()));
+  bool can = !TrimSpaces(text).empty();
+  g_pages.assist_connect_btn.IsEnabled(can);
+}
+
+void SubmitAssistPartnerConnect() {
+  if (!g_pages.assist_partner_box) {
+    return;
+  }
+  std::string raw = WideToUtf8(std::wstring_view(g_pages.assist_partner_box.Text()));
+  std::string id = StripSpaces(raw);
+  if (id.empty()) {
+    return;
+  }
+  EmitPageEventString("connect", id);
+}
+
+MUXC::Border MakeAssistCard(MUX::Thickness padding, double bottom_margin) {
+  // UU Windows #localWidget / #remoteWidget (QSS 75-84): R4, 1px black 24/255.
+  MUXC::Border card;
+  card.Background(Brush(kColorCardBg));
+  card.BorderBrush(Brush(kColorFieldBorder));
+  card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  card.CornerRadius(UniformRadius(4.0));
+  card.Padding(padding);
+  card.Margin(MUX::Thickness{0, 0, 0, bottom_margin});
+  return card;
+}
+
+MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
+  MUXC::Grid wrapper;
+  wrapper.Padding(MUX::Thickness{40, 28, 40, 28});
+
+  MUXC::StackPanel col;
+  col.MaxWidth(680.0);
+  col.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+
+  // 1. Setup / login-gate warning cards (if any).
+  if (const MdJsonValue* setup = page.Find("setup");
+      setup && setup->IsArray() && !setup->array_val.empty()) {
+    size_t n = setup->array_val.size();
+    for (size_t i = 0; i < n; ++i) {
+      const auto& item = setup->array_val[i];
+      if (!item.IsObject()) {
+        continue;
+      }
+      auto card = MakeAssistCard(MUX::Thickness{14, 10, 14, 10},
+                                 (i + 1 == n) ? 18.0 : 10.0);
+      MUXC::Grid row;
+      MUXC::ColumnDefinition c0;
+      c0.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+      MUXC::ColumnDefinition c1;
+      c1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+      MUXC::ColumnDefinition c2;
+      c2.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+      row.ColumnDefinitions().Append(c0);
+      row.ColumnDefinitions().Append(c1);
+      row.ColumnDefinitions().Append(c2);
+
+      auto tile = MakePlatformTile(
+          item.GetString("symbol", "exclamationmark.triangle.fill"), 28.0, 6.0,
+          15.0, kColorWarnBg, kColorWarnAccent);
+      MUXC::Grid::SetColumn(tile, 0);
+
+      MUXC::StackPanel txt_col;
+      txt_col.VerticalAlignment(MUX::VerticalAlignment::Center);
+      txt_col.Margin(MUX::Thickness{12, 0, 12, 0});
+      txt_col.Spacing(2.0);
+      txt_col.Children().Append(
+          MakeText(item.GetString("title"), 14.0, kWeightMedium,
+                   kColorTextPrimary));
+      auto desc = MakeText(item.GetString("body"), 12.0, kWeightNormal,
+                           kColorTextSecondary);
+      desc.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+      desc.MaxLines(1);
+      txt_col.Children().Append(desc);
+      MUXC::Grid::SetColumn(txt_col, 1);
+
+      int64_t idx = static_cast<int64_t>(i);
+      auto action_btn = MakeFilledBlueButton(
+          item.GetString("action"), 30.0, 0.0, 12.0, kWeightMedium, 12.0, 4.0);
+      action_btn.Click([idx](winrt::Windows::Foundation::IInspectable const&,
+                             MUX::RoutedEventArgs const&) {
+        EmitPageEventInt("setup", idx);
+      });
+      MUXC::Grid::SetColumn(action_btn, 2);
+
+      row.Children().Append(tile);
+      row.Children().Append(txt_col);
+      row.Children().Append(action_btn);
+      card.Child(row);
+      col.Children().Append(card);
+    }
+  }
+
+  // 2. 「本设备」 card.
+  if (const MdJsonValue* dev = page.Find("device"); dev && dev->IsObject()) {
+    auto card = MakeAssistCard(MUX::Thickness{20, 16, 20, 18}, 18.0);
+    MUXC::StackPanel inner;
+
+    // Header row: title + allow switch.
+    MUXC::Grid hdr;
+    MUXC::ColumnDefinition hc0;
+    hc0.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+    MUXC::ColumnDefinition hc1;
+    hc1.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+    hdr.ColumnDefinitions().Append(hc0);
+    hdr.ColumnDefinitions().Append(hc1);
+
+    auto title =
+        MakeText(dev->GetString("title"), 16.0, kWeightSemiBold, kColorTextPrimary);
+    MUXC::Grid::SetColumn(title, 0);
+
+    MUXC::StackPanel allow_row;
+    allow_row.Orientation(MUXC::Orientation::Horizontal);
+    allow_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+    allow_row.Spacing(8.0);
+    allow_row.Children().Append(
+        MakeText(dev->GetString("allow"), 12.0, kWeightNormal, kColorTextSecondary));
+
+    MUXC::ToggleSwitch sw;
+    sw.OnContent(winrt::box_value(L""));
+    sw.OffContent(winrt::box_value(L""));
+    sw.MinWidth(0.0);
+    sw.Padding(MUX::Thickness{0, 0, 0, 0});
+    sw.VerticalAlignment(MUX::VerticalAlignment::Center);
+    sw.IsOn(dev->GetBool("service", true));
+    sw.Toggled([](winrt::Windows::Foundation::IInspectable const& sender,
+                  MUX::RoutedEventArgs const&) {
+      if (auto ts = sender.try_as<MUXC::ToggleSwitch>()) {
+        EmitPageEventBool("service", ts.IsOn());
+      }
+    });
+    allow_row.Children().Append(sw);
+    MUXC::Grid::SetColumn(allow_row, 1);
+
+    hdr.Children().Append(title);
+    hdr.Children().Append(allow_row);
+    inner.Children().Append(hdr);
+    inner.Children().Append(MakeDivider(12.0, 0.0, kColorCardBorder));
+
+    // Two columns: 4* ID | 6* verification code.
+    MUXC::Grid cols;
+    MUXC::ColumnDefinition cc0;
+    cc0.Width(MUX::GridLength{4.0, MUX::GridUnitType::Star});
+    MUXC::ColumnDefinition cc1;
+    cc1.Width(MUX::GridLength{6.0, MUX::GridUnitType::Star});
+    cols.ColumnDefinitions().Append(cc0);
+    cols.ColumnDefinitions().Append(cc1);
+
+    // Left: ID column.
+    MUXC::StackPanel id_col;
+    id_col.Margin(MUX::Thickness{0, 0, 12, 0});
+    MUXC::Grid id_lbl_box;
+    id_lbl_box.Height(24.0);
+    id_lbl_box.Children().Append(MakeText(dev->GetString("idLabel"), 12.0,
+                                          kWeightNormal, kColorTextSecondary));
+    auto id_val = MakeText(dev->GetString("id"), 24.0, kWeightBold,
+                           kColorTextPrimary);
+    id_val.Margin(MUX::Thickness{0, 6, 0, 0});
+    id_val.IsTextSelectionEnabled(true);
+    id_col.Children().Append(id_lbl_box);
+    id_col.Children().Append(id_val);
+    MUXC::Grid::SetColumn(id_col, 0);
+
+    // Right: verification method + code + actions + caption.
+    MUXC::StackPanel code_col;
+    MUXC::StackPanel method_row;
+    method_row.Orientation(MUXC::Orientation::Horizontal);
+    method_row.Height(24.0);
+    method_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+    method_row.Children().Append(MakeText(dev->GetString("methodLabel"), 12.0,
+                                          kWeightNormal, kColorTextSecondary));
+
+    MUXC::Button chip;
+    chip.Height(24.0);
+    chip.Padding(MUX::Thickness{6, 0, 4, 0});
+    chip.CornerRadius(UniformRadius(4.0));
+    StyleFlatButton(chip, kColorTransparent, WUI::Color{0x0D, 0, 0, 0},
+                    WUI::Color{0x18, 0, 0, 0}, kColorTextPrimary,
+                    kColorTextPrimary, kColorTextPrimary);
+    MUXC::StackPanel chip_inner;
+    chip_inner.Orientation(MUXC::Orientation::Horizontal);
+    chip_inner.Spacing(3.0);
+    chip_inner.VerticalAlignment(MUX::VerticalAlignment::Center);
+    chip_inner.Children().Append(
+        MakeText(dev->GetString("method"), 12.0, kWeightMedium, kColorTextPrimary));
+    chip_inner.Children().Append(
+        MakeIcon("chevron.down", 10.0, kColorTextSecondary));
+    chip.Content(chip_inner);
+
+    const MdJsonValue* methods_ptr = dev->Find("methods");
+    MdJsonValue methods_copy =
+        (methods_ptr && methods_ptr->IsArray()) ? *methods_ptr : MdJsonValue{};
+    chip.Click([methods_copy](
+                   winrt::Windows::Foundation::IInspectable const& sender,
+                   MUX::RoutedEventArgs const&) {
+      if (auto anchor = sender.try_as<MUX::FrameworkElement>()) {
+        ShowMenuFlyoutAt(
+            anchor, methods_copy,
+            MUXCP::FlyoutPlacementMode::BottomEdgeAlignedLeft,
+            [](int64_t choice) { EmitPageEventInt("method", choice); });
+      }
+    });
+    method_row.Children().Append(chip);
+    code_col.Children().Append(method_row);
+
+    bool shows_temp = dev->GetBool("temp", true);
+    MUXC::StackPanel val_row;
+    val_row.Orientation(MUXC::Orientation::Horizontal);
+    val_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+    val_row.Margin(MUX::Thickness{0, 6, 0, 0});
+
+    static constexpr const char* kMaskDots =
+        "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2";
+
+    if (shows_temp) {
+      std::string raw_code = dev->GetString("code");
+      std::string show_tip = dev->GetString("show");
+      std::string hide_tip = dev->GetString("hide");
+      auto code_tb = MakeText(g_pages.assist_show_code ? raw_code : kMaskDots,
+                              24.0, kWeightBold, kColorTextPrimary);
+      code_tb.MaxWidth(175.0);
+      code_tb.MaxLines(1);
+      code_tb.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+      code_tb.IsTextSelectionEnabled(g_pages.assist_show_code);
+      code_tb.Margin(MUX::Thickness{0, 0, 8, 0});
+      val_row.Children().Append(code_tb);
+
+      MUXC::Button eye_btn;
+      eye_btn.Width(28.0);
+      eye_btn.Height(28.0);
+      eye_btn.Padding(MUX::Thickness{0, 0, 0, 0});
+      eye_btn.CornerRadius(UniformRadius(14.0));
+      StyleFlatButton(eye_btn, kColorTransparent, WUI::Color{0x0F, 0, 0, 0},
+                      WUI::Color{0x1A, 0, 0, 0}, kColorTextSecondary,
+                      kColorTextPrimary, kColorTextPrimary);
+      auto eye_icon = MakeIcon(g_pages.assist_show_code ? "eye" : "eye.slash",
+                               14.0, kColorTextSecondary);
+      eye_btn.Content(eye_icon);
+      SetTooltipIfNonEmpty(eye_btn,
+                           g_pages.assist_show_code ? hide_tip : show_tip);
+      auto weak_code = winrt::make_weak(code_tb);
+      auto weak_eye_icon = winrt::make_weak(eye_icon);
+      eye_btn.Click([weak_code, weak_eye_icon, raw_code, show_tip, hide_tip](
+                        winrt::Windows::Foundation::IInspectable const& sender,
+                        MUX::RoutedEventArgs const&) {
+        g_pages.assist_show_code = !g_pages.assist_show_code;
+        if (auto tb = weak_code.get()) {
+          tb.Text(Utf8ToWide(g_pages.assist_show_code ? raw_code : kMaskDots));
+          tb.IsTextSelectionEnabled(g_pages.assist_show_code);
+        }
+        if (auto ic = weak_eye_icon.get()) {
+          ic.Glyph(
+              MdMapSfSymbol(g_pages.assist_show_code ? "eye" : "eye.slash"));
+        }
+        if (auto b = sender.try_as<MUX::DependencyObject>()) {
+          SetTooltipIfNonEmpty(b,
+                               g_pages.assist_show_code ? hide_tip : show_tip);
+        }
+      });
+      val_row.Children().Append(eye_btn);
+
+      MUXC::Button gear_btn;
+      gear_btn.Width(28.0);
+      gear_btn.Height(28.0);
+      gear_btn.Padding(MUX::Thickness{0, 0, 0, 0});
+      gear_btn.CornerRadius(UniformRadius(14.0));
+      StyleFlatButton(gear_btn, kColorTransparent, WUI::Color{0x0F, 0, 0, 0},
+                      WUI::Color{0x1A, 0, 0, 0}, kColorTextSecondary,
+                      kColorTextPrimary, kColorTextPrimary);
+      SetTooltipIfNonEmpty(gear_btn, dev->GetString("codeSettings"));
+      gear_btn.Content(MakeIcon("gearshape", 14.0, kColorTextSecondary));
+      const MdJsonValue* cm_ptr = dev->Find("codeMenu");
+      MdJsonValue cm_copy =
+          (cm_ptr && cm_ptr->IsArray()) ? *cm_ptr : MdJsonValue{};
+      gear_btn.Click([cm_copy](
+                         winrt::Windows::Foundation::IInspectable const& sender,
+                         MUX::RoutedEventArgs const&) {
+        if (auto anchor = sender.try_as<MUX::FrameworkElement>()) {
+          ShowMenuFlyoutAt(
+              anchor, cm_copy,
+              MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight,
+              [](int64_t choice) { EmitPageEventInt("codeMenu", choice); });
+        }
+      });
+      val_row.Children().Append(gear_btn);
+
+      // UU Windows #copyWidget: R4, 1px black 15/255 border.
+      auto share_btn = MakeGreyButton(dev->GetString("share"), 26.0, 0.0, 12.0,
+                                      10.0, true);
+      share_btn.Margin(MUX::Thickness{6, 0, 0, 0});
+      share_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+                         MUX::RoutedEventArgs const&) { EmitPageEvent("share"); });
+      val_row.Children().Append(share_btn);
+    } else {
+      auto code_tb = MakeText(kMaskDots, 24.0, kWeightBold, kColorTextPrimary);
+      code_tb.Margin(MUX::Thickness{0, 0, 10, 0});
+      val_row.Children().Append(code_tb);
+
+      auto change_btn = MakeGreyButton(dev->GetString("change"), 26.0, 0.0,
+                                       12.0, 10.0, true);
+      change_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+                          MUX::RoutedEventArgs const&) {
+        EmitPageEvent("change");
+      });
+      val_row.Children().Append(change_btn);
+
+      auto copy_btn = MakeGreyButton(dev->GetString("copyId"), 26.0, 0.0, 12.0,
+                                     10.0, true);
+      copy_btn.Margin(MUX::Thickness{6, 0, 0, 0});
+      copy_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+                        MUX::RoutedEventArgs const&) {
+        EmitPageEvent("copyId");
+      });
+      val_row.Children().Append(copy_btn);
+    }
+
+    code_col.Children().Append(val_row);
+
+    auto cap = MakeText(dev->GetString("caption"), 12.0, kWeightNormal,
+                        kColorTextSecondary);
+    cap.Margin(MUX::Thickness{0, 4, 0, 0});
+    code_col.Children().Append(cap);
+    MUXC::Grid::SetColumn(code_col, 1);
+
+    cols.Children().Append(id_col);
+    cols.Children().Append(code_col);
+    inner.Children().Append(cols);
+    card.Child(inner);
+    col.Children().Append(card);
+  }
+
+  // 3. 「远控伙伴设备」 card.
+  if (const MdJsonValue* partner = page.Find("partner");
+      partner && partner->IsObject()) {
+    auto card = MakeAssistCard(MUX::Thickness{20, 16, 20, 20}, 0.0);
+    MUXC::StackPanel inner;
+
+    inner.Children().Append(MakeText(partner->GetString("title"), 16.0,
+                                     kWeightSemiBold, kColorTextPrimary));
+    auto sub = MakeText(partner->GetString("subtitle"), 12.0, kWeightNormal,
+                        kColorTextSecondary);
+    sub.Margin(MUX::Thickness{0, 4, 0, 0});
+    inner.Children().Append(sub);
+    inner.Children().Append(MakeDivider(12.0, 0.0, kColorCardBorder));
+
+    inner.Children().Append(MakeText(partner->GetString("label"), 12.0,
+                                     kWeightNormal, kColorTextSecondary));
+
+    MUXC::StackPanel form_row;
+    form_row.Orientation(MUXC::Orientation::Horizontal);
+    form_row.Margin(MUX::Thickness{0, 8, 0, 0});
+    form_row.Spacing(12.0);
+    form_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+
+    if (!g_pages.assist_partner_box) {
+      MUXC::TextBox tb;
+      tb.Width(220.0);
+      tb.Height(34.0);
+      tb.FontFamily(UiFont());
+      tb.FontSize(14.0);
+      tb.Foreground(Brush(kColorTextPrimary));
+      tb.Background(Brush(kColorWhite));
+      tb.BorderBrush(Brush(kColorFieldBorder));
+      tb.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+      tb.CornerRadius(UniformRadius(4.0));
+      tb.Padding(MUX::Thickness{10, 5, 10, 5});
+      tb.VerticalContentAlignment(MUX::VerticalAlignment::Center);
+
+      g_pages.assist_text_revoker = tb.TextChanged(
+          winrt::auto_revoke,
+          [](winrt::Windows::Foundation::IInspectable const&,
+             MUXC::TextChangedEventArgs const&) {
+            UpdateAssistConnectEnabled();
+          });
+      g_pages.assist_key_revoker = tb.KeyDown(
+          winrt::auto_revoke,
+          [](winrt::Windows::Foundation::IInspectable const&,
+             MUXI::KeyRoutedEventArgs const& e) {
+            if (e.Key() == winrt::Windows::System::VirtualKey::Enter) {
+              e.Handled(true);
+              SubmitAssistPartnerConnect();
+            }
+          });
+      g_pages.assist_partner_box = tb;
+    } else {
+      DetachAssistPartnerBox();
+    }
+    g_pages.assist_partner_box.PlaceholderText(
+        Utf8ToWide(partner->GetString("placeholder")));
+
+    auto conn_btn = MakeFilledBlueButton(
+        partner->GetString("connect"), 34.0, 96.0, 14.0, kWeightNormal, 16.0,
+        4.0);
+    conn_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+                      MUX::RoutedEventArgs const&) {
+      SubmitAssistPartnerConnect();
+    });
+    g_pages.assist_connect_btn = conn_btn;
+    UpdateAssistConnectEnabled();
+
+    form_row.Children().Append(g_pages.assist_partner_box);
+    form_row.Children().Append(conn_btn);
+    inner.Children().Append(form_row);
+
+    card.Child(inner);
+    col.Children().Append(card);
+  }
+
+  wrapper.Children().Append(col);
+  return wrapper;
+}
+
+// ---------------------------------------------------------------------------
+// Page 5: Account (我的 / 个人中心)
+// ---------------------------------------------------------------------------
+
+MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
+  MUXC::Grid wrapper;
+  wrapper.Padding(MUX::Thickness{36, 24, 36, 28});
+
+  MUXC::StackPanel col;
+  col.MaxWidth(680.0);
+  col.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+
+  // 1. Profile header card.
+  MUXC::Border header_card;
+  header_card.Background(Brush(kColorCardBg));
+  header_card.BorderBrush(Brush(kColorCardBorder));
+  header_card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  header_card.CornerRadius(UniformRadius(6.0));
+  header_card.Padding(MUX::Thickness{18, 16, 16, 16});
+  header_card.Margin(MUX::Thickness{0, 0, 0, 22});
+
+  MUXC::Grid hrow;
+  MUXC::ColumnDefinition hc0;
+  hc0.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+  MUXC::ColumnDefinition hc1;
+  hc1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+  MUXC::ColumnDefinition hc2;
+  hc2.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+  hrow.ColumnDefinitions().Append(hc0);
+  hrow.ColumnDefinitions().Append(hc1);
+  hrow.ColumnDefinitions().Append(hc2);
+
+  // 56x56 round avatar with hover camera overlay / busy spinner.
+  bool busy = page.GetBool("busy", false);
+  std::string avatar_key = page.GetString("avatar");
+  auto avatar_bmp = FindCachedImage(avatar_key);
+  if (!avatar_bmp && !avatar_key.empty()) {
+    avatar_bmp = FindCachedImage("avatar");
+  }
+
+  MUXC::Button avatar_btn;
+  avatar_btn.Width(56.0);
+  avatar_btn.Height(56.0);
+  avatar_btn.Padding(MUX::Thickness{0, 0, 0, 0});
+  avatar_btn.CornerRadius(UniformRadius(28.0));
+  avatar_btn.IsEnabled(!busy);
+  StyleFlatButton(avatar_btn, kColorTransparent, kColorTransparent,
+                  kColorTransparent, kColorWhite, kColorWhite, kColorWhite);
+  SetTooltipIfNonEmpty(avatar_btn, page.GetString("avatarTip"));
+
+  MUXC::Grid av_grid;
+  av_grid.Width(56.0);
+  av_grid.Height(56.0);
+  if (avatar_bmp) {
+    MUXS::Ellipse face;
+    face.Width(56.0);
+    face.Height(56.0);
+    MUXMedia::ImageBrush img_brush;
+    img_brush.ImageSource(avatar_bmp);
+    img_brush.Stretch(MUXMedia::Stretch::UniformToFill);
+    face.Fill(img_brush);
+    face.Stroke(Brush(WUI::Color{0x10, 0, 0, 0}));
+    face.StrokeThickness(0.5);
+    av_grid.Children().Append(face);
+  } else {
+    MUXS::Ellipse circle;
+    circle.Width(56.0);
+    circle.Height(56.0);
+    MUXMedia::LinearGradientBrush grad;
+    grad.StartPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+    grad.EndPoint(winrt::Windows::Foundation::Point{1.0f, 1.0f});
+    MUXMedia::GradientStop s0;
+    s0.Offset(0.0);
+    s0.Color(kColorBannerEnd);
+    MUXMedia::GradientStop s1;
+    s1.Offset(1.0);
+    s1.Color(kColorBannerStart);
+    grad.GradientStops().Append(s0);
+    grad.GradientStops().Append(s1);
+    circle.Fill(grad);
+    av_grid.Children().Append(circle);
+
+    auto letter = MakeText(page.GetString("initial", "?"), 23.0, kWeightSemiBold,
+                           kColorWhite);
+    letter.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    av_grid.Children().Append(letter);
+  }
+
+  MUXC::Grid overlay;
+  overlay.Width(56.0);
+  overlay.Height(56.0);
+  overlay.Opacity(busy ? 1.0 : 0.0);
+  MUXS::Ellipse ov_bg;
+  ov_bg.Width(56.0);
+  ov_bg.Height(56.0);
+  ov_bg.Fill(Brush(WUI::Color{0x6B, 0x00, 0x00, 0x00}));
+  overlay.Children().Append(ov_bg);
+  if (busy) {
+    MUXC::ProgressRing ring;
+    ring.Width(20.0);
+    ring.Height(20.0);
+    ring.IsActive(true);
+    ring.IsIndeterminate(true);
+    ring.Foreground(Brush(kColorWhite));
+    ring.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    ring.VerticalAlignment(MUX::VerticalAlignment::Center);
+    overlay.Children().Append(ring);
+  } else {
+    MUXC::StackPanel cam_col;
+    cam_col.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    cam_col.VerticalAlignment(MUX::VerticalAlignment::Center);
+    cam_col.Spacing(1.0);
+    cam_col.Children().Append(MakeIcon("camera", 14.0, kColorWhite));
+    auto chg = MakeText(page.GetString("avatarChange"), 10.5, kWeightMedium,
+                        kColorWhite);
+    chg.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    cam_col.Children().Append(chg);
+    overlay.Children().Append(cam_col);
+  }
+  av_grid.Children().Append(overlay);
+  avatar_btn.Content(av_grid);
+
+  if (!busy) {
+    auto weak_overlay = winrt::make_weak(overlay);
+    avatar_btn.PointerEntered([weak_overlay](
+                                  winrt::Windows::Foundation::IInspectable const&,
+                                  MUXI::PointerRoutedEventArgs const&) {
+      if (auto ov = weak_overlay.get()) ov.Opacity(1.0);
+    });
+    avatar_btn.PointerExited([weak_overlay](
+                                 winrt::Windows::Foundation::IInspectable const&,
+                                 MUXI::PointerRoutedEventArgs const&) {
+      if (auto ov = weak_overlay.get()) ov.Opacity(0.0);
+    });
+    const MdJsonValue* av_menu = page.Find("avatarMenu");
+    MdJsonValue av_menu_copy =
+        (av_menu && av_menu->IsArray()) ? *av_menu : MdJsonValue{};
+    avatar_btn.Click([av_menu_copy](
+                         winrt::Windows::Foundation::IInspectable const& sender,
+                         MUX::RoutedEventArgs const&) {
+      if (av_menu_copy.IsArray() && !av_menu_copy.array_val.empty()) {
+        if (auto anchor = sender.try_as<MUX::FrameworkElement>()) {
+          ShowMenuFlyoutAt(
+              anchor, av_menu_copy,
+              MUXCP::FlyoutPlacementMode::BottomEdgeAlignedLeft,
+              [](int64_t choice) { EmitPageEventInt("avatar", choice); });
+          return;
+        }
+      }
+      EmitPageEventInt("avatar", 0);
+    });
+  }
+  MUXC::Grid::SetColumn(avatar_btn, 0);
+
+  // Center: nickname + handle/email (+ optional retry link).
+  MUXC::StackPanel info_col;
+  info_col.VerticalAlignment(MUX::VerticalAlignment::Center);
+  info_col.Margin(MUX::Thickness{14, 0, 12, 0});
+  info_col.Spacing(3.0);
+
+  MUXC::Button name_btn;
+  name_btn.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+  name_btn.Padding(MUX::Thickness{0, 0, 4, 0});
+  StyleFlatButton(name_btn, kColorTransparent, kColorTransparent,
+                  kColorTransparent, kColorTextPrimary, kColorTextPrimary,
+                  kColorTextPrimary);
+  SetTooltipIfNonEmpty(name_btn, page.GetString("nameTip"));
+
+  MUXC::StackPanel name_row;
+  name_row.Orientation(MUXC::Orientation::Horizontal);
+  name_row.Spacing(6.0);
+  auto name_tb = MakeText(page.GetString("name"), 16.0, kWeightSemiBold,
+                          kColorTextPrimary);
+  name_tb.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  auto pencil = MakeIcon("pencil", 13.0, kColorTextMuted);
+  pencil.Opacity(0.45);
+  name_row.Children().Append(name_tb);
+  name_row.Children().Append(pencil);
+  name_btn.Content(name_row);
+  auto weak_pencil = winrt::make_weak(pencil);
+  name_btn.PointerEntered([weak_pencil](winrt::Windows::Foundation::IInspectable const&,
+                                        MUXI::PointerRoutedEventArgs const&) {
+    if (auto p = weak_pencil.get()) {
+      p.Foreground(Brush(kColorAccent));
+      p.Opacity(1.0);
+    }
+  });
+  name_btn.PointerExited([weak_pencil](winrt::Windows::Foundation::IInspectable const&,
+                                       MUXI::PointerRoutedEventArgs const&) {
+    if (auto p = weak_pencil.get()) {
+      p.Foreground(Brush(kColorTextMuted));
+      p.Opacity(0.45);
+    }
+  });
+  name_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+                    MUX::RoutedEventArgs const&) { EmitPageEvent("nickname"); });
+  info_col.Children().Append(name_btn);
+
+  MUXC::StackPanel handle_row;
+  handle_row.Orientation(MUXC::Orientation::Horizontal);
+  handle_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+  auto handle_tb = MakeText(page.GetString("handle"), 12.0, kWeightNormal,
+                            kColorTextSecondary);
+  handle_tb.IsTextSelectionEnabled(true);
+  handle_row.Children().Append(handle_tb);
+
+  std::string retry_text = page.GetString("retry");
+  if (!retry_text.empty()) {
+    MUXC::Button retry_btn;
+    retry_btn.Padding(MUX::Thickness{2, 0, 2, 0});
+    StyleFlatButton(retry_btn, kColorTransparent, kColorTransparent,
+                    kColorTransparent, kColorAccent, kColorAccentHover,
+                    kColorAccentPressed);
+    retry_btn.Content(MakeText(retry_text, 12.0, kWeightNormal, kColorAccent));
+    retry_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+                       MUX::RoutedEventArgs const&) { EmitPageEvent("retry"); });
+    handle_row.Children().Append(retry_btn);
+  }
+  info_col.Children().Append(handle_row);
+  MUXC::Grid::SetColumn(info_col, 1);
+
+  // Right: Sign out pill button (white -> soft red on hover).
+  MUXC::Button signout_btn;
+  signout_btn.Height(30.0);
+  signout_btn.Padding(MUX::Thickness{14, 0, 14, 0});
+  signout_btn.CornerRadius(UniformRadius(15.0));
+  signout_btn.VerticalAlignment(MUX::VerticalAlignment::Center);
+  signout_btn.FontFamily(UiFont());
+  signout_btn.FontSize(12.5);
+  signout_btn.FontWeight(kWeightMedium);
+  StyleBorderedButton(signout_btn, kColorWhite, kColorSignOutHoverBg,
+                      kColorSignOutHoverBg, kColorWhite, kColorTextSecondary,
+                      kColorDanger, kColorDanger, kColorTextMuted,
+                      kColorCardBorder, kColorSignOutHoverBorder,
+                      kColorSignOutHoverBorder, 1.0);
+  signout_btn.Content(
+      winrt::box_value(winrt::hstring(Utf8ToWide(page.GetString("signOut")))));
+  signout_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+                       MUX::RoutedEventArgs const&) { EmitPageEvent("signOut"); });
+  MUXC::Grid::SetColumn(signout_btn, 2);
+
+  hrow.Children().Append(avatar_btn);
+  hrow.Children().Append(info_col);
+  hrow.Children().Append(signout_btn);
+  header_card.Child(hrow);
+  col.Children().Append(header_card);
+
+  // 2. Grouped sections (账号安全, 我的设备).
+  if (const MdJsonValue* sections = page.Find("sections");
+      sections && sections->IsArray()) {
+    for (const auto& sec : sections->array_val) {
+      if (!sec.IsObject()) {
+        continue;
+      }
+      MUXC::StackPanel sec_box;
+      sec_box.Margin(MUX::Thickness{0, 0, 0, 22});
+
+      MUXC::Grid sec_hdr;
+      sec_hdr.Margin(MUX::Thickness{4, 0, 4, 8});
+      MUXC::ColumnDefinition sh0;
+      sh0.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+      MUXC::ColumnDefinition sh1;
+      sh1.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+      sec_hdr.ColumnDefinitions().Append(sh0);
+      sec_hdr.ColumnDefinitions().Append(sh1);
+
+      auto stitle = MakeText(sec.GetString("title"), 13.0, kWeightSemiBold,
+                             kColorTextSecondary);
+      MUXC::Grid::SetColumn(stitle, 0);
+      sec_hdr.Children().Append(stitle);
+
+      std::string trailing = sec.GetString("trailing");
+      if (!trailing.empty()) {
+        auto trail_tb = MakeText(trailing, 12.0, kWeightNormal, kColorTextMuted);
+        MUXC::Grid::SetColumn(trail_tb, 1);
+        sec_hdr.Children().Append(trail_tb);
+      }
+      sec_box.Children().Append(sec_hdr);
+
+      MUXC::Border scard;
+      scard.Background(Brush(kColorCardBg));
+      scard.BorderBrush(Brush(kColorCardBorder));
+      scard.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+      scard.CornerRadius(UniformRadius(6.0));
+
+      MUXC::StackPanel srows;
+      const MdJsonValue* rows = sec.Find("rows");
+      bool has_rows = rows && rows->IsArray() && !rows->array_val.empty();
+      if (!has_rows) {
+        std::string empty = sec.GetString("empty");
+        if (!empty.empty()) {
+          auto etb = MakeText(empty, 12.0, kWeightNormal, kColorTextSecondary);
+          etb.Margin(MUX::Thickness{16, 16, 16, 16});
+          srows.Children().Append(etb);
+        }
+      } else {
+        for (size_t i = 0; i < rows->array_val.size(); ++i) {
+          const auto& r = rows->array_val[i];
+          if (!r.IsObject()) {
+            continue;
+          }
+          if (i > 0) {
+            srows.Children().Append(MakeDivider(0.0, 56.0, kColorDivider));
+          }
+
+          std::string row_id = r.GetString("id");
+          if (!row_id.empty()) {
+            // Clickable link row (e.g. 修改密码 -> 网页账号中心).
+            MUXC::Button btn;
+            btn.MinHeight(54.0);
+            btn.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+            btn.HorizontalContentAlignment(MUX::HorizontalAlignment::Stretch);
+            btn.Padding(MUX::Thickness{14, 9, 14, 9});
+            btn.CornerRadius(UniformRadius(0.0));
+            StyleFlatButton(btn, kColorTransparent, kColorCardHover,
+                            kColorHover, kColorTextPrimary, kColorTextPrimary,
+                            kColorTextPrimary);
+
+            MUXC::Grid rg;
+            MUXC::ColumnDefinition rc0;
+            rc0.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+            MUXC::ColumnDefinition rc1;
+            rc1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+            MUXC::ColumnDefinition rc2;
+            rc2.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+            rg.ColumnDefinitions().Append(rc0);
+            rg.ColumnDefinitions().Append(rc1);
+            rg.ColumnDefinitions().Append(rc2);
+
+            auto tile = MakePlatformTile(r.GetString("symbol", "lock"), 28.0,
+                                         7.0, 15.0, kColorAccentSoft,
+                                         kColorAccent);
+            MUXC::Grid::SetColumn(tile, 0);
+
+            auto lbl = MakeText(r.GetString("label"), 14.0, kWeightMedium,
+                                kColorTextPrimary);
+            lbl.Margin(MUX::Thickness{14, 0, 12, 0});
+            MUXC::Grid::SetColumn(lbl, 1);
+
+            MUXC::StackPanel right_row;
+            right_row.Orientation(MUXC::Orientation::Horizontal);
+            right_row.Spacing(4.0);
+            right_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+            auto val_tb = MakeText(r.GetString("value"), 12.5, kWeightNormal,
+                                   kColorTextMuted);
+            auto arr_icon = MakeIcon("arrow.up.right", 12.0, kColorTextMuted);
+            right_row.Children().Append(val_tb);
+            right_row.Children().Append(arr_icon);
+            MUXC::Grid::SetColumn(right_row, 2);
+
+            rg.Children().Append(tile);
+            rg.Children().Append(lbl);
+            rg.Children().Append(right_row);
+            btn.Content(rg);
+
+            auto weak_val = winrt::make_weak(val_tb);
+            auto weak_arr = winrt::make_weak(arr_icon);
+            btn.PointerEntered([weak_val, weak_arr](
+                                   winrt::Windows::Foundation::IInspectable const&,
+                                   MUXI::PointerRoutedEventArgs const&) {
+              if (auto v = weak_val.get()) v.Foreground(Brush(kColorAccent));
+              if (auto a = weak_arr.get()) a.Foreground(Brush(kColorAccent));
+            });
+            btn.PointerExited([weak_val, weak_arr](
+                                  winrt::Windows::Foundation::IInspectable const&,
+                                  MUXI::PointerRoutedEventArgs const&) {
+              if (auto v = weak_val.get()) v.Foreground(Brush(kColorTextMuted));
+              if (auto a = weak_arr.get()) a.Foreground(Brush(kColorTextMuted));
+            });
+            btn.Click([row_id](winrt::Windows::Foundation::IInspectable const&,
+                               MUX::RoutedEventArgs const&) {
+              EmitPageEventString("row", row_id);
+            });
+            srows.Children().Append(btn);
+          } else {
+            // Account device row.
+            bool online = r.GetBool("online", false);
+            MUXC::Grid rg;
+            rg.MinHeight(56.0);
+            rg.Padding(MUX::Thickness{14, 9, 14, 9});
+            MUXC::ColumnDefinition rc0;
+            rc0.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+            MUXC::ColumnDefinition rc1;
+            rc1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+            MUXC::ColumnDefinition rc2;
+            rc2.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+            rg.ColumnDefinitions().Append(rc0);
+            rg.ColumnDefinitions().Append(rc1);
+            rg.ColumnDefinitions().Append(rc2);
+
+            auto tile = MakePlatformTile(
+                r.GetString("symbol", "desktopcomputer"), 28.0, 7.0, 15.0,
+                online ? kColorAccentSoft : kColorOfflineChipBg,
+                online ? kColorAccent : kColorOfflineTile);
+            MUXC::Grid::SetColumn(tile, 0);
+
+            MUXC::StackPanel mid;
+            mid.VerticalAlignment(MUX::VerticalAlignment::Center);
+            mid.Margin(MUX::Thickness{14, 0, 12, 0});
+            mid.Spacing(2.0);
+
+            MUXC::Grid top_line;
+            top_line.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+            MUXC::ColumnDefinition tlc0;
+            tlc0.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+            MUXC::ColumnDefinition tlc1;
+            tlc1.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+            top_line.ColumnDefinitions().Append(tlc0);
+            top_line.ColumnDefinitions().Append(tlc1);
+            auto lbl = MakeText(r.GetString("label"), 14.0, kWeightMedium,
+                                kColorTextPrimary);
+            lbl.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+            lbl.MaxLines(1);
+            MUXC::Grid::SetColumn(lbl, 0);
+            top_line.Children().Append(lbl);
+            std::string tag = r.GetString("tag");
+            if (!tag.empty()) {
+              MUXC::Border tbox;
+              tbox.CornerRadius(UniformRadius(4.0));
+              tbox.Background(Brush(kColorAccentSoft));
+              tbox.Padding(MUX::Thickness{5, 1, 5, 1});
+              tbox.Margin(MUX::Thickness{6, 0, 0, 0});
+              tbox.VerticalAlignment(MUX::VerticalAlignment::Center);
+              tbox.Child(MakeText(tag, 10.5, kWeightNormal, kColorAccent));
+              MUXC::Grid::SetColumn(tbox, 1);
+              top_line.Children().Append(tbox);
+            }
+            mid.Children().Append(top_line);
+            mid.Children().Append(MakeText(r.GetString("detail"), 12.0,
+                                           kWeightNormal, kColorTextMuted));
+            MUXC::Grid::SetColumn(mid, 1);
+
+            MUXC::Border chip;
+            chip.Height(22.0);
+            chip.CornerRadius(UniformRadius(11.0));
+            chip.Padding(MUX::Thickness{8, 0, 8, 0});
+            chip.Background(
+                Brush(online ? kColorOnlineChipBg : kColorOfflineChipBg));
+            chip.VerticalAlignment(MUX::VerticalAlignment::Center);
+            MUXC::StackPanel crow;
+            crow.Orientation(MUXC::Orientation::Horizontal);
+            crow.Spacing(5.0);
+            crow.VerticalAlignment(MUX::VerticalAlignment::Center);
+            MUXS::Ellipse dot;
+            dot.Width(6.0);
+            dot.Height(6.0);
+            dot.Fill(Brush(online ? kColorOnline : kColorOfflineDot));
+            dot.VerticalAlignment(MUX::VerticalAlignment::Center);
+            crow.Children().Append(dot);
+            crow.Children().Append(MakeText(
+                r.GetString("status"), 11.5, kWeightMedium,
+                online ? kColorOnlineChipText : kColorTextMuted));
+            chip.Child(crow);
+            MUXC::Grid::SetColumn(chip, 2);
+
+            rg.Children().Append(tile);
+            rg.Children().Append(mid);
+            rg.Children().Append(chip);
+            srows.Children().Append(rg);
+          }
+        }
+      }
+
+      scard.Child(srows);
+      sec_box.Children().Append(scard);
+      col.Children().Append(sec_box);
+    }
+  }
+
+  wrapper.Children().Append(col);
+  return wrapper;
+}
+
+void RebuildCurrentPage(bool reset_scroll) {
+  if (!g_pages.content_host) {
+    return;
+  }
+  ++g_pages.generation;
+  StopClickTimer();
+  StopSessionClock();
+
+  const MdJsonValue* page = g_pages.last_shell_state.Find("page");
+  if (!page || !page->IsObject()) {
+    ResetAssistPartnerBox();
+    g_pages.content_host.Children().Clear();
+    g_pages.current_kind.clear();
+    return;
+  }
+
+  std::string kind = page->GetString("kind");
+  bool had_focus = false;
+  if (kind == "assist") {
+    if (g_pages.assist_partner_box) {
+      had_focus = (g_pages.assist_partner_box.FocusState() !=
+                   MUX::FocusState::Unfocused);
+      DetachAssistPartnerBox();
+    }
+  } else {
+    ResetAssistPartnerBox();
+  }
+
+  g_pages.content_host.Children().Clear();
+  g_pages.current_kind = kind;
+
+  MUX::UIElement built{nullptr};
+  if (kind == "allDevices") {
+    built = BuildAllDevicesPage(*page);
+  } else if (kind == "favorites") {
+    built = BuildFavoritesPage(*page);
+  } else if (kind == "device") {
+    built = BuildDevicePage(*page, g_pages.last_shell_state.Find("bar"));
+  } else if (kind == "assist") {
+    built = BuildAssistPage(*page);
+  } else if (kind == "account") {
+    built = BuildAccountPage(*page);
+  }
+
+  if (built) {
+    g_pages.content_host.Children().Append(built);
+  }
+  if (reset_scroll && g_pages.scroll) {
+    try {
+      g_pages.scroll.ChangeView(
+          nullptr, winrt::Windows::Foundation::IReference<double>(0.0), nullptr,
+          true);
+    } catch (...) {
+    }
+  }
+  if (kind == "assist" && had_focus && g_pages.assist_partner_box) {
+    try {
+      g_pages.assist_partner_box.Focus(MUX::FocusState::Programmatic);
+    } catch (...) {
+    }
+  }
+  StartSessionClockIfNeeded();
+}
+
+}  // namespace
+
+MUXC::Grid BuildFallbackPageHost() {
+  MUXC::Grid root;
+  root.Name(L"PageRoot");
+  root.RequestedTheme(MUX::ElementTheme::Light);
+  root.Background(Brush(kColorContentBg));
+
+  MUXC::ScrollViewer scroll;
+  scroll.Name(L"PageScroll");
+  scroll.VerticalScrollBarVisibility(MUXC::ScrollBarVisibility::Auto);
+  scroll.HorizontalScrollBarVisibility(MUXC::ScrollBarVisibility::Disabled);
+
+  MUXC::Grid content;
+  content.Name(L"PageContentHost");
+  scroll.Content(content);
+  root.Children().Append(scroll);
+  return root;
+}
+
+void InitPageHost(MUX::FrameworkElement const& page_fe) {
+  g_pages.root = page_fe.try_as<MUXC::Grid>();
+  g_pages.scroll = nullptr;
+  g_pages.content_host = nullptr;
+  if (g_pages.root && g_pages.root.Children().Size() == 1) {
+    g_pages.scroll =
+        g_pages.root.Children().GetAt(0).try_as<MUXC::ScrollViewer>();
+    if (g_pages.scroll) {
+      g_pages.content_host = g_pages.scroll.Content().try_as<MUXC::Grid>();
+    }
+  }
+  if (!g_pages.scroll || !g_pages.content_host) {
+    throw winrt::hresult_error(E_FAIL, L"Invalid PageHost content");
+  }
+  g_pages.current_kind.clear();
+  g_pages.last_sig.clear();
+  g_pages.last_shell_state.Clear();
+  g_pages.device_id.clear();
+  g_pages.device_sessions_open = false;
+  g_pages.assist_show_code = true;
+}
+
+void UpdateNativePage(const MdJsonValue& full_shell_state) {
+  if (!g_pages.content_host) {
+    return;
+  }
+  const MdJsonValue* page = full_shell_state.Find("page");
+  if (!page || !page->IsObject()) {
+    if (!g_pages.current_kind.empty() || !g_pages.last_sig.empty()) {
+      g_pages.last_sig.clear();
+      g_pages.last_shell_state.Clear();
+      RebuildCurrentPage(true);
+    }
+    return;
+  }
+
+  std::string kind = page->GetString("kind");
+  std::string sig = MdJsonStringify(*page);
+  if (kind == "device") {
+    sig.push_back('|');
+    if (const MdJsonValue* bar = full_shell_state.Find("bar")) {
+      sig += MdJsonStringify(*bar);
+    }
+  }
+  if (sig == g_pages.last_sig) {
+    return;
+  }
+
+  bool kind_changed = (kind != g_pages.current_kind);
+  g_pages.last_sig = std::move(sig);
+  g_pages.last_shell_state = full_shell_state;
+  RebuildCurrentPage(kind_changed);
+}
+
+void OnPageImageUpdated(std::string_view name, std::string_view /*key*/) {
+  if (!g_pages.content_host || g_pages.current_kind.empty()) {
+    return;
+  }
+  if (g_pages.current_kind == "device" && name.rfind("wp-", 0) == 0) {
+    RebuildCurrentPage(false);
+  } else if (g_pages.current_kind == "account" && name == "avatar") {
+    RebuildCurrentPage(false);
+  }
+}
+
+void DetachPageHost() {
+  ++g_pages.generation;
+  StopClickTimer();
+  StopSessionClock();
+  ResetAssistPartnerBox();
+  if (g_pages.content_host) {
+    try {
+      g_pages.content_host.Children().Clear();
+    } catch (...) {
+    }
+  }
+  g_pages.root = nullptr;
+  g_pages.scroll = nullptr;
+  g_pages.content_host = nullptr;
+  g_pages.current_kind.clear();
+  g_pages.last_sig.clear();
+  g_pages.last_shell_state.Clear();
+  g_pages.device_id.clear();
+  g_pages.device_sessions_open = false;
+  g_pages.assist_show_code = true;
+}
+
+}  // namespace md_winui_internal

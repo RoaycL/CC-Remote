@@ -2,13 +2,15 @@
 // Builds the shell state from the same models the Flutter sidebar/top bar
 // use and runs what the native side reports clicked.
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show gFFI;
+import 'package:flutter_hbb/common.dart' show gFFI, isMacOS, isWindows;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import 'account.dart';
+import 'account/profile.dart' show mdAvatarImage;
 import 'devices.dart';
 import 'devices/device_groups.dart' show MdDevicePrefs;
 import 'devices/device_actions.dart' show MdDeviceActions, mdPeerOnline;
@@ -77,10 +79,13 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   /// The native sidebar and top bar are on; build only the page body.
   bool get shellOn => MdShell.available == true;
 
-  /// The page itself is native too (custom/macos/md_shell.swift draws it
-  /// under the transparent Flutter view, which then only shows dialogs).
+  /// The page itself is native too (macOS: custom/macos/md_shell.swift;
+  /// Windows: custom/windows/md_winui/md_pages.cpp).
   bool shellNativePage(MdNavState s) {
-    if (!shellOn) return false;
+    if (!shellOn || !(isMacOS || isWindows)) return false;
+    if (isWindows && bind.mainGetLocalOption(key: 'md-hide-flutter') == 'N') {
+      return false;
+    }
     final current = mdHomePage(s);
     return current.page == MdNav.allDevices ||
         current.page == MdNav.favorites ||
@@ -147,6 +152,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     if (mounted) _report();
   });
   List<MdNativeMenuItem> _peerItems = const [];
+  bool _sentWinAvatar = false;
 
   void shellInit() {
     if (MdShell.available == false) return;
@@ -246,7 +252,21 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     }
     final current = mdHomePage(shellNav);
     final peer = current.peer;
-    _peerItems = peer == null ? const [] : mdPeerMenuItems(peer);
+    final barPeer = isWindows && !native ? null : peer;
+    _peerItems = barPeer == null ? const [] : mdPeerMenuItems(barPeer);
+    if (isWindows) {
+      final user = gFFI.userModel;
+      final avatarImg = user.userName.value.trim().isEmpty
+          ? null
+          : mdAvatarImage(user.avatar.value);
+      if (avatarImg is MemoryImage) {
+        MdShell.image('avatar', avatarImg.bytes);
+        _sentWinAvatar = true;
+      } else if (_sentWinAvatar) {
+        MdShell.image('avatar', Uint8List(0));
+        _sentWinAvatar = false;
+      }
+    }
     final incoming = MdIncomingState.instance;
     final reload = MdServiceReload.instance;
     MdShell.update({
@@ -269,18 +289,20 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         },
       'sections': _sections(),
       'bar': {
-        'title': current.title,
-        if (peer != null) ...{
-          'status': mdPeerOnline(peer) ? 'online' : 'offline',
-          'statusText': mdPeerOnline(peer) ? tr('在线') : tr('离线'),
-          'dim': !peer.online,
+        'title': isWindows && !native && current.page == MdNav.device
+            ? ''
+            : current.title,
+        if (barPeer != null) ...{
+          'status': mdPeerOnline(barPeer) ? 'online' : 'offline',
+          'statusText': mdPeerOnline(barPeer) ? tr('在线') : tr('离线'),
+          'dim': !barPeer.online,
           'peerMenu': mdNativeMenuNodes(_peerItems),
           'peerMenuTooltip': tr('更多操作'),
         },
       },
       'tools': _tools(),
-      if (shellNativePage(shellNav)) 'page': _page(current.page, peer),
-      'hideFlutter': _hideFlutter(routes, native: shellNativePage(shellNav)),
+      if (native) 'page': _page(current.page, peer),
+      'hideFlutter': _hideFlutter(routes, native: native),
     });
   }
 
