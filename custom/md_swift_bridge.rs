@@ -51,6 +51,10 @@
 //!   writes in `src/flutter_ffi.rs`, or polling/observing
 //!   `hbb_common::config::NEW_STORED_PEER_CONFIG`).
 
+#[cfg(feature = "flutter")]
+#[path = "md_bridge_file_transfer.rs"]
+mod file_transfer;
+
 use hbb_common::config::{LanPeers, LocalConfig, PeerConfig, OVERWRITE_LOCAL_SETTINGS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -633,6 +637,17 @@ fn dispatch(
             .map_err(|err| format!("failed to serialize online_state: {err}")),
         "peers" => serde_json::to_value(backend.peers())
             .map_err(|err| format!("failed to serialize peers: {err}")),
+        #[cfg(feature = "flutter")]
+        "file_transfer_sessions" | "file_transfer_read_local_directory" => {
+            if backend.get_local_option(file_transfer::OPTION) != "Y" {
+                return Err("file transfer bridge is disabled".to_owned());
+            }
+            if method == "file_transfer_sessions" {
+                Ok(file_transfer::sessions())
+            } else {
+                file_transfer::request_local_directory(args)
+            }
+        }
         "set_alias" => {
             let req: SetAliasArgs =
                 serde_json::from_value(args).map_err(|err| format!("invalid args: {err}"))?;
@@ -870,6 +885,18 @@ mod tests {
     };
 
     static EVENT_TEST_GUARD: Mutex<()> = Mutex::new(());
+
+    #[cfg(feature = "flutter")]
+    #[test]
+    fn md_file_transfer_bridge_is_disabled_by_default() {
+        let backend = MockBackend::default();
+        for method in ["file_transfer_sessions", "file_transfer_read_local_directory"] {
+            assert_eq!(
+                dispatch(&backend, method, None).unwrap_err(),
+                "file transfer bridge is disabled"
+            );
+        }
+    }
 
     #[test]
     fn pin_locked_local_options_are_not_writable() {

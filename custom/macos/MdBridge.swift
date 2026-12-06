@@ -92,6 +92,34 @@ public struct MdBridgeOnlineState: Codable, Equatable {
     }
 }
 
+public struct MdBridgeFileTransferSession: Decodable, Equatable {
+    public let sessionID: UUID
+    public let peerID: String
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case peerID = "peer_id"
+    }
+}
+
+public struct MdBridgeFileEntry: Decodable, Equatable {
+    public let entryType: Int32
+    public let name: String
+    public let size: UInt64
+    public let modifiedTime: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case entryType = "entry_type"
+        case name, size
+        case modifiedTime = "modified_time"
+    }
+}
+
+public struct MdBridgeFileDirectory: Decodable, Equatable {
+    public let path: String
+    public let entries: [MdBridgeFileEntry]
+}
+
 public enum MdBridgeEvent: Equatable {
     case peersChanged
     case onlineState(statusNum: Int32, online: Bool)
@@ -99,6 +127,8 @@ public enum MdBridgeEvent: Equatable {
     case peersOnline(onlines: [String], offlines: [String], error: String?)
     /// Result of `queryAccountDevices`: signed-in account's devices or an error.
     case accountDevices(devices: [MdBridgePeer], error: String?)
+    case fileTransferLocalDirectory(requestID: UUID, directory: MdBridgeFileDirectory)
+    case fileTransferLocalDirectoryError(requestID: UUID, message: String)
     case unknown(type: String, rawJSON: String)
 
     static func decode(from rawJSON: String) -> MdBridgeEvent? {
@@ -128,6 +158,16 @@ public enum MdBridgeEvent: Equatable {
         struct AccountDevicesPayload: Decodable {
             let devices: [MdBridgePeer]
         }
+        struct FileTransferLocalDirectoryPayload: Decodable {
+            let requestID: UUID
+            let directory: MdBridgeFileDirectory?
+            let error: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case requestID = "request_id"
+                case directory, error
+            }
+        }
 
         guard let header = try? decoder.decode(TypeHeader.self, from: data) else {
             return nil
@@ -156,6 +196,18 @@ public enum MdBridgeEvent: Equatable {
                 return nil
             }
             return .accountDevices(devices: payload.devices, error: nil)
+        case "file_transfer_local_directory":
+            guard let payload = try? decoder.decode(FileTransferLocalDirectoryPayload.self, from: data) else {
+                return nil
+            }
+            switch (payload.directory, payload.error) {
+            case let (directory?, nil):
+                return .fileTransferLocalDirectory(requestID: payload.requestID, directory: directory)
+            case let (nil, error?):
+                return .fileTransferLocalDirectoryError(requestID: payload.requestID, message: error)
+            default:
+                return nil
+            }
         default:
             return .unknown(type: header.type, rawJSON: rawJSON)
         }
@@ -344,6 +396,35 @@ public final class MdBridge {
         let ok: Bool = try call("set_local_option", args: SetLocalOptionArgs(key: key, value: value))
         if !ok {
             throw MdBridgeError.decode("set_local_option returned ok=false")
+        }
+    }
+
+    public static let fileTransferBridgeOption = "md-native-file-transfer-bridge"
+
+    public func fileTransferSessions() throws -> [MdBridgeFileTransferSession] {
+        try call("file_transfer_sessions")
+    }
+
+    /// Register the request ID with the event consumer before submitting it.
+    public func requestFileTransferLocalDirectory(
+        requestID: UUID, path: String, includeHidden: Bool
+    ) throws {
+        let args = LocalDirectoryArgs(requestID: requestID, path: path, includeHidden: includeHidden)
+        let ok: Bool = try call("file_transfer_read_local_directory", args: args)
+        if !ok {
+            throw MdBridgeError.decode("file_transfer_read_local_directory returned ok=false")
+        }
+    }
+
+    private struct LocalDirectoryArgs: Encodable {
+        let requestID: UUID
+        let path: String
+        let includeHidden: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case requestID = "request_id"
+            case path
+            case includeHidden = "include_hidden"
         }
     }
 

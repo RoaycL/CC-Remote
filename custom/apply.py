@@ -7894,6 +7894,31 @@ def patch_file_list_mac_uu(overlay):
                     "                      ? MyTheme.button\n                      : mdFileRowColor(Theme.of(context).cardColor), // MYDESK_UI\n                  borderRadius: BorderRadius.all(\n                    Radius.circular(mdFileRowRadius),\n                  ),")
 
 
+def patch_macos_file_transfer_bridge(overlay):
+    anchor = """    #[inline]
+    pub fn get_sessions() -> Vec<FlutterSession> {
+        SESSIONS.read().unwrap().values().cloned().collect()
+    }
+"""
+    overlay.literal(
+        "src/flutter.rs", "List existing file-transfer UI sessions for the macOS bridge",
+        anchor, anchor + """
+    #[cfg(target_os = "macos")]
+    pub(crate) fn md_file_transfer_sessions() -> Vec<(SessionID, String)> {
+        let sessions = SESSIONS.read().unwrap();
+        let mut matches = Vec::new();
+        for ((peer_id, conn_type), session) in sessions.iter() {
+            if *conn_type == ConnType::FILE_TRANSFER {
+                let handlers = session.session_handlers.read().unwrap();
+                matches.extend(handlers.keys().map(|id| (*id, peer_id.clone())));
+            }
+        }
+        matches
+    }
+""",
+    )
+
+
 def patch_macos_swift_bridge(overlay):
     anchor = '#[cfg(target_os = "macos")]\nmod manual_update;'
     previous = (
@@ -8192,6 +8217,7 @@ def main():
             patch_file_list_mac_uu(overlay)
             patch_macos_native(overlay)
             patch_macos_swift_bridge(overlay)
+            patch_macos_file_transfer_bridge(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)
