@@ -7144,6 +7144,17 @@ def patch_file_list_mac_uu(overlay):
                     "                      ? MyTheme.button\n                      : mdFileRowColor(Theme.of(context).cardColor), // MYDESK_UI\n                  borderRadius: BorderRadius.all(\n                    Radius.circular(mdFileRowRadius),\n                  ),")
 
 
+def patch_macos_swift_bridge(overlay):
+    anchor = '#[cfg(target_os = "macos")]\nmod manual_update;'
+    overlay.literal(
+        "src/lib.rs",
+        "Include the macOS Swift C-ABI bridge prototype",
+        anchor,
+        anchor
+        + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_swift_bridge.rs"]\nmod md_swift_bridge;',
+    )
+
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -7204,6 +7215,7 @@ def main():
             patch_file_path_bar_uu(overlay)
             patch_file_list_mac_uu(overlay)
             patch_macos_native(overlay)
+            patch_macos_swift_bridge(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)
