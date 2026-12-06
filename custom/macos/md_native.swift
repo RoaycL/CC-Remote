@@ -6,6 +6,7 @@ enum MdNative {
         // Light only for now (no dark palette yet): system controls, title
         // bars and window outlines must not turn dark around light content.
         if NSApp.appearance?.name != .aqua { NSApp.appearance = NSAppearance(named: .aqua) }
+        if #available(macOS 11, *) { MdFileTransferWindowController.register(registrar) }
         let channel = FlutterMethodChannel(name: "mydesk/native", binaryMessenger: registrar.messenger)
         channel.setMethodCallHandler { call, result in
             switch call.method {
@@ -44,6 +45,8 @@ enum MdNative {
                 } else {
                     result(false)
                 }
+            case "shellSwiftUIAvailable":
+                result(MdShellController.swiftUIPages)
             case "settingsShow":
                 guard MdSettingsWindow.owned(by: channel) else { result(false); return }
                 MdSettingsWindow.show(call.arguments as? [String: Any] ?? [:], channel: channel,

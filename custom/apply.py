@@ -4284,6 +4284,12 @@ def patch_macos_native(overlay):
     content = ((ROOT / "custom/macos/md_native.swift").read_text().rstrip("\n")
                .removesuffix("// MYDESK_NATIVE_END") +
                (ROOT / "custom/macos/md_shell.swift").read_text() +
+               (ROOT / "custom/macos/MdBridge.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftDevices.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftPages.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftShell.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftFileTransfer.swift").read_text() +
+               (ROOT / "custom/macos/MdFileTransferWindowController.swift").read_text() +
                "// MYDESK_NATIVE_END\n")
     overlay.block(swift, "MyDesk native bridge",
                   "// MYDESK_UI: traffic lights centred in the custom title bars.\n",
@@ -8310,6 +8316,184 @@ def patch_file_list_mac_uu(overlay):
                     "                      ? MyTheme.button\n                      : mdFileRowColor(Theme.of(context).cardColor), // MYDESK_UI\n                  borderRadius: BorderRadius.all(\n                    Radius.circular(mdFileRowRadius),\n                  ),")
 
 
+def patch_macos_file_transfer_window(overlay):
+    adapter = "import 'package:flutter_hbb/mydesk/native/md_file_transfer.dart'"
+    main = "flutter/lib/main.dart"
+    anchor = "import 'package:flutter_hbb/desktop/screen/desktop_file_transfer_screen.dart';\n"
+    overlay.literal(main, "import the macOS file-transfer presenter",
+                    anchor, anchor + adapter + " show MdFileTransferScreen;\n")
+    anchor = """    case kAppTypeDesktopFileTransfer:
+      widget = DesktopFileTransferScreen(
+        params: argument,
+      );"""
+    overlay.literal(main, "select the file-transfer presenter before mounting it",
+                    anchor, """    case kAppTypeDesktopFileTransfer:
+      final native = MdFileTransferScreen.requested(argument)
+          ? await MdFileTransferScreen.tryCreate(argument)
+          : null;
+      widget = native ?? DesktopFileTransferScreen(params: argument);""")
+
+    windows = "flutter/lib/utils/multi_window_manager.dart"
+    anchor = "import 'package:flutter_hbb/models/input_model.dart';\n"
+    overlay.literal(windows, "import native file-transfer routing",
+                    anchor, anchor + adapter + " show MdFileTransferRoutes;\n")
+    anchor = "  final List<int> _fileTransferWindows = List.empty(growable: true);\n"
+    overlay.literal(windows, "track native file-transfer windows independently of the Flutter tabs",
+                    anchor, anchor + "  final _nativeFileTransfer = MdFileTransferRoutes();\n")
+    anchor = "    // separate window for file transfer is not supported"
+    overlay.literal(windows, "route opted-in macOS file transfers to per-peer windows",
+                    anchor, """    if (isMacOS && type == WindowType.FileTransfer) {
+      final id = await _nativeFileTransfer.open(remoteId, windows, () {
+        params[MdFileTransferRoutes.launchKey] = true;
+        return newSessionWindow(type, remoteId, jsonEncode(params),
+            _nativeFileTransfer.windows, false);
+      });
+      if (id != null) return MultiWindowCallResult(id, null);
+    }
+
+""" + anchor)
+    anchor = "      windows = _findWindowsByType(type);\n"
+    overlay.literal(windows, "include native file transfers when closing all windows",
+                    anchor, anchor + """      if (type == WindowType.FileTransfer &&
+          _nativeFileTransfer.windows.isNotEmpty) {
+        windows = [...windows, ..._nativeFileTransfer.windows];
+      }
+""")
+    anchor = "        await WindowController.fromWindowId(wId).setPreventClose(false);\n"
+    overlay.literal(windows, "save native transfer state before shutting down its engine",
+                    anchor, """        if (type == WindowType.FileTransfer) {
+          await _nativeFileTransfer.prepareClose(wId);
+        }
+""" + anchor)
+
+    tabs = "flutter/lib/desktop/pages/file_manager_tab_page.dart"
+    anchor = "      if (call.method == kWindowEventNewFileTransfer) {\n"
+    overlay.literal(tabs, "focus an existing Flutter transfer before opening a native one",
+                    anchor, """      if (call.method == kWindowEventActiveSession) {
+        final found = tabController.jumpToByKey(call.arguments as String);
+        if (found) await windowOnTop(windowId());
+        return found;
+      }
+""" + anchor)
+
+    common = "flutter/lib/common.dart"
+    anchor = "import 'models/model.dart';\n"
+    overlay.literal(common, "import the native file-transfer close hook",
+                    anchor, anchor + adapter + " show MdFileTransferScreen;\n")
+    anchor = "      final controller = Get.find<DesktopTabController>();\n"
+    overlay.literal(common, "route session-dialog close to the native transfer window",
+                    anchor, """      if (isMacOS && MdFileTransferScreen.closeCurrent(id)) return;
+""" + anchor)
+    anchor = "class OverlayDialogManager {\n"
+    overlay.literal(common, "let the session presenter reveal its Flutter overlays",
+                    anchor, anchor + """  VoidCallback? onOverlayChanged;
+  bool get hasOverlays => _dialogs.isNotEmpty;
+
+""")
+    anchor = "    }, name: dialogTag);\n    return dialog.completer.future;\n"
+    overlay.literal(common, "update the presenter when a Flutter overlay opens or closes",
+                    anchor, """    }, name: dialogTag);
+    if (onOverlayChanged != null) {
+      onOverlayChanged?.call();
+      unawaited(dialog.completer.future.then<void>((_) => onOverlayChanged?.call()));
+    }
+    return dialog.completer.future;
+""")
+
+    file_model = "flutter/lib/models/file_model.dart"
+    anchor = "  late final FileDialogEventLoop evtLoop;\n"
+    overlay.literal(file_model, "native transfer presentation hooks",
+                    anchor, anchor + """  Future<void> Function()? nativeReady;
+  Future<void> Function()? nativeRefresh;
+  VoidCallback? nativeDisconnected;
+  Future<({bool? decision, bool remember, bool dismissed})?> Function(
+      Map<String, dynamic>)?
+      nativeOverwrite;
+""")
+    anchor = "    fileFetcher.beginRemoteSession();\n    await evtLoop.onReady();\n"
+    overlay.literal(file_model, "initialize directories through the native adapter",
+                    anchor, """    fileFetcher.beginRemoteSession();
+    final ready = nativeReady;
+    if (ready != null) {
+      await ready();
+      return;
+    }
+    await evtLoop.onReady();
+""")
+    anchor = "  Future<void> refreshAll() async {\n"
+    overlay.literal(file_model, "refresh native transfer panes after job completion",
+                    anchor, anchor + """    final refresh = nativeRefresh;
+    if (refresh != null) {
+      await refresh();
+      return;
+    }
+""")
+    anchor = "        if (_directoryRequestGeneration == 0) {\n"
+    overlay.literal(file_model, "leave native directory commits to the owning presenter",
+                    anchor, """        if (_directoryRequestGeneration == 0 &&
+            rootState.target?.fileModel.nativeReady == null) {
+""")
+    anchor = "    final resp = overrideConfirm ??\n"
+    overlay.literal(file_model, "present a native conflict before the Flutter dialog fallback",
+                    anchor, """    final present = nativeOverwrite;
+    final native = present != null && !skip && overrideConfirm == null
+        ? await present(evt)
+        : null;
+    if (native?.dismissed == true) return;
+    if (native != null) fileConfirmCheckboxRemember = native.remember;
+    final resp = native != null
+        ? native.decision
+        : overrideConfirm ??
+""")
+
+    anchor = "      final jobID = jobController.addTransferJob(from, isRemoteToLocal);\n"
+    overlay.literal(file_model, "provide the native queue with the transfer paths",
+                    anchor, anchor + """      if (rootState.target?.fileModel.nativeReady != null) {
+        final job = jobController.jobTable.last;
+        job.fileName = from.name;
+        job.to = PathUtil.join(toPath, from.name, isWindows);
+      }
+""")
+
+    model = "flutter/lib/models/model.dart"
+    anchor = "    // Disable relative mouse mode on any error-type message to ensure cursor is released.\n"
+    overlay.literal(model, "invalidate native transfer reads when the peer disconnects",
+                    anchor, """    if (title == 'Connection Error' || type == 'restarting' ||
+        type == 'restarting-show') {
+      parent.target?.fileModel.nativeDisconnected?.call();
+    }
+
+""" + anchor)
+    anchor = "            debugPrint('Exit session event loop');\n"
+    overlay.literal(model, "invalidate native transfer reads when the stream closes",
+                    anchor, "            fileModel.nativeDisconnected?.call();\n" + anchor)
+
+
+def patch_macos_file_transfer_bridge(overlay):
+    anchor = """    #[inline]
+    pub fn get_sessions() -> Vec<FlutterSession> {
+        SESSIONS.read().unwrap().values().cloned().collect()
+    }
+"""
+    overlay.literal(
+        "src/flutter.rs", "List existing file-transfer UI sessions for the macOS bridge",
+        anchor, anchor + """
+    #[cfg(target_os = "macos")]
+    pub(crate) fn md_file_transfer_sessions() -> Vec<(SessionID, String)> {
+        let sessions = SESSIONS.read().unwrap();
+        let mut matches = Vec::new();
+        for ((peer_id, conn_type), session) in sessions.iter() {
+            if *conn_type == ConnType::FILE_TRANSFER {
+                let handlers = session.session_handlers.read().unwrap();
+                matches.extend(handlers.keys().map(|id| (*id, peer_id.clone())));
+            }
+        }
+        matches
+    }
+""",
+    )
+
+
 def patch_macos_swift_bridge(overlay):
     anchor = '#[cfg(target_os = "macos")]\nmod manual_update;'
     previous = (
@@ -9604,6 +9788,8 @@ def main():
             patch_macos_native(overlay)
             patch_macos_swift_bridge(overlay)
             patch_windows_native(overlay, brand)
+            patch_macos_file_transfer_bridge(overlay)
+            patch_macos_file_transfer_window(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

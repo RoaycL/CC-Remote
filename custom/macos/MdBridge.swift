@@ -1,9 +1,11 @@
+import Darwin
 import Foundation
 
 public enum MdBridgeError: Error, Equatable, CustomStringConvertible {
     case bridge(String)
     case decode(String)
     case nullResult
+    case unavailable
 
     public var description: String {
         switch self {
@@ -13,6 +15,8 @@ public enum MdBridgeError: Error, Equatable, CustomStringConvertible {
             return "MdBridgeError.decode(\(message))"
         case .nullResult:
             return "MdBridgeError.nullResult"
+        case .unavailable:
+            return "MdBridgeError.unavailable"
         }
     }
 }
@@ -88,6 +92,34 @@ public struct MdBridgeOnlineState: Codable, Equatable {
     }
 }
 
+public struct MdBridgeFileTransferSession: Decodable, Equatable {
+    public let sessionID: UUID
+    public let peerID: String
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case peerID = "peer_id"
+    }
+}
+
+public struct MdBridgeFileEntry: Decodable, Equatable {
+    public let entryType: Int32
+    public let name: String
+    public let size: UInt64
+    public let modifiedTime: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case entryType = "entry_type"
+        case name, size
+        case modifiedTime = "modified_time"
+    }
+}
+
+public struct MdBridgeFileDirectory: Decodable, Equatable {
+    public let path: String
+    public let entries: [MdBridgeFileEntry]
+}
+
 public enum MdBridgeEvent: Equatable {
     case peersChanged
     case onlineState(statusNum: Int32, online: Bool)
@@ -95,6 +127,8 @@ public enum MdBridgeEvent: Equatable {
     case peersOnline(onlines: [String], offlines: [String], error: String?)
     /// Result of `queryAccountDevices`: signed-in account's devices or an error.
     case accountDevices(devices: [MdBridgePeer], error: String?)
+    case fileTransferLocalDirectory(requestID: UUID, directory: MdBridgeFileDirectory)
+    case fileTransferLocalDirectoryError(requestID: UUID, message: String)
     case unknown(type: String, rawJSON: String)
 
     static func decode(from rawJSON: String) -> MdBridgeEvent? {
@@ -124,6 +158,16 @@ public enum MdBridgeEvent: Equatable {
         struct AccountDevicesPayload: Decodable {
             let devices: [MdBridgePeer]
         }
+        struct FileTransferLocalDirectoryPayload: Decodable {
+            let requestID: UUID
+            let directory: MdBridgeFileDirectory?
+            let error: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case requestID = "request_id"
+                case directory, error
+            }
+        }
 
         guard let header = try? decoder.decode(TypeHeader.self, from: data) else {
             return nil
@@ -152,6 +196,18 @@ public enum MdBridgeEvent: Equatable {
                 return nil
             }
             return .accountDevices(devices: payload.devices, error: nil)
+        case "file_transfer_local_directory":
+            guard let payload = try? decoder.decode(FileTransferLocalDirectoryPayload.self, from: data) else {
+                return nil
+            }
+            switch (payload.directory, payload.error) {
+            case let (directory?, nil):
+                return .fileTransferLocalDirectory(requestID: payload.requestID, directory: directory)
+            case let (nil, error?):
+                return .fileTransferLocalDirectoryError(requestID: payload.requestID, message: error)
+            default:
+                return nil
+            }
         default:
             return .unknown(type: header.type, rawJSON: rawJSON)
         }
@@ -161,10 +217,8 @@ public enum MdBridgeEvent: Equatable {
 /// Swift wrapper over the macOS C-ABI bridge (`custom/macos/md_swift_bridge.h`).
 ///
 /// Exposed as a single shared instance (`MdBridge.shared`) matching Rust's
-/// single global callback slot. Unregistering (`onEvent = nil`) calls
-/// `md_bridge_set_callback(nil, nil)`, which waits for any in-flight C event
-/// deliveries to finish before returning (unless called re-entrantly from the
-/// callback thread).
+/// single global callback slot. The stage 2 handler and per-window observers
+/// share that slot, which is unregistered when the last listener leaves.
 ///
 /// Blocking note: `myId()` runs IPC on Rust's dedicated bridge worker with a 5s
 /// timeout; `peers()`, `setLocalOption(_:_:)`, `setAlias(_:_:)`,
@@ -176,12 +230,41 @@ public enum MdBridgeEvent: Equatable {
 public final class MdBridge {
     public static let shared = MdBridge()
 
-    public static var version: UInt32 {
-        md_bridge_version()
+    private typealias Version = @convention(c) () -> UInt32
+    private typealias Call = @convention(c) (
+        UnsafePointer<CChar>?, UnsafePointer<CChar>?
+    ) -> UnsafeMutablePointer<CChar>?
+    private typealias Free = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
+    private typealias Callback = @convention(c) (UnsafePointer<CChar>?, UnsafeMutableRawPointer?) -> Void
+    private typealias SetCallback = @convention(c) (Callback?, UnsafeMutableRawPointer?) -> Void
+
+    private struct Symbols {
+        let version: UInt32
+        let call: Call
+        let free: Free
+        let setCallback: SetCallback
     }
+
+    private static let symbols: Symbols? = {
+        // Darwin's RTLD_DEFAULT is a pointer-valued C macro.
+        let process = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let version = dlsym(process, "md_bridge_version"),
+              let call = dlsym(process, "md_bridge_call"),
+              let free = dlsym(process, "md_bridge_free"),
+              let setCallback = dlsym(process, "md_bridge_set_callback") else { return nil }
+        let abi = unsafeBitCast(version, to: Version.self)()
+        guard abi == 1 else { return nil }
+        return Symbols(version: abi, call: unsafeBitCast(call, to: Call.self),
+                       free: unsafeBitCast(free, to: Free.self),
+                       setCallback: unsafeBitCast(setCallback, to: SetCallback.self))
+    }()
+
+    public static var isAvailable: Bool { symbols != nil }
+    public static var version: UInt32 { symbols?.version ?? 0 }
 
     private let lock = NSLock()
     private var eventHandler: ((MdBridgeEvent) -> Void)?
+    private var eventObservers: [UUID: (MdBridgeEvent) -> Void] = [:]
     private var isCallbackRegistered = false
 
     public var onEvent: ((MdBridgeEvent) -> Void)? {
@@ -193,15 +276,38 @@ public final class MdBridge {
         set {
             lock.lock()
             eventHandler = newValue
-            if newValue != nil && !isCallbackRegistered {
-                isCallbackRegistered = true
-                let ctx = Unmanaged.passUnretained(self).toOpaque()
-                md_bridge_set_callback(MdBridge.eventTrampoline, ctx)
-            } else if newValue == nil && isCallbackRegistered {
-                isCallbackRegistered = false
-                md_bridge_set_callback(nil, nil)
-            }
+            updateCallbackRegistration()
             lock.unlock()
+        }
+    }
+
+    @discardableResult
+    public func addEventObserver(_ observer: @escaping (MdBridgeEvent) -> Void) -> UUID {
+        let id = UUID()
+        lock.lock()
+        eventObservers[id] = observer
+        updateCallbackRegistration()
+        lock.unlock()
+        return id
+    }
+
+    public func removeEventObserver(_ id: UUID) {
+        lock.lock()
+        eventObservers.removeValue(forKey: id)
+        updateCallbackRegistration()
+        lock.unlock()
+    }
+
+    private func updateCallbackRegistration() {
+        guard let symbols = Self.symbols else { return }
+        let needed = eventHandler != nil || !eventObservers.isEmpty
+        guard needed != isCallbackRegistered else { return }
+        isCallbackRegistered = needed
+        if needed {
+            let ctx = Unmanaged.passUnretained(self).toOpaque()
+            symbols.setCallback(MdBridge.eventTrampoline, ctx)
+        } else {
+            symbols.setCallback(nil, nil)
         }
     }
 
@@ -215,7 +321,7 @@ public final class MdBridge {
         isCallbackRegistered = false
         eventHandler = nil
         if wasRegistered {
-            md_bridge_set_callback(nil, nil)
+            Self.symbols?.setCallback(nil, nil)
         }
         lock.unlock()
     }
@@ -314,6 +420,63 @@ public final class MdBridge {
         }
     }
 
+    public static let fileTransferBridgeOption = "md-native-file-transfer-bridge"
+
+    func openFileTransferWindow(_ id: UUID) throws {
+        try setFileTransferWindow(id, open: true)
+    }
+
+    func closeFileTransferWindow(_ id: UUID) throws {
+        try setFileTransferWindow(id, open: false)
+    }
+
+    private func setFileTransferWindow(_ id: UUID, open: Bool) throws {
+        let ok: Bool = try call("file_transfer_window", args: FileTransferWindowArgs(
+            windowID: id, open: open
+        ))
+        if !ok { throw MdBridgeError.decode("file_transfer_window returned ok=false") }
+    }
+
+    private struct FileTransferWindowArgs: Encodable {
+        let windowID: UUID
+        let open: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case windowID = "window_id"
+            case open
+        }
+    }
+
+    public func fileTransferSessions() throws -> [MdBridgeFileTransferSession] {
+        try call("file_transfer_sessions")
+    }
+
+    /// Register the request ID with the event consumer before submitting it.
+    public func requestFileTransferLocalDirectory(
+        requestID: UUID, path: String, includeHidden: Bool, windowID: UUID? = nil
+    ) throws {
+        let args = LocalDirectoryArgs(requestID: requestID, path: path, includeHidden: includeHidden,
+                                      windowID: windowID)
+        let ok: Bool = try call("file_transfer_read_local_directory", args: args)
+        if !ok {
+            throw MdBridgeError.decode("file_transfer_read_local_directory returned ok=false")
+        }
+    }
+
+    private struct LocalDirectoryArgs: Encodable {
+        let requestID: UUID
+        let path: String
+        let includeHidden: Bool
+        let windowID: UUID?
+
+        private enum CodingKeys: String, CodingKey {
+            case requestID = "request_id"
+            case path
+            case includeHidden = "include_hidden"
+            case windowID = "window_id"
+        }
+    }
+
     private struct KeyArgs: Encodable {
         let key: String
     }
@@ -366,18 +529,19 @@ public final class MdBridge {
     }
 
     private func invokeRaw(_ method: String, argsJSON: String?) throws -> Data {
+        guard let symbols = Self.symbols else { throw MdBridgeError.unavailable }
         let rawPtr: UnsafeMutablePointer<CChar>? = method.withCString { cMethod in
             if let argsJSON = argsJSON {
                 return argsJSON.withCString { cArgs in
-                    md_bridge_call(cMethod, cArgs)
+                    symbols.call(cMethod, cArgs)
                 }
             }
-            return md_bridge_call(cMethod, nil)
+            return symbols.call(cMethod, nil)
         }
         guard let rawPtr = rawPtr else {
             throw MdBridgeError.nullResult
         }
-        defer { md_bridge_free(rawPtr) }
+        defer { symbols.free(rawPtr) }
         return Data(String(cString: rawPtr).utf8)
     }
 
@@ -397,10 +561,10 @@ public final class MdBridge {
         return ok
     }
 
-    private func currentEventHandler() -> ((MdBridgeEvent) -> Void)? {
+    private func currentEventHandlers() -> [(MdBridgeEvent) -> Void] {
         lock.lock()
         defer { lock.unlock() }
-        return eventHandler
+        return [eventHandler].compactMap { $0 } + Array(eventObservers.values)
     }
 
     private static let eventTrampoline: @convention(c) (
@@ -416,10 +580,11 @@ public final class MdBridge {
         }
         let bridge = Unmanaged<MdBridge>.fromOpaque(rawCtx).takeUnretainedValue()
         DispatchQueue.main.async { [weak bridge] in
-            guard let bridge = bridge, let handler = bridge.currentEventHandler() else {
-                return
-            }
-            handler(event)
+            guard let bridge = bridge else { return }
+            for handler in bridge.currentEventHandlers() { handler(event) }
         }
     }
 }
+
+/// Calls are serialized by the Rust side and `lock`; safe to share across queues.
+extension MdBridge: @unchecked Sendable {}

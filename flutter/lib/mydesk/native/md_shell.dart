@@ -6,7 +6,7 @@ import 'dart:convert' show jsonEncode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart'
-    show canBeBlocked, isWindows, shouldBeBlocked;
+    show canBeBlocked, isMacOS, isWindows, shouldBeBlocked;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
@@ -53,6 +53,9 @@ class MdShell {
   /// Whether the main window's attached Flutter view is hidden.
   static final flutterHidden = ValueNotifier<bool>(false);
 
+  static bool _swiftUIPages = false;
+  static bool get swiftUIPages => _swiftUIPages;
+
   static Future<bool>? _probe;
   static MdShellEvent? _onEvent;
   static String? _sent;
@@ -67,6 +70,10 @@ class MdShell {
         }
         if (ok && isWindows) {
           await mdNativeProbeCapabilities();
+        }
+        if (ok && isMacOS) {
+          _swiftUIPages =
+              (await mdNativeCall<bool>('shellSwiftUIAvailable')) ?? false;
         }
         available = ok;
         active.value = ok;

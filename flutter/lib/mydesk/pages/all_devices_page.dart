@@ -1,9 +1,11 @@
 // "All devices": grouped list (computers / phones & tablets).
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart' show gFFI;
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../connect.dart';
+import '../devices/device_actions.dart' show MdTool;
 import '../devices/device_groups.dart'
     show MdDeviceKind, MdDevicePrefs, mdKindOf;
 import '../widgets/device_sheets.dart';
@@ -11,7 +13,9 @@ import '../devices.dart';
 import '../theme.dart';
 import '../brand.dart';
 import '../i18n/i18n.dart';
-import '../native/md_shell.dart' show mdPlatformSymbol;
+import '../native/md_native.dart' show mdNativeAlert;
+import '../native/md_shell.dart' show MdShell, mdPlatformSymbol;
+import '../widgets/top_bar.dart' show mdPeerMenuItems, mdPeerMenuRun;
 
 /// [peers] with this device first (added when missing).
 List<Peer> mdPeersWithSelf(List<Peer> peers) {
@@ -35,8 +39,16 @@ Map<String, Object> mdAllDevicesNative(List<Peer> all) {
   final prefs = MdDevicePrefs.instance;
   final peers = mdPeersWithSelf(all);
   final selfId = MdDevices.instance.selfId;
+  final swiftUI = MdShell.swiftUIPages;
+  final useLocalNames = swiftUI && !gFFI.userModel.isLogin;
   return {
     'kind': 'allDevices',
+    if (swiftUI)
+      'swiftUI': {
+        'connect': tr('连接'),
+        'online': tr('在线'),
+        'offline': tr('离线'),
+      },
     if (!prefs.addDeviceBannerDismissed)
       'tip': {
         'title': tr('添加你的其他设备'),
@@ -65,6 +77,17 @@ Map<String, Object> mdAllDevicesNative(List<Peer> all) {
                   'self': p.id == selfId,
                   if (p.id == selfId) 'tag': tr('本机'),
                   'canConnect': p.id != selfId && p.online,
+                  if (swiftUI) ...{
+                    'useLocalName': useLocalNames && p.id != selfId,
+                    'menu': {
+                      if (p.id != selfId && mdToolVisible(p, MdTool.fileTransfer))
+                        'fileTransfer': mdToolLabel(MdTool.fileTransfer),
+                      for (final item in mdPeerMenuItems(p))
+                        if (item.value != null &&
+                            (p.id != selfId || item.value != 'delete'))
+                          item.value!: item.label,
+                    },
+                  },
                   'tooltip': tr('ID {0}{1}', [
                     formatID(p.id),
                     p.id == selfId
@@ -107,6 +130,30 @@ void mdAllDevicesNativeEvent(BuildContext context, String? id, Object? value,
     case 'connect':
       final p = peer();
       if (p != null && p.online) mdConnect(context, p.id);
+    case 'menu' when MdShell.swiftUIPages:
+      if (value case [String peerId, String action]) {
+        final p = MdDevices.instance.byId(peerId);
+        if (p != null) _runNativeDeviceMenu(context, p, action);
+      }
+  }
+}
+
+Future<void> _runNativeDeviceMenu(
+    BuildContext context, Peer peer, String action) async {
+  try {
+    if (action == 'fileTransfer') {
+      await mdRunTool(context, peer, MdTool.fileTransfer);
+    } else {
+      await mdPeerMenuRun(context, peer, action, null);
+    }
+  } catch (error) {
+    if (!context.mounted) return;
+    await mdNativeAlert(
+      title: tr('操作失败'),
+      message: error.toString(),
+      buttons: [tr('确定')],
+      style: 'warning',
+    );
   }
 }
 

@@ -113,10 +113,35 @@ private class MdHotView: NSView {
     }
 }
 
+@MainActor
+private protocol MdShellSidebarPart: AnyObject {
+    var shell: MdShellController? { get set }
+    func update(_ state: [String: Any])
+}
+
+@MainActor
+private protocol MdShellBarPart: AnyObject {
+    var shell: MdShellController? { get set }
+    func update(_ bar: [String: Any], tools: [[String: Any]])
+}
+
 final class MdShellController: NSViewController {
+    static let swiftUIPages: Bool = {
+        guard #available(macOS 11, *),
+              // On by default; `defaults write <bundle> md-swiftui -bool NO` opts out.
+              UserDefaults.standard.object(forKey: "md-swiftui") as? Bool ?? true else { return false }
+        return MdBridge.isAvailable
+    }()
+
     private let flutter: NSViewController
-    private let sidebar = MdShellSidebar()
-    private let bar = MdShellBar()
+    private let sidebar: MdDimmable & MdShellSidebarPart = {
+        if #available(macOS 11, *), MdShellController.swiftUIPages { return MdSwiftShellSidebar() }
+        return MdShellSidebar()
+    }()
+    private let bar: MdDimmable & MdShellBarPart = {
+        if #available(macOS 11, *), MdShellController.swiftUIPages { return MdSwiftShellBar() }
+        return MdShellBar()
+    }()
     private let barLine = NSView()
     /// Native page under the (then transparent) Flutter view.
     fileprivate let pageHost = MdPageHost()
@@ -234,7 +259,7 @@ final class MdShellController: NSViewController {
             }
             on = enable
             full = fullPage != nil
-            [sidebar, bar, barLine].forEach { $0.isHidden = !enable || full }
+            ([sidebar, bar, barLine] as [NSView]).forEach { $0.isHidden = !enable || full }
         }
         blocked = state["blocked"] as? Bool == true
         // Flutter's modal barrier only covers its own view: dim the native
@@ -268,25 +293,42 @@ final class MdShellController: NSViewController {
 
     private func setPage(_ state: [String: Any]?) {
         guard let state = state, let kind = state["kind"] as? String else {
+            if #available(macOS 11, *), page is MdSwiftPage {
+                page?.removeFromSuperview()
+                page = nil
+            }
             pageHost.isHidden = true
             return
         }
-        if page?.kind != kind {
-            page?.removeFromSuperview()
+        let swiftUI = Self.swiftUIPages && state["swiftUI"] != nil
+        var replace = page?.kind != kind
+        if #available(macOS 11, *), MdSwiftPage.supports(kind) {
+            replace = replace || swiftUI != (page is MdSwiftPage)
+        }
+        if replace {
+            let previous = page
             let made: MdNativePage
-            switch kind {
-            case "device": made = MdDevicePage()
-            case "favorites": made = MdFavoritesPage()
-            case "assist": made = MdAssistPage()
-            case "account": made = MdAccountPage()
-            case "lock": made = MdLockPage()
-            case "incoming": made = MdIncomingPage()
-            default: made = MdAllDevicesPage()
+            if #available(macOS 11, *), swiftUI, let hosted = MdSwiftPage.make(kind) {
+                made = hosted
+            } else {
+                previous?.removeFromSuperview()
+                switch kind {
+                case "device": made = MdDevicePage()
+                case "favorites": made = MdFavoritesPage()
+                case "assist": made = MdAssistPage()
+                case "account": made = MdAccountPage()
+                case "lock": made = MdLockPage()
+                case "incoming": made = MdIncomingPage()
+                default: made = MdAllDevicesPage()
+                }
             }
             made.shell = self
             made.frame = pageHost.bounds
             made.autoresizingMask = [.width, .height]
             pageHost.addSubview(made)
+            if #available(macOS 11, *), made is MdSwiftPage {
+                previous?.removeFromSuperview()
+            }
             page = made
         }
         // Flutter paints nothing over a native page, only dialogs/toasts.
@@ -378,7 +420,7 @@ private class MdDimmable: MdDragView {
 
 // MARK: - Sidebar
 
-private final class MdShellSidebar: MdDimmable {
+private final class MdShellSidebar: MdDimmable, MdShellSidebarPart {
     weak var shell: MdShellController?
     private let scroll = NSScrollView()
     private let list = MdFlippedView()
@@ -752,7 +794,7 @@ private final class MdPillButton: MdHotView {
 
 // MARK: - Top bar
 
-private final class MdShellBar: MdDimmable {
+private final class MdShellBar: MdDimmable, MdShellBarPart {
     weak var shell: MdShellController?
     private let pill = MdStatusPill()
     private let title = MdShellStyle.label("", .systemFont(ofSize: 15, weight: .semibold), MdShellStyle.text)
@@ -811,7 +853,7 @@ private final class MdShellBar: MdDimmable {
     }
 
     /// UU's ⋮: SF Symbols has only the horizontal ellipsis, so turn it.
-    private static func vertical(_ image: NSImage?) -> NSImage? {
+    fileprivate static func vertical(_ image: NSImage?) -> NSImage? {
         guard let image = image else { return nil }
         let size = NSSize(width: image.size.height, height: image.size.width)
         let turned = NSImage(size: size, flipped: false) { rect in
@@ -2129,7 +2171,7 @@ private final class MdDevicePage: MdScrollPage {
         return box
     }
 
-    private static func platformSymbol(_ platform: String) -> String {
+    fileprivate static func platformSymbol(_ platform: String) -> String {
         switch platform {
         case "mac": return "laptopcomputer"
         case "mobile": return "iphone"
@@ -2139,7 +2181,7 @@ private final class MdDevicePage: MdScrollPage {
     }
 
     /// No remote screenshot: a gradient near the system's default wallpaper.
-    private static func gradient(_ platform: String) -> CAGradientLayer {
+    fileprivate static func gradient(_ platform: String) -> CAGradientLayer {
         let layer = CAGradientLayer()
         // Layer space is not flipped: y = 1 is the top.
         switch platform {
