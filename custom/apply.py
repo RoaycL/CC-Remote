@@ -3669,6 +3669,12 @@ def patch_macos_native(overlay):
                     "      onSubmit: onSubmit, submitTimeout: submitTimeout)) {\n"
                     "    return;\n"
                     "  }\n")
+    # macOS main window with the native shell: toasts as a native HUD.
+    anchor = ("void showToast(String text,\n"
+              "    {Duration timeout = const Duration(seconds: 3),\n"
+              "    Alignment alignment = const Alignment(0.0, 0.8)}) {\n")
+    overlay.literal(common, "MyDesk native toast", anchor,
+                    anchor + "  if (mdNativeToast(text, timeout)) return; // MYDESK_UI\n")
     anchor = "  void dismissAll() {\n    _dialogs.forEach((key, value) {"
     overlay.literal(common, "MyDesk native sheets follow dismissAll", anchor,
                     "  void dismissAll() {\n    mdNativeDismissFor(this); // MYDESK_UI\n    _dialogs.forEach((key, value) {")

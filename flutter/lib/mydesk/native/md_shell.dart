@@ -61,6 +61,7 @@ class MdShell {
         }
         available = ok;
         active.value = ok;
+        mdNativeToasts = ok;
         if (ok) {
           // The main window's engine has no other handler on this channel.
           mdNativeChannel.setMethodCallHandler(_handle);
@@ -125,6 +126,7 @@ class MdShell {
     _sent = null;
     available = false;
     active.value = false;
+    mdNativeToasts = false;
   }
 
   static void off() => update(const {'on': false});
