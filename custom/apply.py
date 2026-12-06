@@ -89,14 +89,16 @@ class Overlay:
         source = self.read(path).decode("utf-8")
         pattern = re.compile(re.escape(begin) + r".*?" + re.escape(end) + r"\r?\n", re.S)
         found = pattern.findall(source)
-        if len(found) > 1 or (not found and source.count(before) != 1):
+        # Windows checkouts may use CRLF (.gitattributes text=auto).
+        insertion = re.compile(r"\r?\n".join(map(re.escape, before.split("\n"))))
+        if len(found) > 1 or (not found and len(insertion.findall(source)) != 1):
             raise PatchError(f"{path}: {anchor}: expected one insertion point")
         if found:
             patched = found[0].replace("\r\n", "\n") == content
             source = pattern.sub(lambda _: content, source)
         else:
             patched = False
-            source = source.replace(before, content + before)
+            source = insertion.sub(lambda m: content + m.group(0), source, count=1)
         self.outputs[path] = source.encode("utf-8")
         self.matched(path, anchor, "applied" if patched else "upstream")
 
