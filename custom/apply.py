@@ -1624,7 +1624,19 @@ def patch_windows_recovery(overlay):
         '''    check_update_displays(&try_get_displays().ok()?);
     get_displays_msg()
 }''',
-        '''    #[cfg(not(windows))]
+        '''    #[cfg(target_os = "macos")]
+    check_update_displays(&crate::platform::macos::virtual_display::displays_on_poll().ok()?);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    check_update_displays(&try_get_displays().ok()?);
+    #[cfg(windows)]
+    {
+        let displays = try_get_displays_on_poll().ok().flatten()?;
+        check_update_displays(&displays);
+    }
+    get_displays_msg()
+}''',
+        # T120: macOS polls through the virtual display so it can retire it.
+        previous='''    #[cfg(not(windows))]
     check_update_displays(&try_get_displays().ok()?);
     #[cfg(windows)]
     {
@@ -6014,13 +6026,6 @@ def patch_macos_virtual_display(overlay):
     let displays = {vd}::displays_on_login().await;
     #[cfg(not(any(windows, target_os = "macos")))]
     let displays = display_service::try_get_displays();''')
-    anchor = '''    #[cfg(not(windows))]
-    check_update_displays(&try_get_displays().ok()?);'''
-    overlay.literal(display, "retire the virtual display when another usable display appears", anchor,
-                    f'''    #[cfg(target_os = "macos")]
-    check_update_displays(&{vd}::displays_on_poll().ok()?);
-    #[cfg(not(any(windows, target_os = "macos")))]
-    check_update_displays(&try_get_displays().ok()?);''')
     anchor = '''#[cfg(not(windows))]
 pub fn try_get_displays() -> ResultType<Vec<Display>> {
     Ok(Display::all()?)
