@@ -1019,4 +1019,8 @@ const Map<String, String> mdEn = {
       'Move Up',
   '下移':
       'Move Down',
+  '无显示器时使用虚拟显示器':
+      'Use a virtual display when no screen is connected',
+  'Mac 没有接显示器（如 Mac mini）时，远程连接会临时创建一个虚拟显示器，断开后自动移除。需要 macOS 12 或更高版本。':
+      'When this Mac has no screen connected (e.g. a Mac mini), remote sessions create a temporary virtual display that is removed when they end. Requires macOS 12 or later.',
 };

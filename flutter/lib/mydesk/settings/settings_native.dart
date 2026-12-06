@@ -4,6 +4,7 @@
 // window reports; dialogs the actions open still show in the main window.
 import 'dart:async';
 import 'dart:convert' show jsonEncode;
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 
@@ -411,6 +412,16 @@ class MdNativeSettings {
           f.toggle('audio', tr('听到本机声音'), s.enableAudio,
               (v) => s.setEnableAudio(v == true));
         });
+    if (Platform.isMacOS) {
+      f.group(
+          locked: locked,
+          rows: () {
+            f.toggle('virtualDisplay', tr('无显示器时使用虚拟显示器'), s.virtualDisplay,
+                (v) => s.setVirtualDisplay(v == true),
+                desc: tr(
+                    'Mac 没有接显示器（如 Mac mini）时，远程连接会临时创建一个虚拟显示器，断开后自动移除。需要 macOS 12 或更高版本。'));
+          });
+    }
     if (s.canUseUnlockPin) {
       f.group(
           locked: locked,

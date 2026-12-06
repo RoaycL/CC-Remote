@@ -62,6 +62,10 @@ class MdSettings extends ChangeNotifier {
   static const ipDirectKey = 'md-ip-direct';
   static const _ipDirectInfoKey = 'md-ip-direct-info';
 
+  /// macOS: create a virtual display for remote sessions when the Mac has
+  /// no screen (local option, read by the service).
+  static const virtualDisplayKey = 'md-virtual-display';
+
   static const _permissions = {
     kOptionEnableFileTransfer,
     kOptionEnableClipboard,
@@ -86,6 +90,7 @@ class MdSettings extends ChangeNotifier {
     ..._serverKeys,
     permanentPasswordKey,
     unlockPinKey,
+    virtualDisplayKey,
   };
   static const _verificationValues = {
     MdVerifyMethod.temporary: kUseTemporaryPassword,
@@ -178,6 +183,9 @@ class MdSettings extends ChangeNotifier {
   bool get directAccess => _boolOption(kOptionDirectServer);
   String get directPort => _options[kOptionDirectAccessPort] ?? '';
   bool get ipDirect => _options[ipDirectKey] == 'Y';
+
+  bool get virtualDisplay =>
+      bind.mainGetLocalOption(key: virtualDisplayKey) == 'Y';
 
   /// This machine's key fingerprint and encrypted listener port (0 while
   /// the listener is not running), shown so the other side can check them.
@@ -651,6 +659,11 @@ class MdSettings extends ChangeNotifier {
       proxyKey, () => bind.mainSetSocks(proxy: '', username: '', password: ''));
 
   Future<void> setDirectAccess(bool v) => _setBool(kOptionDirectServer, v);
+  Future<void> setVirtualDisplay(bool v) => _write(
+      virtualDisplayKey,
+      () async => await bind.mainSetLocalOption(
+          key: virtualDisplayKey, value: v ? 'Y' : ''));
+
   Future<void> setIpDirect(bool v) async {
     await _write(
         ipDirectKey,

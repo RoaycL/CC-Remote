@@ -659,6 +659,17 @@ class _TabBody extends StatelessWidget {
           trailing: _Toggle(value: s.enableAudio, onChanged: s.setEnableAudio),
         ),
       ]),
+      if (_mac)
+        _Group(children: [
+          _Row(
+            icon: Icons.monitor_outlined,
+            title: tr('无显示器时使用虚拟显示器'),
+            desc: tr(
+                'Mac 没有接显示器（如 Mac mini）时，远程连接会临时创建一个虚拟显示器，断开后自动移除。需要 macOS 12 或更高版本。'),
+            trailing: _Toggle(
+                value: s.virtualDisplay, onChanged: s.setVirtualDisplay),
+          ),
+        ]),
       if (s.canUseUnlockPin)
         _Group(children: [
           _Row(
