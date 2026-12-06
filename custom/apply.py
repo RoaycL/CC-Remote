@@ -2541,6 +2541,443 @@ def patch_incoming_sessions(overlay):
 
 
 
+def patch_login_controller(overlay, login):
+    def replace_span(label, start, end, upstream_digest, new):
+        # Pin the entire upstream span without copying the removed Dart code here.
+        text = overlay.read(login).decode("utf-8").replace("\r\n", "\n")
+        _, first, rest = text.partition(start)
+        if not first:
+            overlay.literal(login, label, new, new)
+            return
+        body, last, _ = rest.partition(end)
+        old = first + body
+        if not last or digest(old.encode("utf-8")) != upstream_digest:
+            raise PatchError(f"{login}: {label}: upstream code changed")
+        overlay.literal(login, label, old, new)
+
+    overlay.literal(
+        login, "remove unused login JSON import",
+        r'''import 'dart:async';
+import 'dart:convert';
+''',
+        "import 'dart:async';\n",
+    )
+    overlay.literal(
+        login, "move the browser-launch import with the OIDC flow",
+        r'''import 'package:url_launcher/url_launcher.dart';
+
+import '../../common.dart';
+''',
+        r'''
+import '../../common.dart';
+''',
+    )
+    overlay.literal(
+        login, "move OIDC status strings into the login controller",
+        r'''const _requestingAccountAuth = 'Requesting account auth';
+const _waitingAccountAuth = 'Waiting account auth';
+
+class _OidcProviderBranding''',
+        r'''
+class _OidcProviderBranding''',
+    )
+    replace_span(
+        "delegate OIDC operations to the login controller",
+        "class _OidcAuthController {",
+        "  Future<void> _copyAuthUrl(",
+        "ebf96b571e971d45a3054d04619536521427ec6f22cf757c9bd62414b7c2b2f0",
+        r'''class WidgetOP extends StatelessWidget {
+  final ConfigOP config;
+  final RxString curOP;
+  final MdLoginController controller;
+  final VoidCallback onAuthResponse;
+
+  const WidgetOP({
+    super.key,
+    required this.config,
+    required this.curOP,
+    required this.controller,
+    required this.onAuthResponse,
+  });
+
+''',
+    )
+    replace_span(
+        "bind the existing provider status and actions to controller state",
+        "  void _runCurrentAuthUrlAction(",
+        "            child: Column(\n              crossAxisAlignment: CrossAxisAlignment.center,",
+        "64557c82b056d4bd8efd82accd6e94a6e02baf8ccfb3ecf0aec9e964f2ce83fc",
+        r'''  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        ButtonOP(
+          op: config.op,
+          curOP: curOP,
+          icon: config.icon,
+          primaryColor: str2color(config.op, 0x7f),
+          height: 36,
+          canStartAuth: controller.canStartOidc,
+          onTap: () async {
+            await controller.loginWithOidc(config.op);
+            if (context.mounted &&
+                controller.oidcResponseProvider == config.op) {
+              onAuthResponse();
+            }
+          },
+        ),
+        ListenableBuilder(listenable: controller, builder: (context, child) {
+          final active = controller.oidcProvider == config.op;
+          final stateMsg = active ? controller.oidcStatus : null;
+          final failedMsg = controller.oidcErrorProvider == config.op
+              ? controller.oidcError
+              : null;
+          final authUrl = active ? controller.oidcUrl : null;
+          return Offstage(
+            offstage: !active && failedMsg == null,
+''',
+    )
+    overlay.literal(
+        login, "bind the existing OIDC status and copy action",
+        r'''                if (_stateMsg.isNotEmpty && _failedMsg.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8.0),
+                    child: OidcAuthStatus(
+                      message: translate(_stateMsg),
+                      browserFallbackPrompt: translate(
+                        "Browser didn't open? Use the url below to sign in.",
+                      ),
+                      authUrl: authUrl,
+                      copyLabel: translate('Copy to clipboard'),
+                      onCopy: authUrl.isEmpty
+                          ? null
+                          : () => _runCurrentAuthUrlAction(
+                                authAttempt,
+                                authUrl,
+                                _copyAuthUrl,
+                              ),
+                    ),
+                  ),
+                if (_failedMsg.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8.0),
+''',
+        r'''                if (stateMsg != null && stateMsg.isNotEmpty && failedMsg == null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8.0),
+                    child: OidcAuthStatus(
+                      message: stateMsg,
+                      browserFallbackPrompt: translate(
+                        "Browser didn't open? Use the url below to sign in.",
+                      ),
+                      authUrl: authUrl ?? '',
+                      copyLabel: translate('Copy to clipboard'),
+                      onCopy: authUrl == null
+                          ? null
+                          : () {
+                              if (controller.oidcProvider == config.op &&
+                                  controller.oidcUrl == authUrl) {
+                                unawaited(_copyAuthUrl(authUrl));
+                              }
+                            },
+                    ),
+                  ),
+                if (failedMsg != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8.0),
+''',
+    )
+    overlay.literal(
+        login, "display the controller's translated OIDC failure",
+        "                                translate(_failedMsg),\n",
+        "                                failedMsg,\n",
+    )
+    overlay.literal(
+        login, "share provider callbacks in the upstream presentation",
+        r'''class LoginWidgetOP extends StatelessWidget {
+  final List<ConfigOP> ops;
+  final RxString curOP;
+  final Function(Map<String, dynamic>) cbLogin;
+  final Future<bool> Function(String) startAuth;
+  final Future<bool> Function(String) cancelAuth;
+  final bool Function() canStartAuth;
+
+  LoginWidgetOP({
+    Key? key,
+    required this.ops,
+    required this.curOP,
+    required this.cbLogin,
+    required this.startAuth,
+    required this.cancelAuth,
+    required this.canStartAuth,
+  }) : super(key: key);
+
+''',
+        r'''class LoginWidgetOP extends StatelessWidget {
+  final List<ConfigOP> ops;
+  final RxString curOP;
+  final MdLoginController controller;
+  final VoidCallback onAuthResponse;
+
+  const LoginWidgetOP({
+    super.key,
+    required this.ops,
+    required this.curOP,
+    required this.controller,
+    required this.onAuthResponse,
+  });
+
+''',
+    )
+    overlay.literal(
+        login, "connect each upstream provider button to the controller",
+        r'''                cbLogin: cbLogin,
+                startAuth: startAuth,
+                cancelAuth: cancelAuth,
+                canStartAuth: canStartAuth,
+''',
+        r'''                controller: controller,
+                onAuthResponse: onAuthResponse,
+''',
+    )
+    replace_span(
+        "bind the existing login dialog to controller state",
+        "  var username =\n      TextEditingController(",
+        "    thirdAuthWidget() => Obx(() {",
+        "b884cd4092669ed2514455af41d997b572999633f4ce1147c63b00f5957071a7",
+        r'''  final controller = MdLoginController(
+    passwordLoginEnabled: !hideAccountPasswordLogin,
+    refreshAfterLogin: false,
+  );
+  final username = TextEditingController(text: controller.username);
+  final password = TextEditingController();
+  username.addListener(() => controller.setField('username', username.text));
+  password.addListener(() => controller.setField('password', password.text));
+
+  final userFocusNode = FocusNode();
+  Timer? focusTimer;
+  if (!hideAccountPasswordLogin) {
+    userFocusNode.requestFocus();
+    focusTimer = Timer(const Duration(milliseconds: 100),
+        () => userFocusNode.requestFocus());
+  }
+
+  final curOP = ''.obs;
+  final loginOptions = [].obs;
+  final loginOptionsError = Rxn<Object>();
+  final loginOptionsInProgress = hideAccountPasswordLogin.obs;
+  final optionsTimer = Timer(Duration.zero, controller.loadOidcProviders);
+  bool isCloseHovered = false;
+  bool dialogClosed = false;
+  bool verifying = false;
+  StateSetter? rebuild;
+
+  void sync() {
+    if (dialogClosed) return;
+    curOP.value = controller.submitting || verifying
+        ? 'rustdesk'
+        : controller.oidcProvider ?? '';
+    loginOptions.value = controller.oidcProviders;
+    loginOptionsError.value = controller.optionsError;
+    loginOptionsInProgress.value = controller.loadingOptions;
+    rebuild?.call(() {});
+  }
+
+  Future<void> verify(void Function([dynamic]) close, {bool oidc = false}) async {
+    verifying = true;
+    // The web and mobile dialogs must release focus before opening the code field.
+    final detach = oidc || isWeb || isMobile;
+    if (detach) {
+      close(oidc ? true : null);
+    } else {
+      sync();
+    }
+    try {
+      final verified = await verificationCodeDialog(controller);
+      if (verified == true && !detach && !dialogClosed) close(false);
+    } finally {
+      verifying = false;
+      if (dialogClosed) {
+        controller.dispose();
+      } else {
+        unawaited(controller.cancel());
+      }
+    }
+  }
+
+  controller.addListener(sync);
+  final res = await gFFI.dialogManager.show<bool>((setState, close, context) {
+    rebuild = setState;
+    final usernameMsg = controller.errorFor('username');
+    final passwordMsg = controller.errorFor('password');
+    final isInProgress = controller.submitting && !verifying;
+
+    void onDialogCancel() => close(false);
+
+    Future<void> onLogin() async {
+      if (dialogClosed || verifying) return;
+      final loggedIn = await controller.submit();
+      if (dialogClosed || verifying) return;
+      if (loggedIn) {
+        close(true);
+      } else if (controller.pendingStep != null) {
+        await verify(close);
+      }
+    }
+
+    void onAuthResponse() {
+      if (dialogClosed || verifying) return;
+      if (controller.pendingStep != null) {
+        unawaited(verify(close, oidc: true));
+      } else {
+        close(true);
+      }
+    }
+
+    final fetchLoginOptions = controller.loadOidcProviders;
+
+''',
+    )
+    overlay.literal(
+        login, "remove OIDC completion logic from the upstream layout",
+        r'''                  startAuth: oidcAuth.start,
+                  cancelAuth: oidcAuth.cancelCurrent,
+                  canStartAuth: oidcAuth.canStart,
+                  cbLogin: (Map<String, dynamic> authBody) async {
+                    LoginResponse? resp;
+                    try {
+                      // access_token is already stored in the rust side.
+                      resp =
+                          gFFI.userModel.getLoginResponseFromAuthBody(authBody);
+                    } catch (e) {
+                      debugPrint(
+                          'Failed to parse oidc login body: "$authBody"');
+                    }
+                    close(true);
+
+                    if (resp != null) {
+                      handleLoginResponse(resp, false, null);
+                    }
+                  },
+''',
+        r'''                  controller: controller,
+                  onAuthResponse: onAuthResponse,
+''',
+    )
+    overlay.literal(
+        login, "finish login dialog cleanup and retain refresh timing",
+        r'''  }).whenComplete(oidcAuth.close);
+
+  if (res != null) {''',
+        r'''  }).whenComplete(() async {
+    dialogClosed = true;
+    optionsTimer.cancel();
+    focusTimer?.cancel();
+    controller.removeListener(sync);
+    if (!verifying) {
+      final canceled = controller.cancel();
+      controller.dispose();
+      await canceled;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      username.dispose();
+      password.dispose();
+      userFocusNode.dispose();
+    });
+  });
+
+  if (res != null) {''',
+    )
+    replace_span(
+        "delegate the verification dialog request to the existing login controller",
+        "Future<bool?> verificationCodeDialog(\n",
+        "    final codeField = isEmailVerification",
+        "df6d9623e57747731518b7ba21dea9af7558d0169e628b957ea818248eed6094",
+        r'''Future<bool?> verificationCodeDialog(MdLoginController controller) async {
+  final user = controller.verificationUser;
+  final isEmailVerification = controller.pendingStep == MdLoginStep.emailCode;
+  final code = TextEditingController();
+  final email = TextEditingController(text: user?.email);
+  code.addListener(() => controller.setField('verificationCode', code.text));
+  StateSetter? rebuild;
+  var closed = false;
+  void sync() {
+    if (!closed) rebuild?.call(() {});
+  }
+
+  controller.addListener(sync);
+  final res = await gFFI.dialogManager.show<bool>((setState, close, context) {
+    rebuild = setState;
+    final errorText = controller.errorFor('verificationCode');
+    final isInProgress = controller.submitting;
+
+    Future<void> onVerify() async {
+      if (closed) return;
+      if (await controller.submit() && !closed) close(true);
+    }
+
+''',
+    )
+    overlay.literal(
+        login, "bind the verification form fields and buttons",
+        r'''    final codeField = isEmailVerification
+        ? DialogEmailCodeField(
+            controller: code,
+            errorText: errorText,
+            readyCallback: onVerify,
+            onChanged: () => errorText = null,
+          )
+        : Dialog2FaField(
+            controller: code,
+            errorText: errorText,
+            readyCallback: onVerify,
+            onChanged: () => errorText = null,
+          );
+
+    getOnSubmit() => codeField.isReady ? onVerify : null;
+
+''',
+        r'''    final codeField = isEmailVerification
+        ? DialogEmailCodeField(
+            controller: code,
+            errorText: errorText,
+            readyCallback: onVerify,
+          )
+        : Dialog2FaField(
+            controller: code,
+            errorText: errorText,
+            readyCallback: onVerify,
+          );
+
+    getOnSubmit() => controller.codeReady && !isInProgress ? onVerify : null;
+
+''',
+    )
+    overlay.literal(
+        login, "reuse the verification dialog's read-only email input",
+        "                  controller: TextEditingController(text: user?.email),\n",
+        "                  controller: email,\n",
+    )
+    overlay.literal(
+        login, "remove verification listeners when the code dialog closes",
+        r'''          dialogButton("Verify", onPressed: getOnSubmit()),
+        ]);
+  });
+''',
+        r'''          dialogButton("Verify", onPressed: getOnSubmit()),
+        ]);
+  }).whenComplete(() {
+    closed = true;
+    controller.removeListener(sync);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      code.dispose();
+      email.dispose();
+    });
+  });
+''',
+    )
+
+
 def patch_ui(overlay, brand):
     """Apply MyDesk home, incoming-session and remote-window UI hooks.
 
@@ -2579,17 +3016,18 @@ def patch_ui(overlay, brand):
     return Row(children: [''',
     )
     imp = "import 'package:flutter_hbb/models/user_model.dart';\n"
+    previous_import = imp + "import 'package:flutter_hbb/mydesk/widgets/login_dialog.dart'; // MYDESK_UI\n"
     overlay.literal(
         login, "MyDesk login dialog import", imp,
-        imp + "import 'package:flutter_hbb/mydesk/widgets/login_dialog.dart'; // MYDESK_UI\n",
+        previous_import
+        + "import 'package:flutter_hbb/mydesk/account/md_login_controller.dart'; // MYDESK_UI\n",
+        previous=previous_import,
     )
     anchor = (
         "    final title = Row(\n"
         "      mainAxisAlignment: MainAxisAlignment.spaceBetween,\n"
     )
-    overlay.literal(
-        login, "MyDesk login dialog presentation", anchor,
-        """    if (isDesktop && desktopType == DesktopType.main && !bind.isIncomingOnly()) { // MYDESK_UI
+    previous_presentation = """    if (isDesktop && desktopType == DesktopType.main && !bind.isIncomingOnly()) { // MYDESK_UI
       return MdLoginDialog(
         username: username,
         password: password,
@@ -2627,8 +3065,37 @@ def patch_ui(overlay, brand):
       );
     }
 """
+    overlay.literal(
+        login, "MyDesk login dialog presentation", anchor,
+        """    if (isDesktop && desktopType == DesktopType.main && !bind.isIncomingOnly()) { // MYDESK_UI
+      return MdLoginDialog(
+        username: username,
+        password: password,
+        userFocusNode: userFocusNode,
+        usernameMsg: usernameMsg,
+        passwordMsg: passwordMsg,
+        isInProgress: isInProgress,
+        curOP: curOP,
+        showUserPass: !hideAccountPasswordLogin,
+        onLogin: onLogin,
+        onClose: onDialogCancel,
+        loginOptions: loginOptions,
+        optionsError: loginOptionsError,
+        optionsInProgress: loginOptionsInProgress,
+        onRetryOptions: fetchLoginOptions,
+        buildOidc: (e) => WidgetOP(
+          config: ConfigOP(op: e['name'], icon: e['icon']),
+          curOP: curOP,
+          controller: controller,
+          onAuthResponse: onAuthResponse,
+        ),
+      );
+    }
+"""
         + anchor,
+        previous=previous_presentation + anchor,
     )
+    patch_login_controller(overlay, login)
     head = "    final isIncomingOnly = bind.isIncomingOnly();\n"
     tail = "    return _buildBlock(\n        child: Row(\n"
     overlay.literal(
