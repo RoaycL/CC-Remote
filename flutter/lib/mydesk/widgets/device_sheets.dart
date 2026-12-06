@@ -493,9 +493,89 @@ class _IconBtnState extends State<_IconBtn> {
 /// [edit] opens straight in 调整顺序 (the macOS native 更多工具 menu's last
 /// item).
 Future<void> showMdMoreTools(BuildContext context, Peer p,
-    {bool edit = false}) {
+    {bool edit = false}) async {
+  if (edit && await _nativeToolOrder(p)) return;
+  if (!context.mounted) return;
   return showMdDialog<void>(context,
       builder: (_) => _MoreTools(peer: p, edit: edit));
+}
+
+/// macOS: 调整顺序 as a native sheet; a switch per tool (shown in the
+/// toolbar) with move up / down buttons. False when sheets are unavailable.
+Future<bool> _nativeToolOrder(Peer p) {
+  final supported = [
+    for (final i in _actions.allTools)
+      if (mdToolVisible(p, i.tool)) i.tool
+  ];
+  final pinnedNow = _actions.pinned;
+  final pinned = pinnedNow.where(supported.contains).toSet();
+  final order = [
+    ...pinnedNow.where(supported.contains),
+    ...supported.where((t) => !pinnedNow.contains(t)),
+  ];
+  const max = MdDeviceActions.maxPinnedTools;
+  return MdSheet.show(
+    build: () => {
+      'title': tr('调整顺序'),
+      'message': tr('打开的工具（最多 {0} 个）会按顺序显示在设备页的工具栏。', [max]),
+      'width': 400,
+      'maxHeight': 420,
+      'groups': [
+        {
+          'rows': [
+            for (final (i, t) in order.indexed)
+              {
+                't': 'toggle',
+                'id': 'pin:$i',
+                'title': mdToolLabel(t),
+                'value': pinned.contains(t),
+                'enabled': pinned.contains(t) || pinned.length < max,
+                'buttons': [
+                  {
+                    'id': 'up:$i',
+                    'symbol': 'chevron.up',
+                    'label': tr('上移'),
+                    'enabled': i > 0,
+                  },
+                  {
+                    'id': 'down:$i',
+                    'symbol': 'chevron.down',
+                    'label': tr('下移'),
+                    'enabled': i < order.length - 1,
+                  },
+                ],
+              },
+          ],
+        },
+      ],
+      'buttons': [
+        {'id': 'cancel', 'label': tr('取消'), 'cancel': true},
+        {'id': 'done', 'label': tr('完成'), 'primary': true},
+      ],
+    },
+    onEvent: (sheet, id, value) async {
+      final parts = id.split(':');
+      final i = parts.length == 2 ? int.tryParse(parts[1]) : null;
+      switch (parts.first) {
+        case 'cancel':
+          return sheet.close();
+        case 'done':
+          await _actions.setPinned(order.where(pinned.contains).toList());
+          return sheet.close();
+        case 'pin' when i != null && i < order.length:
+          if (value == true && pinned.length < max) {
+            pinned.add(order[i]);
+          } else if (value != true) {
+            pinned.remove(order[i]);
+          }
+        case 'up' when i != null && i > 0 && i < order.length:
+          order.insert(i - 1, order.removeAt(i));
+        case 'down' when i != null && i + 1 < order.length:
+          order.insert(i + 1, order.removeAt(i));
+      }
+      sheet.refresh();
+    },
+  );
 }
 
 class _MoreTools extends StatefulWidget {

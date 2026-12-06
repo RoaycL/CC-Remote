@@ -1013,4 +1013,10 @@ const Map<String, String> mdEn = {
       '{0} in the last minute, longest {1} s',
   '卡顿':
       'Freezes',
+  '打开的工具（最多 {0} 个）会按顺序显示在设备页的工具栏。':
+      'Turned-on tools (up to {0}) appear in this order in the device page toolbar.',
+  '上移':
+      'Move Up',
+  '下移':
+      'Move Down',
 };

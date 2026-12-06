@@ -2774,9 +2774,11 @@ final class MdForm: NSObject {
             }
             control.target = self
             control.action = #selector(controlChanged(_:))
+            control.isEnabled = row["enabled"] as? Bool ?? true
             control.sizeToFit()
             actions[ObjectIdentifier(control)] = (id, "toggle")
-            trailing = [control]
+            // Optional icon buttons before the switch (e.g. move up / down).
+            trailing = buttons(row["buttons"] as? [[String: Any]] ?? []) + [control]
         case "select":
             let popup = NSPopUpButton(frame: .zero, pullsDown: false)
             popup.addItems(withTitles: row["options"] as? [String] ?? [])
