@@ -373,6 +373,341 @@ def patch_macos_sysinfo(overlay):
     )
 
 
+def patch_macos_quartz_capturer(overlay):
+    overlay.literal(
+        "libs/scrap/src/quartz/mod.rs",
+        "Include pure Quartz capturer helper",
+        '''mod capturer;
+mod config;
+mod display;
+pub mod ffi;
+mod frame;''',
+        '''mod capturer;
+mod config;
+mod display;
+pub mod ffi;
+mod frame;
+pub(crate) mod helper {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../custom/quartz_capturer.rs"
+    ));
+}''',
+    )
+    overlay.literal(
+        "libs/scrap/src/quartz/capturer.rs",
+        "Guard NULL display stream, release on start error, bound Drop wait, and expose stopped state",
+        '''use std::ptr;
+
+use block::{Block, ConcreteBlock};
+use hbb_common::libc::c_void;
+use std::sync::{Arc, Mutex};
+
+use super::config::Config;
+use super::display::Display;
+use super::ffi::*;
+use super::frame::Frame;
+
+pub struct Capturer {
+    stream: CGDisplayStreamRef,
+    queue: DispatchQueue,
+
+    width: usize,
+    height: usize,
+    format: PixelFormat,
+    display: Display,
+    stopped: Arc<Mutex<bool>>,
+}
+
+impl Capturer {
+    pub fn new<F: Fn(Frame) + 'static>(
+        display: Display,
+        width: usize,
+        height: usize,
+        format: PixelFormat,
+        config: Config,
+        handler: F,
+    ) -> Result<Capturer, CGError> {
+        let stopped = Arc::new(Mutex::new(false));
+        let cloned_stopped = stopped.clone();
+        let handler: FrameAvailableHandler = ConcreteBlock::new(move |status, _, surface, _| {
+            use self::CGDisplayStreamFrameStatus::*;
+            if status == Stopped {
+                let mut lock = cloned_stopped.lock().unwrap();
+                *lock = true;
+                return;
+            }
+            if status == FrameComplete {
+                handler(unsafe { Frame::new(surface) });
+            }
+        })
+        .copy();
+
+        let queue = unsafe {
+            dispatch_queue_create(
+                b"quadrupleslap.scrap\\0".as_ptr() as *const i8,
+                ptr::null_mut(),
+            )
+        };
+
+        let stream = unsafe {
+            let config = config.build();
+            let stream = CGDisplayStreamCreateWithDispatchQueue(
+                display.id(),
+                width,
+                height,
+                format,
+                config,
+                queue,
+                &*handler as *const Block<_, _> as *const c_void,
+            );
+            CFRelease(config);
+            stream
+        };
+
+        match unsafe { CGDisplayStreamStart(stream) } {
+            CGError::Success => Ok(Capturer {
+                stream,
+                queue,
+                width,
+                height,
+                format,
+                display,
+                stopped,
+            }),
+            x => Err(x),
+        }
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+    pub fn height(&self) -> usize {
+        self.height
+    }
+    pub fn format(&self) -> PixelFormat {
+        self.format
+    }
+    pub fn display(&self) -> Display {
+        self.display
+    }
+}
+
+impl Drop for Capturer {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CGDisplayStreamStop(self.stream);
+            loop {
+                if *self.stopped.lock().unwrap() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            CFRelease(self.stream);
+            dispatch_release(self.queue);
+        }
+    }
+}''',
+        '''use block::{Block, ConcreteBlock};
+use hbb_common::{libc::c_void, log};
+use std::{
+    ptr,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+use super::config::Config;
+use super::display::Display;
+use super::ffi::*;
+use super::frame::Frame;
+
+pub struct Capturer {
+    stream: CGDisplayStreamRef,
+    queue: DispatchQueue,
+
+    width: usize,
+    height: usize,
+    format: PixelFormat,
+    display: Display,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Capturer {
+    pub fn new<F: Fn(Frame) + 'static>(
+        display: Display,
+        width: usize,
+        height: usize,
+        format: PixelFormat,
+        config: Config,
+        handler: F,
+    ) -> Result<Capturer, CGError> {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let cloned_stopped = stopped.clone();
+        let handler: FrameAvailableHandler =
+            ConcreteBlock::new(move |status, _, surface: IOSurfaceRef, _| {
+            use self::CGDisplayStreamFrameStatus::*;
+            if status == Stopped {
+                cloned_stopped.store(true, Ordering::Release);
+                return;
+            }
+            if status == FrameComplete && !surface.is_null() {
+                handler(unsafe { Frame::new(surface) });
+            }
+        })
+        .copy();
+
+        let queue = unsafe {
+            dispatch_queue_create(
+                b"quadrupleslap.scrap\\0".as_ptr() as *const i8,
+                ptr::null_mut(),
+            )
+        };
+        if queue.is_null() {
+            return Err(CGError::Failure);
+        }
+
+        let stream = unsafe {
+            let config = config.build();
+            let stream = CGDisplayStreamCreateWithDispatchQueue(
+                display.id(),
+                width,
+                height,
+                format,
+                config,
+                queue,
+                &*handler as *const Block<_, _> as *const c_void,
+            );
+            CFRelease(config);
+            stream
+        };
+        if stream.is_null() {
+            unsafe {
+                dispatch_release(queue);
+            }
+            return Err(CGError::Failure);
+        }
+
+        match unsafe { CGDisplayStreamStart(stream) } {
+            CGError::Success => Ok(Capturer {
+                stream,
+                queue,
+                width,
+                height,
+                format,
+                display,
+                stopped,
+            }),
+            x => {
+                unsafe {
+                    CFRelease(stream);
+                    dispatch_release(queue);
+                }
+                Err(x)
+            }
+        }
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+    pub fn height(&self) -> usize {
+        self.height
+    }
+    pub fn format(&self) -> PixelFormat {
+        self.format
+    }
+    pub fn display(&self) -> Display {
+        self.display
+    }
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Capturer {
+    fn drop(&mut self) {
+        unsafe {
+            let stop_err = CGDisplayStreamStop(self.stream);
+            if !super::helper::wait_until_stopped(
+                super::helper::DROP_STOP_TIMEOUT,
+                super::helper::DROP_STOP_POLL_INTERVAL,
+                || self.is_stopped(),
+            ) {
+                log::warn!(
+                    "Timed out waiting for CGDisplayStream Stopped callback on display {} (CGDisplayStreamStop: {:?}, CGError {}); releasing anyway",
+                    self.display.id(),
+                    stop_err,
+                    stop_err as i32
+                );
+            }
+            CFRelease(self.stream);
+            dispatch_release(self.queue);
+        }
+    }
+}''',
+    )
+    common_quartz = "libs/scrap/src/common/quartz.rs"
+    overlay.literal(
+        common_quartz,
+        "Preserve CGError code when creating Quartz capturer",
+        '''        .map_err(|_| io::Error::from(io::ErrorKind::Other))?;''',
+        '''        .map_err(|err| {
+            quartz::helper::cg_error_to_io_error("CGDisplayStream", &format!("{:?}", err), err as i32)
+        })?;''',
+    )
+    overlay.literal(
+        common_quartz,
+        "Fail frame() when the Quartz stream has stopped",
+        '''    fn frame<'a>(&'a mut self, _timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
+        match self.frame.try_lock() {''',
+        '''    fn frame<'a>(&'a mut self, _timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
+        if let Some(err) =
+            quartz::helper::stopped_stream_error(self.inner.is_stopped(), self.inner.display().id())
+        {
+            return Err(err);
+        }
+
+        match self.frame.try_lock() {''',
+    )
+    overlay.literal(
+        common_quartz,
+        "Preserve CGError code when listing online Quartz displays",
+        '''    pub fn all() -> io::Result<Vec<Display>> {
+        Ok(quartz::Display::online()
+            .map_err(|_| io::Error::from(io::ErrorKind::Other))?
+            .into_iter()
+            .map(Display)
+            .collect())
+    }''',
+        '''    pub fn all() -> io::Result<Vec<Display>> {
+        Ok(quartz::Display::online()
+            .map_err(|err| {
+                quartz::helper::cg_error_to_io_error(
+                    "CGGetOnlineDisplayList",
+                    &format!("{:?}", err),
+                    err as i32,
+                )
+            })?
+            .into_iter()
+            .map(Display)
+            .collect())
+    }''',
+    )
+    overlay.literal(
+        "src/lib.rs",
+        "Expose Quartz capturer helper unit tests to root lib test suite",
+        "mod kcp_stream;",
+        '''mod kcp_stream;
+
+#[cfg(test)]
+mod md_quartz_capturer {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/quartz_capturer.rs"));
+}''',
+    )
+
+
 def patch_macos_services(overlay, brand):
     name, org, bundle = (brand[key] for key in ("app_name", "org", "bundle_id_macos"))
     scheme = name.lower()
@@ -6650,6 +6985,7 @@ def main():
         patch_macos_services(overlay, brand)
         patch_macos_service_recovery(overlay)
         patch_macos_sysinfo(overlay)
+        patch_macos_quartz_capturer(overlay)
         patch_servers(overlay, brand)
         patch_icons(overlay)
         patch_incoming_sessions(overlay)
