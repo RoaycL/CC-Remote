@@ -200,6 +200,7 @@ private struct MdSwiftDetailView: View {
         GeometryReader { viewport in
             let width = max(0, min(600, viewport.size.width - 80))
             let state = page.values
+            let hero = state["hero"] as? [String: Any] ?? [:]
             ScrollView {
                 VStack(spacing: 14) {
                     if let sessions = state["sessions"] as? [String: Any] {
@@ -207,8 +208,9 @@ private struct MdSwiftDetailView: View {
                             .id(state["id"] as? String ?? "")
                     }
                     VStack(spacing: 0) {
-                        MdSwiftDeviceHero(hero: state["hero"] as? [String: Any] ?? [:],
-                                         send: send, image: image)
+                        MdSwiftDeviceHero(hero: hero, send: send,
+                                          wallpaper: image(hero["wallpaper"] as? String,
+                                                           hero["connected"] as? Bool == true))
                             .frame(width: width, height: round(width / 2.5))
                         Color(NSColor(md: 0xEBEBEB)).frame(height: 1)
                         tools(state, width: width)
@@ -263,7 +265,7 @@ private struct MdSwiftDetailView: View {
 private struct MdSwiftDeviceHero: View {
     let hero: [String: Any]
     let send: (String, Any?) -> Void
-    let image: (String?, Bool) -> NSImage?
+    let wallpaper: NSImage?
     @State private var hovering = false
 
     var body: some View {
@@ -271,7 +273,6 @@ private struct MdSwiftDeviceHero: View {
         let connected = hero["connected"] as? Bool == true
         let canWake = hero["canWake"] as? Bool == true
         let platform = hero["platform"] as? String ?? ""
-        let wallpaper = image(hero["wallpaper"] as? String, connected)
         GeometryReader { geometry in
             let size = geometry.size
             ZStack {

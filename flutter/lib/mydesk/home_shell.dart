@@ -207,7 +207,9 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
 
   /// The expanded being-controlled page shows running timers.
   void _incomingTick() {
-    if (_incomingNative) shellChanged();
+    if (shellOn && _incomingNative && !MdLockNative.showing) {
+      MdShell.incomingTimers(MdIncomingState.instance.nativeTimers());
+    }
   }
 
   /// macOS: the expanded being-controlled view is a native page.

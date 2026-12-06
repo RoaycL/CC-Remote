@@ -771,14 +771,37 @@ extension MdIncomingNative on MdIncomingState {
   /// Ticks every second while sessions run (for the timers).
   Listenable get ticker => _elapsed;
 
+  String get _nativeTitle =>
+      '${tr('本机被控中')} ${MdIncomingState._formatDuration(_elapsed.value)}';
+
+  String _nativeDuration(DateTime? since, DateTime now) => tr('连接时长 {0}', [
+        MdIncomingState._formatDuration(
+            since == null ? _elapsed.value : now.difference(since)),
+      ]);
+
+  Map<String, Object?> nativeTimers() {
+    final sessions = _sessions;
+    final now = DateTime.now();
+    return {
+      'title': _nativeTitle,
+      'durations': {
+        if (sessions != null)
+          for (final s in sessions)
+            '${s.id}': _nativeDuration(_since[s.id], now)
+        else
+          '-1': _nativeDuration(null, now),
+      },
+    };
+  }
+
   Map<String, Object?> nativePage() {
     final sessions = _sessions;
     final disconnecting = _disconnecting != null;
     final error = _disconnectError?.message;
-    final elapsed = _elapsed.value;
+    final now = DateTime.now();
     return {
       'kind': 'incoming',
-      'title': '${tr('本机被控中')} ${MdIncomingState._formatDuration(elapsed)}',
+      'title': _nativeTitle,
       'subtitle': tr('当前有 {0} 台设备正在控制此电脑', [count]),
       'collapse': tr('收起'),
       if (sessions != null && sessions.isNotEmpty)
@@ -795,11 +818,7 @@ extension MdIncomingNative on MdIncomingState {
               'symbol': s.peerId.startsWith('web-') ? 'globe' : 'desktopcomputer',
               'title': s.name.trim().isEmpty ? s.peerId : s.name,
               'kind': s.type == 'remote' ? tr('远程控制') : s.type,
-              'duration': tr('连接时长 {0}', [
-                MdIncomingState._formatDuration(_since[s.id] == null
-                    ? elapsed
-                    : DateTime.now().difference(_since[s.id]!))
-              ]),
+              'duration': _nativeDuration(_since[s.id], now),
               'disconnect': tr('断开远控'),
             }
         else
@@ -808,8 +827,7 @@ extension MdIncomingNative on MdIncomingState {
             'symbol': 'desktopcomputer',
             'title': tr('{0} 台远程设备正在控制此电脑', [count]),
             'kind': tr('远程控制'),
-            'duration': tr('连接时长 {0}',
-                [MdIncomingState._formatDuration(elapsed)]),
+            'duration': _nativeDuration(null, now),
             'trailing': tr('请在连接管理窗口中管理连接'),
           },
       ],

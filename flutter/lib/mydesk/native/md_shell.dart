@@ -135,6 +135,10 @@ class MdShell {
     });
   }
 
+  static void incomingTimers(Map<String, Object?> state) {
+    mdNativeCall<void>('shellIncomingTimers', state);
+  }
+
   /// The native side did not take the state: show the Flutter shell
   /// instead of an empty transparent window.
   static void _fallBack() {

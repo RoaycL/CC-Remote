@@ -112,6 +112,10 @@ enum MdNative {
                 (registrar.view?.window?.contentViewController as? MdShellController)?
                     .setImage(call.arguments as? [String: Any])
                 result(nil)
+            case "shellIncomingTimers":
+                (registrar.view?.window?.contentViewController as? MdShellController)?
+                    .updateIncomingTimers(call.arguments as? [String: Any])
+                result(nil)
             case "shellUpdate":
                 guard let shell = registrar.view?.window?.contentViewController as? MdShellController else {
                     result(false)

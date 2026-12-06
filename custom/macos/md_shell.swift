@@ -141,18 +141,35 @@ final class MdShellController: NSViewController {
     private var on = false
     /// A full-window native page (lock cover): no sidebar or top bar.
     private var full = false
+    private var incomingPage: MdIncomingPage?
+    fileprivate var incomingExpanded = false
     fileprivate weak var channel: FlutterMethodChannel?
     fileprivate var blocked = false
     /// Images Flutter handed over once ("shellImage"), by name: key + image.
     private var images: [String: (key: String, image: NSImage)] = [:]
     private var blurred: [String: NSImage] = [:]
+    private let blurQueue = DispatchQueue(label: "mydesk.wallpaper.blur", qos: .userInitiated)
+    private nonisolated static let blurContext = CIContext()
 
     func setImage(_ args: [String: Any]?) {
         guard let args = args, let key = args["key"] as? String, let name = args["name"] as? String,
               let data = (args["bytes"] as? FlutterStandardTypedData)?.data,
               let image = NSImage(data: data) else { return }
+        if let old = images[name] { blurred[old.key] = nil }
         images[name] = (key, image)
-        blurred[key] = nil
+        guard name.hasPrefix("wp-") else { return }
+        blurQueue.async { [weak self] in
+            guard let rendered = Self.renderBlur(data) else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.images[name]?.image === image else { return }
+                let ready = NSImage(cgImage: rendered, size: image.size)
+                self.blurred[key] = ready
+                (self.page as? MdDevicePage)?.wallpaperDidBlur(key, image: ready)
+                if #available(macOS 11, *) {
+                    (self.page as? MdSwiftPage)?.wallpaperDidBlur(key)
+                }
+            }
+        }
     }
 
     fileprivate func image(_ key: String?) -> NSImage? {
@@ -162,20 +179,20 @@ final class MdShellController: NSViewController {
 
     /// [key]'s image blurred like Flutter's ImageFilter.blur(10, 10).
     fileprivate func blurredImage(_ key: String?) -> NSImage? {
-        guard let key = key, let source = image(key) else { return nil }
-        if let done = blurred[key] { return done }
-        guard let cg = source.cgImage(forProposedRect: nil, context: nil, hints: nil),
+        guard let key = key else { return nil }
+        return blurred[key]
+    }
+
+    private nonisolated static func renderBlur(_ data: Data) -> CGImage? {
+        guard let source = NSImage(data: data),
+              let cg = source.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let filter = CIFilter(name: "CIGaussianBlur") else { return nil }
         let input = CIImage(cgImage: cg)
         filter.setValue(input.clampedToExtent(), forKey: kCIInputImageKey)
         // The preview shows the image at roughly a third of its pixels.
         filter.setValue(10 * max(1, CGFloat(cg.width) / 600), forKey: kCIInputRadiusKey)
-        guard let output = filter.outputImage?.cropped(to: input.extent),
-              let rendered = CIContext().createCGImage(output, from: input.extent) else { return nil }
-        let image = NSImage(cgImage: rendered, size: source.size)
-        blurred = blurred.filter { k, _ in images.values.contains { $0.key == k } }
-        blurred[key] = image
-        return image
+        guard let output = filter.outputImage?.cropped(to: input.extent) else { return nil }
+        return blurContext.createCGImage(output, from: input.extent)
     }
 
     /// Called from MainFlutterWindow.awakeFromNib in place of using the
@@ -198,11 +215,11 @@ final class MdShellController: NSViewController {
         addChild(flutter)
         pageHost.isHidden = true
         root.addSubview(pageHost)
-        root.addSubview(flutter.view)
         for part in [sidebar, bar, barLine] as [NSView] {
             part.isHidden = true
             root.addSubview(part)
         }
+        root.addSubview(flutter.view)
         barLine.wantsLayer = true
         barLine.paletteBackground = MdShellStyle.divider
         sidebar.shell = self
@@ -224,9 +241,10 @@ final class MdShellController: NSViewController {
         sidebar.frame = NSRect(x: 0, y: 0, width: side, height: bounds.height)
         bar.frame = NSRect(x: side, y: 0, width: bounds.width - side, height: top - 1)
         barLine.frame = NSRect(x: side, y: top - 1, width: bounds.width - side, height: 1)
-        flutter.view.frame = NSRect(x: side, y: top, width: bounds.width - side,
-                                    height: max(0, bounds.height - top))
-        pageHost.frame = flutter.view.frame
+        let body = NSRect(x: side, y: top, width: bounds.width - side,
+                          height: max(0, bounds.height - top))
+        flutter.view.frame = incomingExpanded && blocked ? bounds : body
+        pageHost.frame = body
     }
 
     /// Clicks over a native page go to it, not to the transparent Flutter
@@ -237,11 +255,21 @@ final class MdShellController: NSViewController {
         self.channel = channel
         let state = state ?? [:]
         let enable = state["on"] as? Bool == true
-        let fullPage = enable ? state["full"] as? [String: Any] : nil
-        if enable != on || (fullPage != nil) != full {
-            // 本机被控中 expanding over the window / collapsing back to
-            // the sidebar banner: cross-fade like UU instead of a hard cut.
-            if enable && on && (fullPage != nil) != full {
+        let cover = enable ? state["full"] as? [String: Any] : nil
+        let incoming = (cover?["kind"] as? String == "incoming") ? cover : nil
+        let fullPage = incoming == nil ? cover : nil
+        let wasFull = full
+        let nextBlocked = state["blocked"] as? Bool == true
+        let incomingChanged = incomingExpanded != (incoming != nil)
+        let animateIncoming = enable && on && !wasFull && !blocked && !nextBlocked
+        let modalChanged = blocked != nextBlocked
+        incomingExpanded = incoming != nil
+        let dismissImmediately = !incomingExpanded && (fullPage != nil || !enable || nextBlocked)
+        if dismissImmediately, incomingPage?.isHidden == false {
+            transitionIncoming(false, animated: false)
+        }
+        if enable != on || (fullPage != nil) != full || (incomingChanged && !incomingExpanded) {
+            if !incomingChanged && enable && on && (fullPage != nil) != full {
                 view.wantsLayer = true
                 let fade = CATransition()
                 fade.type = .fade
@@ -253,16 +281,22 @@ final class MdShellController: NSViewController {
             full = fullPage != nil
             ([sidebar, bar, barLine] as [NSView]).forEach { $0.isHidden = !enable || full }
         }
-        blocked = state["blocked"] as? Bool == true
+        blocked = nextBlocked
         // Flutter's modal barrier only covers its own view: dim the native
         // parts the same way while a dialog is up.
         let dim = enable ? (state["dim"] as? Double ?? 0) : 0
         sidebar.dimLayer(dim)
         bar.dimLayer(dim)
-        setPage(fullPage ?? (enable ? state["page"] as? [String: Any] : nil))
+        if let incoming = incoming {
+            if wasFull { setPage(nil) }
+            showIncoming(incoming, opening: incomingChanged, modalChanged: modalChanged)
+        } else {
+            setPage(fullPage ?? (enable ? state["page"] as? [String: Any] : nil))
+        }
         // Nothing Flutter on screen over a native page: take the transparent
         // view out so clicks, scrolling and cursors reach the native views.
-        let hideFlutter = enable && !pageHost.isHidden && state["hideFlutter"] as? Bool == true
+        let hideFlutter = enable && (incomingExpanded || !pageHost.isHidden) &&
+            state["hideFlutter"] as? Bool == true
         if flutter.view.isHidden != hideFlutter {
             if hideFlutter, let window = view.window,
                let responder = window.firstResponder as? NSView, responder.isDescendant(of: flutter.view) {
@@ -276,11 +310,94 @@ final class MdShellController: NSViewController {
                 window.makeFirstResponder(target)
             }
         }
-        if enable && !full {
+        if enable && !full && !incomingExpanded {
             sidebar.update(state)
             bar.update(state["bar"] as? [String: Any] ?? [:], tools: state["tools"] as? [[String: Any]] ?? [])
         }
         layoutParts()
+        if incomingChanged && !dismissImmediately {
+            transitionIncoming(incomingExpanded, animated: animateIncoming)
+        }
+    }
+
+    private func showIncoming(_ state: [String: Any], opening: Bool, modalChanged: Bool) {
+        if incomingPage == nil {
+            let page = MdIncomingPage(frame: view.bounds)
+            page.shell = self
+            page.autoresizingMask = [.width, .height]
+            page.isHidden = true
+            incomingPage = page
+        }
+        guard let page = incomingPage else { return }
+        if page.superview == nil || opening || modalChanged {
+            view.addSubview(page, positioned: blocked ? .below : .above, relativeTo: flutter.view)
+        }
+        if let flutter = flutter as? FlutterViewController, flutter.backgroundColor != .clear {
+            flutter.backgroundColor = .clear
+        }
+        page.update(state)
+        if opening && !blocked, let window = view.window, let responder = window.firstResponder as? NSView,
+           responder.isDescendant(of: pageHost) {
+            window.makeFirstResponder(nil)
+        }
+    }
+
+    fileprivate var incomingHitView: NSView? { incomingExpanded && !blocked ? incomingPage : nil }
+
+    func updateIncomingTimers(_ args: [String: Any]?) {
+        guard incomingExpanded, let title = args?["title"] as? String,
+              let durations = args?["durations"] as? [String: String] else { return }
+        incomingPage?.updateTimers(title, durations: durations)
+    }
+
+    private func transitionIncoming(_ expanded: Bool, animated: Bool) {
+        guard let incoming = incomingPage, let layer = incoming.layer else { return }
+        let key = "md-incoming"
+        let scale: CGFloat = 0.96
+        let opacity = incoming.isHidden ? 0 : layer.presentation()?.opacity ?? Float(incoming.alphaValue)
+        let currentScale = layer.presentation()?.value(forKeyPath: "transform.scale") as? CGFloat
+        let zoom = opacity == 0 ? scale : currentScale ?? 1
+        layer.removeAnimation(forKey: key)
+        incoming.alphaValue = expanded ? 1 : 0
+        incoming.isHidden = false
+        if expanded {
+            incoming.layoutSubtreeIfNeeded()
+            incoming.resetScroll()
+        }
+        incoming.setAccessibilityHidden(!expanded)
+        ([pageHost, sidebar, bar, barLine] as [NSView]).forEach { $0.setAccessibilityHidden(expanded) }
+
+        let settle = { [weak self, weak incoming] in
+            guard let self = self, let incoming = incoming, self.incomingExpanded == expanded,
+                  incoming.layer?.animation(forKey: key) == nil else { return }
+            if expanded {
+                self.page?.removeFromSuperview()
+                self.pageHost.isHidden = true
+                ([self.sidebar, self.bar, self.barLine] as [NSView]).forEach { $0.isHidden = true }
+            } else {
+                incoming.isHidden = true
+            }
+        }
+        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            settle()
+            return
+        }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = opacity
+        fade.toValue = expanded ? 1 : 0
+        let resize = CABasicAnimation(keyPath: "transform.scale")
+        resize.fromValue = zoom
+        resize.toValue = expanded ? 1 : scale
+        let group = CAAnimationGroup()
+        group.animations = [fade, resize]
+        group.duration = 0.24
+        fade.duration = group.duration
+        resize.duration = group.duration
+        group.timingFunction = CAMediaTimingFunction(name: expanded ? .easeOut : .easeInEaseOut)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock(settle)
+        layer.add(group, forKey: key)
+        CATransaction.commit()
     }
 
     private func setPage(_ state: [String: Any]?) {
@@ -310,7 +427,6 @@ final class MdShellController: NSViewController {
                 case "assist": made = MdAssistPage()
                 case "account": made = MdAccountPage()
                 case "lock": made = MdLockPage()
-                case "incoming": made = MdIncomingPage()
                 default: made = MdAllDevicesPage()
                 }
             }
@@ -326,6 +442,10 @@ final class MdShellController: NSViewController {
         // Flutter paints nothing over a native page, only dialogs/toasts.
         if let flutter = flutter as? FlutterViewController, flutter.backgroundColor != .clear {
             flutter.backgroundColor = .clear
+        }
+        if let page = page, page.superview == nil {
+            page.frame = pageHost.bounds
+            pageHost.addSubview(page)
         }
         page?.update(state)
         pageHost.isHidden = false
@@ -372,6 +492,9 @@ private final class MdShellRoot: NSView {
         controller?.layoutParts()
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
+        if let incoming = controller?.incomingHitView {
+            return incoming.hitTest(convert(point, from: superview))
+        }
         if let controller = controller, controller.passThrough {
             let local = convert(point, from: superview)
             if controller.pageHost.frame.contains(local) {
@@ -1193,8 +1316,9 @@ private final class MdIncomingPage: MdNativePage {
     private var disconnectAllText = ""
     private let scroll = NSScrollView()
     private let content = MdFlippedView()
-    private var listSignature = ""
-    private var durations: [NSTextField] = []
+    private var listContent = NSDictionary()
+    private var durations: [(id: String, label: NSTextField)] = []
+    private var timerDurations: [String: String] = [:]
     private var state: [String: Any] = [:]
     private var builtWidth: CGFloat = -1
 
@@ -1245,8 +1369,27 @@ private final class MdIncomingPage: MdNativePage {
     override var mouseDownCanMoveWindow: Bool { false }
     override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard shell?.incomingExpanded == true else { return nil }
+        return super.hitTest(point)
+    }
+
+    func resetScroll() {
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    func updateTimers(_ text: String, durations: [String: String]) {
+        if title.stringValue != text { title.stringValue = text }
+        timerDurations = durations
+        for (id, label) in self.durations {
+            if let value = durations[id], label.stringValue != value { label.stringValue = value }
+        }
+    }
+
     override func update(_ state: [String: Any]) {
         self.state = state
+        timerDurations.removeAll()
         title.stringValue = state["title"] as? String ?? ""
         subtitle.stringValue = state["subtitle"] as? String ?? ""
         collapse.toolTip = state["collapse"] as? String
@@ -1272,14 +1415,13 @@ private final class MdIncomingPage: MdNativePage {
             row.removeValue(forKey: "duration")
             return row
         }
-        let data = (try? JSONSerialization.data(withJSONObject: list, options: [.sortedKeys])) ?? Data()
-        let key = String(decoding: data, as: UTF8.self)
-        if key != listSignature || durations.count != sessions.count {
-            listSignature = key
+        if !listContent.isEqual(to: list) || durations.count != sessions.count {
+            listContent = NSDictionary(dictionary: list)
             rebuildList()
         } else {
-            for (label, row) in zip(durations, sessions) {
-                label.stringValue = row["duration"] as? String ?? ""
+            for (entry, row) in zip(durations, sessions) {
+                let text = row["duration"] as? String ?? ""
+                if entry.label.stringValue != text { entry.label.stringValue = text }
             }
         }
         needsLayout = true
@@ -1363,13 +1505,14 @@ private final class MdIncomingPage: MdNativePage {
         bar.wantsLayer = true
         bar.paletteBackground = NSColor(md: 0xD5D8DD)
         card.addSubview(bar)
-        let duration = MdShellStyle.label(row["duration"] as? String ?? "",
+        let id = String(row["id"] as? Int ?? -1)
+        let duration = MdShellStyle.label(timerDurations[id] ?? row["duration"] as? String ?? "",
                                           .monospacedDigitSystemFont(ofSize: 12, weight: .regular),
                                           MdShellStyle.textSecondary)
         duration.frame = NSRect(x: bar.frame.maxX + 8, y: 44, width: max(0, textX + textWidth - bar.frame.maxX - 8),
                                 height: 16)
         card.addSubview(duration)
-        durations.append(duration)
+        durations.append((id, duration))
         return card
     }
 
@@ -1728,6 +1871,8 @@ private final class MdDevicePage: MdScrollPage {
     private var sessionsOpen = false
     private var deviceId = ""
     private var heroHover = false
+    private var wallpaperBlurKey: String?
+    private weak var wallpaperBlurLayer: CALayer?
     private var clock: Timer?
     private var elapsed: [(label: NSTextField, since: Date, format: String)] = []
 
@@ -2007,6 +2152,16 @@ private final class MdDevicePage: MdScrollPage {
 
     // MARK: Hero
 
+    func wallpaperDidBlur(_ key: String, image: NSImage) {
+        guard wallpaperBlurKey == key, let layer = wallpaperBlurLayer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.backgroundColor = nil
+        layer.contents = image
+        layer.contentsGravity = .resizeAspectFill
+        CATransaction.commit()
+    }
+
     private func heroView(_ hero: [String: Any], size: NSSize) -> NSView {
         let view = MdHotView(frame: NSRect(origin: .zero, size: size))
         view.wantsLayer = true
@@ -2016,12 +2171,15 @@ private final class MdDevicePage: MdScrollPage {
         let canWake = hero["canWake"] as? Bool == true
         let key = hero["wallpaper"] as? String
         let wallpaper = shell?.image(key)
+        wallpaperBlurKey = key
+        wallpaperBlurLayer = nil
 
         let background: CALayer
         if let wallpaper = wallpaper {
             background = CALayer()
             background.contents = connected ? (shell?.blurredImage(key) ?? wallpaper) : wallpaper
             background.contentsGravity = .resizeAspectFill
+            if connected { wallpaperBlurLayer = background }
         } else {
             background = Self.gradient(hero["platform"] as? String ?? "")
         }
@@ -2049,6 +2207,7 @@ private final class MdDevicePage: MdScrollPage {
             // arrow slides 4 pt right.
             let hot = heroHover
             let blur = CALayer()
+            wallpaperBlurLayer = blur
             if let blurred = shell?.blurredImage(key), wallpaper != nil {
                 blur.contents = blurred
                 blur.contentsGravity = .resizeAspectFill
