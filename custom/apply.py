@@ -7940,11 +7940,19 @@ Future<bool?> _openLoginDialogOnce(
 
 
 def patch_macos_clipboard(overlay):
-    old = """        let _lock = ARBOARD_MTX.lock().unwrap();
-        let data = self.get_formats(formats)?;
-        if data.is_empty() {"""
-    new = """        let _lock = ARBOARD_MTX.lock().unwrap();
-        #[cfg(target_os = "macos")]
+    source = "src/clipboard.rs"
+    context = "libs/clipboard/src/platform/unix/macos/pasteboard_context.rs"
+    lock = "        let _lock = ARBOARD_MTX.lock().unwrap();\n"
+    file_owner = """        #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
+        {
+            if formats.iter().any(|f| matches!(f, ClipboardFormat::FileUrl))
+                && clipboard::platform::unix::macos::has_rustdesk_file_url_owner()
+            {
+                return Ok(vec![]);
+            }
+        }
+"""
+    host_owner = """        #[cfg(target_os = "macos")]
         if side == ClipboardSide::Host
             && !force
             && formats.iter().any(|f| matches!(f, ClipboardFormat::ImageRgba))
@@ -7957,10 +7965,87 @@ def patch_macos_clipboard(overlay):
                 return Ok(vec![]);
             }
         }
-        let data = self.get_formats(formats)?;
+"""
+    read = """        let data = self.get_formats(formats)?;
         if data.is_empty() {"""
-    overlay.literal("src/clipboard.rs", "check macOS host ownership before reading clipboard data",
-                    old, new)
+    overlay.literal(source, "serialize macOS ownership checks and format reads",
+                    file_owner + lock + read,
+                    lock + file_owner.replace("has_rustdesk_file_url_owner()",
+                                              "has_rustdesk_file_url_owner(&_lock)")
+                    + host_owner + read,
+                    previous=file_owner + lock + host_owner + read)
+
+    overlay.literal("libs/clipboard/src/lib.rs", "share the macOS pasteboard mutex",
+                    "pub mod platform;\n",
+                    """pub mod platform;
+
+/// Serializes AppKit pasteboard access across the clipboard backends.
+#[cfg(target_os = "macos")]
+pub static MACOS_PASTEBOARD_LOCK: Mutex<()> = Mutex::new(());
+""")
+    overlay.literal(source, "use the shared pasteboard mutex and local macOS listener",
+                    """#[cfg(not(target_os = "android"))]
+lazy_static::lazy_static! {
+    static ref ARBOARD_MTX: Arc<Mutex<()>> = Arc::new(Mutex::new(()));""",
+                    """#[cfg(target_os = "macos")]
+use clipboard::MACOS_PASTEBOARD_LOCK as ARBOARD_MTX;
+#[cfg(target_os = "macos")]
+#[path = "../custom/macos_clipboard.rs"]
+mod macos_clipboard;
+
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
+lazy_static::lazy_static! {
+    static ref ARBOARD_MTX: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
+}
+
+#[cfg(not(target_os = "android"))]
+lazy_static::lazy_static! {""")
+    overlay.literal(source, "serialize opening arboard on macOS",
+                    "            board = arboard::Clipboard::new()?;",
+                    """            #[cfg(target_os = "macos")]
+            let _lock = ARBOARD_MTX.lock().unwrap();
+            board = arboard::Clipboard::new()?;""")
+    overlay.literal(source, "reuse the pasteboard guard when clearing copied files",
+                    "            if clipboard::platform::unix::macos::has_rustdesk_file_url_owner() {",
+                    "            if clipboard::platform::unix::macos::has_rustdesk_file_url_owner(&_lock) {")
+    overlay.literal(source, "select the macOS polling backend",
+                    "    use clipboard_master::{CallbackResult, ClipboardHandler, Master, Shutdown};",
+                    """    #[cfg(target_os = "macos")]
+    use super::macos_clipboard::{start as start_clipboard_master_thread, Shutdown};
+    use clipboard_master::{CallbackResult, ClipboardHandler};
+    #[cfg(not(target_os = "macos"))]
+    use clipboard_master::{Master, Shutdown};""")
+    overlay.literal(source, "keep clipboard-master on the other platforms",
+                    "    fn start_clipboard_master_thread(\n",
+                    '    #[cfg(not(target_os = "macos"))]\n    fn start_clipboard_master_thread(\n')
+
+    overlay.literal(context, "serialize opening the macOS file pasteboard",
+                    """    let pasteboard: Option<Id<NSPasteboard>> =
+        unsafe { msg_send_id![NSPasteboard::class(), generalPasteboard] };""",
+                    """    let pasteboard: Option<Id<NSPasteboard>> = {
+        let _lock = crate::MACOS_PASTEBOARD_LOCK.lock().unwrap();
+        unsafe { msg_send_id![NSPasteboard::class(), generalPasteboard] }
+    };""")
+    overlay.literal(context, "serialize publishing the lazy file URL",
+                    "            self.pasteboard.clearContents();",
+                    """            let _lock = crate::MACOS_PASTEBOARD_LOCK.lock().unwrap();
+            self.pasteboard.clearContents();""")
+    overlay.literal(context, "require the caller's pasteboard guard for the file ownership probe",
+                    "pub fn has_rustdesk_file_url_owner() -> bool {",
+                    "pub fn has_rustdesk_file_url_owner(_lock: &std::sync::MutexGuard<'_, ()>) -> bool {")
+    overlay.literal(context, "guard pasteboard acquisition in the lazy file URL test",
+                    """        let pasteboard: Option<Id<NSPasteboard>> =
+            unsafe { msg_send_id![NSPasteboard::class(), generalPasteboard] };
+        let pasteboard = pasteboard.expect""",
+                    """        let pasteboard: Option<Id<NSPasteboard>> = {
+            let _lock = crate::MACOS_PASTEBOARD_LOCK.lock().unwrap();
+            unsafe { msg_send_id![NSPasteboard::class(), generalPasteboard] }
+        };
+        let pasteboard = pasteboard.expect""")
+    overlay.literal(context, "guard ownership and URL reads in the lazy file URL test",
+                    "        assert!(has_rustdesk_file_url_owner());",
+                    """        let lock = crate::MACOS_PASTEBOARD_LOCK.lock().unwrap();
+        assert!(has_rustdesk_file_url_owner(&lock));""")
 
 
 def patch_crash_restart(overlay):
