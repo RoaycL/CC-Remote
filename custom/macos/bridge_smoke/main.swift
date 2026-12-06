@@ -51,6 +51,16 @@ do {
 }
 
 do {
+    let state = try bridge.onlineState()
+    guard state.online == (state.statusNum == 1) else {
+        fail("onlineState() invariant mismatch: status_num=\(state.statusNum) online=\(state.online)")
+    }
+    print("online_state: status_num=\(state.statusNum) online=\(state.online)")
+} catch {
+    fail("onlineState() threw unexpected error: \(error)")
+}
+
+do {
     let peers = try bridge.peers()
     guard peers.recent.allSatisfy({ $0.hostname != nil && $0.username != nil && $0.favorite != nil }),
           peers.favorites.allSatisfy({ $0.hostname != nil && $0.username != nil && $0.favorite == true }) else {
@@ -91,8 +101,36 @@ do {
     fail("account() threw unexpected error: \(error)")
 }
 
-// Verify account_devices event decoding (success and error payloads) in memory.
+// Verify event decoding (peers_online success/error, account_devices success/error,
+// online_state, peers_changed, unknown events with unexpected field types, malformed events) in memory.
 do {
+    guard case .peersChanged? = MdBridgeEvent.decode(from: "{\"type\":\"peers_changed\"}") else {
+        fail("peers_changed event decode mismatch")
+    }
+    guard case .onlineState(let statusNum, let online)? = MdBridgeEvent.decode(
+        from: "{\"type\":\"online_state\",\"status_num\":1,\"online\":true}"
+    ), statusNum == 1, online == true else {
+        fail("online_state event decode mismatch")
+    }
+
+    let peersOnlineOK = "{\"type\":\"peers_online\",\"onlines\":[\"111222333\"],\"offlines\":[\"444555666\"]}"
+    guard case .peersOnline(let onlines, let offlines, let onlineErr)? = MdBridgeEvent.decode(from: peersOnlineOK),
+          onlineErr == nil,
+          onlines == ["111222333"],
+          offlines == ["444555666"] else {
+        fail("peers_online success event decode mismatch")
+    }
+    let peersOnlineErr = "{\"type\":\"peers_online\",\"error\":\"No online query result\"}"
+    guard case .peersOnline(let errOnlines, let errOfflines, let errText)? = MdBridgeEvent.decode(from: peersOnlineErr),
+          errOnlines.isEmpty,
+          errOfflines.isEmpty,
+          errText == "No online query result" else {
+        fail("peers_online error event decode mismatch")
+    }
+    guard MdBridgeEvent.decode(from: "{\"type\":\"peers_online\"}") == nil else {
+        fail("malformed peers_online event unexpectedly decoded")
+    }
+
     let okJSON = "{\"type\":\"account_devices\",\"devices\":[{\"id\":\"111222333\",\"alias\":\"\",\"hostname\":\"h\",\"username\":\"u\",\"platform\":\"Mac OS\"}]}"
     guard case .accountDevices(let devices, let error)? = MdBridgeEvent.decode(from: okJSON),
           error == nil,
@@ -107,7 +145,15 @@ do {
           errMsg == "not logged in" else {
         fail("account_devices error event decode mismatch")
     }
-    print("account_devices_event_decode: ok")
+
+    // Unknown event with unexpected types for fields used by known events must still decode as .unknown.
+    let unknownJSON = "{\"type\":\"future_event\",\"online\":\"not-a-bool\",\"status_num\":\"bad\",\"error\":42,\"devices\":{\"nested\":true},\"onlines\":123}"
+    guard case .unknown(let unknownType, let raw)? = MdBridgeEvent.decode(from: unknownJSON),
+          unknownType == "future_event",
+          raw == unknownJSON else {
+        fail("unknown event with unexpected field types did not decode as .unknown")
+    }
+    print("event_decode: ok (peers_changed, online_state, peers_online, account_devices, unknown)")
 }
 
 do {

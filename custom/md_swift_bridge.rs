@@ -10,10 +10,11 @@
 //!   unwind profiles (debug/test). Calls that may enter `#[tokio::main]` IPC
 //!   wrappers (`my_id`) execute on a dedicated non-Tokio worker thread with a
 //!   5s timeout so calling from inside an existing Tokio runtime never panics.
-//! - `app_version` is non-blocking; `get_option` / `get_local_option` are
-//!   in-memory reads (first call loads local config from disk); `peers`,
-//!   `set_local_option`, `set_alias`, `set_favorite`, and `remove_peer`
-//!   perform synchronous local config disk I/O.
+//! - `app_version` and `online_state` are non-blocking in-memory reads;
+//!   `get_option` / `get_local_option` are in-memory reads (first call loads
+//!   local config from disk); `peers`, `set_local_option`, `set_alias`,
+//!   `set_favorite`, and `remove_peer` perform synchronous local config disk
+//!   I/O.
 //! - `set_local_option` persists via `LocalConfig::refresh_from_file` and reads
 //!   back the stored value, returning `{"error": ...}` if the key is fixed /
 //!   overridden, persistence fails, or the stored value differs.
@@ -32,8 +33,10 @@
 //!   `flutter_ffi::main_load_recent_peers`.)
 //! - Peer write methods (`set_alias`, `set_favorite`, `remove_peer`) validate
 //!   peer IDs using upstream's `crate::common::is_valid_untrusted_peer_id` rule
-//!   (plus rejecting `.` / `..`), delegate to upstream's `flutter_ffi` /
-//!   `ui_interface` functions, and emit `peers_changed` on success.
+//!   (plus rejecting `.` / `..`), use fallible `PeerConfig` / `LocalConfig`
+//!   storage paths, return `{"error": ...}` on persistence failure (and
+//!   `"peer has no local config"` when renaming a peer without a persisted
+//!   local config / platform), and emit `peers_changed` only after success.
 //! - Connection-starting operations are intentionally excluded from this
 //!   prototype.
 //!
@@ -283,7 +286,6 @@ impl BridgeWorker {
 }
 
 static BRIDGE_WORKER: Mutex<Option<BridgeWorker>> = Mutex::new(None);
-static FAV_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 fn run_on_bridge_worker<T, F>(timeout: Duration, work: F) -> Result<T, String>
 where
@@ -322,6 +324,21 @@ struct PeerSummary {
 struct PeersSnapshot {
     recent: Vec<PeerSummary>,
     favorites: Vec<PeerSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct OnlineState {
+    status_num: i32,
+    online: bool,
+}
+
+impl OnlineState {
+    fn from_status_num(status_num: i32) -> Self {
+        Self {
+            status_num,
+            online: status_num == 1,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -382,6 +399,10 @@ trait BridgeBackend {
         Err("query_account_devices is not supported by this backend".to_owned())
     }
     fn app_version(&self) -> String;
+    /// Returns the current rendezvous online status snapshot (`UI_STATUS`).
+    fn online_state(&self) -> OnlineState {
+        OnlineState::from_status_num(0)
+    }
 }
 
 fn is_fixed_local_option_key(key: &str) -> bool {
@@ -489,38 +510,13 @@ impl BridgeBackend for RuntimeBackend {
     }
 
     fn set_alias(&self, id: &str, alias: &str) -> Result<(), String> {
-        #[cfg(feature = "flutter")]
-        {
-            crate::flutter_ffi::main_set_peer_alias(id.to_owned(), alias.to_owned());
-        }
-        #[cfg(not(feature = "flutter"))]
-        {
-            crate::ui_interface::set_peer_option(
-                id.to_owned(),
-                "alias".to_owned(),
-                alias.to_owned(),
-            );
-        }
-        Ok(())
+        PeerConfig::try_set_alias(id, alias).map_err(|err| err.to_string())
     }
 
     fn set_favorite(&self, id: &str, favorite: bool) -> Result<(), String> {
-        let _guard = match FAV_WRITE_LOCK.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let mut favs = crate::ui_interface::get_fav();
-        if update_favorites_list(&mut favs, id, favorite) {
-            #[cfg(feature = "flutter")]
-            {
-                crate::flutter_ffi::main_store_fav(favs);
-            }
-            #[cfg(not(feature = "flutter"))]
-            {
-                crate::ui_interface::store_fav(favs);
-            }
-        }
-        Ok(())
+        LocalConfig::try_update_fav(id, favorite)
+            .map(|_| ())
+            .map_err(|err| format!("failed to persist favorite: {err}"))
     }
 
     fn query_onlines(&self, ids: Vec<String>) -> Result<(), String> {
@@ -536,15 +532,7 @@ impl BridgeBackend for RuntimeBackend {
     }
 
     fn remove_peer(&self, id: &str) -> Result<(), String> {
-        #[cfg(feature = "flutter")]
-        {
-            crate::flutter_ffi::main_remove_peer(id.to_owned());
-        }
-        #[cfg(not(feature = "flutter"))]
-        {
-            PeerConfig::remove(id);
-        }
-        Ok(())
+        PeerConfig::try_remove(id).map_err(|err| format!("failed to remove peer: {err}"))
     }
 
     fn app_version(&self) -> String {
@@ -554,12 +542,17 @@ impl BridgeBackend for RuntimeBackend {
             crate::ui_interface::get_version()
         }
     }
+
+    fn online_state(&self) -> OnlineState {
+        OnlineState::from_status_num(crate::ui_interface::get_connect_status().status_num)
+    }
 }
 
 fn is_valid_peer_id(id: &str) -> bool {
     crate::common::is_valid_untrusted_peer_id(id) && id != "." && id != ".."
 }
 
+#[cfg(test)]
 fn update_favorites_list(favs: &mut Vec<String>, id: &str, favorite: bool) -> bool {
     if favorite {
         if favs.iter().any(|existing| existing == id) {
@@ -636,6 +629,8 @@ fn dispatch(
     match method {
         "my_id" => Ok(Value::String(backend.my_id()?)),
         "app_version" => Ok(Value::String(backend.app_version())),
+        "online_state" => serde_json::to_value(backend.online_state())
+            .map_err(|err| format!("failed to serialize online_state: {err}")),
         "peers" => serde_json::to_value(backend.peers())
             .map_err(|err| format!("failed to serialize peers: {err}")),
         "set_alias" => {
@@ -854,10 +849,11 @@ pub(crate) fn emit_peers_changed() {
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn emit_online_state(status_num: i32) {
+    let state = OnlineState::from_status_num(status_num);
     emit_event(&json!({
         "type": "online_state",
-        "status_num": status_num,
-        "online": status_num == 1,
+        "status_num": state.status_num,
+        "online": state.online,
     }));
 }
 
@@ -884,6 +880,7 @@ mod tests {
     struct MockBackend {
         my_id: String,
         app_version: String,
+        online_status_num: Mutex<i32>,
         options: HashMap<String, String>,
         local_options: Mutex<HashMap<String, String>>,
         fixed_local_options: HashMap<String, String>,
@@ -900,6 +897,7 @@ mod tests {
             Self {
                 my_id: "123456789".to_owned(),
                 app_version: "1.5.3+42".to_owned(),
+                online_status_num: Mutex::new(0),
                 options: HashMap::from([
                     ("custom-rendezvous-server".to_owned(), "hbbs.example.com".to_owned()),
                     ("key".to_owned(), "SUPER_SECRET_KEY".to_owned()),
@@ -1019,14 +1017,18 @@ mod tests {
             if let Some(err) = self.persist_error.lock().unwrap().as_ref() {
                 return Err(err.clone());
             }
+            let mut recent = self.recent_peers.lock().unwrap();
+            let Some(peer) = recent
+                .iter_mut()
+                .find(|p| p.id == id && !p.platform.is_empty())
+            else {
+                return Err("peer has no local config".to_owned());
+            };
             self.alias_calls
                 .lock()
                 .unwrap()
                 .push((id.to_owned(), alias.to_owned()));
-            let mut recent = self.recent_peers.lock().unwrap();
-            if let Some(peer) = recent.iter_mut().find(|p| p.id == id) {
-                peer.alias = alias.to_owned();
-            }
+            peer.alias = alias.to_owned();
             Ok(())
         }
 
@@ -1054,6 +1056,10 @@ mod tests {
 
         fn app_version(&self) -> String {
             self.app_version.clone()
+        }
+
+        fn online_state(&self) -> OnlineState {
+            OnlineState::from_status_num(*self.online_status_num.lock().unwrap())
         }
     }
 
@@ -1944,5 +1950,225 @@ mod tests {
             json!({ "ok": true })
         );
         assert_eq!(backend.queries.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn peer_write_failures_return_error_and_do_not_emit_peers_changed() {
+        let _serial = EVENT_TEST_GUARD.lock().unwrap();
+        let backend = MockBackend::default();
+        let events: Box<Mutex<Vec<Value>>> = Box::new(Mutex::new(Vec::new()));
+        let ctx = (&*events as *const Mutex<Vec<Value>>) as *mut c_void;
+        md_bridge_set_callback(Some(collect_test_event), ctx);
+
+        // Renaming a LAN-only favorite (no recent peer config) returns an error and emits nothing.
+        let lan_alias_res = call_ffi(
+            &backend,
+            "set_alias",
+            Some(r#"{"id":"999888777","alias":"LAN Host"}"#),
+        );
+        assert_eq!(
+            lan_alias_res,
+            json!({ "error": "peer has no local config" })
+        );
+
+        // Persistence failures on all three peer writes return {"error": ...} and emit nothing.
+        *backend.persist_error.lock().unwrap() = Some("disk write failed".to_owned());
+        assert_eq!(
+            call_ffi(
+                &backend,
+                "set_alias",
+                Some(r#"{"id":"111222333","alias":"Renamed"}"#)
+            ),
+            json!({ "error": "disk write failed" })
+        );
+        assert_eq!(
+            call_ffi(
+                &backend,
+                "set_favorite",
+                Some(r#"{"id":"444555666","favorite":true}"#)
+            ),
+            json!({ "error": "disk write failed" })
+        );
+        assert_eq!(
+            call_ffi(&backend, "remove_peer", Some(r#"{"id":"111222333"}"#)),
+            json!({ "error": "disk write failed" })
+        );
+
+        md_bridge_set_callback(None, ptr::null_mut());
+        assert!(events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn online_state_reports_status_num_and_online_flag() {
+        let backend = MockBackend::default();
+        assert_eq!(
+            call_ffi(&backend, "online_state", None),
+            json!({ "ok": { "status_num": 0, "online": false } })
+        );
+
+        *backend.online_status_num.lock().unwrap() = 1;
+        assert_eq!(
+            call_ffi(&backend, "online_state", Some("{}")),
+            json!({ "ok": { "status_num": 1, "online": true } })
+        );
+
+        *backend.online_status_num.lock().unwrap() = -1;
+        assert_eq!(
+            call_ffi(&backend, "online_state", None),
+            json!({ "ok": { "status_num": -1, "online": false } })
+        );
+
+        // RuntimeBackend reads the same UI_STATUS value that check_connect_status_ publishes.
+        let runtime_status = crate::ui_interface::get_connect_status().status_num;
+        assert_eq!(
+            RuntimeBackend.online_state(),
+            OnlineState::from_status_num(runtime_status)
+        );
+    }
+
+    struct TempDirGuard(std::path::PathBuf);
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "{prefix}-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(entries) = std::fs::read_dir(&self.0) {
+                for entry in entries.flatten() {
+                    let _ = std::fs::set_permissions(
+                        entry.path(),
+                        std::fs::Permissions::from_mode(0o700),
+                    );
+                }
+            }
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn peer_config_try_set_alias_and_try_remove_storage_paths() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = TempDirGuard::new("md-bridge-peer-storage");
+
+        // Missing peer config (e.g. LAN-only favorite) must error and not create a file.
+        let missing_path = temp.0.join("missing.toml");
+        let err = PeerConfig::try_set_alias_at(missing_path.clone(), "LAN Box").unwrap_err();
+        assert_eq!(err.to_string(), "peer has no local config");
+        assert!(!missing_path.exists());
+
+        // Peer config with empty platform (which batch_peers would purge) must also error.
+        let empty_platform_path = temp.0.join("empty_platform.toml");
+        let empty_cfg = PeerConfig::default();
+        hbb_common::config::store_path(empty_platform_path.clone(), &empty_cfg).unwrap();
+        let err = PeerConfig::try_set_alias_at(empty_platform_path, "Ghost").unwrap_err();
+        assert_eq!(err.to_string(), "peer has no local config");
+
+        // Valid peer config updates and clears alias while preserving stored secrets verbatim.
+        let valid_path = temp.0.join("valid.toml");
+        let mut peer_cfg = PeerConfig::default();
+        peer_cfg.info.platform = "Mac OS".to_owned();
+        peer_cfg.password = vec![1, 2, 3, 4];
+        peer_cfg.trusted_device_v2 = "trust-blob".to_owned();
+        peer_cfg
+            .options
+            .insert("os-password".to_owned(), "enc-secret".to_owned());
+        hbb_common::config::store_path(valid_path.clone(), &peer_cfg).unwrap();
+
+        PeerConfig::try_set_alias_at(valid_path.clone(), "Studio Mac").unwrap();
+        let updated: PeerConfig = hbb_common::config::load_path(valid_path.clone());
+        assert_eq!(
+            updated.options.get("alias").map(String::as_str),
+            Some("Studio Mac")
+        );
+        assert_eq!(updated.password, vec![1, 2, 3, 4]);
+        assert_eq!(updated.trusted_device_v2, "trust-blob");
+        assert_eq!(
+            updated.options.get("os-password").map(String::as_str),
+            Some("enc-secret")
+        );
+
+        PeerConfig::try_set_alias_at(valid_path.clone(), "").unwrap();
+        let cleared: PeerConfig = hbb_common::config::load_path(valid_path.clone());
+        assert!(!cleared.options.contains_key("alias"));
+
+        // Read-only parent directory allows reading the config but fails persistence.
+        std::fs::set_permissions(&temp.0, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(PeerConfig::try_set_alias_at(valid_path.clone(), "Blocked").is_err());
+        assert!(PeerConfig::try_remove_at(&valid_path).is_err());
+        std::fs::set_permissions(&temp.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // try_remove_at deletes an existing file, is idempotent on missing, and errors on failure.
+        PeerConfig::try_remove_at(&valid_path).unwrap();
+        assert!(!valid_path.exists());
+        PeerConfig::try_remove_at(&valid_path).unwrap();
+
+        let unremovable = temp.0.join("not_a_file.toml");
+        std::fs::create_dir(&unremovable).unwrap();
+        assert!(PeerConfig::try_remove_at(&unremovable).is_err());
+    }
+
+    #[test]
+    fn local_config_update_fav_is_atomic_and_preserves_cache_on_error() {
+        use std::{os::unix::fs::PermissionsExt, sync::RwLock};
+
+        let temp = TempDirGuard::new("md-bridge-fav-storage");
+        let fav_path = temp.0.join("local.toml");
+        let mut cache = LocalConfig::default();
+
+        assert!(LocalConfig::update_fav_in_cache(&mut cache, fav_path.clone(), "111", true).unwrap());
+        assert!(LocalConfig::update_fav_in_cache(&mut cache, fav_path.clone(), "222", true).unwrap());
+        assert!(!LocalConfig::update_fav_in_cache(&mut cache, fav_path.clone(), "111", true).unwrap());
+        assert_eq!(cache.fav, vec!["111", "222"]);
+
+        // Read-only parent directory allows loading the file but fails store_path;
+        // in-memory cache must stay untouched.
+        std::fs::set_permissions(&temp.0, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(
+            LocalConfig::update_fav_in_cache(&mut cache, fav_path.clone(), "333", true).is_err()
+        );
+        assert_eq!(cache.fav, vec!["111", "222"]);
+        std::fs::set_permissions(&temp.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Removing preserves remaining order and updates disk + cache.
+        assert!(LocalConfig::update_fav_in_cache(&mut cache, fav_path.clone(), "111", false).unwrap());
+        assert_eq!(cache.fav, vec!["222"]);
+        let on_disk: LocalConfig = hbb_common::config::load_path(fav_path.clone());
+        assert_eq!(on_disk.fav, vec!["222"]);
+
+        // Concurrent read-modify-write updates under a shared lock lose no favorites.
+        let shared = Arc::new(RwLock::new(cache));
+        let mut handles = Vec::new();
+        for idx in 0..8 {
+            let shared = Arc::clone(&shared);
+            let path = fav_path.clone();
+            handles.push(thread::spawn(move || {
+                let mut guard = shared.write().unwrap();
+                LocalConfig::update_fav_in_cache(&mut guard, path, &format!("peer-{idx}"), true)
+                    .unwrap();
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let final_disk: LocalConfig = hbb_common::config::load_path(fav_path);
+        assert_eq!(final_disk.fav.len(), 9);
+        assert_eq!(final_disk.fav[0], "222");
+        for idx in 0..8 {
+            assert!(final_disk.fav.contains(&format!("peer-{idx}")));
+        }
+        assert_eq!(shared.read().unwrap().fav, final_disk.fav);
     }
 }

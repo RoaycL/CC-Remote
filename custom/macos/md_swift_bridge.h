@@ -34,6 +34,10 @@ uint32_t md_bridge_version(void);
  * Supported methods (prototype):
  *   - "my_id"            args: none                         -> {"ok": "<id>"}
  *   - "app_version"      args: none                         -> {"ok": "<version>"}
+ *   - "online_state"     args: none                         -> {"ok": {"status_num": n, "online": bool}}
+ *                        (current UI_STATUS snapshot; same value published by
+ *                         "online_state" events so late subscribers can read it
+ *                         immediately)
  *   - "peers"            args: none                         -> {"ok": {"recent": [...], "favorites": [...]}}
  *                                                              each peer: {
  *                                                                "id", "alias", "platform",
@@ -79,22 +83,33 @@ uint32_t md_bridge_version(void);
  *     peer ID rule (non-empty, <=253 bytes, no control/whitespace/forbidden
  *     path characters, not "." or "..") and return {"error": "..."} on failure.
  *   - set_alias trims whitespace, allows "" to clear the alias, rejects control
- *     characters, enforces a 64-character cap, and delegates to upstream's
- *     main_set_peer_alias / set_peer_option.
- *   - set_favorite preserves existing favorite order (appends when adding,
- *     removes in place when clearing) and delegates to upstream's store_fav.
- *   - remove_peer removes only the peer's recent config entry (same as the UI's
- *     remove from recent via main_remove_peer / PeerConfig::remove); it does
- *     not delete favorites or other records.
- *   - Successful set_alias, set_favorite, and remove_peer calls emit
- *     {"type":"peers_changed"} to the registered event callback.
+ *     characters, enforces a 64-character cap, and persists fallibly via
+ *     PeerConfig::try_set_alias. Returns {"error": "peer has no local config"}
+ *     if the peer has no persisted local config or has an empty platform (e.g.
+ *     a LAN-only favorite whose PeerConfig would otherwise be discarded by
+ *     PeerConfig::batch_peers).
+ *   - set_favorite performs one atomic read-modify-write under LocalConfig's
+ *     process-wide write lock (LocalConfig::try_update_fav), preserving
+ *     existing favorite order (appends when adding, removes in place when
+ *     clearing) and updating the in-memory cache only after disk persistence
+ *     succeeds. Known cross-UI window: Flutter still reads the list via
+ *     get_fav and writes the whole list back via store_fav, so a Swift
+ *     set_favorite racing between Dart's read and write can still be
+ *     overwritten by Flutter's whole-list store.
+ *   - remove_peer removes only the peer's recent config entry via fallible
+ *     PeerConfig::try_remove (idempotent if already absent; returns
+ *     {"error": "..."} on I/O failure); it does not delete favorites or other
+ *     records.
+ *   - set_alias, set_favorite, and remove_peer emit {"type":"peers_changed"}
+ *     to the registered event callback only after persistence succeeds.
  *   - account reads local account metadata only and never returns access
  *     tokens or HTTP headers; query_account_devices never logs tokens or URLs
  *     with credentials.
  *   - No connection-starting methods are exposed in this prototype.
  *
  * Blocking, timeouts & panic behavior:
- *   - app_version / query_onlines / query_account_devices: non-blocking.
+ *   - app_version / online_state / query_onlines / query_account_devices:
+ *     non-blocking (online_state reads an in-memory mutex).
  *   - get_option / get_local_option / account: in-memory lock read (first call
  *     in a process may perform a synchronous local config file load, typically
  *     <10ms).
@@ -134,6 +149,7 @@ void md_bridge_free(char *ptr);
  *                (e.g. {"type":"peers_changed"} or
  *                 {"type":"online_state","status_num":1,"online":true} or
  *                 {"type":"peers_online","onlines":[...],"offlines":[...]} or
+ *                 {"type":"peers_online","error":"..."} or
  *                 {"type":"account_devices","devices":[{"id","alias","hostname","username","platform","online"?}]} or
  *                 {"type":"account_devices","error":"..."}).
  *                Borrowed ONLY for the duration of the callback; copy before

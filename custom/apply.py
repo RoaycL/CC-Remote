@@ -7386,6 +7386,108 @@ def patch_macos_swift_bridge(overlay):
         ),
     )
 
+    anchor = (
+        "    pub fn remove(id: &str) {\n"
+        "        let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();\n"
+        "        fs::remove_file(Self::path(id)).ok();\n"
+        "    }\n"
+    )
+    overlay.literal(
+        CONFIG,
+        "Add fallible peer alias update and removal helpers for Swift bridge",
+        anchor,
+        anchor
+        + """
+    pub fn try_set_alias_at(path: PathBuf, alias: &str) -> crate::ResultType<()> {
+        let mut config: Self = match confy::load_path(&path) {
+            Ok(config) => config,
+            Err(confy::ConfyError::GeneralLoadError(err))
+                if err.kind() == std::io::ErrorKind::NotFound =>
+            {
+                return Err(anyhow!("peer has no local config"));
+            }
+            Err(confy::ConfyError::BadTomlData(_)) => {
+                return Err(anyhow!("Invalid configuration file"));
+            }
+            Err(err) => return Err(err.into()),
+        };
+        if config.info.platform.is_empty() {
+            return Err(anyhow!("peer has no local config"));
+        }
+        if alias.is_empty() {
+            config.options.remove("alias");
+        } else {
+            config.options.insert("alias".to_owned(), alias.to_owned());
+        }
+        store_path(path, config)
+    }
+
+    pub fn try_set_alias(id: &str, alias: &str) -> crate::ResultType<()> {
+        let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
+        Self::try_set_alias_at(Self::path(id), alias)?;
+        NEW_STORED_PEER_CONFIG.lock().unwrap().insert(id.to_owned());
+        Ok(())
+    }
+
+    pub fn try_remove_at(path: &Path) -> crate::ResultType<()> {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    pub fn try_remove(id: &str) -> crate::ResultType<()> {
+        let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
+        Self::try_remove_at(&Self::path(id))
+    }
+""",
+    )
+
+    anchor = (
+        "    pub fn get_fav() -> Vec<String> {\n"
+        "        LOCAL_CONFIG.read().unwrap().fav.clone()\n"
+        "    }\n"
+    )
+    overlay.literal(
+        CONFIG,
+        "Add atomic fallible favorite update helper for Swift bridge",
+        anchor,
+        anchor
+        + """
+    pub fn update_fav_in_cache(
+        cached: &mut Self,
+        path: PathBuf,
+        id: &str,
+        favorite: bool,
+    ) -> crate::ResultType<bool> {
+        let mut fresh: Self = try_load_path(path.clone())?;
+        let changed = if favorite {
+            if fresh.fav.iter().any(|existing| existing == id) {
+                false
+            } else {
+                fresh.fav.push(id.to_owned());
+                true
+            }
+        } else {
+            let before = fresh.fav.len();
+            fresh.fav.retain(|existing| existing != id);
+            fresh.fav.len() != before
+        };
+        if changed {
+            store_path(path, &fresh)?;
+        }
+        *cached = fresh;
+        Ok(changed)
+    }
+
+    pub fn try_update_fav(id: &str, favorite: bool) -> crate::ResultType<bool> {
+        let mut cached = LOCAL_CONFIG.write().unwrap();
+        Self::update_fav_in_cache(&mut cached, Config::file_("_local"), id, favorite)
+    }
+""",
+    )
+
 
 def main():
     if sys.platform == "win32":

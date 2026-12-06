@@ -73,11 +73,26 @@ public struct MdBridgeAccount: Codable, Equatable {
     }
 }
 
+public struct MdBridgeOnlineState: Codable, Equatable {
+    public let statusNum: Int32
+    public let online: Bool
+
+    public init(statusNum: Int32, online: Bool) {
+        self.statusNum = statusNum
+        self.online = online
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case statusNum = "status_num"
+        case online
+    }
+}
+
 public enum MdBridgeEvent: Equatable {
     case peersChanged
     case onlineState(statusNum: Int32, online: Bool)
-    /// Result of `queryOnlines`: ids reported online and offline.
-    case peersOnline(onlines: [String], offlines: [String])
+    /// Result of `queryOnlines`: ids reported online/offline, or an error.
+    case peersOnline(onlines: [String], offlines: [String], error: String?)
     /// Result of `queryAccountDevices`: signed-in account's devices or an error.
     case accountDevices(devices: [MdBridgePeer], error: String?)
     case unknown(type: String, rawJSON: String)
@@ -86,51 +101,59 @@ public enum MdBridgeEvent: Equatable {
         guard let data = rawJSON.data(using: .utf8) else {
             return nil
         }
-        struct Envelope: Decodable {
+        let decoder = JSONDecoder()
+        struct TypeHeader: Decodable {
             let type: String
-            let statusNum: Int32?
-            let online: Bool?
-            let onlines: [String]?
-            let offlines: [String]?
-            let devices: [MdBridgePeer]?
-            let error: String?
+        }
+        struct ErrorPayload: Decodable {
+            let error: String
+        }
+        struct OnlineStatePayload: Decodable {
+            let statusNum: Int32
+            let online: Bool
 
             private enum CodingKeys: String, CodingKey {
-                case type
                 case statusNum = "status_num"
                 case online
-                case onlines
-                case offlines
-                case devices
-                case error
             }
         }
-        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
+        struct PeersOnlinePayload: Decodable {
+            let onlines: [String]
+            let offlines: [String]
+        }
+        struct AccountDevicesPayload: Decodable {
+            let devices: [MdBridgePeer]
+        }
+
+        guard let header = try? decoder.decode(TypeHeader.self, from: data) else {
             return nil
         }
-        switch envelope.type {
+        switch header.type {
         case "peers_changed":
             return .peersChanged
         case "online_state":
-            guard let statusNum = envelope.statusNum, let online = envelope.online else {
+            guard let payload = try? decoder.decode(OnlineStatePayload.self, from: data) else {
                 return nil
             }
-            return .onlineState(statusNum: statusNum, online: online)
+            return .onlineState(statusNum: payload.statusNum, online: payload.online)
         case "peers_online":
-            guard let onlines = envelope.onlines, let offlines = envelope.offlines else {
+            if let errPayload = try? decoder.decode(ErrorPayload.self, from: data) {
+                return .peersOnline(onlines: [], offlines: [], error: errPayload.error)
+            }
+            guard let payload = try? decoder.decode(PeersOnlinePayload.self, from: data) else {
                 return nil
             }
-            return .peersOnline(onlines: onlines, offlines: offlines)
+            return .peersOnline(onlines: payload.onlines, offlines: payload.offlines, error: nil)
         case "account_devices":
-            if let error = envelope.error {
-                return .accountDevices(devices: [], error: error)
+            if let errPayload = try? decoder.decode(ErrorPayload.self, from: data) {
+                return .accountDevices(devices: [], error: errPayload.error)
             }
-            guard let devices = envelope.devices else {
+            guard let payload = try? decoder.decode(AccountDevicesPayload.self, from: data) else {
                 return nil
             }
-            return .accountDevices(devices: devices, error: nil)
+            return .accountDevices(devices: payload.devices, error: nil)
         default:
-            return .unknown(type: envelope.type, rawJSON: rawJSON)
+            return .unknown(type: header.type, rawJSON: rawJSON)
         }
     }
 }
@@ -147,8 +170,9 @@ public enum MdBridgeEvent: Equatable {
 /// timeout; `peers()`, `setLocalOption(_:_:)`, `setAlias(_:_:)`,
 /// `setFavorite(_:_:)`, and `removePeer(_:)` perform synchronous local disk
 /// I/O; first-call `option(_:)` / `localOption(_:)` / `account()` may load
-/// local config from disk; `queryOnlines(_:)` and `queryAccountDevices()` are
-/// non-blocking. Dispatch blocking calls off the main thread in UI code.
+/// local config from disk; `onlineState()`, `queryOnlines(_:)`, and
+/// `queryAccountDevices()` are non-blocking. Dispatch blocking calls off the
+/// main thread in UI code.
 public final class MdBridge {
     public static let shared = MdBridge()
 
@@ -204,6 +228,12 @@ public final class MdBridge {
         try call("app_version")
     }
 
+    /// Returns the current rendezvous online status snapshot (same `UI_STATUS`
+    /// value published by `.onlineState` events). Non-blocking in-memory read.
+    public func onlineState() throws -> MdBridgeOnlineState {
+        try call("online_state")
+    }
+
     public func peers() throws -> MdBridgePeers {
         try call("peers")
     }
@@ -225,7 +255,9 @@ public final class MdBridge {
     }
 
     /// Sets or clears (`""`) a peer's local alias (trimmed, up to 64
-    /// characters, no control characters). Emits `.peersChanged` on success.
+    /// characters, no control characters). Throws `MdBridgeError.bridge` if the
+    /// peer has no persisted local config (e.g. a LAN-only favorite) or disk
+    /// persistence fails. Emits `.peersChanged` only after persistence succeeds.
     public func setAlias(_ id: String, _ alias: String) throws {
         let ok: Bool = try call("set_alias", args: SetAliasArgs(id: id, alias: alias))
         if !ok {
@@ -233,8 +265,9 @@ public final class MdBridge {
         }
     }
 
-    /// Adds or removes a peer from the local favorites list while preserving
-    /// existing order. Emits `.peersChanged` on success.
+    /// Atomically adds or removes a peer from the local favorites list while
+    /// preserving existing order. Updates the in-memory cache and emits
+    /// `.peersChanged` only after disk persistence succeeds.
     public func setFavorite(_ id: String, _ favorite: Bool) throws {
         let ok: Bool = try call("set_favorite", args: SetFavoriteArgs(id: id, favorite: favorite))
         if !ok {
@@ -242,9 +275,6 @@ public final class MdBridge {
         }
     }
 
-    /// Removes a peer from the local recent list (matching the UI's remove from
-    /// recent; does not delete favorites or other records). Emits
-    /// `.peersChanged` on success.
     /// Asks for the online state of up to 20 peers without blocking; the
     /// answer arrives later as `MdBridgeEvent.peersOnline`.
     public func queryOnlines(_ ids: [String]) throws {
@@ -254,6 +284,10 @@ public final class MdBridge {
         }
     }
 
+    /// Removes a peer from the local recent list (matching the UI's remove from
+    /// recent; does not delete favorites or other records). Throws
+    /// `MdBridgeError.bridge` if deletion fails, and emits `.peersChanged` only
+    /// after success.
     public func removePeer(_ id: String) throws {
         let ok: Bool = try call("remove_peer", args: PeerIdArgs(id: id))
         if !ok {
