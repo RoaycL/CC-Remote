@@ -63,6 +63,15 @@ enum MdNative {
                     .credits: credits,
                 ])
                 result(true)
+            case "sheetShow":
+                result(MdFormSheet.show(call.arguments as? [String: Any] ?? [:], channel: channel,
+                                        parent: registrar.view?.window))
+            case "sheetUpdate":
+                MdFormSheet.shared?.update(call.arguments as? [String: Any] ?? [:])
+                result(nil)
+            case "sheetClose":
+                MdFormSheet.close((call.arguments as? [String: Any])?["sheet"])
+                result(nil)
             case "mainWindowFront":
                 registrar.view?.window?.makeKeyAndOrderFront(nil)
                 result(nil)
@@ -83,10 +92,16 @@ enum MdNative {
                     result(nil)
                     return
                 }
-                MdNativeAlert.show(args, on: window) { result($0) }
+                // On top of a form sheet, if one is up (a window's second
+                // sheet would wait for the first to close).
+                var target = window
+                while let sheet = target.attachedSheet { target = sheet }
+                MdNativeAlert.show(args, on: target) { result($0) }
             case "dismissAlerts":
-                if let window = registrar.view?.window {
-                    MdNativeAlert.dismiss(on: window)
+                var window = registrar.view?.window
+                while let current = window {
+                    window = current.attachedSheet
+                    MdNativeAlert.dismiss(on: current)
                 }
                 result(nil)
             default:

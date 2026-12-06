@@ -14,6 +14,7 @@ import '../wake/wake_model.dart';
 import 'md_dialog.dart';
 import 'incoming_banner.dart' show MdIncomingState;
 import '../i18n/i18n.dart';
+import '../native/md_sheet.dart';
 
 MdDeviceActions get _actions => MdDeviceActions.instance;
 
@@ -230,7 +231,87 @@ Future<void> mdCopyPeerId(Peer p) async {
 
 // ------------------------------------------------------------ 设备信息
 
-Future<void> showMdDeviceInfo(BuildContext context, Peer p) {
+/// 设备信息's rows after 名称 and 状态.
+List<(String, String)> _deviceInfoRows(MdPeerInfo info) => [
+      (tr('设备 ID'), formatID(info.id)),
+      if (info.hostname != null) (tr('主机名'), info.hostname!),
+      if (info.username != null) (tr('用户名'), info.username!),
+      if (info.platform != null) (tr('系统'), info.platform!),
+      if (info.version != null) (tr('客户端版本'), info.version!),
+      if (info.loginName != null) (tr('登录账号'), info.loginName!),
+      if (info.deviceGroupName != null) (tr('设备分组'), info.deviceGroupName!),
+      if (info.tags.isNotEmpty) (tr('标签'), info.tags.join(tr('、'))),
+      if (info.forceAlwaysRelay) (tr('连接方式'), tr('始终通过中继')),
+      if (info.note != null) (tr('备注'), info.note!),
+    ];
+
+/// macOS: 设备信息 as a native sheet.
+Map<String, Object?> _deviceInfoSheet(Peer p) {
+  final peer = MdDevices.instance.byId(p.id) ?? p;
+  final info = _actions.info(peer);
+  return {
+    'title': tr('设备信息'),
+    'width': 400,
+    'groups': [
+      {
+        'rows': [
+          {
+            't': 'info',
+            'label': tr('名称'),
+            'value': info.isSelf
+                ? '${mdDisplayName(peer)} · ${tr('本机')}'
+                : mdDisplayName(peer),
+            if (!info.isSelf)
+              'buttons': [
+                {'id': 'rename', 'label': tr('重命名')}
+              ],
+          },
+        ],
+      },
+      {
+        'rows': [
+          {
+            't': 'info',
+            'label': tr('状态'),
+            'value': info.online ? tr('在线') : tr('离线'),
+            if (info.online) 'color': 'online',
+          },
+          for (final (k, v) in _deviceInfoRows(info))
+            {
+              't': 'info',
+              'label': k,
+              'value': v,
+              if (k == tr('设备 ID'))
+                'buttons': [
+                  {'id': 'copy', 'symbol': 'doc.on.doc', 'label': tr('复制')}
+                ],
+            },
+        ],
+      },
+    ],
+    'buttons': [
+      {'id': 'done', 'label': tr('完成'), 'primary': true},
+    ],
+  };
+}
+
+Future<void> showMdDeviceInfo(BuildContext context, Peer p) async {
+  final native = await MdSheet.show(
+    listen: [MdDevices.instance, MdIncomingState.instance],
+    build: () => _deviceInfoSheet(p),
+    onEvent: (sheet, id, _) async {
+      final peer = MdDevices.instance.byId(p.id) ?? p;
+      switch (id) {
+        case 'done':
+          sheet.close();
+        case 'rename':
+          if (context.mounted) await mdRenamePeer(context, peer);
+        case 'copy':
+          await mdCopyPeerId(peer);
+      }
+    },
+  );
+  if (native || !context.mounted) return;
   return showMdDialog<void>(
     context,
     builder: (ctx) => AnimatedBuilder(
@@ -239,18 +320,7 @@ Future<void> showMdDeviceInfo(BuildContext context, Peer p) {
       builder: (ctx, _) {
         final peer = MdDevices.instance.byId(p.id) ?? p;
         final info = _actions.info(peer);
-        final rows = <(String, String)>[
-          (tr('设备 ID'), formatID(info.id)),
-          if (info.hostname != null) (tr('主机名'), info.hostname!),
-          if (info.username != null) (tr('用户名'), info.username!),
-          if (info.platform != null) (tr('系统'), info.platform!),
-          if (info.version != null) (tr('客户端版本'), info.version!),
-          if (info.loginName != null) (tr('登录账号'), info.loginName!),
-          if (info.deviceGroupName != null) (tr('设备分组'), info.deviceGroupName!),
-          if (info.tags.isNotEmpty) (tr('标签'), info.tags.join(tr('、'))),
-          if (info.forceAlwaysRelay) (tr('连接方式'), tr('始终通过中继')),
-          if (info.note != null) (tr('备注'), info.note!),
-        ];
+        final rows = _deviceInfoRows(info);
         return MdDialogFrame(
           title: tr('设备信息'),
           width: 400,

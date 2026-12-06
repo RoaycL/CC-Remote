@@ -70,6 +70,11 @@ class MdShell {
 
   static Future<Object?> _handle(MethodCall call) async {
     final args = (call.arguments as Map?) ?? const {};
+    if (call.method == 'sheetEvent') {
+      _onSheetEvent?.call(
+          args['sheet'], args['id'] as String? ?? '', args['value']);
+      return null;
+    }
     if (call.method == 'settingsEvent') {
       _onSettingsEvent?.call(args['id'] as String?, args['value']);
       return null;
@@ -88,6 +93,13 @@ class MdShell {
   static set onSettingsEvent(
           void Function(String? id, Object? value)? handler) =>
       _onSettingsEvent = handler;
+
+  static void Function(Object? sheet, String id, Object? value)? _onSheetEvent;
+
+  /// Events of the native form sheet (md_sheet.dart).
+  static set onSheetEvent(
+          void Function(Object? sheet, String id, Object? value)? handler) =>
+      _onSheetEvent = handler;
 
   /// Sends [state] unless it equals what was sent last.
   static void update(Map<String, Object?> state) {

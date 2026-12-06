@@ -1,0 +1,103 @@
+// macOS: a form as a native sheet on the main window (MdFormSheet in
+// custom/macos/md_shell.swift). The schema is the settings window's (groups
+// of rows, see settings_native.dart) plus title / message / error / buttons;
+// Flutter keeps the state, rebuilds it and decides when the sheet closes.
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import 'md_native.dart';
+import 'md_shell.dart';
+
+typedef MdSheetEvent = FutureOr<void> Function(
+    MdSheet sheet, String id, Object? value);
+
+class MdSheet {
+  MdSheet._(this._token, this._build, this._onEvent, this._listen);
+
+  /// Whether sheets can be shown (the native main-window shell is on).
+  static bool get available => MdShell.available == true;
+
+  static int _next = 0;
+  static MdSheet? _open;
+
+  final int _token;
+  final Map<String, Object?> Function() _build;
+  final MdSheetEvent _onEvent;
+  final List<Listenable> _listen;
+  final _done = Completer<void>();
+  bool _busy = false;
+
+  bool get closed => _done.isCompleted;
+
+  /// Shows a sheet; completes when it closes. Returns false (and shows
+  /// nothing) when sheets are unavailable, so callers fall back to Flutter.
+  /// [build] runs again on [refresh] and whenever one of [listen] changes.
+  static Future<bool> show({
+    required Map<String, Object?> Function() build,
+    required MdSheetEvent onEvent,
+    List<Listenable> listen = const [],
+  }) async {
+    if (!available) return false;
+    final sheet = MdSheet._(++_next, build, onEvent, listen);
+    MdShell.onSheetEvent = _dispatch;
+    _open?._finish();
+    _open = sheet;
+    final shown =
+        await mdNativeCall<bool>('sheetShow', sheet._state()) ?? false;
+    if (!shown) {
+      sheet._finish();
+      return false;
+    }
+    for (final l in listen) {
+      l.addListener(sheet.refresh);
+    }
+    await sheet._done.future;
+    return true;
+  }
+
+  Map<String, Object?> _state() => {..._build(), 'sheet': _token};
+
+  void refresh() {
+    if (closed) return;
+    mdNativeCall('sheetUpdate', _state());
+  }
+
+  void close() {
+    if (closed) return;
+    mdNativeCall('sheetClose', {'sheet': _token});
+    _finish();
+  }
+
+  void _finish() {
+    if (closed) return;
+    for (final l in _listen) {
+      l.removeListener(refresh);
+    }
+    if (identical(_open, this)) _open = null;
+    _done.complete();
+  }
+
+  static void _dispatch(Object? token, String id, Object? value) async {
+    final sheet = _open;
+    if (sheet == null || token != sheet._token) return;
+    if (id == '_closed') {
+      sheet._finish();
+      return;
+    }
+    // One click at a time (a save that is still running ignores repeats).
+    if (sheet._busy) return;
+    sheet._busy = true;
+    try {
+      await sheet._onEvent(sheet, id, value);
+    } finally {
+      sheet._busy = false;
+    }
+  }
+}
+
+/// The text typed into a sheet's field [id], from a button event's value.
+String mdSheetField(Object? value, String id) {
+  final fields = value is Map ? value['fields'] : null;
+  return fields is Map ? '${fields[id] ?? ''}' : '';
+}

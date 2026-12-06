@@ -9,6 +9,7 @@ import '../connect.dart';
 import '../devices/device_actions.dart';
 import '../devices.dart';
 import '../i18n/i18n.dart';
+import '../native/md_sheet.dart';
 import '../native/md_shell.dart' show mdPlatformSymbol;
 import '../theme.dart';
 import '../widgets/md_dialog.dart';
@@ -340,10 +341,75 @@ class _GreyButtonState extends State<_GreyButton> {
 
 // ------------------------------------------------------------ add dialog
 
-Future<void> showMdAddFavorite(BuildContext context) => showMdDialog<void>(
-      context,
-      builder: (_) => const _AddFavoriteDialog(),
-    );
+Future<void> showMdAddFavorite(BuildContext context) async {
+  // macOS: a native sheet.
+  String? error;
+  var rev = 0;
+  final native = await MdSheet.show(
+    build: () => {
+      'title': tr('添加收藏设备'),
+      'width': 460,
+      'groups': [
+        {
+          'rows': [
+            for (final (id, label, hint, secure) in [
+              ('id', tr('伙伴的设备 ID'), tr('请输入设备 ID'), false),
+              ('code', tr('设备验证码（可选）'), tr('请输入设备验证码'), true),
+              ('name', tr('备注名称（可选）'), tr('请输入名称'), false),
+            ])
+              {
+                't': 'field',
+                'id': id,
+                'label': label,
+                'placeholder': hint,
+                'value': '',
+                'rev': '$rev',
+                'secure': secure,
+              },
+          ],
+        },
+      ],
+      if (error != null) 'error': error,
+      'buttons': [
+        {'id': 'cancel', 'label': tr('取消'), 'cancel': true},
+        {'id': 'add', 'label': tr('添加'), 'primary': true},
+      ],
+    },
+    onEvent: (sheet, id, value) async {
+      if (id == 'cancel') return sheet.close();
+      if (id != 'add') return;
+      error = await _addFavorite(mdSheetField(value, 'id'),
+          mdSheetField(value, 'code'), mdSheetField(value, 'name'));
+      if (error == null) return sheet.close();
+      sheet.refresh();
+    },
+  );
+  if (native || !context.mounted) return;
+  await showMdDialog<void>(
+    context,
+    builder: (_) => const _AddFavoriteDialog(),
+  );
+}
+
+String _cleanFavoriteId(String text) => text.replaceAll(RegExp(r'\s'), '');
+
+/// Adds [rawId] to the favourites; returns the error to show, or null.
+Future<String?> _addFavorite(String rawId, String code, String name) async {
+  final id = _cleanFavoriteId(rawId);
+  if (!RegExp(r'^[A-Za-z0-9_\-@.:]{6,64}$').hasMatch(id)) {
+    return tr('设备 ID 不正确');
+  }
+  final devices = MdDevices.instance;
+  if (id == devices.selfId) return tr('这是本机，不能远程控制自己');
+  // Saving any peer option creates the local record the favourites list
+  // is built from, so devices never connected before still show up.
+  bind.mainSetPeerOptionSync(id: id, key: mdFavCodeKey, value: code.trim());
+  if (name.trim().isNotEmpty) {
+    await MdDeviceActions.instance.setAliasById(id, name);
+  }
+  if (!devices.isFavorite(id)) await devices.toggleFavorite(id);
+  return null;
+}
 
 class _AddFavoriteDialog extends StatefulWidget {
   const _AddFavoriteDialog();
@@ -373,29 +439,20 @@ class _AddFavoriteDialogState extends State<_AddFavoriteDialog> {
     super.dispose();
   }
 
-  String get _cleanId => _id.text.replaceAll(RegExp(r'\s'), '');
+  String get _cleanId => _cleanFavoriteId(_id.text);
 
   Future<void> _add() async {
-    final id = _cleanId;
-    if (!RegExp(r'^[A-Za-z0-9_\-@.:]{6,64}$').hasMatch(id)) {
-      setState(() => _error = tr('设备 ID 不正确'));
-      return;
-    }
-    if (id == MdDevices.instance.selfId) {
-      setState(() => _error = tr('这是本机，不能远程控制自己'));
-      return;
-    }
     setState(() => _busy = true);
-    final devices = MdDevices.instance;
-    // Saving any peer option creates the local record the favourites list
-    // is built from, so devices never connected before still show up.
-    bind.mainSetPeerOptionSync(
-        id: id, key: mdFavCodeKey, value: _code.text.trim());
-    if (_name.text.trim().isNotEmpty) {
-      await MdDeviceActions.instance.setAliasById(id, _name.text);
+    final error = await _addFavorite(_id.text, _code.text, _name.text);
+    if (!mounted) return;
+    if (error != null) {
+      setState(() {
+        _busy = false;
+        _error = error;
+      });
+      return;
     }
-    if (!devices.isFavorite(id)) await devices.toggleFavorite(id);
-    if (mounted) Navigator.of(context).pop();
+    Navigator.of(context).pop();
   }
 
   @override

@@ -2583,20 +2583,352 @@ private final class MdSignOutButton: MdHotView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 }
 
-// MARK: - Settings window
+// MARK: - Native forms (settings window, sheets)
+
+/// Renders Flutter's form schema (groups of rows) with native controls and
+/// reports clicks through [send] as (id, value). Text fields keep their text
+/// across renders; it is replaced only when a field's "rev" moves. Buttons
+/// carry what is typed in the fields as {fields: {id: text}}.
+final class MdForm: NSObject {
+    var send: (String, Any?) -> Void = { _, _ in }
+    private var fields: [String: (field: NSTextField, rev: String)] = [:]
+    private var actions: [ObjectIdentifier: (id: String, kind: String)] = [:]
+    private var hairline: CGFloat = 0.5
+    /// Width of the field labels in the group being laid out (the widest).
+    private var fieldLabelWidth: CGFloat = 92
+
+    func fieldValues() -> [String: String] {
+        fields.mapValues { $0.field.stringValue }
+    }
+
+    /// Starts a render: forgets the old controls and returns a closure that
+    /// puts the keyboard focus (and selection) back into the same field.
+    func begin(in window: NSWindow?) -> () -> Void {
+        hairline = 1 / (window?.backingScaleFactor ?? 2)
+        let responder = window?.firstResponder as? NSTextView
+        let focused = fields.values.first { $0.field.currentEditor() != nil && $0.field.currentEditor() === responder }?.field
+        let selection = responder?.selectedRange()
+        actions = [:]
+        return { [weak window] in
+            guard let field = focused, field.window != nil, window?.makeFirstResponder(field) == true,
+                  let range = selection else { return }
+            field.currentEditor()?.selectedRange = range
+        }
+    }
+
+    /// Lays [groups] out in [view] from ([x], [y]); returns the bottom of the
+    /// last group plus a 10-pt gap. A lock banner goes above the first locked
+    /// group when [lock] is set.
+    func render(_ groups: [[String: Any]], lock: [String: Any]?, in view: NSView,
+                x: CGFloat, y top: CGFloat, width: CGFloat) -> CGFloat {
+        var y = top
+        var bannerShown = false
+        for group in groups {
+            let locked = group["locked"] as? Bool == true && lock != nil
+            if locked, !bannerShown, let lock = lock {
+                let banner = lockBanner(lock, width: width)
+                banner.frame.origin = NSPoint(x: x, y: y)
+                view.addSubview(banner)
+                y = banner.frame.maxY + 14
+                bannerShown = true
+            }
+            let groupView = self.groupView(group, width: width, locked: locked)
+            groupView.frame.origin = NSPoint(x: x, y: y)
+            view.addSubview(groupView)
+            y = groupView.frame.maxY + 10
+        }
+        return y
+    }
+
+    @objc private func controlChanged(_ sender: NSControl) {
+        guard let action = actions[ObjectIdentifier(sender)] else { return }
+        switch action.kind {
+        case "toggle":
+            var on = (sender as? NSButton)?.state == .on
+            if #available(macOS 10.15, *), let toggle = sender as? NSSwitch { on = toggle.state == .on }
+            send(action.id, on)
+        case "select":
+            send(action.id, (sender as? NSPopUpButton)?.indexOfSelectedItem ?? -1)
+        default:
+            send(action.id, ["fields": fieldValues()])
+        }
+    }
+
+    private func lockBanner(_ lock: [String: Any], width: CGFloat) -> NSView {
+        let banner = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 46))
+        banner.wantsLayer = true
+        banner.layer?.cornerRadius = 10
+        banner.layer?.backgroundColor = MdShellStyle.accent.withAlphaComponent(0.08).cgColor
+        banner.layer?.borderWidth = 1
+        banner.layer?.borderColor = MdShellStyle.accent.withAlphaComponent(0.18).cgColor
+        let icon = NSImageView(frame: NSRect(x: 14, y: 14, width: 18, height: 18))
+        icon.image = MdShellStyle.symbol("lock", 13)
+        icon.contentTintColor = MdShellStyle.accent
+        let button = NSButton(title: lock["button"] as? String ?? "", target: self, action: #selector(controlChanged(_:)))
+        button.bezelStyle = .rounded
+        button.bezelColor = MdShellStyle.accent
+        button.sizeToFit()
+        button.frame.origin = NSPoint(x: width - 10 - button.frame.width, y: (46 - button.frame.height) / 2)
+        actions[ObjectIdentifier(button)] = ("_unlock", "button")
+        let text = MdShellStyle.label(lock["text"] as? String ?? "", .systemFont(ofSize: 13), MdShellStyle.text)
+        text.frame = NSRect(x: 40, y: 14, width: button.frame.minX - 48, height: 18)
+        [icon, text, button].forEach(banner.addSubview)
+        return banner
+    }
+
+    private func groupView(_ group: [String: Any], width: CGFloat, locked: Bool) -> NSView {
+        let view = MdFlippedView()
+        var y: CGFloat = 0
+        if group["header"] != nil || group["action"] != nil {
+            if let header = group["header"] as? String {
+                let label = MdShellStyle.label(header, .systemFont(ofSize: 13, weight: .semibold), MdShellStyle.text)
+                label.frame = NSRect(x: 4, y: 0, width: width - 120, height: 18)
+                view.addSubview(label)
+            }
+            if let action = group["action"] as? [String: Any] {
+                let link = MdHotView()
+                let label = MdShellStyle.label(action["label"] as? String ?? "", .systemFont(ofSize: 12), MdShellStyle.accent)
+                let size = ceil(label.fittingSize.width) + 1
+                label.frame = NSRect(x: 0, y: 0, width: size, height: 16)
+                link.addSubview(label)
+                link.frame = NSRect(x: width - 2 - size, y: 1, width: size, height: 16)
+                let id = action["id"] as? String ?? ""
+                link.onClick = { [weak self] in self?.send(id, ["fields": self?.fieldValues() ?? [:]]) }
+                view.addSubview(link)
+            }
+            y = 26
+        }
+        let card: NSView = locked ? MdBlockingView() : MdFlippedView()
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(md: 0xFAFAFA).cgColor
+        card.layer?.cornerRadius = 8
+        card.layer?.borderWidth = 0.5
+        card.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
+        var rowY: CGFloat = 0
+        let rows = group["rows"] as? [[String: Any]] ?? []
+        let labelFont = NSFont.systemFont(ofSize: 13, weight: .medium)
+        fieldLabelWidth = rows.filter { $0["t"] as? String == "field" }.reduce(92) { width, row in
+            let label = row["label"] as? String ?? ""
+            return max(width, ceil((label as NSString).size(withAttributes: [.font: labelFont]).width) + 12)
+        }
+        for (index, row) in rows.enumerated() {
+            if index > 0 {
+                let line = NSView(frame: NSRect(x: 10, y: rowY, width: width - 20, height: hairline))
+                line.wantsLayer = true
+                line.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.08).cgColor
+                card.addSubview(line)
+                rowY += hairline
+            }
+            let rowView = self.row(row, width: width)
+            rowView.frame.origin = NSPoint(x: 0, y: rowY)
+            card.addSubview(rowView)
+            rowY += rowView.frame.height
+        }
+        card.frame = NSRect(x: 0, y: y, width: width, height: rowY)
+        if locked { card.alphaValue = 0.55 }
+        view.addSubview(card)
+        y = card.frame.maxY
+        if let footer = group["footer"] as? String, !footer.isEmpty {
+            let label = NSTextField(wrappingLabelWithString: footer)
+            label.font = .systemFont(ofSize: 11.5)
+            label.textColor = MdShellStyle.textMuted
+            label.preferredMaxLayoutWidth = width - 8
+            let height = ceil(label.fittingSize.height)
+            label.frame = NSRect(x: 4, y: y + 7, width: width - 8, height: height)
+            view.addSubview(label)
+            y = label.frame.maxY
+        }
+        view.frame.size = NSSize(width: width, height: y)
+        return view
+    }
+
+    // MARK: Rows (UU Mac: 40-pt rows, 13-pt titles 10 from the card edge)
+
+    private func row(_ row: [String: Any], width: CGFloat) -> NSView {
+        switch row["t"] as? String {
+        case "field": return fieldRow(row, width: width)
+        case "info": return infoRow(row, width: width)
+        default: break
+        }
+        let view = MdFlippedView()
+        var trailing: [NSView] = []
+        let id = row["id"] as? String ?? ""
+        switch row["t"] as? String {
+        case "toggle":
+            let control: NSControl
+            let on: NSControl.StateValue = row["value"] as? Bool == true ? .on : .off
+            if #available(macOS 10.15, *) {
+                let toggle = NSSwitch()
+                toggle.state = on
+                control = toggle
+            } else {
+                let box = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+                box.state = on
+                control = box
+            }
+            control.target = self
+            control.action = #selector(controlChanged(_:))
+            control.sizeToFit()
+            actions[ObjectIdentifier(control)] = (id, "toggle")
+            trailing = [control]
+        case "select":
+            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            popup.addItems(withTitles: row["options"] as? [String] ?? [])
+            popup.selectItem(at: row["index"] as? Int ?? -1)
+            popup.target = self
+            popup.action = #selector(controlChanged(_:))
+            popup.sizeToFit()
+            popup.frame.size.width = max(popup.frame.width, 150)
+            actions[ObjectIdentifier(popup)] = (id, "select")
+            trailing = [popup]
+        case "keys":
+            let keys = row["keys"] as? [String] ?? []
+            if keys.isEmpty {
+                let empty = MdShellStyle.label(row["empty"] as? String ?? "", .systemFont(ofSize: 12), MdShellStyle.textMuted)
+                empty.sizeToFit()
+                trailing.append(empty)
+            }
+            trailing += keys.map { MdKeycap($0) as NSView }
+            trailing += buttons(row["buttons"] as? [[String: Any]] ?? [])
+        default:
+            trailing = buttons(row["buttons"] as? [[String: Any]] ?? [])
+        }
+        let x = place(trailing, in: view, right: width - 10)
+        let textWidth = x - 10 - 8
+        let muted = row["muted"] as? Bool == true
+        let title = NSTextField(wrappingLabelWithString: row["title"] as? String ?? "")
+        title.font = .systemFont(ofSize: 13, weight: muted ? .regular : .medium)
+        title.textColor = muted ? MdShellStyle.textMuted : MdShellStyle.text
+        title.isSelectable = false
+        title.preferredMaxLayoutWidth = textWidth
+        let titleHeight = ceil(title.fittingSize.height)
+        var textHeight = titleHeight
+        var desc: NSTextField?
+        if let text = row["desc"] as? String, !text.isEmpty {
+            let label = NSTextField(wrappingLabelWithString: text)
+            label.font = .systemFont(ofSize: 11)
+            label.textColor = MdShellStyle.textMuted
+            label.isSelectable = false
+            label.preferredMaxLayoutWidth = textWidth
+            textHeight += 3 + ceil(label.fittingSize.height)
+            desc = label
+        }
+        let height = max(40, textHeight + 16)
+        var ty = (height - textHeight) / 2
+        title.frame = NSRect(x: 10, y: ty, width: textWidth, height: titleHeight)
+        view.addSubview(title)
+        if let desc = desc {
+            ty += titleHeight + 3
+            desc.frame = NSRect(x: 10, y: ty, width: textWidth, height: ceil(desc.fittingSize.height))
+            view.addSubview(desc)
+        }
+        center(trailing, height: height)
+        view.frame.size = NSSize(width: width, height: height)
+        return view
+    }
+
+    /// Adds [controls] right to left ending at [right], 8 apart (4 between
+    /// keycaps); returns the left edge.
+    private func place(_ controls: [NSView], in view: NSView, right: CGFloat) -> CGFloat {
+        var x = right
+        for control in controls.reversed() {
+            x -= control.frame.width
+            control.frame.origin.x = x
+            view.addSubview(control)
+            x -= control is MdKeycap ? 4 : 8
+        }
+        return x
+    }
+
+    private func center(_ controls: [NSView], height: CGFloat) {
+        for control in controls { control.frame.origin.y = round((height - control.frame.height) / 2) }
+    }
+
+    /// Row buttons: text buttons, or borderless icon buttons ("symbol").
+    func buttons(_ specs: [[String: Any]]) -> [NSView] {
+        specs.map { spec in
+            let button: NSButton
+            if let symbol = spec["symbol"] as? String {
+                button = NSButton(image: MdShellStyle.symbol(symbol, 12) ?? NSImage(), target: self,
+                                  action: #selector(controlChanged(_:)))
+                button.isBordered = false
+                button.contentTintColor = MdShellStyle.textMuted
+                button.toolTip = spec["label"] as? String
+                button.frame.size = NSSize(width: 22, height: 22)
+            } else {
+                button = NSButton(title: spec["label"] as? String ?? "", target: self,
+                                  action: #selector(controlChanged(_:)))
+                button.bezelStyle = .rounded
+                if spec["primary"] as? Bool == true { button.bezelColor = MdShellStyle.accent }
+                button.sizeToFit()
+            }
+            button.isEnabled = spec["enabled"] as? Bool ?? true
+            actions[ObjectIdentifier(button)] = (spec["id"] as? String ?? "", "button")
+            return button
+        }
+    }
+
+    /// Label / value (selectable) / trailing buttons, e.g. 设备信息.
+    private func infoRow(_ row: [String: Any], width: CGFloat) -> NSView {
+        let view = MdFlippedView()
+        let trailing = buttons(row["buttons"] as? [[String: Any]] ?? [])
+        let x = place(trailing, in: view, right: width - 10)
+        let label = MdShellStyle.label(row["label"] as? String ?? "", .systemFont(ofSize: 13), MdShellStyle.textMuted)
+        let value = NSTextField(wrappingLabelWithString: row["value"] as? String ?? "")
+        value.font = .systemFont(ofSize: 13)
+        value.textColor = row["color"] as? String == "online" ? MdShellStyle.online : MdShellStyle.text
+        let valueWidth = x - 106 - 4
+        value.preferredMaxLayoutWidth = valueWidth
+        let valueHeight = ceil(value.fittingSize.height)
+        let height = max(40, valueHeight + 20)
+        label.frame = NSRect(x: 14, y: (height - 18) / 2, width: 88, height: 18)
+        value.frame = NSRect(x: 106, y: (height - valueHeight) / 2, width: valueWidth, height: valueHeight)
+        view.addSubview(label)
+        view.addSubview(value)
+        center(trailing, height: height)
+        view.frame.size = NSSize(width: width, height: height)
+        return view
+    }
+
+    private func fieldRow(_ row: [String: Any], width: CGFloat) -> NSView {
+        let view = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 38))
+        let label = MdShellStyle.label(row["label"] as? String ?? "", .systemFont(ofSize: 13, weight: .medium),
+                                       MdShellStyle.text)
+        label.frame = NSRect(x: 14, y: 10, width: fieldLabelWidth, height: 18)
+        view.addSubview(label)
+        let id = row["id"] as? String ?? ""
+        let rev = row["rev"] as? String ?? ""
+        let secure = row["secure"] as? Bool == true
+        var entry = fields[id]
+        if entry == nil || (entry!.field is NSSecureTextField) != secure {
+            let field = secure ? NSSecureTextField() : NSTextField()
+            field.bezelStyle = .roundedBezel
+            field.font = .systemFont(ofSize: 13)
+            field.stringValue = row["value"] as? String ?? ""
+            entry = (field, rev)
+        } else if entry!.rev != rev {
+            entry!.field.stringValue = row["value"] as? String ?? ""
+            entry!.rev = rev
+        }
+        let field = entry!.field
+        fields[id] = entry
+        field.placeholderString = row["placeholder"] as? String
+        field.frame = NSRect(x: 14 + fieldLabelWidth, y: 8, width: width - 14 - fieldLabelWidth - 14, height: 22)
+        view.addSubview(field)
+        return view
+    }
+}
 
 /// 设置 as a real preferences window: toolbar tabs, grouped cards of native
 /// controls. Flutter sends each tab as a form ("settingsShow"/"settingsUpdate")
-/// and runs what comes back ("settingsEvent" {id, value}). Text fields keep
-/// their text across updates; it is replaced only when a field's "rev" moves.
+/// and runs what comes back ("settingsEvent" {id, value}).
 final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
     static private(set) var shared: MdSettingsWindow?
     private weak var channel: FlutterMethodChannel?
     private var state: [String: Any] = [:]
     private let scroll = NSScrollView()
     private let content = MdFlippedView()
-    private var fields: [String: (field: NSTextField, rev: String)] = [:]
-    private var actions: [ObjectIdentifier: (id: String, kind: String)] = [:]
+    private let form = MdForm()
     private var tab = ""
     private static let width: CGFloat = 640
 
@@ -2625,6 +2957,7 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
         window.backgroundColor = .white
         super.init(window: window)
         window.delegate = self
+        form.send = { [weak self] id, value in self?.send(id, value) }
         let toolbar = NSToolbar(identifier: "MdSettingsToolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconAndLabel
@@ -2692,11 +3025,8 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
 
     func windowWillClose(_ notification: Notification) {
         send("_closed")
-        fields = [:]
         MdSettingsWindow.shared = nil
     }
-
-    // MARK: Events
 
     private func send(_ id: String, _ value: Any? = nil) {
         var args: [String: Any] = ["id": id]
@@ -2704,55 +3034,15 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
         channel?.invokeMethod("settingsEvent", arguments: args)
     }
 
-    /// Buttons carry what is typed in the fields (the network tab's draft).
-    private func fieldValues() -> [String: String] {
-        fields.mapValues { $0.field.stringValue }
-    }
-
-    @objc private func controlChanged(_ sender: NSControl) {
-        guard let action = actions[ObjectIdentifier(sender)] else { return }
-        switch action.kind {
-        case "toggle":
-            var on = (sender as? NSButton)?.state == .on
-            if #available(macOS 10.15, *), let toggle = sender as? NSSwitch { on = toggle.state == .on }
-            send(action.id, on)
-        case "select":
-            send(action.id, (sender as? NSPopUpButton)?.indexOfSelectedItem ?? -1)
-        default:
-            send(action.id, ["fields": fieldValues()])
-        }
-    }
-
-    // MARK: Layout
-
     private func rebuild(resize: Bool) {
-        let responder = window?.firstResponder as? NSTextView
-        let focused = fields.first { $0.value.field.currentEditor() != nil && $0.value.field.currentEditor() === responder }
-        let selection = responder?.selectedRange()
+        let restore = form.begin(in: window)
         content.subviews.forEach { $0.removeFromSuperview() }
-        actions = [:]
         let width = Self.width
-        var y: CGFloat = 16
-        var bannerShown = false
-        for group in state["groups"] as? [[String: Any]] ?? [] {
-            if group["locked"] as? Bool == true, !bannerShown, let lock = state["lock"] as? [String: Any] {
-                let banner = lockBanner(lock, width: width - 40)
-                banner.frame.origin = NSPoint(x: 20, y: y)
-                content.addSubview(banner)
-                y = banner.frame.maxY + 14
-                bannerShown = true
-            }
-            let view = groupView(group, width: width - 40, locked: group["locked"] as? Bool == true
-                                 && state["lock"] != nil)
-            view.frame.origin = NSPoint(x: 20, y: y)
-            content.addSubview(view)
-            y = view.frame.maxY + 10
-        }
-        let height = y + 10
+        let bottom = form.render(state["groups"] as? [[String: Any]] ?? [], lock: state["lock"] as? [String: Any],
+                                 in: content, x: 20, y: 16, width: width - 40)
+        let height = bottom + 10
         content.frame = NSRect(x: 0, y: 0, width: width, height: height)
-        if let focused = focused, window?.makeFirstResponder(focused.value.field) == true, let range = selection {
-            focused.value.field.currentEditor()?.selectedRange = range
-        }
+        restore()
         guard let window = window else { return }
         if resize || !window.isVisible {
             let visible = window.screen?.visibleFrame.height ?? 800
@@ -2764,221 +3054,146 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
             content.scroll(.zero)
         }
     }
+}
 
-    private func lockBanner(_ lock: [String: Any], width: CGFloat) -> NSView {
-        let banner = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 46))
-        banner.wantsLayer = true
-        banner.layer?.cornerRadius = 10
-        banner.layer?.backgroundColor = MdShellStyle.accent.withAlphaComponent(0.08).cgColor
-        banner.layer?.borderWidth = 1
-        banner.layer?.borderColor = MdShellStyle.accent.withAlphaComponent(0.18).cgColor
-        let icon = NSImageView(frame: NSRect(x: 14, y: 14, width: 18, height: 18))
-        icon.image = MdShellStyle.symbol("lock", 13)
-        icon.contentTintColor = MdShellStyle.accent
-        let button = NSButton(title: lock["button"] as? String ?? "", target: self, action: #selector(controlChanged(_:)))
-        button.bezelStyle = .rounded
-        button.bezelColor = MdShellStyle.accent
-        button.sizeToFit()
-        button.frame.origin = NSPoint(x: width - 10 - button.frame.width, y: (46 - button.frame.height) / 2)
-        actions[ObjectIdentifier(button)] = ("_unlock", "button")
-        let text = MdShellStyle.label(lock["text"] as? String ?? "", .systemFont(ofSize: 13), MdShellStyle.text)
-        text.frame = NSRect(x: 40, y: 14, width: button.frame.minX - 48, height: 18)
-        [icon, text, button].forEach(banner.addSubview)
-        return banner
+/// A form as a sheet on the main window ("sheetShow"/"sheetUpdate"/
+/// "sheetClose"): title, optional message, groups, an error line and a row
+/// of buttons (the "primary" one answers Return, the "cancel" one Esc;
+/// "leading" ones sit on the left). Clicks come back as "sheetEvent"
+/// {sheet, id, value}; Flutter decides when it closes. A sheet replaced by
+/// another, or whose window goes away, reports "_closed".
+final class MdFormSheet: NSObject {
+    static private(set) var shared: MdFormSheet?
+    private weak var channel: FlutterMethodChannel?
+    private weak var parent: NSWindow?
+    private let panel: NSWindow
+    private let content = MdFlippedView()
+    private let form = MdForm()
+    private var state: [String: Any] = [:]
+    private var token: Any = 0
+
+    static func show(_ state: [String: Any], channel: FlutterMethodChannel, parent: NSWindow?) -> Bool {
+        shared?.close(notify: true)
+        guard let parent = parent else { return false }
+        let sheet = MdFormSheet(channel: channel, parent: parent)
+        shared = sheet
+        sheet.token = state["sheet"] ?? 0
+        sheet.update(state)
+        parent.beginSheet(sheet.panel) { [weak sheet] _ in
+            guard let sheet = sheet, MdFormSheet.shared === sheet else { return }
+            // Ended from outside (e.g. the window closed).
+            MdFormSheet.shared = nil
+            sheet.send("_closed")
+        }
+        return true
     }
 
-    private func groupView(_ group: [String: Any], width: CGFloat, locked: Bool) -> NSView {
-        let view = MdFlippedView()
-        var y: CGFloat = 0
-        if group["header"] != nil || group["action"] != nil {
-            if let header = group["header"] as? String {
-                let label = MdShellStyle.label(header, .systemFont(ofSize: 13, weight: .semibold), MdShellStyle.text)
-                label.frame = NSRect(x: 4, y: 0, width: width - 120, height: 18)
-                view.addSubview(label)
-            }
-            if let action = group["action"] as? [String: Any] {
-                let link = MdHotView()
-                let label = MdShellStyle.label(action["label"] as? String ?? "", .systemFont(ofSize: 12), MdShellStyle.accent)
-                let size = ceil(label.fittingSize.width) + 1
-                label.frame = NSRect(x: 0, y: 0, width: size, height: 16)
-                link.addSubview(label)
-                link.frame = NSRect(x: width - 2 - size, y: 1, width: size, height: 16)
-                let id = action["id"] as? String ?? ""
-                link.onClick = { [weak self] in self?.send(id, ["fields": self?.fieldValues() ?? [:]]) }
-                view.addSubview(link)
-            }
-            y = 26
+    static func close(_ token: Any?) {
+        guard let sheet = shared, "\(sheet.token)" == "\(token ?? "")" else { return }
+        sheet.close(notify: false)
+    }
+
+    private init(channel: FlutterMethodChannel, parent: NSWindow) {
+        self.channel = channel
+        self.parent = parent
+        panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 200), styleMask: [.titled],
+                         backing: .buffered, defer: true)
+        panel.isReleasedWhenClosed = false
+        panel.backgroundColor = .white
+        super.init()
+        panel.contentView = content
+        form.send = { [weak self] id, value in self?.send(id, value) }
+    }
+
+    private func close(notify: Bool) {
+        if MdFormSheet.shared === self { MdFormSheet.shared = nil }
+        if notify { send("_closed") }
+        parent?.endSheet(panel)
+    }
+
+    private func send(_ id: String, _ value: Any? = nil) {
+        var args: [String: Any] = ["sheet": token, "id": id]
+        if let value = value { args["value"] = value }
+        channel?.invokeMethod("sheetEvent", arguments: args)
+    }
+
+    func update(_ state: [String: Any]) {
+        self.state = state
+        let restore = form.begin(in: panel)
+        content.subviews.forEach { $0.removeFromSuperview() }
+        let width = CGFloat(state["width"] as? Double ?? 420)
+        let inner = width - 40
+        var y: CGFloat = 20
+        if let title = state["title"] as? String, !title.isEmpty {
+            let label = MdShellStyle.label(title, .systemFont(ofSize: 15, weight: .semibold), MdShellStyle.text)
+            label.frame = NSRect(x: 20, y: y, width: inner, height: 20)
+            content.addSubview(label)
+            y += 32
         }
-        let card: NSView = locked ? MdBlockingView() : MdFlippedView()
-        card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(md: 0xFAFAFA).cgColor
-        card.layer?.cornerRadius = 8
-        card.layer?.borderWidth = 0.5
-        card.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
-        var rowY: CGFloat = 0
-        for (index, row) in (group["rows"] as? [[String: Any]] ?? []).enumerated() {
-            if index > 0 {
-                let hairline = 1 / (window?.backingScaleFactor ?? 2)
-                let line = NSView(frame: NSRect(x: 10, y: rowY, width: width - 20, height: hairline))
-                line.wantsLayer = true
-                line.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.08).cgColor
-                card.addSubview(line)
-                rowY += hairline
-            }
-            let rowView = self.row(row, width: width)
-            rowView.frame.origin = NSPoint(x: 0, y: rowY)
-            card.addSubview(rowView)
-            rowY += rowView.frame.height
-        }
-        card.frame = NSRect(x: 0, y: y, width: width, height: rowY)
-        if locked { card.alphaValue = 0.55 }
-        view.addSubview(card)
-        y = card.frame.maxY
-        if let footer = group["footer"] as? String, !footer.isEmpty {
-            let label = NSTextField(wrappingLabelWithString: footer)
-            label.font = .systemFont(ofSize: 11.5)
-            label.textColor = MdShellStyle.textMuted
-            label.preferredMaxLayoutWidth = width - 8
+        if let message = state["message"] as? String, !message.isEmpty {
+            let label = NSTextField(wrappingLabelWithString: message)
+            label.font = .systemFont(ofSize: 12)
+            label.textColor = MdShellStyle.textSecondary
+            label.preferredMaxLayoutWidth = inner
             let height = ceil(label.fittingSize.height)
-            label.frame = NSRect(x: 4, y: y + 7, width: width - 8, height: height)
-            view.addSubview(label)
+            label.frame = NSRect(x: 20, y: y, width: inner, height: height)
+            content.addSubview(label)
+            y += height + 12
+        }
+        y = form.render(state["groups"] as? [[String: Any]] ?? [], lock: nil, in: content,
+                        x: 20, y: y, width: inner) - 10
+        if let error = state["error"] as? String, !error.isEmpty {
+            let label = NSTextField(wrappingLabelWithString: error)
+            label.font = .systemFont(ofSize: 12)
+            label.textColor = .systemRed
+            label.preferredMaxLayoutWidth = inner
+            let height = ceil(label.fittingSize.height)
+            label.frame = NSRect(x: 22, y: y + 8, width: inner - 2, height: height)
+            content.addSubview(label)
             y = label.frame.maxY
         }
-        view.frame.size = NSSize(width: width, height: y)
-        return view
-    }
-
-    // MARK: Rows (UU Mac: 40-pt rows, 13-pt titles 10 from the card edge)
-
-    private func row(_ row: [String: Any], width: CGFloat) -> NSView {
-        if row["t"] as? String == "field" { return fieldRow(row, width: width) }
-        let view = MdFlippedView()
-        var trailing: [NSView] = []
-        let id = row["id"] as? String ?? ""
-        switch row["t"] as? String {
-        case "toggle":
-            let control: NSControl
-            let on: NSControl.StateValue = row["value"] as? Bool == true ? .on : .off
-            if #available(macOS 10.15, *) {
-                let toggle = NSSwitch()
-                toggle.state = on
-                control = toggle
-            } else {
-                let box = NSButton(checkboxWithTitle: "", target: nil, action: nil)
-                box.state = on
-                control = box
-            }
-            control.target = self
-            control.action = #selector(controlChanged(_:))
-            control.sizeToFit()
-            actions[ObjectIdentifier(control)] = (id, "toggle")
-            trailing = [control]
-        case "select":
-            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-            popup.addItems(withTitles: row["options"] as? [String] ?? [])
-            popup.selectItem(at: row["index"] as? Int ?? -1)
-            popup.target = self
-            popup.action = #selector(controlChanged(_:))
-            popup.sizeToFit()
-            popup.frame.size.width = max(popup.frame.width, 150)
-            actions[ObjectIdentifier(popup)] = (id, "select")
-            trailing = [popup]
-        case "keys":
-            let keys = row["keys"] as? [String] ?? []
-            if keys.isEmpty {
-                let empty = MdShellStyle.label(row["empty"] as? String ?? "", .systemFont(ofSize: 12), MdShellStyle.textMuted)
-                empty.sizeToFit()
-                trailing.append(empty)
-            }
-            trailing += keys.map(Self.keycap)
-            trailing += buttons(row["buttons"] as? [[String: Any]] ?? [])
-        default:
-            trailing = buttons(row["buttons"] as? [[String: Any]] ?? [])
+        y += 20
+        let specs = state["buttons"] as? [[String: Any]] ?? []
+        let buttons = form.buttons(specs)
+        var right = width - 20, left: CGFloat = 20, rowHeight: CGFloat = 0
+        for (spec, button) in zip(specs, buttons).reversed() where spec["leading"] as? Bool != true {
+            guard let button = button as? NSButton else { continue }
+            if spec["cancel"] as? Bool == true { button.keyEquivalent = "\u{1b}" }
+            if spec["primary"] as? Bool == true { button.keyEquivalent = "\r"; button.bezelColor = nil }
+            button.frame.size.width = max(button.frame.width, 80)
+            right -= button.frame.width
+            button.frame.origin = NSPoint(x: right, y: y)
+            right -= 10
+            rowHeight = max(rowHeight, button.frame.height)
+            content.addSubview(button)
         }
-        // Trailing controls, right to left, 8 apart (4 between keycaps).
-        var x = width - 10
-        for control in trailing.reversed() {
-            x -= control.frame.width
-            control.frame.origin.x = x
-            view.addSubview(control)
-            x -= control is MdKeycap ? 4 : 8
+        for (spec, button) in zip(specs, buttons) where spec["leading"] as? Bool == true {
+            button.frame.origin = NSPoint(x: left, y: y)
+            left += button.frame.width + 10
+            rowHeight = max(rowHeight, button.frame.height)
+            content.addSubview(button)
         }
-        let textWidth = x - 10 - 8
-        let muted = row["muted"] as? Bool == true
-        let title = NSTextField(wrappingLabelWithString: row["title"] as? String ?? "")
-        title.font = .systemFont(ofSize: 13, weight: muted ? .regular : .medium)
-        title.textColor = muted ? MdShellStyle.textMuted : MdShellStyle.text
-        title.isSelectable = false
-        title.preferredMaxLayoutWidth = textWidth
-        let titleHeight = ceil(title.fittingSize.height)
-        var textHeight = titleHeight
-        var desc: NSTextField?
-        if let text = row["desc"] as? String, !text.isEmpty {
-            let label = NSTextField(wrappingLabelWithString: text)
-            label.font = .systemFont(ofSize: 11)
-            label.textColor = MdShellStyle.textMuted
-            label.isSelectable = false
-            label.preferredMaxLayoutWidth = textWidth
-            textHeight += 3 + ceil(label.fittingSize.height)
-            desc = label
-        }
-        let height = max(40, textHeight + 16)
-        var ty = (height - textHeight) / 2
-        title.frame = NSRect(x: 10, y: ty, width: textWidth, height: titleHeight)
-        view.addSubview(title)
-        if let desc = desc {
-            ty += titleHeight + 3
-            desc.frame = NSRect(x: 10, y: ty, width: textWidth, height: ceil(desc.fittingSize.height))
-            view.addSubview(desc)
-        }
-        for control in view.subviews where trailing.contains(control) {
-            control.frame.origin.y = round((height - control.frame.height) / 2)
-        }
-        view.frame.size = NSSize(width: width, height: height)
-        return view
-    }
-
-    private func buttons(_ specs: [[String: Any]]) -> [NSView] {
-        specs.map { spec in
-            let button = NSButton(title: spec["label"] as? String ?? "", target: self,
-                                  action: #selector(controlChanged(_:)))
-            button.bezelStyle = .rounded
-            if spec["primary"] as? Bool == true { button.bezelColor = MdShellStyle.accent }
-            button.isEnabled = spec["enabled"] as? Bool ?? true
-            button.sizeToFit()
-            actions[ObjectIdentifier(button)] = (spec["id"] as? String ?? "", "button")
-            return button
+        y += rowHeight + 18
+        restore()
+        var frame = panel.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: y))
+        frame.origin.x = panel.frame.minX - (frame.width - panel.frame.width) / 2
+        frame.origin.y = panel.frame.maxY - frame.height
+        panel.setFrame(frame, display: true, animate: panel.isVisible)
+        content.frame = NSRect(x: 0, y: 0, width: width, height: y)
+        if !panel.isVisible || panel.firstResponder === panel,
+           let first = content.firstTextField() {
+            panel.makeFirstResponder(first)
         }
     }
+}
 
-    private static func keycap(_ cap: String) -> NSView { MdKeycap(cap) }
-
-    private func fieldRow(_ row: [String: Any], width: CGFloat) -> NSView {
-        let view = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 38))
-        let label = MdShellStyle.label(row["label"] as? String ?? "", .systemFont(ofSize: 13, weight: .medium),
-                                       MdShellStyle.text)
-        label.frame = NSRect(x: 14, y: 10, width: 92, height: 18)
-        view.addSubview(label)
-        let id = row["id"] as? String ?? ""
-        let rev = row["rev"] as? String ?? ""
-        let secure = row["secure"] as? Bool == true
-        var entry = fields[id]
-        if entry == nil || (entry!.field is NSSecureTextField) != secure {
-            let field = secure ? NSSecureTextField() : NSTextField()
-            field.bezelStyle = .roundedBezel
-            field.font = .systemFont(ofSize: 13)
-            field.stringValue = row["value"] as? String ?? ""
-            entry = (field, rev)
-        } else if entry!.rev != rev {
-            entry!.field.stringValue = row["value"] as? String ?? ""
-            entry!.rev = rev
+private extension NSView {
+    func firstTextField() -> NSTextField? {
+        for view in subviews {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            if let field = view.firstTextField() { return field }
         }
-        let field = entry!.field
-        fields[id] = entry
-        field.placeholderString = row["placeholder"] as? String
-        field.frame = NSRect(x: 14 + 92, y: 8, width: width - 14 - 92 - 14, height: 22)
-        view.addSubview(field)
-        return view
+        return nil
     }
 }
 
