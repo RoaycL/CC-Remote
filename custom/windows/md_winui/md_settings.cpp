@@ -1250,6 +1250,7 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd,
         g_settings.hwnd = nullptr;
         g_settings.open = false;
         g_settings.hidden_for_modal = false;
+        OnSettingsWindowClosing();
         ReleaseXamlSource();
         if (was_open && !g_settings.shutting_down) {
           EmitSettingsEvent("_closed");
@@ -1446,7 +1447,7 @@ void UpdateSettingsWindow(const MdJsonValue& state) {
     return;
   }
 
-  std::string sig = MdJsonSerialize(state);
+  std::string sig = MdJsonStringify(state);
   if (sig == g_settings.last_state_sig) {
     return;
   }
@@ -1478,6 +1479,7 @@ bool CloseSettingsWindow(bool emit_closed) {
   g_settings.open = false;
   g_settings.hidden_for_modal = false;
 
+  OnSettingsWindowClosing();
   ReleaseXamlSource();
 
   if (hwnd && IsWindow(hwnd)) {
@@ -1492,6 +1494,24 @@ bool CloseSettingsWindow(bool emit_closed) {
 bool IsSettingsWindowOpen() {
   return g_settings.open && g_settings.hwnd != nullptr &&
          IsWindow(g_settings.hwnd) != FALSE;
+}
+
+HWND GetSettingsHwnd() {
+  return (g_settings.hwnd != nullptr && IsWindow(g_settings.hwnd) != FALSE)
+             ? g_settings.hwnd
+             : nullptr;
+}
+
+MUX::XamlRoot GetSettingsXamlRoot() {
+  if (!IsSettingsWindowOpen() || !IsWindowVisible(g_settings.hwnd) ||
+      !g_settings.root) {
+    return nullptr;
+  }
+  try {
+    return g_settings.root.XamlRoot();
+  } catch (...) {
+    return nullptr;
+  }
 }
 
 void OnMainShellBlockingChanged(bool shell_on, bool blocked) {

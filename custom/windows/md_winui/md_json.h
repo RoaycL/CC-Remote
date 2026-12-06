@@ -37,6 +37,18 @@ struct MdJsonValue {
   bool IsArray() const { return type == Type::kArray; }
   bool IsObject() const { return type == Type::kObject; }
 
+  int64_t AsInt(int64_t fallback = 0) const {
+    if (type == Type::kInt) return int_val;
+    if (type == Type::kDouble) return static_cast<int64_t>(double_val);
+    return fallback;
+  }
+
+  double AsDouble(double fallback = 0.0) const {
+    if (type == Type::kDouble) return double_val;
+    if (type == Type::kInt) return static_cast<double>(int_val);
+    return fallback;
+  }
+
   const MdJsonValue* Find(std::string_view key) const {
     if (type != Type::kObject) {
       return nullptr;

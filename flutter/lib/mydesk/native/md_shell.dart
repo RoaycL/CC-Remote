@@ -6,7 +6,7 @@ import 'dart:convert' show jsonEncode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart'
-    show canBeBlocked, isMacOS, isWindows, shouldBeBlocked;
+    show canBeBlocked, isWindows, shouldBeBlocked;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
@@ -65,9 +65,12 @@ class MdShell {
         } catch (_) {
           ok = false;
         }
+        if (ok && isWindows) {
+          await mdNativeProbeCapabilities();
+        }
         available = ok;
         active.value = ok;
-        mdNativeToasts = ok && isMacOS;
+        mdNativeToasts = ok && mdNativeToastsAvailable;
         if (ok) {
           // The main window's engine has no other handler on this channel.
           mdNativeChannel.setMethodCallHandler(_handle);
@@ -133,6 +136,7 @@ class MdShell {
     available = false;
     active.value = false;
     mdNativeToasts = false;
+    mdNativeResetCapabilities();
   }
 
   static void off() {

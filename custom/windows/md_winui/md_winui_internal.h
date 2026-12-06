@@ -53,6 +53,10 @@ inline constexpr WUI::Color kColorFavRowBg{255, 0xF7, 0xF8, 0xFA};
 inline constexpr WUI::Color kColorFavRowHover{255, 0xF2, 0xF3, 0xF5};
 inline constexpr WUI::Color kColorFavRowBorder{255, 0xEB, 0xED, 0xF0};
 inline constexpr WUI::Color kColorDanger{255, 0xE6, 0x3E, 0x2A};
+inline constexpr WUI::Color kColorDangerHover{255, 0xCC, 0x32, 0x20};
+inline constexpr WUI::Color kColorDangerPressed{255, 0xB0, 0x26, 0x16};
+inline constexpr WUI::Color kColorDangerSoft{255, 0xFF, 0xEC, 0xEA};
+inline constexpr WUI::Color kColorShellBorder{0x73, 0x75, 0x75, 0x75};
 inline constexpr WUI::Color kColorBannerStart{255, 0x26, 0x78, 0xF6};
 inline constexpr WUI::Color kColorBannerEnd{255, 0x53, 0x97, 0xFF};
 inline constexpr WUI::Color kColorSessionsBar{255, 0xDE, 0xF0, 0xFF};
@@ -92,6 +96,11 @@ void StyleFlatButton(MUXC::Button const& btn,
                      WUI::Color normal_fg,
                      WUI::Color hover_fg,
                      WUI::Color pressed_fg);
+void PopulateMenuItems(
+    winrt::Windows::Foundation::Collections::IVector<
+        MUXC::MenuFlyoutItemBase> const& target,
+    const MdJsonValue& nodes,
+    const std::function<void(int64_t)>& on_pick);
 void ShowMenuFlyoutAt(MUX::FrameworkElement const& anchor,
                       const MdJsonValue& nodes,
                       MUXCP::FlyoutPlacementMode placement,
@@ -119,6 +128,20 @@ HWND GetHostHwnd();
 std::wstring LoadXamlResource(int resource_id);
 void EmitSettingsEvent(std::string_view id,
                        std::string_view raw_json_value = {});
+void EmitSheetEvent(std::string_view sheet_token,
+                    std::string_view id,
+                    std::string_view raw_json_value = {});
+void EmitAlertResult(int64_t request_id,
+                     bool ok,
+                     int button = -1,
+                     std::string_view text = {},
+                     bool checked = false);
+void EmitMenuResult(int64_t request_id,
+                    bool ok,
+                    const int64_t* chosen_id = nullptr);
+MUX::XamlRoot GetMainPageXamlRoot();
+bool GetVisibleMenuAnchor(MUX::FrameworkElement* out_element, HWND* out_hwnd);
+void NotifyMainModalStateChanged();
 
 // Page island hooks implemented in md_pages.cpp.
 MUXC::Grid BuildFallbackPageHost();
@@ -132,7 +155,23 @@ bool ShowSettingsWindow(const MdJsonValue& state);
 void UpdateSettingsWindow(const MdJsonValue& state);
 bool CloseSettingsWindow(bool emit_closed);
 bool IsSettingsWindowOpen();
+HWND GetSettingsHwnd();
+MUX::XamlRoot GetSettingsXamlRoot();
 void OnMainShellBlockingChanged(bool shell_on, bool blocked);
 void ShutdownSettingsWindow();
+
+// Dialog / sheet / alert / popup menu / toast hooks implemented in md_dialogs.cpp.
+bool ShowFormSheet(const MdJsonValue& state);
+void UpdateFormSheet(const MdJsonValue& state);
+bool CloseFormSheet(const MdJsonValue& args);
+bool ShowNativeAlert(const MdJsonValue& args);
+void DismissNativeAlerts(const MdJsonValue& args);
+bool ShowNativePopUpMenu(const MdJsonValue& args);
+bool ShowNativeToast(const MdJsonValue& args);
+bool IsMainModalDialogOpen();
+bool IsAnyDialogWindowOpen();
+void OnSettingsWindowClosing();
+void OnMainShellDeactivated();
+void ShutdownDialogs();
 
 }  // namespace md_winui_internal

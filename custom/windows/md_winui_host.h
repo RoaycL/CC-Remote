@@ -40,6 +40,7 @@ class MdWinuiHost {
   static bool IsDisabledInLocalToml(const std::string& content);
 
   // Serialization helpers for MethodChannel <-> md_winui_call JSON bridge.
+  static UINT GetWindowDpi(HWND hwnd);
   static std::string Base64Encode(const uint8_t* data, size_t len);
   static std::string EncodableToJson(const flutter::EncodableValue& value);
   static bool JsonToEncodable(std::string_view json,
@@ -85,6 +86,12 @@ class MdWinuiHost {
       std::function<void(flutter::EncodableValue)> handler);
   void SetSettingsEventHandler(
       std::function<void(flutter::EncodableValue)> handler);
+  void SetSheetEventHandler(
+      std::function<void(flutter::EncodableValue)> handler);
+  void SetAlertResultHandler(
+      std::function<void(flutter::EncodableValue)> handler);
+  void SetMenuResultHandler(
+      std::function<void(flutter::EncodableValue)> handler);
 
   // Dispatches queued events on the Win32 platform thread (invoked on kWmEvent).
   void DrainEvents();
@@ -126,6 +133,9 @@ class MdWinuiHost {
   std::function<void()> take_focus_handler_;
   std::function<void(flutter::EncodableValue)> shell_event_handler_;
   std::function<void(flutter::EncodableValue)> settings_event_handler_;
+  std::function<void(flutter::EncodableValue)> sheet_event_handler_;
+  std::function<void(flutter::EncodableValue)> alert_result_handler_;
+  std::function<void(flutter::EncodableValue)> menu_result_handler_;
 };
 
 #endif  // MYDESK_MD_WINUI_HOST_H_

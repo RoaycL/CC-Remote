@@ -580,6 +580,11 @@ MdWinuiHost::~MdWinuiHost() {
 }
 
 // static
+UINT MdWinuiHost::GetWindowDpi(HWND hwnd) {
+  return QueryWindowDpi(hwnd);
+}
+
+// static
 std::string MdWinuiHost::Base64Encode(const uint8_t* data, size_t len) {
   static constexpr char kTable[] =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -907,6 +912,9 @@ void MdWinuiHost::Shutdown() {
   take_focus_handler_ = nullptr;
   shell_event_handler_ = nullptr;
   settings_event_handler_ = nullptr;
+  sheet_event_handler_ = nullptr;
+  alert_result_handler_ = nullptr;
+  menu_result_handler_ = nullptr;
   {
     std::lock_guard<std::mutex> lock(events_mutex_);
     pending_events_.clear();
@@ -985,6 +993,21 @@ void MdWinuiHost::SetSettingsEventHandler(
   settings_event_handler_ = std::move(handler);
 }
 
+void MdWinuiHost::SetSheetEventHandler(
+    std::function<void(flutter::EncodableValue)> handler) {
+  sheet_event_handler_ = std::move(handler);
+}
+
+void MdWinuiHost::SetAlertResultHandler(
+    std::function<void(flutter::EncodableValue)> handler) {
+  alert_result_handler_ = std::move(handler);
+}
+
+void MdWinuiHost::SetMenuResultHandler(
+    std::function<void(flutter::EncodableValue)> handler) {
+  menu_result_handler_ = std::move(handler);
+}
+
 void MdWinuiHost::DrainEvents() {
   std::vector<PendingEvent> batch;
   {
@@ -1008,6 +1031,27 @@ void MdWinuiHost::DrainEvents() {
         flutter::EncodableValue value;
         if (JsonToEncodable(ev.payload, &value)) {
           settings_event_handler_(std::move(value));
+        }
+      }
+    } else if (ev.name == "sheetEvent") {
+      if (sheet_event_handler_) {
+        flutter::EncodableValue value;
+        if (JsonToEncodable(ev.payload, &value)) {
+          sheet_event_handler_(std::move(value));
+        }
+      }
+    } else if (ev.name == "alertResult") {
+      if (alert_result_handler_) {
+        flutter::EncodableValue value;
+        if (JsonToEncodable(ev.payload, &value)) {
+          alert_result_handler_(std::move(value));
+        }
+      }
+    } else if (ev.name == "menuResult") {
+      if (menu_result_handler_) {
+        flutter::EncodableValue value;
+        if (JsonToEncodable(ev.payload, &value)) {
+          menu_result_handler_(std::move(value));
         }
       }
     }

@@ -731,112 +731,7 @@ MUXC::Grid BuildFallbackTopBar() {
   return root;
 }
 
-// ---------------------------------------------------------------------------
-// MenuFlyout builder (for TopBar peerMenu, account menu, ≡ settings menu)
-// ---------------------------------------------------------------------------
-
-void PopulateMenuItems(WFC::IVector<MUXC::MenuFlyoutItemBase> const& target,
-                       const MdJsonValue& nodes,
-                       const std::function<void(int64_t)>& on_pick) {
-  if (!nodes.IsArray()) {
-    return;
-  }
-  for (const auto& node : nodes.array_val) {
-    if (!node.IsObject()) {
-      continue;
-    }
-    std::string t = node.GetString("t", "item");
-    if (t == "sep") {
-      target.Append(MUXC::MenuFlyoutSeparator{});
-      continue;
-    }
-    if (t == "header") {
-      MUXC::MenuFlyoutItem hdr;
-      hdr.Text(Utf8ToWide(node.GetString("label")));
-      hdr.IsEnabled(false);
-      hdr.Foreground(Brush(kColorTextSecondary));
-      target.Append(hdr);
-      continue;
-    }
-    if (t == "sub") {
-      MUXC::MenuFlyoutSubItem sub;
-      sub.Text(Utf8ToWide(node.GetString("label")));
-      std::string sym = node.GetString("symbol");
-      if (!sym.empty()) {
-        MUXC::FontIcon icon;
-        icon.FontFamily(IconFont());
-        icon.Glyph(MdMapSfSymbol(sym, node.GetString("fallback")));
-        sub.Icon(icon);
-      }
-      if (const MdJsonValue* children = node.Find("children")) {
-        PopulateMenuItems(sub.Items(), *children, on_pick);
-      }
-      target.Append(sub);
-      continue;
-    }
-
-    int64_t item_id = node.GetInt("id", -1);
-    std::string label = node.GetString("label");
-    std::string subtitle = node.GetString("subtitle");
-    if (!subtitle.empty()) {
-      label += "  (";
-      label += subtitle;
-      label += ")";
-    }
-    bool enabled = node.GetBool("enabled", true);
-    bool checked = node.GetBool("checked", false);
-    bool destructive = node.GetBool("destructive", false);
-    std::string sym = node.GetString("symbol");
-    std::string hint = node.GetString("hint");
-
-    if (checked) {
-      MUXC::ToggleMenuFlyoutItem item;
-      item.Text(Utf8ToWide(label));
-      item.IsEnabled(enabled);
-      item.IsChecked(true);
-      if (!sym.empty()) {
-        MUXC::FontIcon icon;
-        icon.FontFamily(IconFont());
-        icon.Glyph(MdMapSfSymbol(sym, node.GetString("fallback")));
-        item.Icon(icon);
-      }
-      if (!hint.empty()) {
-        item.KeyboardAcceleratorTextOverride(Utf8ToWide(hint));
-      }
-      if (destructive) {
-        item.Foreground(Brush(kColorDanger));
-      }
-      item.Click([on_pick, item_id](winrt::Windows::Foundation::IInspectable const&,
-                                    MUX::RoutedEventArgs const&) {
-        on_pick(item_id);
-      });
-      target.Append(item);
-    } else {
-      MUXC::MenuFlyoutItem item;
-      item.Text(Utf8ToWide(label));
-      item.IsEnabled(enabled);
-      if (!sym.empty()) {
-        MUXC::FontIcon icon;
-        icon.FontFamily(IconFont());
-        icon.Glyph(MdMapSfSymbol(sym, node.GetString("fallback")));
-        item.Icon(icon);
-      }
-      if (!hint.empty()) {
-        item.KeyboardAcceleratorTextOverride(Utf8ToWide(hint));
-      }
-      if (destructive) {
-        item.Foreground(Brush(kColorDanger));
-      }
-      item.Click([on_pick, item_id](winrt::Windows::Foundation::IInspectable const&,
-                                    MUX::RoutedEventArgs const&) {
-        on_pick(item_id);
-      });
-      target.Append(item);
-    }
-  }
-}
-
-// ShowMenuFlyoutAt is defined in namespace md_winui_internal below.
+// PopulateMenuItems and ShowMenuFlyoutAt are defined in namespace md_winui_internal below.
 
 // ---------------------------------------------------------------------------
 // Sidebar rendering (banner, notice, collapsible sections & device/assist items)
@@ -1527,15 +1422,18 @@ void UpdateTopBar(const MdJsonValue& state) {
 }
 
 void UpdateDimOverlays() {
-  bool show = g_state.shell_on && (g_state.blocked || g_state.dim > 0.001);
-  double opacity = show ? g_state.dim : 0.0;
+  bool native_modal = IsMainModalDialogOpen();
+  bool blocked = g_state.blocked || native_modal;
+  double target_dim = native_modal ? std::max(g_state.dim, 0.25) : g_state.dim;
+  bool show = g_state.shell_on && (blocked || target_dim > 0.001);
+  double opacity = show ? target_dim : 0.0;
   if (opacity < 0.0) opacity = 0.0;
   if (opacity > 1.0) opacity = 1.0;
 
   auto apply = [&](MUXC::Border const& overlay) {
     if (!overlay) return;
     overlay.Opacity(opacity);
-    overlay.IsHitTestVisible(g_state.blocked);
+    overlay.IsHitTestVisible(blocked);
     overlay.Visibility(show ? MUX::Visibility::Visible
                             : MUX::Visibility::Collapsed);
   };
@@ -1584,6 +1482,7 @@ void LayoutOneSource(MUXH::DesktopWindowXamlSource const& source,
 }
 
 void DetachIslands() {
+  ShutdownDialogs();
   ShutdownSettingsWindow();
   DetachPageHost();
 
@@ -1755,11 +1654,127 @@ void StyleFlatButton(MUXC::Button const& btn,
   res.Insert(winrt::box_value(L"ButtonBorderBrushPressed"), clear);
 }
 
+void PopulateMenuItems(WFC::IVector<MUXC::MenuFlyoutItemBase> const& target,
+                       const MdJsonValue& nodes,
+                       const std::function<void(int64_t)>& on_pick) {
+  if (!nodes.IsArray()) {
+    return;
+  }
+  auto style_item = [](auto const& item, bool destructive) {
+    item.FontFamily(UiFont());
+    item.FontSize(13.0);
+    if (destructive) {
+      item.Foreground(Brush(kColorDanger));
+      auto res = item.Resources();
+      res.Insert(winrt::box_value(L"MenuFlyoutItemForegroundPointerOver"),
+                 Brush(kColorDanger));
+      res.Insert(winrt::box_value(L"MenuFlyoutItemForegroundPressed"),
+                 Brush(kColorDanger));
+    }
+  };
+
+  for (const auto& node : nodes.array_val) {
+    if (!node.IsObject()) {
+      continue;
+    }
+    std::string t = node.GetString("t", "item");
+    if (t == "sep") {
+      target.Append(MUXC::MenuFlyoutSeparator{});
+      continue;
+    }
+    if (t == "header") {
+      MUXC::MenuFlyoutItem hdr;
+      hdr.Text(Utf8ToWide(node.GetString("label")));
+      hdr.FontFamily(UiFont());
+      hdr.FontSize(12.0);
+      hdr.FontWeight(kWeightSemiBold);
+      hdr.IsEnabled(false);
+      hdr.Foreground(Brush(kColorTextMuted));
+      target.Append(hdr);
+      continue;
+    }
+    if (t == "sub") {
+      MUXC::MenuFlyoutSubItem sub;
+      sub.Text(Utf8ToWide(node.GetString("label")));
+      sub.FontFamily(UiFont());
+      sub.FontSize(13.0);
+      std::string sym = node.GetString("symbol");
+      if (!sym.empty()) {
+        MUXC::FontIcon icon;
+        icon.FontFamily(IconFont());
+        icon.Glyph(MdMapSfSymbol(sym, node.GetString("fallback")));
+        sub.Icon(icon);
+      }
+      if (const MdJsonValue* children = node.Find("children")) {
+        PopulateMenuItems(sub.Items(), *children, on_pick);
+      }
+      target.Append(sub);
+      continue;
+    }
+
+    int64_t item_id = node.GetInt("id", -1);
+    std::string label = node.GetString("label");
+    std::string subtitle = node.GetString("subtitle");
+    if (!subtitle.empty()) {
+      label += "  (";
+      label += subtitle;
+      label += ")";
+    }
+    bool enabled = node.GetBool("enabled", true);
+    bool checked = node.GetBool("checked", false);
+    bool destructive = node.GetBool("destructive", false);
+    std::string sym = node.GetString("symbol");
+    std::string hint = node.GetString("hint");
+
+    if (checked) {
+      MUXC::ToggleMenuFlyoutItem item;
+      item.Text(Utf8ToWide(label));
+      item.IsEnabled(enabled);
+      item.IsChecked(true);
+      style_item(item, destructive);
+      if (!sym.empty()) {
+        MUXC::FontIcon icon;
+        icon.FontFamily(IconFont());
+        icon.Glyph(MdMapSfSymbol(sym, node.GetString("fallback")));
+        item.Icon(icon);
+      }
+      if (!hint.empty()) {
+        item.KeyboardAcceleratorTextOverride(Utf8ToWide(hint));
+      }
+      item.Click([on_pick, item_id](winrt::Windows::Foundation::IInspectable const&,
+                                    MUX::RoutedEventArgs const&) {
+        on_pick(item_id);
+      });
+      target.Append(item);
+    } else {
+      MUXC::MenuFlyoutItem item;
+      item.Text(Utf8ToWide(label));
+      item.IsEnabled(enabled);
+      style_item(item, destructive);
+      if (!sym.empty()) {
+        MUXC::FontIcon icon;
+        icon.FontFamily(IconFont());
+        icon.Glyph(MdMapSfSymbol(sym, node.GetString("fallback")));
+        item.Icon(icon);
+      }
+      if (!hint.empty()) {
+        item.KeyboardAcceleratorTextOverride(Utf8ToWide(hint));
+      }
+      item.Click([on_pick, item_id](winrt::Windows::Foundation::IInspectable const&,
+                                    MUX::RoutedEventArgs const&) {
+        on_pick(item_id);
+      });
+      target.Append(item);
+    }
+  }
+}
+
 void ShowMenuFlyoutAt(MUX::FrameworkElement const& anchor,
                       const MdJsonValue& nodes,
                       MUXCP::FlyoutPlacementMode placement,
                       std::function<void(int64_t)> on_pick) {
-  if (!anchor || !nodes.IsArray() || nodes.array_val.empty() || g_state.blocked) {
+  if (!anchor || !nodes.IsArray() || nodes.array_val.empty() ||
+      IsShellBlocked()) {
     return;
   }
   try {
@@ -1870,7 +1885,7 @@ std::shared_ptr<std::atomic<bool>> GetLifetime() {
 }
 
 bool IsShellBlocked() {
-  return g_state.blocked;
+  return g_state.blocked || IsMainModalDialogOpen();
 }
 
 HMODULE GetDllModule() {
@@ -1898,6 +1913,118 @@ void EmitSettingsEvent(std::string_view id, std::string_view raw_json_value) {
   }
   json.push_back('}');
   EmitEvent("settingsEvent", json);
+}
+
+void EmitSheetEvent(std::string_view sheet_token,
+                    std::string_view id,
+                    std::string_view raw_json_value) {
+  if (sheet_token.empty() || id.empty()) {
+    return;
+  }
+  std::string json = "{\"sheet\":\"";
+  json += MdJsonEscape(sheet_token);
+  json += "\",\"id\":\"";
+  json += MdJsonEscape(id);
+  json.push_back('"');
+  if (!raw_json_value.empty()) {
+    json += ",\"value\":";
+    json += raw_json_value;
+  }
+  json.push_back('}');
+  EmitEvent("sheetEvent", json);
+}
+
+void EmitAlertResult(int64_t request_id,
+                     bool ok,
+                     int button,
+                     std::string_view text,
+                     bool checked) {
+  std::string json = "{\"requestId\":";
+  json += std::to_string(request_id);
+  json += ",\"ok\":";
+  json += ok ? "true" : "false";
+  if (ok) {
+    json += ",\"button\":";
+    json += std::to_string(button);
+    json += ",\"text\":\"";
+    json += MdJsonEscape(text);
+    json += "\",\"checked\":";
+    json += checked ? "true" : "false";
+  }
+  json.push_back('}');
+  EmitEvent("alertResult", json);
+}
+
+void EmitMenuResult(int64_t request_id,
+                    bool ok,
+                    const int64_t* chosen_id) {
+  std::string json = "{\"requestId\":";
+  json += std::to_string(request_id);
+  json += ",\"ok\":";
+  json += ok ? "true" : "false";
+  if (ok) {
+    json += ",\"chosen\":";
+    if (chosen_id) {
+      json += std::to_string(*chosen_id);
+    } else {
+      json += "null";
+    }
+  }
+  json.push_back('}');
+  EmitEvent("menuResult", json);
+}
+
+MUX::XamlRoot GetMainPageXamlRoot() {
+  if (!g_state.shell_on || !g_state.hide_flutter || !g_state.page_hwnd ||
+      !IsWindowVisible(g_state.page_hwnd) || !g_state.page_source) {
+    return nullptr;
+  }
+  try {
+    if (auto content = g_state.page_source.Content()) {
+      return content.XamlRoot();
+    }
+  } catch (...) {
+  }
+  return nullptr;
+}
+
+bool GetVisibleMenuAnchor(MUX::FrameworkElement* out_element, HWND* out_hwnd) {
+  if (!out_element || !out_hwnd || !g_state.shell_on) {
+    return false;
+  }
+  try {
+    if (g_state.hide_flutter && g_state.page_hwnd &&
+        IsWindowVisible(g_state.page_hwnd) && g_state.page_source) {
+      if (auto fe =
+              g_state.page_source.Content().try_as<MUX::FrameworkElement>()) {
+        if (fe.XamlRoot()) {
+          *out_element = fe;
+          *out_hwnd = g_state.page_hwnd;
+          return true;
+        }
+      }
+    }
+    if (g_state.topbar_hwnd && IsWindowVisible(g_state.topbar_hwnd) &&
+        g_state.topbar_root && g_state.topbar_root.XamlRoot()) {
+      *out_element = g_state.topbar_root;
+      *out_hwnd = g_state.topbar_hwnd;
+      return true;
+    }
+    if (g_state.sidebar_hwnd && IsWindowVisible(g_state.sidebar_hwnd) &&
+        g_state.sidebar_root && g_state.sidebar_root.XamlRoot()) {
+      *out_element = g_state.sidebar_root;
+      *out_hwnd = g_state.sidebar_hwnd;
+      return true;
+    }
+  } catch (...) {
+  }
+  return false;
+}
+
+void NotifyMainModalStateChanged() {
+  UpdateDimOverlays();
+  OnMainShellBlockingChanged(g_state.shell_on,
+                             g_state.blocked || IsMainModalDialogOpen());
 }
 
 }  // namespace md_winui_internal
@@ -2358,6 +2485,17 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       return AllocUtf8(ready ? "true" : "false");
     }
 
+    if (name == "capabilities") {
+      bool ready = g_state.sidebar_hwnd != nullptr &&
+                   g_state.topbar_hwnd != nullptr &&
+                   g_state.page_hwnd != nullptr;
+      if (!ready) {
+        return AllocUtf8("{}");
+      }
+      return AllocUtf8(
+          "{\"sheet\":true,\"alert\":true,\"menu\":true,\"toast\":true}");
+    }
+
     if (name == "shellConfig") {
       MdJsonValue args;
       if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
@@ -2410,23 +2548,106 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       bool hide_flutter =
           enable && has_page && !blocked && state.GetBool("hideFlutter", false);
 
+      bool prev_hide_flutter = g_state.hide_flutter;
       g_state.shell_on = enable;
       g_state.blocked = blocked;
       g_state.hide_flutter = hide_flutter;
       g_state.dim = enable ? state.GetDouble("dim", 0.0) : 0.0;
 
       if (enable) {
+        if (prev_hide_flutter && !hide_flutter) {
+          OnMainShellDeactivated();
+        }
         UpdateSidebar(state);
         UpdateTopBar(state);
         UpdateNativePage(state);
       } else {
+        OnMainShellDeactivated();
         UpdateNativePage(MdJsonValue{});
       }
       UpdateDimOverlays();
-      OnMainShellBlockingChanged(g_state.shell_on, g_state.blocked);
+      OnMainShellBlockingChanged(g_state.shell_on,
+                                 g_state.blocked || IsMainModalDialogOpen());
 
       return AllocUtf8(enable ? "{\"ok\":true,\"on\":true}"
                               : "{\"ok\":true,\"on\":false}");
+    }
+
+    if (name == "sheetShow") {
+      if (!g_state.initialized || !g_state.host_hwnd) {
+        return AllocUtf8("false");
+      }
+      MdJsonValue state;
+      if (!json_args || !MdJsonParse(json_args, &state) || !state.IsObject()) {
+        return AllocUtf8("false");
+      }
+      return AllocUtf8(ShowFormSheet(state) ? "true" : "false");
+    }
+
+    if (name == "sheetUpdate") {
+      if (!g_state.initialized) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
+      }
+      MdJsonValue state;
+      if (!json_args || !MdJsonParse(json_args, &state) || !state.IsObject()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      UpdateFormSheet(state);
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "sheetClose") {
+      MdJsonValue args;
+      if (json_args) {
+        MdJsonParse(json_args, &args);
+      }
+      return AllocUtf8(CloseFormSheet(args) ? "true" : "false");
+    }
+
+    if (name == "alert") {
+      if (!g_state.initialized || !g_state.host_hwnd) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
+      }
+      MdJsonValue args;
+      if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      return AllocUtf8(ShowNativeAlert(args)
+                           ? "{\"ok\":true}"
+                           : "{\"ok\":false,\"error\":\"unavailable\"}");
+    }
+
+    if (name == "dismissAlerts") {
+      MdJsonValue args;
+      if (json_args) {
+        MdJsonParse(json_args, &args);
+      }
+      DismissNativeAlerts(args);
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "popUpMenu") {
+      if (!g_state.initialized || !g_state.host_hwnd) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
+      }
+      MdJsonValue args;
+      if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      return AllocUtf8(ShowNativePopUpMenu(args)
+                           ? "{\"ok\":true}"
+                           : "{\"ok\":false,\"error\":\"unavailable\"}");
+    }
+
+    if (name == "toast") {
+      if (!g_state.initialized || !g_state.host_hwnd) {
+        return AllocUtf8("false");
+      }
+      MdJsonValue args;
+      if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
+        return AllocUtf8("false");
+      }
+      return AllocUtf8(ShowNativeToast(args) ? "true" : "false");
     }
 
     if (name == "settingsShow") {
@@ -2458,7 +2679,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
     }
 
     if (name == "ping") {
-      std::string reply = "{\"ok\":true,\"phase\":\"W3\",\"attached\":";
+      std::string reply = "{\"ok\":true,\"phase\":\"W4\",\"attached\":";
       reply += (g_state.sidebar_hwnd && g_state.topbar_hwnd && g_state.page_hwnd)
                    ? "true"
                    : "false";
@@ -2520,7 +2741,7 @@ MD_WINUI_API int md_winui_pretranslate(MSG* msg) {
   if (!msg || !g_state.initialized || !g_state.content_pretranslate) {
     return 0;
   }
-  if (!g_state.shell_on && !IsSettingsWindowOpen()) {
+  if (!g_state.shell_on && !IsSettingsWindowOpen() && !IsAnyDialogWindowOpen()) {
     return 0;
   }
   try {

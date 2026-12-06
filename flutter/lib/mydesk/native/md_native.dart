@@ -14,6 +14,56 @@ const mdNativeChannel = MethodChannel('mydesk/native');
 
 bool get mdNativeAvailable => (isMacOS || isWindows) && !isWeb && !_mdNativeOff();
 
+/// Capabilities reported by the Windows native DLL (probed once per engine).
+/// On macOS all native capabilities are built-in and need no probe.
+Map<String, bool>? _capabilities;
+Future<Map<String, bool>>? _capabilitiesProbe;
+
+/// Probes the native side once for W4 capabilities (sheet, alert, menu, toast).
+/// Old Windows DLLs and Windows session windows (which do not host md_winui.dll)
+/// resolve to an empty map so Flutter fallbacks stay unchanged.
+Future<Map<String, bool>> mdNativeProbeCapabilities() {
+  if (!isWindows || !mdNativeAvailable) {
+    return Future<Map<String, bool>>.value(const {});
+  }
+  if (_capabilities != null) {
+    return Future<Map<String, bool>>.value(_capabilities!);
+  }
+  return _capabilitiesProbe ??= () async {
+    final raw = await mdNativeCall<Map<Object?, Object?>>('capabilities');
+    final map = <String, bool>{};
+    if (raw != null) {
+      for (final entry in raw.entries) {
+        if (entry.key is String && entry.value is bool) {
+          map[entry.key as String] = entry.value as bool;
+        }
+      }
+    }
+    _capabilities = map;
+    return map;
+  }();
+}
+
+/// Disables probed Windows W4 capabilities when the main shell falls back.
+void mdNativeResetCapabilities() {
+  if (isWindows) {
+    _capabilities = const {};
+    _capabilitiesProbe = null;
+  }
+}
+
+bool _mdCap(String name) {
+  if (!mdNativeAvailable) return false;
+  if (isMacOS) return true;
+  if (!isWindows) return false;
+  return _capabilities?[name] == true;
+}
+
+bool get mdNativeSheetsAvailable => _mdCap('sheet');
+bool get mdNativeAlertsAvailable => _mdCap('alert');
+bool get mdNativeMenusAvailable => _mdCap('menu');
+bool get mdNativeToastsAvailable => _mdCap('toast');
+
 /// md-native-shell=N (read once per engine) turns every native piece off —
 /// shell, settings, sheets, alerts and menus — in all windows.
 bool? _off;
@@ -37,11 +87,11 @@ Future<T?> mdNativeCall<T>(String method, [Object? arguments]) async {
   }
 }
 
-/// macOS main window with the native shell: [showToast] as a native HUD
+/// Main window with the native shell: [showToast] as a native HUD
 /// (the window's Flutter view may be hidden). Returns false to let Flutter
 /// draw it; a failed native call falls back to Flutter too.
 bool mdNativeToast(String text, Duration timeout) {
-  if (!isMacOS || _toastFallback || !mdNativeAvailable || !mdNativeToasts) {
+  if (!mdNativeToastsAvailable || _toastFallback || !mdNativeToasts) {
     return false;
   }
   mdNativeCall<bool>('toast', {
@@ -116,7 +166,7 @@ Future<MdAlertReply?> mdNativeAlert({
   ({int index, int seconds, bool auto})? countdown,
   Object? owner,
 }) async {
-  if (!isMacOS || !mdNativeAvailable) return null;
+  if (!mdNativeAlertsAvailable) return null;
   final id = 'a${++_alertSeq}';
   final entry = (owner: owner, id: id);
   _alerts.add(entry);
@@ -142,7 +192,7 @@ var _alertSeq = 0;
 /// manager) opened one of them, so another tab's dismissAll leaves them
 /// alone — also when a later alert of someone else is stacked on top.
 void mdNativeDismissFor(Object owner) {
-  if (!isMacOS) return;
+  if (!mdNativeAlertsAvailable) return;
   _dismissed[owner] = mdNativeDismissCount(owner) + 1;
   final ids = [
     for (final a in _alerts)
@@ -197,7 +247,7 @@ Future<MdAlertReply?> _alertCall(
 }
 
 /// Closes this window's native alert sheet, if any (its reply is -1).
-Future<void> mdNativeDismissAlerts() => isMacOS
+Future<void> mdNativeDismissAlerts() => mdNativeAlertsAvailable
     ? mdNativeCall<void>('dismissAlerts')
     : Future<void>.value();
 
@@ -250,7 +300,7 @@ Future<({bool available, String? value})> mdNativePopUpMenu(
   double gap = 6,
 }) async {
   final box = anchor.findRenderObject() as RenderBox?;
-  if (!isMacOS || !mdNativeAvailable || box == null || !box.hasSize) {
+  if (!mdNativeMenusAvailable || box == null || !box.hasSize) {
     return (available: false, value: null);
   }
   final rect = box.localToGlobal(Offset.zero) & box.size;
