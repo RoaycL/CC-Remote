@@ -7,6 +7,7 @@
 #include <flutter_plugin_registrar.h>
 #include <flutter_windows.h>
 
+#include <commctrl.h>
 #include <knownfolders.h>
 #include <shlobj.h>
 
@@ -18,6 +19,8 @@
 #include <memory>
 #include <unordered_map>
 #include <utility>
+
+#pragma comment(lib, "comctl32.lib")
 
 namespace {
 
@@ -627,6 +630,13 @@ struct SessionPendingEvent {
   std::string payload;
 };
 
+struct SessionWindowState;
+
+struct FileTransferAttachment {
+  std::string session_id;
+  std::weak_ptr<SessionWindowState> session;
+};
+
 struct SessionWindowState {
   HWND owner_hwnd = nullptr;
   HWND view_hwnd = nullptr;
@@ -637,7 +647,7 @@ struct SessionWindowState {
   std::unique_ptr<flutter::MethodChannel<>> channel;
   std::unique_ptr<flutter::MethodChannel<>> chrome_channel;
   std::unique_ptr<flutter::MethodChannel<>> file_transfer_channel;
-  std::string file_transfer_session_id;
+  std::shared_ptr<FileTransferAttachment> file_transfer;
   int64_t next_request_id = 1;
   std::unordered_map<int64_t, std::unique_ptr<flutter::MethodResult<>>>
       pending_alert_results;
@@ -662,8 +672,6 @@ struct SessionWindowState {
   bool chrome_max_nc_pressed = false;
   bool chrome_tracking_nc_leave = false;
   bool in_chrome_layout = false;
-  WNDPROC prev_owner_wndproc = nullptr;
-  WNDPROC prev_view_wndproc = nullptr;
   bool destroyed = false;
   bool delegate_registered = false;
 };
@@ -674,6 +682,7 @@ struct WinuiRuntime {
   HMODULE module = nullptr;
   bool load_attempted = false;
   bool initialized = false;
+  bool shutting_down = false;
 
   md_winui_init_fn init_fn = nullptr;
   md_winui_attach_fn attach_fn = nullptr;
@@ -692,9 +701,8 @@ struct WinuiRuntime {
   MdWinuiHost* main_host = nullptr;
   HWND main_hwnd = nullptr;
   std::unique_ptr<flutter::MethodChannel<>> main_file_transfer_channel;
-  std::unordered_map<HWND, std::unique_ptr<SessionWindowState>> sessions;
+  std::unordered_map<HWND, std::shared_ptr<SessionWindowState>> sessions;
   std::unordered_map<FlutterDesktopPluginRegistrarRef, HWND> registrar_to_hwnd;
-  std::unordered_map<HWND, HWND> view_to_owner;
 };
 
 WinuiRuntime& Runtime() {
@@ -709,6 +717,7 @@ bool RuntimeCall(const char* method,
   if (!rt.initialized || !rt.call_fn || !rt.free_fn || !method) {
     return false;
   }
+  auto free_reply = rt.free_fn;
   char* raw = rt.call_fn(method, json_args.c_str());
   if (!raw) {
     return false;
@@ -716,7 +725,7 @@ bool RuntimeCall(const char* method,
   if (json_reply_out) {
     *json_reply_out = raw;
   }
-  rt.free_fn(raw);
+  free_reply(raw);
   return true;
 }
 
@@ -737,6 +746,9 @@ void ResetRuntimeFunctions(WinuiRuntime& rt) {
 
 bool EnsureRuntimeLoaded(const wchar_t* app_name, md_winui_event_cb event_cb) {
   auto& rt = Runtime();
+  if (rt.shutting_down) {
+    return false;
+  }
   if (rt.initialized) {
     return true;
   }
@@ -861,26 +873,30 @@ void SendRemoteChromeActivate(HWND owner_hwnd,
   RuntimeCall("remoteChromeActivate", json);
 }
 
-SessionWindowState* FindLiveSession(HWND owner_hwnd) {
+std::shared_ptr<SessionWindowState> FindSession(HWND owner_hwnd) {
   auto& rt = Runtime();
   std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
   auto it = rt.sessions.find(owner_hwnd);
-  if (it != rt.sessions.end() && it->second && !it->second->destroyed &&
-      it->second->remote_chrome_attached) {
-    return it->second.get();
-  }
-  return nullptr;
+  return it == rt.sessions.end() ? nullptr : it->second;
 }
 
-SessionWindowState* FindLiveFileTransferSession(HWND owner_hwnd) {
-  auto& rt = Runtime();
-  std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-  auto it = rt.sessions.find(owner_hwnd);
-  if (it != rt.sessions.end() && it->second && !it->second->destroyed &&
-      it->second->file_transfer_attached) {
-    return it->second.get();
+bool HasSessionRemoteChrome(const SessionWindowState& session) {
+  return !session.destroyed && session.remote_chrome_attached;
+}
+
+bool HasSessionFileTransfer(const SessionWindowState& session) {
+  return !session.destroyed && session.file_transfer_attached;
+}
+
+std::shared_ptr<SessionWindowState> LockFileTransferSession(
+    const std::weak_ptr<FileTransferAttachment>& weak_transfer) {
+  auto transfer = weak_transfer.lock();
+  auto session = transfer ? transfer->session.lock() : nullptr;
+  if (!session || !HasSessionFileTransfer(*session) ||
+      session->file_transfer != transfer) {
+    return nullptr;
   }
-  return nullptr;
+  return session;
 }
 
 int ComputeSessionFileTransferTitleHeightPx(const SessionWindowState& session,
@@ -921,15 +937,13 @@ void SendFileTransferActivate(HWND owner_hwnd, bool active) {
   RuntimeCall("fileTransferActivate", json);
 }
 
-void LayoutSessionFileTransfer(SessionWindowState* session) {
-  if (!session || session->destroyed || !session->file_transfer_attached ||
-      !session->owner_hwnd || !IsWindow(session->owner_hwnd)) {
-    return;
-  }
+bool LayoutSessionFileTransfer(SessionWindowState* session) {
   RECT client{};
-  if (!GetClientRect(session->owner_hwnd, &client)) {
-    return;
+  if (!HasSessionFileTransfer(*session) ||
+      !GetClientRect(session->owner_hwnd, &client)) {
+    return false;
   }
+  auto transfer = session->file_transfer;
   int left = static_cast<int>(client.left);
   int top = static_cast<int>(client.top);
   int client_w = static_cast<int>(client.right - client.left);
@@ -960,44 +974,47 @@ void LayoutSessionFileTransfer(SessionWindowState* session) {
   json.push_back('}');
   RuntimeCall("fileTransferLayout", json);
 
-  if (session->view_hwnd && IsWindow(session->view_hwnd)) {
-    bool is_visible =
-        (GetWindowLongPtrW(session->view_hwnd, GWL_STYLE) & WS_VISIBLE) != 0;
-    if (show_flutter) {
-      session->in_ft_layout = true;
-      MoveWindow(session->view_hwnd, left, top + title_h, client_w, view_h,
-                 TRUE);
-      if (!is_visible) {
-        ShowWindow(session->view_hwnd, SW_SHOW);
-        SetWindowPos(session->view_hwnd, HWND_TOP, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE);
-        InvalidateRect(session->view_hwnd, nullptr, FALSE);
-        SetFocus(session->view_hwnd);
-      }
-      session->in_ft_layout = false;
-    } else {
-      HWND focused = GetFocus();
-      bool had_focus =
-          is_visible && focused && IsHwndOrChild(session->view_hwnd, focused);
-      session->in_ft_layout = true;
-      SetWindowPos(session->view_hwnd, nullptr, left, top, client_w, client_h,
-                   SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);
-      session->in_ft_layout = false;
-      if (had_focus && session->file_transfer_hwnd) {
-        RuntimeCall("fileTransferFocus", MakeOwnerHwndJson(session->owner_hwnd));
-      }
-    }
+  if (!HasSessionFileTransfer(*session) ||
+      session->file_transfer != transfer || !IsWindow(session->view_hwnd) ||
+      !IsWindow(session->file_transfer_hwnd)) {
+    return false;
   }
+
+  HWND view = session->view_hwnd;
+  bool is_visible = (GetWindowLongPtrW(view, GWL_STYLE) & WS_VISIBLE) != 0;
+  HWND focused = GetFocus();
+  bool had_focus = is_visible && focused && IsHwndOrChild(view, focused);
+  UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+  if (!show_flutter) {
+    flags |= SWP_HIDEWINDOW;
+  } else if (!is_visible) {
+    flags |= SWP_SHOWWINDOW;
+  }
+  session->in_ft_layout = true;
+  // Keep the Flutter view first for the multi-window plugin's refresh.
+  BOOL moved = SetWindowPos(view, HWND_TOP, left,
+                            show_flutter ? top + title_h : top, client_w,
+                            show_flutter ? view_h : client_h, flags);
+  session->in_ft_layout = false;
+  if (!moved || !HasSessionFileTransfer(*session) ||
+      session->file_transfer != transfer || session->view_hwnd != view) {
+    return false;
+  }
+  if (show_flutter && !is_visible) {
+    InvalidateRect(view, nullptr, FALSE);
+    SetFocus(view);
+  } else if (!show_flutter && had_focus && session->file_transfer_hwnd) {
+    RuntimeCall("fileTransferFocus", MakeOwnerHwndJson(session->owner_hwnd));
+  }
+  return HasSessionFileTransfer(*session) && session->file_transfer == transfer &&
+         session->view_hwnd == view && IsWindow(session->file_transfer_hwnd);
 }
 
-void LayoutSessionRemoteChrome(SessionWindowState* session) {
-  if (!session || session->destroyed || !session->remote_chrome_attached ||
-      !session->owner_hwnd || !IsWindow(session->owner_hwnd)) {
-    return;
-  }
+bool LayoutSessionRemoteChrome(SessionWindowState* session) {
   RECT client{};
-  if (!GetClientRect(session->owner_hwnd, &client)) {
-    return;
+  if (!HasSessionRemoteChrome(*session) ||
+      !GetClientRect(session->owner_hwnd, &client)) {
+    return false;
   }
   int left = static_cast<int>(client.left);
   int top = static_cast<int>(client.top);
@@ -1024,35 +1041,41 @@ void LayoutSessionRemoteChrome(SessionWindowState* session) {
   json.push_back('}');
   RuntimeCall("remoteChromeLayout", json);
 
-  if (session->view_hwnd && IsWindow(session->view_hwnd)) {
-    session->in_chrome_layout = true;
-    MoveWindow(session->view_hwnd, left, top + bar_h, client_w, view_h, TRUE);
-    session->in_chrome_layout = false;
+  if (!HasSessionRemoteChrome(*session) || !IsWindow(session->view_hwnd)) {
+    return false;
   }
+  session->in_chrome_layout = true;
+  // The multi-window plugin refreshes the owner's first child.
+  BOOL moved = SetWindowPos(session->view_hwnd, HWND_TOP, left, top + bar_h,
+                            client_w, view_h,
+                            SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+  session->in_chrome_layout = false;
+  return moved && HasSessionRemoteChrome(*session);
 }
 
 LRESULT CALLBACK SessionViewSubclassProc(HWND hwnd,
                                          UINT msg,
                                          WPARAM wparam,
-                                         LPARAM lparam) {
-  auto& rt = Runtime();
-  SessionWindowState* session = nullptr;
-  WNDPROC prev = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-    auto vit = rt.view_to_owner.find(hwnd);
-    if (vit != rt.view_to_owner.end()) {
-      auto sit = rt.sessions.find(vit->second);
-      if (sit != rt.sessions.end() && sit->second) {
-        session = sit->second.get();
-        prev = session->prev_view_wndproc;
-      }
+                                         LPARAM lparam,
+                                         UINT_PTR id,
+                                         DWORD_PTR owner) {
+  auto session = FindSession(reinterpret_cast<HWND>(owner));
+  if (msg == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, &SessionViewSubclassProc, id);
+    if (session && session->view_hwnd == hwnd) {
+      session->view_hwnd = nullptr;
     }
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
   }
-  if (session && msg == WM_WINDOWPOSCHANGING && !session->destroyed &&
-      lparam != 0 && session->owner_hwnd && IsWindow(session->owner_hwnd)) {
+
+  if (session && session->view_hwnd == hwnd && msg == WM_WINDOWPOSCHANGING &&
+      !session->destroyed && lparam != 0) {
+    auto* wp = reinterpret_cast<WINDOWPOS*>(lparam);
+    // The multi-window plugin uses a zero-width resize to resend metrics.
+    if (!(wp->flags & SWP_NOSIZE) && wp->cx == 0) {
+      return DefSubclassProc(hwnd, msg, wparam, lparam);
+    }
     if (session->remote_chrome_attached && !session->in_chrome_layout) {
-      auto* wp = reinterpret_cast<WINDOWPOS*>(lparam);
       if (!(wp->flags & SWP_NOSIZE) || !(wp->flags & SWP_NOMOVE)) {
         RECT client{};
         if (GetClientRect(session->owner_hwnd, &client)) {
@@ -1069,7 +1092,6 @@ LRESULT CALLBACK SessionViewSubclassProc(HWND hwnd,
         }
       }
     } else if (session->file_transfer_attached && !session->in_ft_layout) {
-      auto* wp = reinterpret_cast<WINDOWPOS*>(lparam);
       bool show_flutter =
           session->ft_showing_flutter && !session->ft_conflict_open;
       if (show_flutter) {
@@ -1094,41 +1116,23 @@ LRESULT CALLBACK SessionViewSubclassProc(HWND hwnd,
         wp->flags |= SWP_HIDEWINDOW;
       }
     }
-  } else if (msg == WM_NCDESTROY) {
-    {
-      std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-      rt.view_to_owner.erase(hwnd);
-    }
-    if (prev &&
-        reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC)) ==
-            &SessionViewSubclassProc) {
-      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(prev));
-    }
-    if (session) {
-      session->prev_view_wndproc = nullptr;
-    }
   }
-  return prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
-              : DefWindowProcW(hwnd, msg, wparam, lparam);
+  return DefSubclassProc(hwnd, msg, wparam, lparam);
 }
 
 LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
                                           UINT msg,
                                           WPARAM wparam,
-                                          LPARAM lparam) {
-  auto& rt = Runtime();
-  SessionWindowState* session = nullptr;
-  WNDPROC prev = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-    auto sit = rt.sessions.find(hwnd);
-    if (sit != rt.sessions.end() && sit->second) {
-      session = sit->second.get();
-      prev = session->prev_owner_wndproc;
-    }
+                                          LPARAM lparam,
+                                          UINT_PTR id,
+                                          DWORD_PTR) {
+  if (msg == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, &SessionOwnerSubclassProc, id);
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
   }
 
-  if (session && session->remote_chrome_attached && !session->destroyed) {
+  auto session = FindSession(hwnd);
+  if (session && HasSessionRemoteChrome(*session)) {
     switch (msg) {
       case WM_NCHITTEST:
         if (!session->chrome_fullscreen) {
@@ -1215,22 +1219,16 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
         break;
 
       case WM_SIZE: {
-        LRESULT r = prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
-                         : DefWindowProcW(hwnd, msg, wparam, lparam);
+        LRESULT r = DefSubclassProc(hwnd, msg, wparam, lparam);
         if (wparam != SIZE_MINIMIZED) {
-          if (SessionWindowState* live = FindLiveSession(hwnd)) {
-            LayoutSessionRemoteChrome(live);
-          }
+          LayoutSessionRemoteChrome(session.get());
         }
         return r;
       }
 
       case WM_DPICHANGED: {
-        LRESULT r = prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
-                         : DefWindowProcW(hwnd, msg, wparam, lparam);
-        if (SessionWindowState* live = FindLiveSession(hwnd)) {
-          LayoutSessionRemoteChrome(live);
-        }
+        LRESULT r = DefSubclassProc(hwnd, msg, wparam, lparam);
+        LayoutSessionRemoteChrome(session.get());
         return r;
       }
 
@@ -1244,18 +1242,16 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
                    static_cast<LONG>(static_cast<SHORT>(HIWORD(pos)))};
           click_in_chrome = IsPointInHwnd(session->chrome_hwnd, pt);
         }
-        LRESULT r = prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
-                         : DefWindowProcW(hwnd, msg, wparam, lparam);
-        if (FindLiveSession(hwnd)) {
+        LRESULT r = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if (HasSessionRemoteChrome(*session)) {
           SendRemoteChromeActivate(hwnd, active, click_in_chrome);
         }
         return r;
       }
 
       case WM_EXITSIZEMOVE: {
-        LRESULT r = prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
-                         : DefWindowProcW(hwnd, msg, wparam, lparam);
-        if (FindLiveSession(hwnd)) {
+        LRESULT r = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if (HasSessionRemoteChrome(*session)) {
           RuntimeCall("remoteChromeRestoreCanvas", MakeOwnerHwndJson(hwnd));
         }
         return r;
@@ -1264,7 +1260,7 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
       default:
         break;
     }
-  } else if (session && session->file_transfer_attached && !session->destroyed) {
+  } else if (session && HasSessionFileTransfer(*session)) {
     switch (msg) {
       case WM_NCHITTEST: {
         POINT pt{static_cast<LONG>(static_cast<SHORT>(LOWORD(lparam))),
@@ -1341,7 +1337,7 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
           bool fire = session->ft_max_nc_pressed;
           session->ft_max_nc_pressed = false;
           SendFileTransferNcState(hwnd, false, false);
-          if (fire) {
+          if (fire && HasSessionFileTransfer(*session)) {
             PostMessageW(hwnd, WM_SYSCOMMAND,
                          IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
           }
@@ -1350,31 +1346,24 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
         break;
 
       case WM_SIZE: {
-        LRESULT r = prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
-                         : DefWindowProcW(hwnd, msg, wparam, lparam);
+        LRESULT r = DefSubclassProc(hwnd, msg, wparam, lparam);
         if (wparam != SIZE_MINIMIZED) {
-          if (SessionWindowState* live = FindLiveFileTransferSession(hwnd)) {
-            LayoutSessionFileTransfer(live);
-          }
+          LayoutSessionFileTransfer(session.get());
         }
         return r;
       }
 
       case WM_DPICHANGED: {
-        LRESULT r = prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
-                         : DefWindowProcW(hwnd, msg, wparam, lparam);
-        if (SessionWindowState* live = FindLiveFileTransferSession(hwnd)) {
-          LayoutSessionFileTransfer(live);
-        }
+        LRESULT r = DefSubclassProc(hwnd, msg, wparam, lparam);
+        LayoutSessionFileTransfer(session.get());
         return r;
       }
 
       case WM_ACTIVATE: {
         WORD act = LOWORD(wparam);
         bool active = (act != WA_INACTIVE);
-        LRESULT r = prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
-                         : DefWindowProcW(hwnd, msg, wparam, lparam);
-        if (FindLiveFileTransferSession(hwnd)) {
+        LRESULT r = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if (HasSessionFileTransfer(*session)) {
           SendFileTransferActivate(hwnd, active);
         }
         return r;
@@ -1385,53 +1374,38 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
     }
   }
 
-  if (msg == WM_NCDESTROY) {
-    if (prev &&
-        reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC)) ==
-            &SessionOwnerSubclassProc) {
-      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(prev));
-    }
-    if (session) {
-      session->prev_owner_wndproc = nullptr;
-    }
-  }
+  return DefSubclassProc(hwnd, msg, wparam, lparam);
+}
 
-  return prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
-              : DefWindowProcW(hwnd, msg, wparam, lparam);
+bool InstallSessionSubclasses(const SessionWindowState& session) {
+  if (!SetWindowSubclass(session.view_hwnd, &SessionViewSubclassProc, 0,
+                         reinterpret_cast<DWORD_PTR>(session.owner_hwnd))) {
+    return false;
+  }
+  if (!SetWindowSubclass(session.owner_hwnd, &SessionOwnerSubclassProc, 0, 0)) {
+    RemoveWindowSubclass(session.view_hwnd, &SessionViewSubclassProc, 0);
+    return false;
+  }
+  return true;
+}
+
+void RemoveUnusedSessionSubclasses(const SessionWindowState& session) {
+  if (!session.remote_chrome_attached && !session.file_transfer_attached) {
+    RemoveWindowSubclass(session.view_hwnd, &SessionViewSubclassProc, 0);
+    RemoveWindowSubclass(session.owner_hwnd, &SessionOwnerSubclassProc, 0);
+  }
 }
 
 void UnsubclassSessionRemoteChrome(SessionWindowState* session) {
-  if (!session) {
-    return;
-  }
-  auto& rt = Runtime();
-  if (session->view_hwnd) {
-    {
-      std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-      rt.view_to_owner.erase(session->view_hwnd);
-    }
-    if (session->prev_view_wndproc && IsWindow(session->view_hwnd) &&
-        reinterpret_cast<WNDPROC>(
-            GetWindowLongPtrW(session->view_hwnd, GWLP_WNDPROC)) ==
-            &SessionViewSubclassProc) {
-      SetWindowLongPtrW(session->view_hwnd, GWLP_WNDPROC,
-                        reinterpret_cast<LONG_PTR>(session->prev_view_wndproc));
-    }
-    session->prev_view_wndproc = nullptr;
-  }
-  if (session->owner_hwnd && session->prev_owner_wndproc) {
-    if (IsWindow(session->owner_hwnd) &&
-        reinterpret_cast<WNDPROC>(
-            GetWindowLongPtrW(session->owner_hwnd, GWLP_WNDPROC)) ==
-            &SessionOwnerSubclassProc) {
-      SetWindowLongPtrW(
-          session->owner_hwnd, GWLP_WNDPROC,
-          reinterpret_cast<LONG_PTR>(session->prev_owner_wndproc));
-    }
-    session->prev_owner_wndproc = nullptr;
-  }
   session->remote_chrome_attached = false;
   session->chrome_hwnd = nullptr;
+  RemoveUnusedSessionSubclasses(*session);
+}
+
+void ReplyAlertCancelled(flutter::MethodResult<>& result) {
+  flutter::EncodableMap reply{
+      {flutter::EncodableValue("button"), flutter::EncodableValue(-1)}};
+  result.Success(flutter::EncodableValue(std::move(reply)));
 }
 
 void DetachSessionFileTransfer(SessionWindowState* session,
@@ -1443,45 +1417,23 @@ void DetachSessionFileTransfer(SessionWindowState* session,
   bool was_attached = session->file_transfer_attached;
   session->file_transfer_attached = false;
   session->file_transfer_hwnd = nullptr;
-  session->file_transfer_session_id.clear();
+  session->file_transfer.reset();
   session->ft_showing_flutter = false;
   session->ft_conflict_open = false;
   session->ft_max_nc_pressed = false;
   session->ft_tracking_nc_leave = false;
 
+  auto conflicts = std::move(session->pending_ft_overwrite_results);
+  session->pending_ft_overwrite_results.clear();
+
   if (was_attached) {
-    auto& rt = Runtime();
-    if (session->view_hwnd) {
-      {
-        std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-        rt.view_to_owner.erase(session->view_hwnd);
-      }
-      if (session->prev_view_wndproc && IsWindow(session->view_hwnd) &&
-          reinterpret_cast<WNDPROC>(
-              GetWindowLongPtrW(session->view_hwnd, GWLP_WNDPROC)) ==
-              &SessionViewSubclassProc) {
-        SetWindowLongPtrW(
-            session->view_hwnd, GWLP_WNDPROC,
-            reinterpret_cast<LONG_PTR>(session->prev_view_wndproc));
-      }
-      session->prev_view_wndproc = nullptr;
-    }
-    if (session->owner_hwnd && session->prev_owner_wndproc) {
-      if (IsWindow(session->owner_hwnd) &&
-          reinterpret_cast<WNDPROC>(
-              GetWindowLongPtrW(session->owner_hwnd, GWLP_WNDPROC)) ==
-              &SessionOwnerSubclassProc) {
-        SetWindowLongPtrW(
-            session->owner_hwnd, GWLP_WNDPROC,
-            reinterpret_cast<LONG_PTR>(session->prev_owner_wndproc));
-      }
-      session->prev_owner_wndproc = nullptr;
-    }
+    RemoveUnusedSessionSubclasses(*session);
     if (session->owner_hwnd) {
       RuntimeCall("fileTransferDetach", MakeOwnerHwndJson(session->owner_hwnd));
     }
-    if (restore_view && session->owner_hwnd && IsWindow(session->owner_hwnd) &&
-        session->view_hwnd && IsWindow(session->view_hwnd)) {
+    if (restore_view && !session->destroyed &&
+        !session->file_transfer_attached && !session->remote_chrome_attached &&
+        IsWindow(session->view_hwnd)) {
       RECT client{};
       if (GetClientRect(session->owner_hwnd, &client)) {
         MoveWindow(session->view_hwnd, static_cast<int>(client.left),
@@ -1489,39 +1441,33 @@ void DetachSessionFileTransfer(SessionWindowState* session,
                    static_cast<int>(client.right - client.left),
                    static_cast<int>(client.bottom - client.top), TRUE);
       }
-      ShowWindow(session->view_hwnd, SW_SHOW);
+      if (!session->destroyed && !session->file_transfer_attached &&
+          !session->remote_chrome_attached && session->view_hwnd) {
+        ShowWindow(session->view_hwnd, SW_SHOW);
+      }
     }
   }
 
-  if (reply_pending) {
-    auto conflicts = std::move(session->pending_ft_overwrite_results);
-    session->pending_ft_overwrite_results.clear();
+  if (reply_pending && session->registrar) {
     for (auto& kv : conflicts) {
       if (kv.second) {
-        kv.second->Success();
+        ReplyAlertCancelled(*kv.second);
       }
     }
-  } else {
-    session->pending_ft_overwrite_results.clear();
   }
 }
 
-void DeliverFileTransferDirResult(HWND owner_hwnd,
-                                  bool local,
-                                  const std::string& request_id,
-                                  const flutter::EncodableValue* value,
-                                  const std::string* error_message) {
-  auto& rt = Runtime();
-  bool alive = false;
-  {
-    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-    auto it = rt.sessions.find(owner_hwnd);
-    alive = (it != rt.sessions.end() && it->second && !it->second->destroyed &&
-             it->second->file_transfer_attached);
-  }
-  if (!alive) {
+void DeliverFileTransferDirResult(
+    const std::weak_ptr<FileTransferAttachment>& weak_transfer,
+    bool local,
+    const std::string& request_id,
+    const flutter::EncodableValue* value,
+    const std::string* error_message) {
+  auto session = LockFileTransferSession(weak_transfer);
+  if (!session) {
     return;
   }
+  HWND owner_hwnd = session->owner_hwnd;
   flutter::EncodableMap payload;
   if (value) {
     if (const auto* m = std::get_if<flutter::EncodableMap>(value)) {
@@ -1542,21 +1488,16 @@ void DeliverFileTransferDirResult(HWND owner_hwnd,
                   flutter::EncodableValue(std::move(payload))));
 }
 
-void DeliverFileTransferSendDone(HWND owner_hwnd,
-                                 bool local,
-                                 bool ok,
-                                 const std::string* error_message) {
-  auto& rt = Runtime();
-  bool alive = false;
-  {
-    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-    auto it = rt.sessions.find(owner_hwnd);
-    alive = (it != rt.sessions.end() && it->second && !it->second->destroyed &&
-             it->second->file_transfer_attached);
-  }
-  if (!alive) {
+void DeliverFileTransferSendDone(
+    const std::weak_ptr<FileTransferAttachment>& weak_transfer,
+    bool local,
+    bool ok,
+    const std::string* error_message) {
+  auto session = LockFileTransferSession(weak_transfer);
+  if (!session) {
     return;
   }
+  HWND owner_hwnd = session->owner_hwnd;
   flutter::EncodableMap payload;
   payload[flutter::EncodableValue("ownerHwnd")] =
       flutter::EncodableValue(HwndToInt64(owner_hwnd));
@@ -1571,19 +1512,14 @@ void DeliverFileTransferSendDone(HWND owner_hwnd,
                   flutter::EncodableValue(std::move(payload))));
 }
 
-void DeliverFileTransferActionError(HWND owner_hwnd,
-                                    const std::string& message) {
-  auto& rt = Runtime();
-  bool alive = false;
-  {
-    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-    auto it = rt.sessions.find(owner_hwnd);
-    alive = (it != rt.sessions.end() && it->second && !it->second->destroyed &&
-             it->second->file_transfer_attached);
-  }
-  if (!alive) {
+void DeliverFileTransferActionError(
+    const std::weak_ptr<FileTransferAttachment>& weak_transfer,
+    const std::string& message) {
+  auto session = LockFileTransferSession(weak_transfer);
+  if (!session) {
     return;
   }
+  HWND owner_hwnd = session->owner_hwnd;
   flutter::EncodableMap payload;
   payload[flutter::EncodableValue("ownerHwnd")] =
       flutter::EncodableValue(HwndToInt64(owner_hwnd));
@@ -1594,18 +1530,13 @@ void DeliverFileTransferActionError(HWND owner_hwnd,
                   flutter::EncodableValue(std::move(payload))));
 }
 
-void OnRemoteChromeActionComplete(HWND owner_hwnd, int64_t seq) {
-  auto& rt = Runtime();
-  bool alive = false;
-  {
-    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-    auto it = rt.sessions.find(owner_hwnd);
-    alive = (it != rt.sessions.end() && it->second && !it->second->destroyed &&
-             it->second->remote_chrome_attached);
-  }
-  if (!alive) {
+void OnRemoteChromeActionComplete(
+    const std::weak_ptr<SessionWindowState>& weak_session, int64_t seq) {
+  auto session = weak_session.lock();
+  if (!session || !HasSessionRemoteChrome(*session)) {
     return;
   }
+  HWND owner_hwnd = session->owner_hwnd;
   std::string json = "{\"ownerHwnd\":";
   json += std::to_string(HwndToInt64(owner_hwnd));
   json += ",\"seq\":";
@@ -1614,7 +1545,7 @@ void OnRemoteChromeActionComplete(HWND owner_hwnd, int64_t seq) {
   RuntimeCall("remoteChromeActionDone", json);
 }
 
-void DrainSessionEvents(SessionWindowState* session) {
+void DrainSessionEvents(const std::shared_ptr<SessionWindowState>& session) {
   if (!session || session->destroyed) {
     return;
   }
@@ -1658,12 +1589,20 @@ void DrainSessionEvents(SessionWindowState* session) {
         auto res = std::move(ft_it->second);
         session->pending_ft_overwrite_results.erase(ft_it);
         session->ft_conflict_open = false;
-        if (session->file_transfer_attached && !session->destroyed) {
+        auto transfer = session->file_transfer;
+        if (HasSessionFileTransfer(*session)) {
           RuntimeCall("fileTransferConflictDone",
                       MakeOwnerHwndJson(session->owner_hwnd));
-          LayoutSessionFileTransfer(session);
+          if (session->file_transfer == transfer) {
+            LayoutSessionFileTransfer(session.get());
+          }
         }
-        if (!res) {
+        if (!res || !session->registrar) {
+          continue;
+        }
+        if (!HasSessionFileTransfer(*session) ||
+            session->file_transfer != transfer) {
+          ReplyAlertCancelled(*res);
           continue;
         }
         if (!ok) {
@@ -1756,7 +1695,7 @@ void DrainSessionEvents(SessionWindowState* session) {
         }
       }
       if (!session->chrome_channel) {
-        OnRemoteChromeActionComplete(session->owner_hwnd, seq);
+        OnRemoteChromeActionComplete(session, seq);
         continue;
       }
       flutter::EncodableMap args_map;
@@ -1768,19 +1707,21 @@ void DrainSessionEvents(SessionWindowState* session) {
       if (act_it != map->end()) {
         args_map.emplace(flutter::EncodableValue("action"), act_it->second);
       }
-      HWND owner = session->owner_hwnd;
+      std::weak_ptr<SessionWindowState> weak_session = session;
       session->chrome_channel->InvokeMethod(
           "action",
           std::make_unique<flutter::EncodableValue>(std::move(args_map)),
           std::make_unique<flutter::MethodResultFunctions<>>(
-              [owner, seq](const flutter::EncodableValue*) {
-                OnRemoteChromeActionComplete(owner, seq);
+              [weak_session, seq](const flutter::EncodableValue*) {
+                OnRemoteChromeActionComplete(weak_session, seq);
               },
-              [owner, seq](const std::string&, const std::string&,
-                           const flutter::EncodableValue*) {
-                OnRemoteChromeActionComplete(owner, seq);
+              [weak_session, seq](const std::string&, const std::string&,
+                                  const flutter::EncodableValue*) {
+                OnRemoteChromeActionComplete(weak_session, seq);
               },
-              [owner, seq]() { OnRemoteChromeActionComplete(owner, seq); }));
+              [weak_session, seq]() {
+                OnRemoteChromeActionComplete(weak_session, seq);
+              }));
     } else if (ev.name == "remoteChromeMenuResult") {
       auto pit = session->pending_chrome_menu_results.find(req_id);
       if (pit == session->pending_chrome_menu_results.end()) {
@@ -1834,26 +1775,28 @@ void DrainSessionEvents(SessionWindowState* session) {
       copy_field("current");
       copy_field("includeHidden");
       copy_field("navigation");
-      HWND owner = session->owner_hwnd;
+      std::weak_ptr<FileTransferAttachment> weak_transfer =
+          session->file_transfer;
       session->file_transfer_channel->InvokeMethod(
           local ? "readLocalDirectory" : "readRemoteDirectory",
           std::make_unique<flutter::EncodableValue>(std::move(args_map)),
           std::make_unique<flutter::MethodResultFunctions<>>(
-              [owner, local, request_id](const flutter::EncodableValue* val) {
-                DeliverFileTransferDirResult(owner, local, request_id, val,
-                                             nullptr);
+              [weak_transfer, local, request_id](
+                  const flutter::EncodableValue* val) {
+                DeliverFileTransferDirResult(weak_transfer, local, request_id,
+                                             val, nullptr);
               },
-              [owner, local, request_id](const std::string&,
-                                         const std::string& msg,
-                                         const flutter::EncodableValue*) {
+              [weak_transfer, local, request_id](
+                  const std::string&, const std::string& msg,
+                  const flutter::EncodableValue*) {
                 std::string err = msg.empty() ? "Directory read failed" : msg;
-                DeliverFileTransferDirResult(owner, local, request_id, nullptr,
-                                             &err);
+                DeliverFileTransferDirResult(weak_transfer, local, request_id,
+                                             nullptr, &err);
               },
-              [owner, local, request_id]() {
+              [weak_transfer, local, request_id]() {
                 std::string err = "Directory read unimplemented";
-                DeliverFileTransferDirResult(owner, local, request_id, nullptr,
-                                             &err);
+                DeliverFileTransferDirResult(weak_transfer, local, request_id,
+                                             nullptr, &err);
               }));
     } else if (ev.name == "fileTransferCommitDir") {
       if (!session->file_transfer_channel || !session->file_transfer_attached) {
@@ -1887,21 +1830,23 @@ void DrainSessionEvents(SessionWindowState* session) {
           args_map.emplace(flutter::EncodableValue(key), it->second);
         }
       }
-      HWND owner = session->owner_hwnd;
+      std::weak_ptr<FileTransferAttachment> weak_transfer =
+          session->file_transfer;
       session->file_transfer_channel->InvokeMethod(
           "sendFiles",
           std::make_unique<flutter::EncodableValue>(std::move(args_map)),
           std::make_unique<flutter::MethodResultFunctions<>>(
-              [owner, local](const flutter::EncodableValue*) {
-                DeliverFileTransferSendDone(owner, local, true, nullptr);
+              [weak_transfer, local](const flutter::EncodableValue*) {
+                DeliverFileTransferSendDone(weak_transfer, local, true, nullptr);
               },
-              [owner, local](const std::string&, const std::string& msg,
-                             const flutter::EncodableValue*) {
-                DeliverFileTransferSendDone(owner, local, false, &msg);
+              [weak_transfer, local](const std::string&,
+                                     const std::string& msg,
+                                     const flutter::EncodableValue*) {
+                DeliverFileTransferSendDone(weak_transfer, local, false, &msg);
               },
-              [owner, local]() {
+              [weak_transfer, local]() {
                 std::string err = "sendFiles unimplemented";
-                DeliverFileTransferSendDone(owner, local, false, &err);
+                DeliverFileTransferSendDone(weak_transfer, local, false, &err);
               }));
     } else if (ev.name == "fileTransferJobAction") {
       if (!session->file_transfer_channel || !session->file_transfer_attached) {
@@ -1925,18 +1870,20 @@ void DrainSessionEvents(SessionWindowState* session) {
           args_map.emplace(flutter::EncodableValue(key), it->second);
         }
       }
-      HWND owner = session->owner_hwnd;
+      std::weak_ptr<FileTransferAttachment> weak_transfer =
+          session->file_transfer;
       session->file_transfer_channel->InvokeMethod(
           action,
           std::make_unique<flutter::EncodableValue>(std::move(args_map)),
           std::make_unique<flutter::MethodResultFunctions<>>(
               [](const flutter::EncodableValue*) {},
-              [owner](const std::string&, const std::string& msg,
-                      const flutter::EncodableValue*) {
-                DeliverFileTransferActionError(owner, msg);
+              [weak_transfer](const std::string&, const std::string& msg,
+                              const flutter::EncodableValue*) {
+                DeliverFileTransferActionError(weak_transfer, msg);
               },
-              [owner]() {
-                DeliverFileTransferActionError(owner, "Job action unavailable");
+              [weak_transfer]() {
+                DeliverFileTransferActionError(weak_transfer,
+                                               "Job action unavailable");
               }));
     }
   }
@@ -1949,7 +1896,9 @@ void MarkSessionWindowDestroyed(SessionWindowState* session,
   }
   bool was_destroyed = session->destroyed;
   session->destroyed = true;
-  UnsubclassSessionRemoteChrome(session);
+  if (session->remote_chrome_attached) {
+    UnsubclassSessionRemoteChrome(session);
+  }
   DetachSessionFileTransfer(session, reply_pending, /*restore_view=*/false);
   if (!was_destroyed && session->owner_hwnd) {
     RuntimeCall("sessionUnregister", MakeOwnerHwndJson(session->owner_hwnd));
@@ -1963,7 +1912,7 @@ void MarkSessionWindowDestroyed(SessionWindowState* session,
     session->pending_alert_results.clear();
     for (auto& kv : alerts) {
       if (kv.second) {
-        kv.second->Success();
+        ReplyAlertCancelled(*kv.second);
       }
     }
     auto menus = std::move(session->pending_menu_results);
@@ -1995,16 +1944,8 @@ bool SessionTopLevelWindowProc(HWND hwnd,
                                LRESULT* result) {
   (void)wparam;
   (void)lparam;
-  auto& rt = Runtime();
-  SessionWindowState* session = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-    auto it = rt.sessions.find(hwnd);
-    if (it != rt.sessions.end() && it->second.get() == user_data) {
-      session = it->second.get();
-    }
-  }
-  if (!session) {
+  auto session = FindSession(hwnd);
+  if (!session || session.get() != user_data) {
     return false;
   }
   if (message == MdWinuiHost::kWmEvent) {
@@ -2015,7 +1956,7 @@ bool SessionTopLevelWindowProc(HWND hwnd,
     return true;
   }
   if (message == WM_DESTROY) {
-    MarkSessionWindowDestroyed(session, /*reply_pending=*/true);
+    MarkSessionWindowDestroyed(session.get(), /*reply_pending=*/true);
     return false;
   }
   return false;
@@ -2023,7 +1964,7 @@ bool SessionTopLevelWindowProc(HWND hwnd,
 
 void OnSessionRegistrarDestroyed(FlutterDesktopPluginRegistrarRef registrar) {
   auto& rt = Runtime();
-  std::unique_ptr<SessionWindowState> session;
+  std::shared_ptr<SessionWindowState> session;
   {
     std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
     auto rit = rt.registrar_to_hwnd.find(registrar);
@@ -2040,11 +1981,12 @@ void OnSessionRegistrarDestroyed(FlutterDesktopPluginRegistrarRef registrar) {
   if (!session) {
     return;
   }
-  if (session->delegate_registered && session->registrar) {
+  if (session->delegate_registered) {
     FlutterDesktopPluginRegistrarUnregisterTopLevelWindowProcDelegate(
-        session->registrar, &SessionTopLevelWindowProc);
+        registrar, &SessionTopLevelWindowProc);
     session->delegate_registered = false;
   }
+  session->registrar = nullptr;
   MarkSessionWindowDestroyed(session.get(), /*reply_pending=*/false);
   if (session->file_transfer_channel) {
     session->file_transfer_channel->SetMethodCallHandler(nullptr);
@@ -2061,18 +2003,11 @@ void OnSessionRegistrarDestroyed(FlutterDesktopPluginRegistrarRef registrar) {
 }
 
 void HandleFileTransferMethodCall(
-    HWND owner_hwnd,
+    const std::shared_ptr<SessionWindowState>& session,
     const flutter::MethodCall<>& call,
     std::unique_ptr<flutter::MethodResult<>> result) {
   auto& rt = Runtime();
-  SessionWindowState* session = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-    auto it = rt.sessions.find(owner_hwnd);
-    if (it != rt.sessions.end()) {
-      session = it->second.get();
-    }
-  }
+  HWND owner_hwnd = session ? session->owner_hwnd : nullptr;
 
   const std::string& method = call.method_name();
   if (method == "available") {
@@ -2111,6 +2046,8 @@ void HandleFileTransferMethodCall(
       return;
     }
 
+    auto transfer = std::make_shared<FileTransferAttachment>(
+        FileTransferAttachment{std::move(session_id), session});
     flutter::EncodableMap req = *raw_map;
     req[flutter::EncodableValue("ownerHwnd")] =
         flutter::EncodableValue(HwndToInt64(owner_hwnd));
@@ -2123,13 +2060,16 @@ void HandleFileTransferMethodCall(
                      MdWinuiHost::EncodableToJson(
                          flutter::EncodableValue(std::move(req))),
                      &reply) ||
-        !IsOkReply(reply) || !MdWinuiHost::JsonToEncodable(reply, &parsed)) {
+        !IsOkReply(reply)) {
       result->Success(flutter::EncodableValue(false));
       return;
     }
 
     HWND island_hwnd = nullptr;
-    if (const auto* rmap = std::get_if<flutter::EncodableMap>(&parsed)) {
+    const auto* rmap = MdWinuiHost::JsonToEncodable(reply, &parsed)
+                           ? std::get_if<flutter::EncodableMap>(&parsed)
+                           : nullptr;
+    if (rmap) {
       auto iit = rmap->find(flutter::EncodableValue("islandHwnd"));
       if (iit != rmap->end()) {
         if (const auto* i64 = std::get_if<int64_t>(&iit->second)) {
@@ -2139,30 +2079,30 @@ void HandleFileTransferMethodCall(
         }
       }
     }
-    if (!island_hwnd) {
+    if (session->destroyed) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    if (!IsWindow(island_hwnd) || !InstallSessionSubclasses(*session)) {
       RuntimeCall("fileTransferDetach", MakeOwnerHwndJson(owner_hwnd));
       result->Success(flutter::EncodableValue(false));
       return;
     }
 
     session->file_transfer_hwnd = island_hwnd;
-    session->file_transfer_session_id = std::move(session_id);
+    session->file_transfer = transfer;
     session->file_transfer_attached = true;
     session->ft_showing_flutter = false;
     session->ft_conflict_open = false;
 
-    {
-      std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-      rt.view_to_owner[session->view_hwnd] = owner_hwnd;
+    if (!LayoutSessionFileTransfer(session.get())) {
+      if (session->file_transfer == transfer) {
+        DetachSessionFileTransfer(session.get(), /*reply_pending=*/true,
+                                  /*restore_view=*/true);
+      }
+      result->Success(flutter::EncodableValue(false));
+      return;
     }
-    session->prev_view_wndproc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
-        session->view_hwnd, GWLP_WNDPROC,
-        reinterpret_cast<LONG_PTR>(&SessionViewSubclassProc)));
-    session->prev_owner_wndproc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
-        owner_hwnd, GWLP_WNDPROC,
-        reinterpret_cast<LONG_PTR>(&SessionOwnerSubclassProc)));
-
-    LayoutSessionFileTransfer(session);
     result->Success(flutter::EncodableValue(true));
     return;
   }
@@ -2183,13 +2123,13 @@ void HandleFileTransferMethodCall(
     return;
   }
   const auto* sid = std::get_if<std::string>(&sid_it->second);
-  if (!sid || *sid != session->file_transfer_session_id) {
+  if (!sid || *sid != session->file_transfer->session_id) {
     result->Success();
     return;
   }
 
   if (method == "detach") {
-    DetachSessionFileTransfer(session, /*reply_pending=*/true,
+    DetachSessionFileTransfer(session.get(), /*reply_pending=*/true,
                               /*restore_view=*/true);
     result->Success();
     return;
@@ -2204,7 +2144,7 @@ void HandleFileTransferMethodCall(
       }
     }
     session->ft_showing_flutter = show;
-    LayoutSessionFileTransfer(session);
+    LayoutSessionFileTransfer(session.get());
     result->Success();
     return;
   }
@@ -2244,7 +2184,11 @@ void HandleFileTransferMethodCall(
         flutter::EncodableValue(req_id);
     session->pending_ft_overwrite_results.emplace(req_id, std::move(result));
     session->ft_conflict_open = true;
-    LayoutSessionFileTransfer(session);
+    auto transfer = session->file_transfer;
+    LayoutSessionFileTransfer(session.get());
+    if (!HasSessionFileTransfer(*session) || session->file_transfer != transfer) {
+      return;
+    }
 
     std::string reply;
     bool ok = RuntimeCall("fileTransferOverwrite",
@@ -2252,9 +2196,10 @@ void HandleFileTransferMethodCall(
                               flutter::EncodableValue(std::move(args_map))),
                           &reply) &&
               IsOkReply(reply);
-    if (!ok) {
+    if (!ok && HasSessionFileTransfer(*session) &&
+        session->file_transfer == transfer) {
       session->ft_conflict_open = false;
-      LayoutSessionFileTransfer(session);
+      LayoutSessionFileTransfer(session.get());
       auto pit = session->pending_ft_overwrite_results.find(req_id);
       if (pit != session->pending_ft_overwrite_results.end()) {
         auto res = std::move(pit->second);
@@ -2275,14 +2220,7 @@ void HandleRemoteChromeMethodCall(
     const flutter::MethodCall<>& call,
     std::unique_ptr<flutter::MethodResult<>> result) {
   auto& rt = Runtime();
-  SessionWindowState* session = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-    auto it = rt.sessions.find(owner_hwnd);
-    if (it != rt.sessions.end()) {
-      session = it->second.get();
-    }
-  }
+  auto session = FindSession(owner_hwnd);
   const std::string& method = call.method_name();
   if (method == "snapshot") {
     if (session && !session->destroyed && session->remote_chrome_attached &&
@@ -2374,14 +2312,7 @@ void HandleSessionMethodCall(
     const flutter::MethodCall<>& call,
     std::unique_ptr<flutter::MethodResult<>> result) {
   auto& rt = Runtime();
-  SessionWindowState* session = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-    auto it = rt.sessions.find(owner_hwnd);
-    if (it != rt.sessions.end()) {
-      session = it->second.get();
-    }
-  }
+  auto session = FindSession(owner_hwnd);
 
   const std::string& method = call.method_name();
   if (method == "capabilities") {
@@ -2548,8 +2479,8 @@ void HandleSessionMethodCall(
     }
     if (session->remote_chrome_attached) {
       session->chrome_logical_height = height;
-      LayoutSessionRemoteChrome(session);
-      result->Success(flutter::EncodableValue(true));
+      LayoutSessionRemoteChrome(session.get());
+      result->Success(flutter::EncodableValue(HasSessionRemoteChrome(*session)));
       return;
     }
 
@@ -2565,12 +2496,15 @@ void HandleSessionMethodCall(
                      MdWinuiHost::EncodableToJson(
                          flutter::EncodableValue(std::move(req))),
                      &reply) ||
-        !IsOkReply(reply) || !MdWinuiHost::JsonToEncodable(reply, &parsed)) {
+        !IsOkReply(reply)) {
       result->Success(flutter::EncodableValue(false));
       return;
     }
     HWND chrome_hwnd = nullptr;
-    if (const auto* rmap = std::get_if<flutter::EncodableMap>(&parsed)) {
+    const auto* rmap = MdWinuiHost::JsonToEncodable(reply, &parsed)
+                           ? std::get_if<flutter::EncodableMap>(&parsed)
+                           : nullptr;
+    if (rmap) {
       auto cit = rmap->find(flutter::EncodableValue("chromeHwnd"));
       if (cit != rmap->end()) {
         if (const auto* i64 = std::get_if<int64_t>(&cit->second)) {
@@ -2580,7 +2514,11 @@ void HandleSessionMethodCall(
         }
       }
     }
-    if (!chrome_hwnd) {
+    if (session->destroyed) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    if (!IsWindow(chrome_hwnd) || !InstallSessionSubclasses(*session)) {
       RuntimeCall("remoteChromeDetach", MakeOwnerHwndJson(owner_hwnd));
       result->Success(flutter::EncodableValue(false));
       return;
@@ -2589,6 +2527,20 @@ void HandleSessionMethodCall(
     session->chrome_hwnd = chrome_hwnd;
     session->chrome_logical_height = height;
     session->remote_chrome_attached = true;
+    if (!LayoutSessionRemoteChrome(session.get())) {
+      if (!session->destroyed) {
+        UnsubclassSessionRemoteChrome(session.get());
+        RuntimeCall("remoteChromeDetach", MakeOwnerHwndJson(owner_hwnd));
+        RECT client{};
+        if (!session->destroyed && GetClientRect(owner_hwnd, &client)) {
+          MoveWindow(session->view_hwnd, client.left, client.top,
+                     client.right - client.left, client.bottom - client.top,
+                     TRUE);
+        }
+      }
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
     session->chrome_channel = std::make_unique<flutter::MethodChannel<>>(
         session->messenger, "mydesk/remote_chrome",
         &flutter::StandardMethodCodec::GetInstance());
@@ -2599,18 +2551,6 @@ void HandleSessionMethodCall(
                                        std::move(chrome_res));
         });
 
-    {
-      std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
-      rt.view_to_owner[session->view_hwnd] = owner_hwnd;
-    }
-    session->prev_view_wndproc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
-        session->view_hwnd, GWLP_WNDPROC,
-        reinterpret_cast<LONG_PTR>(&SessionViewSubclassProc)));
-    session->prev_owner_wndproc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
-        owner_hwnd, GWLP_WNDPROC,
-        reinterpret_cast<LONG_PTR>(&SessionOwnerSubclassProc)));
-
-    LayoutSessionRemoteChrome(session);
     result->Success(flutter::EncodableValue(true));
     return;
   }
@@ -2620,29 +2560,27 @@ void HandleSessionMethodCall(
 
 void ShutdownProcessRuntime() {
   auto& rt = Runtime();
-  std::vector<std::unique_ptr<SessionWindowState>> old_sessions;
+  if (rt.shutting_down) {
+    return;
+  }
+  rt.shutting_down = true;
+  std::vector<std::shared_ptr<SessionWindowState>> old_sessions;
   {
     std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
     rt.main_host = nullptr;
     rt.main_hwnd = nullptr;
-    rt.registrar_to_hwnd.clear();
-    rt.view_to_owner.clear();
     old_sessions.reserve(rt.sessions.size());
-    for (auto& kv : rt.sessions) {
-      old_sessions.push_back(std::move(kv.second));
+    for (const auto& kv : rt.sessions) {
+      old_sessions.push_back(kv.second);
     }
-    rt.sessions.clear();
   }
   for (auto& session : old_sessions) {
-    if (!session) {
-      continue;
-    }
+    MarkSessionWindowDestroyed(session.get(), /*reply_pending=*/true);
     if (session->delegate_registered && session->registrar) {
       FlutterDesktopPluginRegistrarUnregisterTopLevelWindowProcDelegate(
           session->registrar, &SessionTopLevelWindowProc);
       session->delegate_registered = false;
     }
-    MarkSessionWindowDestroyed(session.get(), /*reply_pending=*/false);
     if (session->file_transfer_channel) {
       session->file_transfer_channel->SetMethodCallHandler(nullptr);
       session->file_transfer_channel.reset();
@@ -2655,6 +2593,11 @@ void ShutdownProcessRuntime() {
       session->channel->SetMethodCallHandler(nullptr);
       session->channel.reset();
     }
+  }
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    rt.registrar_to_hwnd.clear();
+    rt.sessions.clear();
   }
   old_sessions.clear();
   if (rt.main_file_transfer_channel) {
@@ -2675,6 +2618,7 @@ void ShutdownProcessRuntime() {
   ResetRuntimeFunctions(rt);
   rt.initialized = false;
   rt.load_attempted = false;
+  rt.shutting_down = false;
 }
 
 }  // namespace
@@ -2887,7 +2831,7 @@ bool MdWinuiHost::AttachSessionWindow(flutter::FlutterViewController* controller
     return false;
   }
 
-  auto session = std::make_unique<SessionWindowState>();
+  auto session = std::make_shared<SessionWindowState>();
   session->owner_hwnd = owner_hwnd;
   session->view_hwnd = view_hwnd;
   session->registrar = registrar;
@@ -2904,9 +2848,11 @@ bool MdWinuiHost::AttachSessionWindow(flutter::FlutterViewController* controller
       session->messenger, "mydesk/file_transfer",
       &flutter::StandardMethodCodec::GetInstance());
   session->file_transfer_channel->SetMethodCallHandler(
-      [owner_hwnd](const flutter::MethodCall<>& call,
-                   std::unique_ptr<flutter::MethodResult<>> result) {
-        HandleFileTransferMethodCall(owner_hwnd, call, std::move(result));
+      [weak_session = std::weak_ptr<SessionWindowState>(session)](
+          const flutter::MethodCall<>& call,
+          std::unique_ptr<flutter::MethodResult<>> result) {
+        HandleFileTransferMethodCall(weak_session.lock(), call,
+                                     std::move(result));
       });
 
   SessionWindowState* raw_session = session.get();

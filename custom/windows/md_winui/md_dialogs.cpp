@@ -2125,15 +2125,21 @@ void FocusAlertInitialControl(ActiveAlert& cur) {
   try {
     if (cur.using_stacked_window && cur.stacked_island_hwnd &&
         IsWindow(cur.stacked_island_hwnd)) {
+      auto gen = cur.generation;
       SetFocus(cur.stacked_island_hwnd);
+      if (!FindLaneByAlertGen(gen)) {
+        return;
+      }
     }
     if (cur.req.has_input) {
       if (cur.req.input_secure && cur.input_pb) {
-        cur.input_pb.Focus(MUX::FocusState::Programmatic);
-        cur.input_pb.SelectAll();
+        auto input = cur.input_pb;
+        input.Focus(MUX::FocusState::Programmatic);
+        input.SelectAll();
       } else if (!cur.req.input_secure && cur.input_tb) {
-        cur.input_tb.Focus(MUX::FocusState::Programmatic);
-        cur.input_tb.SelectAll();
+        auto input = cur.input_tb;
+        input.Focus(MUX::FocusState::Programmatic);
+        input.SelectAll();
       }
     } else if (cur.primary_btn) {
       cur.primary_btn.Focus(MUX::FocusState::Programmatic);
@@ -2207,12 +2213,13 @@ void TriggerAlertButton(uint64_t gen, int button_index) {
   auto& active = *lane->current;
   active.chosen_button = button_index;
   if (active.using_stacked_window) {
-    FinishActiveAlert(&active, /*ok=*/true);
-    CloseActiveAlertVisual(active, /*restore_foreground=*/true);
-    lane->current.reset();
+    auto finished = std::move(lane->current);
+    FinishActiveAlert(finished.get(), /*ok=*/true);
+    CloseActiveAlertVisual(*finished, /*restore_foreground=*/true);
     if (owner == GetHostHwnd()) {
       NotifyMainModalStateChanged();
-    } else if (lane->waiting.empty()) {
+    } else if (auto* next = FindAlertLane(owner);
+               next && !next->current && next->waiting.empty()) {
       OnRemoteChromeModalChanged(owner, /*modal_open=*/false);
     }
     PruneEmptyLane(owner);
@@ -2539,13 +2546,14 @@ LRESULT CALLBACK StackedAlertWndProc(HWND hwnd,
           TriggerAlertButton(cur.generation, 0);
         } else {
           HWND owner = lane->owner_hwnd;
-          cur.dismissed = true;
-          FinishActiveAlert(&cur, /*ok=*/true);
-          CloseActiveAlertVisual(cur, /*restore_foreground=*/true);
-          lane->current.reset();
+          auto finished = std::move(lane->current);
+          finished->dismissed = true;
+          FinishActiveAlert(finished.get(), /*ok=*/true);
+          CloseActiveAlertVisual(*finished, /*restore_foreground=*/true);
           if (owner == GetHostHwnd()) {
             NotifyMainModalStateChanged();
-          } else if (lane->waiting.empty()) {
+          } else if (auto* next = FindAlertLane(owner);
+                     next && !next->current && next->waiting.empty()) {
             OnRemoteChromeModalChanged(owner, /*modal_open=*/false);
           }
           PruneEmptyLane(owner);
@@ -2651,10 +2659,12 @@ bool PresentOwnedAlertWindow(HWND owner, std::unique_ptr<ActiveAlert> active) {
   TryLightTitleBar(hwnd);
   CopyOwnerIcons(hwnd, owner);
 
+  active->stacked_hwnd = hwnd;
   try {
     winrt::Microsoft::UI::WindowId win_id =
         winrt::Microsoft::UI::GetWindowIdFromWindow(hwnd);
-    MUXH::DesktopWindowXamlSource source;
+    active->stacked_source = MUXH::DesktopWindowXamlSource();
+    auto source = active->stacked_source;
     source.Initialize(win_id);
 
     MUXC::Grid wrapper;
@@ -2727,9 +2737,11 @@ bool PresentOwnedAlertWindow(HWND owner, std::unique_ptr<ActiveAlert> active) {
 
     source.Content(wrapper);
     auto bridge = source.SiteBridge();
-    if (!bridge) {
-      source.Close();
-      DestroyWindow(hwnd);
+    HWND island_hwnd =
+        bridge ? winrt::Microsoft::UI::GetWindowFromWindowId(bridge.WindowId())
+               : nullptr;
+    if (!IsWindow(island_hwnd) || !IsWindow(owner)) {
+      CloseActiveAlertVisual(*active, /*restore_foreground=*/false);
       return false;
     }
 
@@ -2761,15 +2773,11 @@ bool PresentOwnedAlertWindow(HWND owner, std::unique_ptr<ActiveAlert> active) {
         std::max(0, static_cast<int>(crc.bottom - crc.top))});
     bridge.Show();
 
-    active->stacked_hwnd = hwnd;
-    active->stacked_island_hwnd =
-        winrt::Microsoft::UI::GetWindowFromWindowId(bridge.WindowId());
-    active->stacked_source = std::move(source);
-    EnableWindow(owner, FALSE);
-    active->host_disabled = true;
-
-    AlertLane& lane = GetOrCreateAlertLane(owner);
+    active->stacked_island_hwnd = island_hwnd;
+    auto& lane = GetOrCreateAlertLane(owner);
     lane.current = std::move(active);
+    lane.current->host_disabled = true;
+    EnableWindow(owner, FALSE);
     if (owner == GetHostHwnd()) {
       NotifyMainModalStateChanged();
     } else {
@@ -2778,15 +2786,28 @@ bool PresentOwnedAlertWindow(HWND owner, std::unique_ptr<ActiveAlert> active) {
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
 
-    FocusAlertInitialControl(*lane.current);
-    StartAlertCountdown(*lane.current);
+    if (auto* current = FindLaneByAlertGen(gen)) {
+      FocusAlertInitialControl(*current->current);
+    }
+    if (auto* current = FindLaneByAlertGen(gen)) {
+      StartAlertCountdown(*current->current);
+    }
     return true;
   } catch (const winrt::hresult_error& e) {
     LogHresult("PresentOwnedAlertWindow failed", e.code());
   } catch (...) {
   }
 
-  DestroyWindow(hwnd);
+  if (auto* current = FindLaneByAlertGen(gen)) {
+    active = std::move(current->current);
+  }
+  if (active) {
+    CloseActiveAlertVisual(*active);
+    if (owner != GetHostHwnd()) {
+      OnRemoteChromeModalChanged(owner, /*modal_open=*/false);
+    }
+  }
+  PruneEmptyLane(owner);
   return false;
 }
 
@@ -2926,11 +2947,10 @@ bool PresentAlert(HWND owner_hwnd, AlertRequest req) {
 }
 
 void PresentNextWaitingAlert(HWND owner_hwnd) {
-  AlertLane* lane = FindAlertLane(owner_hwnd);
-  if (!lane || lane->current) {
-    return;
-  }
-  while (!lane->waiting.empty()) {
+  while (auto* lane = FindAlertLane(owner_hwnd)) {
+    if (lane->current || lane->waiting.empty()) {
+      break;
+    }
     AlertRequest next = std::move(lane->waiting.front());
     lane->waiting.pop_front();
     if (lane->closing) {
@@ -2989,7 +3009,8 @@ void DestroyMenuHostVisual(const std::shared_ptr<ActiveMenu>& menu) {
   }
   HWND hwnd = menu->host_hwnd;
   menu->host_hwnd = nullptr;
-  if (hwnd && IsWindow(hwnd)) {
+  if (hwnd && GetWindowLongPtrW(hwnd, GWLP_USERDATA) ==
+                  reinterpret_cast<LONG_PTR>(menu.get())) {
     DestroyWindow(hwnd);
   }
 }
@@ -3030,14 +3051,11 @@ void ResolveActiveMenu(const std::shared_ptr<ActiveMenu>& menu,
     } else {
       auto alive = GetLifetime();
       auto dq = GetDispatcherQueue();
-      if (alive && alive->load() && dq) {
-        dq.TryEnqueue([menu, alive]() {
-          if (!alive->load()) {
-            return;
-          }
-          DestroyMenuHostVisual(menu);
-        });
-      } else {
+      if (!alive || !alive->load() || !dq || !dq.TryEnqueue([menu, alive]() {
+            if (alive->load()) {
+              DestroyMenuHostVisual(menu);
+            }
+          })) {
         DestroyMenuHostVisual(menu);
       }
     }
@@ -3049,12 +3067,19 @@ LRESULT CALLBACK MenuHostWndProc(HWND hwnd,
                                  WPARAM wparam,
                                  LPARAM lparam) {
   switch (msg) {
+    case WM_NCCREATE: {
+      auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                        reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+      return TRUE;
+    }
     case WM_ERASEBKGND:
       return 1;
-    case WM_DESTROY:
+    case WM_NCDESTROY:
       if (g_active_menu && g_active_menu->host_hwnd == hwnd) {
         g_active_menu->host_hwnd = nullptr;
       }
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
       break;
     default:
       break;
@@ -3113,18 +3138,18 @@ bool ShowSessionPopUpMenu(HWND owner_hwnd,
                           std::max(static_cast<int>(mon.top),
                                    static_cast<int>(mon.bottom) - 1));
 
-  HWND host_hwnd = CreateWindowExW(
-      WS_EX_TOOLWINDOW, kMenuHostWindowClass, L"", WS_POPUP | WS_CLIPCHILDREN,
-      host_x, host_y, 1, 1, owner_hwnd, nullptr, GetDllModule(), nullptr);
-  if (!host_hwnd) {
-    return false;
-  }
-
   auto session = std::make_shared<ActiveMenu>();
   session->owner_hwnd = owner_hwnd;
   session->request_id = request_id;
   session->using_host_window = true;
   session->generation = ++g_menu_gen;
+
+  HWND host_hwnd = CreateWindowExW(
+      WS_EX_TOOLWINDOW, kMenuHostWindowClass, L"", WS_POPUP | WS_CLIPCHILDREN,
+      host_x, host_y, 1, 1, owner_hwnd, nullptr, GetDllModule(), session.get());
+  if (!host_hwnd) {
+    return false;
+  }
   session->host_hwnd = host_hwnd;
 
   try {
@@ -3262,12 +3287,15 @@ bool ShowSessionPopUpMenu(HWND owner_hwnd,
         session->grace_timer = fallback_timer;
         fallback_timer.Start();
       } catch (...) {
-        dq.TryEnqueue([alive, present_flyout]() {
-          if (!alive->load()) {
-            return;
-          }
-          present_flyout();
-        });
+        if (!dq.TryEnqueue([alive, present_flyout]() {
+              if (alive->load()) {
+                present_flyout();
+              }
+            })) {
+          ResolveActiveMenu(session, /*ok=*/false, nullptr,
+                            /*immediate_destroy=*/true);
+          return false;
+        }
       }
     }
     return true;
@@ -3857,15 +3885,17 @@ void DismissNativeAlerts(HWND owner_hwnd, const MdJsonValue& args) {
     auto& cur = *lane->current;
     cur.dismissed = true;
     if (cur.using_stacked_window) {
-      FinishActiveAlert(&cur, /*ok=*/true);
-      CloseActiveAlertVisual(cur, /*restore_foreground=*/!lane->closing);
-      lane->current.reset();
+      auto finished = std::move(lane->current);
+      bool restore = !lane->closing;
+      FinishActiveAlert(finished.get(), /*ok=*/true);
+      CloseActiveAlertVisual(*finished, /*restore_foreground=*/restore);
       if (owner_hwnd == GetHostHwnd()) {
         NotifyMainModalStateChanged();
-      } else if (!lane->closing && lane->waiting.empty()) {
+      } else if (auto* next = FindAlertLane(owner_hwnd);
+                 restore && next && !next->current && next->waiting.empty()) {
         OnRemoteChromeModalChanged(owner_hwnd, /*modal_open=*/false);
       }
-      if (!lane->closing) {
+      if (restore) {
         ScheduleNextAlert(owner_hwnd);
       }
     } else {

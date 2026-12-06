@@ -5,7 +5,11 @@
 #include "md_winui_internal.h"
 #include "resource.h"
 
+#include <commctrl.h>
+
 #include <ctime>
+
+#pragma comment(lib, "comctl32.lib")
 
 namespace md_winui_internal {
 
@@ -156,7 +160,6 @@ struct FileTransferInstance {
   HWND owner_hwnd = nullptr;
   HWND view_hwnd = nullptr;
   HWND island_hwnd = nullptr;
-  WNDPROC prev_island_wndproc = nullptr;
 
   std::string session_id;
   std::string title;
@@ -239,8 +242,7 @@ struct FileTransferInstance {
   }
 };
 
-std::unordered_map<HWND, std::unique_ptr<FileTransferInstance>> g_transfers;
-std::unordered_map<HWND, FileTransferInstance*> g_transfer_by_island_hwnd;
+std::unordered_map<HWND, std::shared_ptr<FileTransferInstance>> g_transfers;
 
 UINT QueryHwndDpiFt(HWND hwnd) {
   using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
@@ -1219,8 +1221,9 @@ void DismissActiveConflict(FileTransferInstance& inst) {
   DismissNativeAlerts(inst.owner_hwnd, dismiss_args);
 }
 
-void ShowOwnerSystemMenu(HWND owner_hwnd) {
-  if (!owner_hwnd || !IsWindow(owner_hwnd)) {
+void ShowOwnerSystemMenu(std::shared_ptr<FileTransferInstance> transfer) {
+  HWND owner_hwnd = transfer->owner_hwnd;
+  if (!transfer->island_hwnd || !IsWindow(owner_hwnd)) {
     return;
   }
   HMENU menu = GetSystemMenu(owner_hwnd, FALSE);
@@ -1242,9 +1245,12 @@ void ShowOwnerSystemMenu(HWND owner_hwnd) {
   POINT pt{};
   GetCursorPos(&pt);
   SetForegroundWindow(owner_hwnd);
+  if (!transfer->island_hwnd) {
+    return;
+  }
   UINT cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y,
                             0, owner_hwnd, nullptr);
-  if (cmd != 0) {
+  if (cmd != 0 && transfer->island_hwnd) {
     PostMessageW(owner_hwnd, WM_SYSCOMMAND, cmd, 0);
   }
 }
@@ -1252,16 +1258,16 @@ void ShowOwnerSystemMenu(HWND owner_hwnd) {
 LRESULT CALLBACK FileTransferIslandSubclassProc(HWND hwnd,
                                                 UINT msg,
                                                 WPARAM wparam,
-                                                LPARAM lparam) {
-  FileTransferInstance* inst = nullptr;
-  auto it = g_transfer_by_island_hwnd.find(hwnd);
-  if (it != g_transfer_by_island_hwnd.end()) {
-    inst = it->second;
+                                                LPARAM lparam,
+                                                UINT_PTR id,
+                                                DWORD_PTR data) {
+  auto* inst = reinterpret_cast<FileTransferInstance*>(data);
+  if (msg == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, &FileTransferIslandSubclassProc, id);
+    inst->island_hwnd = nullptr;
   }
-  WNDPROC prev = inst ? inst->prev_island_wndproc : nullptr;
 
-  if (inst && msg == WM_NCHITTEST && inst->owner_hwnd &&
-      IsWindow(inst->owner_hwnd)) {
+  if (msg == WM_NCHITTEST && IsWindow(inst->owner_hwnd)) {
     POINT pt{static_cast<LONG>(static_cast<SHORT>(LOWORD(lparam))),
              static_cast<LONG>(static_cast<SHORT>(HIWORD(lparam)))};
     POINT client_pt = pt;
@@ -1286,19 +1292,8 @@ LRESULT CALLBACK FileTransferIslandSubclassProc(HWND hwnd,
         return HTTRANSPARENT;
       }
     }
-  } else if (msg == WM_NCDESTROY) {
-    g_transfer_by_island_hwnd.erase(hwnd);
-    if (prev &&
-        reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC)) ==
-            &FileTransferIslandSubclassProc) {
-      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(prev));
-    }
-    if (inst) {
-      inst->prev_island_wndproc = nullptr;
-    }
   }
-  return prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
-              : DefWindowProcW(hwnd, msg, wparam, lparam);
+  return DefSubclassProc(hwnd, msg, wparam, lparam);
 }
 
 // Programmatic fallback tree if FileTransferWindow.xaml fails to parse at
@@ -2167,7 +2162,7 @@ void BindControls(FileTransferInstance& inst, MUXC::Grid const& root) {
           auto props = pt.Properties();
           if (props.IsRightButtonPressed()) {
             args.Handled(true);
-            ShowOwnerSystemMenu(owner);
+            ShowOwnerSystemMenu(it->second);
             return;
           }
           if (!props.IsLeftButtonPressed()) return;
@@ -2303,7 +2298,7 @@ bool AttachFileTransfer(HWND owner_hwnd,
 
   EnsureContentPreTranslateResolved();
 
-  auto inst = std::make_unique<FileTransferInstance>();
+  auto inst = std::make_shared<FileTransferInstance>();
   inst->owner_hwnd = owner_hwnd;
   inst->view_hwnd = view_hwnd;
   inst->session_id = std::move(session_id);
@@ -2320,8 +2315,9 @@ bool AttachFileTransfer(HWND owner_hwnd,
   inst->connection = inst->Label("connecting", "Connecting...");
   inst->panes[0].is_windows = true;
 
+  MUXH::DesktopWindowXamlSource source{nullptr};
   try {
-    MUXH::DesktopWindowXamlSource source;
+    source = MUXH::DesktopWindowXamlSource();
     source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(owner_hwnd));
 
     MUXC::Grid root{nullptr};
@@ -2343,8 +2339,9 @@ bool AttachFileTransfer(HWND owner_hwnd,
     source.Content(root);
     auto bridge = source.SiteBridge();
     HWND island_hwnd =
-        winrt::Microsoft::UI::GetWindowFromWindowId(bridge.WindowId());
-    if (!island_hwnd || !IsWindow(island_hwnd)) {
+        bridge ? winrt::Microsoft::UI::GetWindowFromWindowId(bridge.WindowId())
+               : nullptr;
+    if (!IsWindow(island_hwnd)) {
       source.Close();
       return false;
     }
@@ -2359,12 +2356,17 @@ bool AttachFileTransfer(HWND owner_hwnd,
       SetWindowTextW(owner_hwnd, Utf8ToWide(inst->title).c_str());
     }
 
-    FileTransferInstance* raw = inst.get();
-    g_transfers.emplace(owner_hwnd, std::move(inst));
-    g_transfer_by_island_hwnd[island_hwnd] = raw;
-    raw->prev_island_wndproc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
-        island_hwnd, GWLP_WNDPROC,
-        reinterpret_cast<LONG_PTR>(&FileTransferIslandSubclassProc)));
+    if (!IsWindow(owner_hwnd) ||
+        !SetWindowSubclass(island_hwnd, &FileTransferIslandSubclassProc, 0,
+                           reinterpret_cast<DWORD_PTR>(inst.get()))) {
+      source.Close();
+      return false;
+    }
+    if (!g_transfers.emplace(owner_hwnd, inst).second) {
+      RemoveWindowSubclass(island_hwnd, &FileTransferIslandSubclassProc, 0);
+      source.Close();
+      return false;
+    }
 
     if (out_island_hwnd) {
       *out_island_hwnd = island_hwnd;
@@ -2372,11 +2374,19 @@ bool AttachFileTransfer(HWND owner_hwnd,
     return true;
   } catch (const winrt::hresult_error& e) {
     LogHresult("AttachFileTransfer failed", e.code());
-    return false;
   } catch (...) {
     LogDebug("AttachFileTransfer failed with unknown exception.");
-    return false;
   }
+  if (inst->island_hwnd) {
+    RemoveWindowSubclass(inst->island_hwnd, &FileTransferIslandSubclassProc, 0);
+  }
+  if (source) {
+    try {
+      source.Close();
+    } catch (...) {
+    }
+  }
+  return false;
 }
 
 void LayoutFileTransfer(HWND owner_hwnd,
@@ -2390,7 +2400,8 @@ void LayoutFileTransfer(HWND owner_hwnd,
   if (it == g_transfers.end() || !it->second || !it->second->source) {
     return;
   }
-  auto& inst = *it->second;
+  auto transfer = it->second;
+  auto& inst = *transfer;
   inst.title_only = title_only;
   inst.maximized = maximized;
   if (inst.body_grid) {
@@ -2398,11 +2409,16 @@ void LayoutFileTransfer(HWND owner_hwnd,
                                          : MUX::Visibility::Visible);
   }
   ApplyTitleBarColors(inst);
+  if (!inst.island_hwnd) {
+    return;
+  }
   try {
     auto bridge = inst.source.SiteBridge();
     if (w > 0 && h > 0) {
       bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{x, y, w, h});
-      bridge.Show();
+      if (inst.island_hwnd) {
+        bridge.Show();
+      }
     } else {
       bridge.Hide();
     }
@@ -2522,7 +2538,8 @@ void OnFileTransferDirResult(HWND owner_hwnd, const MdJsonValue& args) {
   if (it == g_transfers.end() || !it->second) {
     return;
   }
-  auto& inst = *it->second;
+  auto transfer = it->second;
+  auto& inst = *transfer;
   FtSide side = args.GetBool("local", false) ? FtSide::Local : FtSide::Remote;
   auto& pane = inst.Pane(side);
   std::string req_id = args.GetString("requestID");
@@ -2588,8 +2605,10 @@ void OnFileTransferDirResult(HWND owner_hwnd, const MdJsonValue& args) {
     pane.has_pending = false;
     RebuildPaneRows(inst, side);
     RefreshAllChrome(inst);
-    EmitFileTransferCommitDir(inst.owner_hwnd, inst.session_id,
-                              side == FtSide::Local, pane.path, pane.hidden);
+    if (inst.island_hwnd) {
+      EmitFileTransferCommitDir(inst.owner_hwnd, inst.session_id,
+                                side == FtSide::Local, pane.path, pane.hidden);
+    }
   } else {
     pane.has_pending = false;
     if (req.has_fallback && !req.fallback.empty()) {
@@ -2611,7 +2630,8 @@ void OnFileTransferSendDone(HWND owner_hwnd, const MdJsonValue& args) {
   if (it == g_transfers.end() || !it->second) {
     return;
   }
-  auto& inst = *it->second;
+  auto transfer = it->second;
+  auto& inst = *transfer;
   FtSide side = args.GetBool("local", false) ? FtSide::Local : FtSide::Remote;
   inst.sending = false;
   if (args.GetBool("ok", false)) {
@@ -2629,7 +2649,8 @@ void OnFileTransferActionError(HWND owner_hwnd, const MdJsonValue& args) {
   if (it == g_transfers.end() || !it->second) {
     return;
   }
-  auto& inst = *it->second;
+  auto transfer = it->second;
+  auto& inst = *transfer;
   std::string msg = args.GetString("message");
   inst.connection = msg.empty() ? inst.Label("error", "Error") : msg;
   UpdateConnectionUi(inst);
@@ -2640,7 +2661,8 @@ bool ShowFileTransferOverwrite(HWND owner_hwnd, const MdJsonValue& args) {
   if (it == g_transfers.end() || !it->second) {
     return false;
   }
-  auto& inst = *it->second;
+  auto transfer = it->second;
+  auto& inst = *transfer;
   if (!inst.allowed || !inst.conflict_id.empty()) {
     return false;
   }
@@ -2686,6 +2708,9 @@ bool ShowFileTransferOverwrite(HWND owner_hwnd, const MdJsonValue& args) {
   cancel_v.int_val = 2;
   alert.object_val["cancel"] = std::move(cancel_v);
 
+  if (!inst.island_hwnd) {
+    return false;
+  }
   if (!ShowNativeAlert(owner_hwnd, alert)) {
     inst.conflict_id.clear();
     inst.has_conflict_side = false;
@@ -2700,7 +2725,8 @@ void OnFileTransferConflictDone(HWND owner_hwnd) {
   if (it == g_transfers.end() || !it->second) {
     return;
   }
-  auto& inst = *it->second;
+  auto transfer = it->second;
+  auto& inst = *transfer;
   inst.conflict_id.clear();
   inst.has_conflict_side = false;
   RefreshAllChrome(inst);
@@ -2744,19 +2770,11 @@ void DetachFileTransfer(HWND owner_hwnd) {
     return;
   }
 
-  DismissActiveConflict(*inst);
   if (inst->island_hwnd) {
-    g_transfer_by_island_hwnd.erase(inst->island_hwnd);
-    if (inst->prev_island_wndproc && IsWindow(inst->island_hwnd) &&
-        reinterpret_cast<WNDPROC>(
-            GetWindowLongPtrW(inst->island_hwnd, GWLP_WNDPROC)) ==
-            &FileTransferIslandSubclassProc) {
-      SetWindowLongPtrW(
-          inst->island_hwnd, GWLP_WNDPROC,
-          reinterpret_cast<LONG_PTR>(inst->prev_island_wndproc));
-    }
-    inst->prev_island_wndproc = nullptr;
+    RemoveWindowSubclass(inst->island_hwnd, &FileTransferIslandSubclassProc, 0);
+    inst->island_hwnd = nullptr;
   }
+  DismissActiveConflict(*inst);
 
   inst->drag_pressed_revoker.revoke();
   inst->min_click_revoker.revoke();
@@ -2820,7 +2838,6 @@ void ShutdownFileTransfers() {
   for (HWND owner : owners) {
     DetachFileTransfer(owner);
   }
-  g_transfer_by_island_hwnd.clear();
 }
 
 }  // namespace md_winui_internal
