@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
@@ -92,13 +93,16 @@ class MdRemoteChrome {
     }
   }
 
-  static Future<T?> _send<T>(String method, [Object? args]) async {
+  static Future<T?> _send<T>(String method,
+      [Object? args, VoidCallback? onFailure]) async {
     try {
       return await _channel.invokeMethod<T>(method, args);
     } on PlatformException catch (error) {
       debugPrint('Native remote chrome $method: $error');
+      onFailure?.call();
       return null;
     } on MissingPluginException {
+      onFailure?.call();
       return null;
     }
   }
@@ -130,6 +134,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
   }
   FFI? _watched;
   VoidCallback? _detachUnlock;
+  String? _windowsSnapshot;
 
   @override
   void initState() {
@@ -183,7 +188,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                       : MdAutoUnlockWatcher.attach(
                           context, ffi, () => myDeskDeviceName(ffi.id, ffi));
                 }
-                unawaited(MdRemoteChrome._send<void>('snapshot', {
+                final snapshot = {
                   'tabs': rows,
                   'selected': page?.sessionId.toString(),
                   'ready': ready,
@@ -200,7 +205,17 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                     'more': tr('更多'),
                     'close': tr('退出远控'),
                   },
-                }));
+                };
+                if (isWindows) {
+                  final encoded = jsonEncode(snapshot);
+                  if (_windowsSnapshot == encoded) return;
+                  _windowsSnapshot = encoded;
+                  unawaited(MdRemoteChrome._send<void>('snapshot', snapshot, () {
+                    if (_windowsSnapshot == encoded) _windowsSnapshot = null;
+                  }));
+                } else {
+                  unawaited(MdRemoteChrome._send<void>('snapshot', snapshot));
+                }
               });
             }
 
@@ -331,11 +346,15 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         ffi,
         session,
         present: (state) => tryPanel(state, token),
-        update: (state) => MdRemoteChrome._send<void>('panelUpdate', {
-          ...state,
-          'sessionID': sessionID,
-          'panelToken': token,
-        }),
+        update: (state) async {
+          var ok = true;
+          await MdRemoteChrome._send<void>('panelUpdate', {
+            ...state,
+            'sessionID': sessionID,
+            'panelToken': token,
+          }, () => ok = false);
+          return ok;
+        },
         fallback: () =>
             showMdConnectionInfo(context, ffi, session, centered: true),
         current: panelCurrent,

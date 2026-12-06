@@ -129,7 +129,15 @@ struct RemoteChromeInstance {
   MUXC::Button::Click_revoker close_click_revoker;
 
   // Snapshot diff state.
+  struct TabText {
+    MUXC::Button button;
+    MUXC::TextBlock label;
+  };
   std::vector<ChromeTabRow> rows;
+  std::vector<TabText> tab_text;
+  MdJsonValue last_tool_labels;
+  std::string last_signal_status;
+  std::string last_signal_label;
   std::string selected;
   std::string close_label;
 
@@ -636,11 +644,17 @@ void ShowSystemWindowMenu(HWND owner_hwnd, POINT screen_pt) {
   ScheduleRestoreCanvas(owner_hwnd);
 }
 
+std::string TabDisplayTitle(const ChromeTabRow& tab) {
+  return tab.unread > 0 ? tab.name + " (" + std::to_string(tab.unread) + ")"
+                        : tab.name;
+}
+
 void RebuildTabs(RemoteChromeInstance& c) {
   if (!c.tabs_host) {
     return;
   }
   try {
+    c.tab_text.clear();
     c.tabs_host.Children().Clear();
     MUX::FrameworkElement selected_elem{nullptr};
     HWND owner = c.owner_hwnd;
@@ -651,12 +665,7 @@ void RebuildTabs(RemoteChromeInstance& c) {
       bool next_is_selected =
           (i + 1 < c.rows.size() && c.rows[i + 1].session_id == c.selected);
 
-      std::string display_title = tab.name;
-      if (tab.unread > 0) {
-        display_title += " (";
-        display_title += std::to_string(tab.unread);
-        display_title += ")";
-      }
+      const auto display_title = TabDisplayTitle(tab);
 
       // Chrome-style UU tab: 32px tall flush at bottom, 8px top corner radius.
       MUXC::Border pill;
@@ -787,6 +796,7 @@ void RebuildTabs(RemoteChromeInstance& c) {
       row.Children().Append(close_btn);
       pill.Child(row);
       c.tabs_host.Children().Append(pill);
+      c.tab_text.push_back({select_btn, label});
 
       // Subtle vertical separator between adjacent inactive tabs (Chrome/UU).
       if (!is_selected && !next_is_selected && i + 1 < c.rows.size()) {
@@ -1379,6 +1389,23 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
   if (c.rows != next_rows || c.selected != next_selected ||
       c.close_label != next_close_label) {
     bool switched = (c.selected != next_selected);
+    const bool unread_only =
+        !switched && c.close_label == next_close_label &&
+        c.rows.size() == next_rows.size() && c.tab_text.size() == c.rows.size() &&
+        std::equal(c.rows.begin(), c.rows.end(), next_rows.begin(),
+                   [](const ChromeTabRow& a, const ChromeTabRow& b) {
+                     return a.session_id == b.session_id && a.name == b.name;
+                   });
+    if (unread_only) {
+      for (size_t i = 0; i < next_rows.size(); ++i) {
+        if (c.rows[i].unread == next_rows[i].unread) continue;
+        const auto title = TabDisplayTitle(next_rows[i]);
+        auto& view = c.tab_text[i];
+        view.label.Text(Utf8ToWide(title));
+        SetTooltipIfNonEmpty(view.button, title);
+        SetAccessibilityName(view.button, title);
+      }
+    }
     c.rows = std::move(next_rows);
     c.selected = std::move(next_selected);
     c.close_label = std::move(next_close_label);
@@ -1391,7 +1418,7 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
       CloseRemotePanel(owner_hwnd);
       DismissSessionFormSheet(owner_hwnd, /*restore_focus=*/true);
     }
-    RebuildTabs(c);
+    if (!unread_only) RebuildTabs(c);
     if (switched) {
       ScheduleRestoreCanvas(owner_hwnd);
     }
@@ -1400,21 +1427,27 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
   bool ready = args.GetBool("ready", false);
   c.last_ready = ready;
   bool has_selection = !c.selected.empty();
+  const MdJsonValue empty_labels;
+  const auto& tool_labels = labels ? *labels : empty_labels;
+  const bool labels_changed = !(tool_labels == c.last_tool_labels);
   for (auto& kv : c.tool_buttons) {
     const std::string& action = kv.first;
     auto& btn = kv.second;
-    std::string tip = get_label(action.c_str());
-    SetTooltipIfNonEmpty(btn, tip);
-    SetAccessibilityName(btn, tip);
-    btn.IsEnabled(has_selection &&
-                  (ready || action == "close" || action == "more"));
+    if (labels_changed) {
+      const auto tip = get_label(action.c_str());
+      SetTooltipIfNonEmpty(btn, tip);
+      SetAccessibilityName(btn, tip);
+    }
+    bool enabled = has_selection && (ready || action == "close" || action == "more");
+    if (btn.IsEnabled() != enabled) btn.IsEnabled(enabled);
   }
+  if (labels_changed) c.last_tool_labels = tool_labels;
   if (c.panels_enabled) {
     if (!ready || (c.pending_active && c.pending_session_id != c.selected)) {
       CloseRemotePanel(owner_hwnd);
       DismissSessionFormSheet(owner_hwnd, /*restore_focus=*/true);
     }
-    if (c.signal_btn) {
+    if (c.signal_btn && c.signal_btn.IsEnabled() != (has_selection && ready)) {
       c.signal_btn.IsEnabled(has_selection && ready);
     }
   }
@@ -1447,8 +1480,9 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
 
   for (int i = 0; i < 4; ++i) {
     if (c.signal_bars[i]) {
-      c.signal_bars[i].Background(
-          Brush(i < active_bars ? sig_color : kSignalInactiveBar));
+      const auto color = i < active_bars ? sig_color : kSignalInactiveBar;
+      auto brush = c.signal_bars[i].Background().try_as<MUXMedia::SolidColorBrush>();
+      if (!brush || brush.Color() != color) c.signal_bars[i].Background(Brush(color));
     }
   }
 
@@ -1461,20 +1495,23 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
     } else {
       txt = L"\u2014";
     }
-    c.signal_text.Text(txt);
-    c.signal_text.Foreground(
-        Brush(has_delay ? sig_color : kSignalMutedText));
+    if (std::wstring_view(c.signal_text.Text()) != txt) c.signal_text.Text(txt);
+    const auto color = has_delay ? sig_color : kSignalMutedText;
+    auto brush = c.signal_text.Foreground().try_as<MUXMedia::SolidColorBrush>();
+    if (!brush || brush.Color() != color) c.signal_text.Foreground(Brush(color));
   }
-  std::string status = args.GetString("status");
-  if (c.panels_enabled && c.signal_btn) {
-    SetTooltipIfNonEmpty(c.signal_btn, status);
-    std::string info_label = get_label("info");
-    SetAccessibilityName(c.signal_btn,
-                         info_label.empty() ? status : info_label);
-  } else if (c.signal_panel) {
-    SetTooltipIfNonEmpty(c.signal_panel, status);
-    SetAccessibilityName(c.signal_panel, status);
+  auto status = args.GetString("status");
+  const auto info_label = c.panels_enabled ? get_label("info") : std::string();
+  const auto& label = info_label.empty() ? status : info_label;
+  MUX::FrameworkElement signal = c.signal_panel;
+  if (c.panels_enabled && c.signal_btn) signal = c.signal_btn;
+  if (!signal) return;
+  if (status != c.last_signal_status) SetTooltipIfNonEmpty(signal, status);
+  if (label != c.last_signal_label) {
+    SetAccessibilityName(signal, label);
+    c.last_signal_label = label;
   }
+  c.last_signal_status = std::move(status);
 }
 
 bool EnableRemoteChromePanels(HWND owner_hwnd) {
@@ -1514,6 +1551,8 @@ bool EnableRemoteChromePanels(HWND owner_hwnd) {
       children.InsertAt(index, panel);
       throw;
     }
+    c.last_signal_status.clear();
+    c.last_signal_label.clear();
     c.panels_enabled = c.chrome_hwnd != nullptr;
     return c.panels_enabled;
   } catch (...) {

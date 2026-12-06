@@ -795,8 +795,12 @@ void ApplyConnectionInfoSnapshot(ActiveRemotePanel& panel,
   if (can_update_in_place) {
     for (size_t i = 0; i < detail_count; ++i) {
       const std::string& val = items[3 + i].hint;
-      panel.info_rows[i].value_tb.Text(Utf8ToWide(val));
-      SetTooltipIfNonEmpty(panel.info_rows[i].value_tb, val);
+      const auto text = Utf8ToWide(val);
+      auto& value = panel.info_rows[i].value_tb;
+      if (std::wstring_view(value.Text()) != text) {
+        value.Text(text);
+        SetTooltipIfNonEmpty(value, val);
+      }
     }
     return;
   }

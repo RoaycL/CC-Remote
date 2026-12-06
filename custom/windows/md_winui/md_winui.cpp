@@ -74,6 +74,12 @@ struct CachedImage {
   MUXImaging::BitmapImage bitmap{nullptr};
 };
 
+struct IslandLayout {
+  winrt::Windows::Graphics::RectInt32 rect{};
+  bool visible = false;
+  bool valid = false;
+};
+
 struct WinuiState {
   HMODULE dll_module = nullptr;
 
@@ -99,6 +105,9 @@ struct WinuiState {
   MUXH::DesktopWindowXamlSource sidebar_source{nullptr};
   MUXH::DesktopWindowXamlSource topbar_source{nullptr};
   MUXH::DesktopWindowXamlSource page_source{nullptr};
+  IslandLayout sidebar_layout;
+  IslandLayout topbar_layout;
+  IslandLayout page_layout;
 
   // Sidebar elements.
   MUXC::Grid sidebar_root{nullptr};
@@ -135,12 +144,20 @@ struct WinuiState {
 
   // Cached state for diffing and menu popups.
   std::string brand_name = "CC\xE8\xBF\x9C\xE7\xA8\x8B";
-  std::string last_sidebar_sig;
+  MdJsonValue last_banner;
+  MdJsonValue last_notice;
+  MdJsonValue last_sections;
+  struct SidebarRow {
+    MdJsonValue data;
+    MUX::UIElement element{nullptr};
+  };
+  std::unordered_map<std::string, SidebarRow> sidebar_rows;
   std::string last_topbar_sig;
   MdJsonValue last_peer_menu;
   MdJsonValue last_tools;
   std::unordered_map<std::string, CachedImage> images;
-  std::unordered_map<std::string, std::string> pending_image_keys;
+  uint64_t next_image_request = 0;
+  std::unordered_map<std::string, uint64_t> pending_images;
 
   HWND host_hwnd = nullptr;
   HWND sidebar_hwnd = nullptr;
@@ -363,7 +380,7 @@ void DecodeAndCacheImageAsync(std::string name,
   }
   if (bytes.empty()) {
     g_state.images.erase(name);
-    g_state.pending_image_keys.erase(name);
+    g_state.pending_images.erase(name);
     if (name == "avatar" && g_state.last_tools.IsArray()) {
       RebuildTopBarTools(g_state.last_tools);
     }
@@ -371,7 +388,13 @@ void DecodeAndCacheImageAsync(std::string name,
     return;
   }
 
-  g_state.pending_image_keys[name] = key;
+  auto cached = g_state.images.find(name);
+  if (cached != g_state.images.end() && cached->second.key == key &&
+      g_state.pending_images.find(name) == g_state.pending_images.end()) {
+    return;
+  }
+  const auto request = ++g_state.next_image_request;
+  g_state.pending_images[name] = request;
   auto alive = g_state.lifetime;
   auto dq = g_state.dispatcher_controller
                 ? g_state.dispatcher_controller.DispatcherQueue()
@@ -386,49 +409,67 @@ void DecodeAndCacheImageAsync(std::string name,
     writer.WriteBytes(
         winrt::array_view<uint8_t const>(bytes.data(), bytes.data() + bytes.size()));
     auto store_op = writer.StoreAsync();
-    store_op.Completed([writer, stream, dq, alive, name = std::move(name),
+    store_op.Completed([writer, stream, dq, alive, request, name,
                         key = std::move(key)](
                            auto const& op,
-                           winrt::Windows::Foundation::AsyncStatus status) {
-      if (status != winrt::Windows::Foundation::AsyncStatus::Completed ||
-          !alive->load()) {
-        return;
-      }
+                           winrt::Windows::Foundation::AsyncStatus) {
+      if (!alive->load()) return;
       try {
         (void)op.GetResults();
         writer.DetachStream();
         stream.Seek(0);
       } catch (...) {
+        dq.TryEnqueue([alive, name, request, hr = winrt::to_hresult()]() {
+          if (!alive->load()) return;
+          auto pending = g_state.pending_images.find(name);
+          if (pending == g_state.pending_images.end() ||
+              pending->second != request) return;
+          g_state.pending_images.erase(pending);
+          LogHresult("Could not prepare shell image", hr);
+        });
         return;
       }
-      dq.TryEnqueue([stream, alive, name, key]() {
-        if (!alive->load() || !g_state.initialized) {
-          return;
-        }
-        auto pending = g_state.pending_image_keys.find(name);
-        if (pending != g_state.pending_image_keys.end() &&
-            pending->second != key) {
-          return;  // Superseded by a newer image for this slot.
-        }
+      dq.TryEnqueue([stream, dq, alive, name, key, request]() {
+        if (!alive->load()) return;
+        auto pending = g_state.pending_images.find(name);
+        if (pending == g_state.pending_images.end() ||
+            pending->second != request) return;
         try {
           MUXImaging::BitmapImage bitmap;
-          bitmap.SetSource(stream);
-          g_state.images[name] = CachedImage{key, bitmap};
-          if (name == "_brand_icon") {
-            ApplyBrandIconBitmap(bitmap);
-            OnRemoteChromeBrandIconUpdated();
-            OnFileTransferBrandIconUpdated();
-          } else if (name == "avatar" && g_state.last_tools.IsArray()) {
-            RebuildTopBarTools(g_state.last_tools);
-          }
-          OnPageImageUpdated(name, key);
+          auto decode = bitmap.SetSourceAsync(stream);
+          decode.Completed([stream, dq, bitmap, alive, name, key, request](
+                               auto const& result, auto) {
+            if (!alive->load()) return;
+            dq.TryEnqueue([bitmap, result, alive, name, key, request]() {
+              if (!alive->load()) return;
+              auto pending = g_state.pending_images.find(name);
+              if (pending == g_state.pending_images.end() ||
+                  pending->second != request) return;
+              g_state.pending_images.erase(pending);
+              try {
+                result.GetResults();
+                g_state.images[name] = CachedImage{key, bitmap};
+                if (name == "_brand_icon") {
+                  ApplyBrandIconBitmap(bitmap);
+                  OnRemoteChromeBrandIconUpdated();
+                  OnFileTransferBrandIconUpdated();
+                } else if (name == "avatar" && g_state.last_tools.IsArray()) {
+                  RebuildTopBarTools(g_state.last_tools);
+                }
+                OnPageImageUpdated(name, key);
+              } catch (const winrt::hresult_error& e) {
+                LogHresult("BitmapImage::SetSourceAsync failed", e.code());
+              }
+            });
+          });
         } catch (const winrt::hresult_error& e) {
-          LogHresult("BitmapImage::SetSource failed", e.code());
-        } catch (...) {
+          g_state.pending_images.erase(name);
+          LogHresult("Could not start shell image decode", e.code());
         }
       });
     });
   } catch (const winrt::hresult_error& e) {
+    g_state.pending_images.erase(name);
     LogHresult("DecodeAndCacheImageAsync failed", e.code());
   } catch (...) {
   }
@@ -1174,63 +1215,79 @@ void UpdateSidebar(const MdJsonValue& state) {
     return;
   }
 
-  // Compute deterministic signature of sidebar state to avoid redundant rebuilds.
-  std::string sig;
-  if (const MdJsonValue* banner = state.Find("banner")) {
-    sig += MdJsonStringify(*banner);
+  const MdJsonValue empty;
+  auto get = [&](std::string_view key) -> const MdJsonValue& {
+    if (const auto* value = state.Find(key)) return *value;
+    return empty;
+  };
+  const auto& banner = get("banner");
+  const auto& notice = get("notice");
+  if (g_state.last_sections.IsNull() ||
+      !(banner == g_state.last_banner && notice == g_state.last_notice)) {
+    auto cards = g_state.cards_host.Children();
+    cards.Clear();
+    if (banner.IsObject()) cards.Append(BuildBannerCard(banner));
+    if (notice.IsObject()) cards.Append(BuildNoticeCard(notice));
+    g_state.cards_host.Visibility(cards.Size() ? MUX::Visibility::Visible
+                                               : MUX::Visibility::Collapsed);
+    g_state.last_banner = banner;
+    g_state.last_notice = notice;
   }
-  sig.push_back('|');
-  if (const MdJsonValue* notice = state.Find("notice")) {
-    sig += MdJsonStringify(*notice);
-  }
-  sig.push_back('|');
-  if (const MdJsonValue* sections = state.Find("sections")) {
-    sig += MdJsonStringify(*sections);
-  }
-  if (sig == g_state.last_sidebar_sig) {
-    return;
-  }
-  g_state.last_sidebar_sig = std::move(sig);
 
-  g_state.cards_host.Children().Clear();
-  bool has_cards = false;
-  if (const MdJsonValue* banner = state.Find("banner");
-      banner && banner->IsObject()) {
-    g_state.cards_host.Children().Append(BuildBannerCard(*banner));
-    has_cards = true;
-  }
-  if (const MdJsonValue* notice = state.Find("notice");
-      notice && notice->IsObject()) {
-    g_state.cards_host.Children().Append(BuildNoticeCard(*notice));
-    has_cards = true;
-  }
-  g_state.cards_host.Visibility(has_cards ? MUX::Visibility::Visible
-                                          : MUX::Visibility::Collapsed);
-
-  g_state.sections_host.Children().Clear();
-  if (const MdJsonValue* sections = state.Find("sections");
-      sections && sections->IsArray()) {
-    bool first = true;
-    for (const auto& sec : sections->array_val) {
-      if (!sec.IsObject()) {
-        continue;
+  const auto& sections = get("sections");
+  if (sections == g_state.last_sections) return;
+  auto children = g_state.sections_host.Children();
+  decltype(g_state.sidebar_rows) next;
+  uint32_t index = 0;
+  auto add = [&](std::string key, MdJsonValue const& data, auto build) {
+    auto old = g_state.sidebar_rows.find(key);
+    MUX::UIElement element{nullptr};
+    const bool reuse = old != g_state.sidebar_rows.end() &&
+                       old->second.data == data && next.find(key) == next.end();
+    if (reuse) {
+      element = old->second.element;
+    } else {
+      element = build();
+    }
+    if (index >= children.Size() || children.GetAt(index) != element) {
+      uint32_t old_index = 0;
+      if (reuse && children.IndexOf(element, old_index)) {
+        children.RemoveAt(old_index);
       }
-      g_state.sections_host.Children().Append(BuildSectionHeaderRow(sec, first));
-      first = false;
-      if (!sec.GetBool("open", true)) {
-        continue;
-      }
-      if (const MdJsonValue* items = sec.Find("items");
-          items && items->IsArray()) {
-        for (const auto& item : items->array_val) {
-          if (!item.IsObject()) {
-            continue;
-          }
-          g_state.sections_host.Children().Append(BuildSidebarItemRow(item));
-        }
+      if (old != g_state.sidebar_rows.end() && element != old->second.element &&
+          index < children.Size() && children.GetAt(index) == old->second.element) {
+        children.SetAt(index, element);
+      } else {
+        children.InsertAt(index, element);
       }
     }
+    next.insert_or_assign(std::move(key), WinuiState::SidebarRow{data, element});
+    ++index;
+  };
+
+  bool first = true;
+  for (const auto& sec : sections.array_val) {
+    if (!sec.IsObject()) continue;
+    const std::string key = sec.GetString("id");
+    MdJsonValue header;
+    header.type = MdJsonValue::Type::kObject;
+    for (const auto& field : sec.object_val) {
+      if (field.first != "items") header.object_val.insert(field);
+    }
+    add((first ? "first:" : "header:") + key, header,
+        [&]() { return BuildSectionHeaderRow(sec, first); });
+    first = false;
+    const auto* items = sec.Find("items");
+    if (!sec.GetBool("open", true) || !items || !items->IsArray()) continue;
+    for (const auto& item : items->array_val) {
+      if (!item.IsObject()) continue;
+      add("row:" + key + ":" + item.GetString("id"), item,
+          [&]() { return BuildSidebarItemRow(item); });
+    }
   }
+  while (children.Size() > index) children.RemoveAtEnd();
+  g_state.sidebar_rows = std::move(next);
+  g_state.last_sections = sections;
 }
 
 // ---------------------------------------------------------------------------
@@ -1357,9 +1414,14 @@ void UpdateTopBar(const MdJsonValue& state) {
   if (const MdJsonValue* bar = state.Find("bar")) {
     sig += MdJsonStringify(*bar);
   }
-  sig.push_back('|');
-  if (const MdJsonValue* tools = state.Find("tools")) {
-    sig += MdJsonStringify(*tools);
+  if (const auto* tools = state.Find("tools"); tools && tools->IsArray()) {
+    if (!(*tools == g_state.last_tools)) {
+      RebuildTopBarTools(*tools);
+      g_state.last_tools = *tools;
+    }
+  } else if (!g_state.last_tools.IsNull()) {
+    RebuildTopBarTools(MdJsonValue{});
+    g_state.last_tools.Clear();
   }
   if (sig == g_state.last_topbar_sig) {
     return;
@@ -1418,10 +1480,6 @@ void UpdateTopBar(const MdJsonValue& state) {
       g_state.peer_more_button.Visibility(MUX::Visibility::Collapsed);
     }
   }
-
-  const MdJsonValue* tools = state.Find("tools");
-  g_state.last_tools = (tools && tools->IsArray()) ? *tools : MdJsonValue{};
-  RebuildTopBarTools(g_state.last_tools);
 }
 
 void UpdateDimOverlays() {
@@ -1464,24 +1522,28 @@ bool TryApplyBackdrop(MUXH::DesktopWindowXamlSource const& source,
 }
 
 void LayoutOneSource(MUXH::DesktopWindowXamlSource const& source,
-                     int x,
-                     int y,
-                     int w,
-                     int h) {
-  if (!source) {
-    return;
-  }
+                     IslandLayout& layout,
+                     int x, int y, int w, int h, bool visible = true) {
+  if (!source) return;
   auto bridge = source.SiteBridge();
-  if (!bridge) {
-    return;
+  if (!bridge) return;
+
+  const bool has_area = w > 0 && h > 0;
+  const auto rect = has_area ? winrt::Windows::Graphics::RectInt32{x, y, w, h}
+                             : winrt::Windows::Graphics::RectInt32{};
+  visible = visible && has_area;
+  if (!layout.valid || layout.rect.X != rect.X || layout.rect.Y != rect.Y ||
+      layout.rect.Width != rect.Width || layout.rect.Height != rect.Height) {
+    bridge.MoveAndResize(rect);
   }
-  if (w <= 0 || h <= 0) {
-    bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
-    bridge.Hide();
-  } else {
-    bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{x, y, w, h});
-    bridge.Show();
+  if (!layout.valid || layout.visible != visible) {
+    if (visible) {
+      bridge.Show();
+    } else {
+      bridge.Hide();
+    }
   }
+  layout = {rect, visible, true};
 }
 
 void DetachIslands() {
@@ -1522,12 +1584,18 @@ void DetachIslands() {
   g_state.close_button = nullptr;
   g_state.topbar_dim_overlay = nullptr;
 
-  g_state.last_sidebar_sig.clear();
+  g_state.sidebar_layout = {};
+  g_state.topbar_layout = {};
+  g_state.page_layout = {};
+  g_state.last_banner.Clear();
+  g_state.last_notice.Clear();
+  g_state.last_sections.Clear();
+  g_state.sidebar_rows.clear();
   g_state.last_topbar_sig.clear();
   g_state.last_peer_menu.Clear();
   g_state.last_tools.Clear();
   g_state.images.clear();
-  g_state.pending_image_keys.clear();
+  g_state.pending_images.clear();
 
   if (g_state.page_source) {
     try {
@@ -1864,6 +1932,35 @@ void EmitShellEventRawValue(std::string_view type,
   EmitEvent("shellEvent", json);
 }
 
+MUXC::ItemsRepeater MakeVirtualRows(
+    std::function<MUX::UIElement(size_t)> build_row) {
+  MUXC::ItemsRepeater rows;
+  rows.Layout(MUXC::StackLayout{});
+  rows.ItemTemplate(MUXM::XamlReader::Load(
+      LR"(<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+            <ContentPresenter HorizontalContentAlignment="Stretch"/>
+          </DataTemplate>)").as<MUX::DataTemplate>());
+  rows.ElementPrepared(
+      [build_row = std::move(build_row)](auto const&, auto const& args) {
+        args.Element().template as<MUXC::ContentPresenter>().Content(
+            build_row(static_cast<size_t>(args.Index())));
+      });
+  rows.ElementClearing([](auto const&, auto const& args) {
+    args.Element().template as<MUXC::ContentPresenter>().Content(nullptr);
+  });
+  return rows;
+}
+
+void SetVirtualRowCount(MUXC::ItemsRepeater const& rows, size_t count) {
+  using winrt::Windows::Foundation::IInspectable;
+  std::vector<IInspectable> items;
+  items.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    items.push_back(winrt::box_value(static_cast<uint32_t>(i)));
+  }
+  rows.ItemsSource(winrt::single_threaded_vector<IInspectable>(std::move(items)));
+}
+
 MUXImaging::BitmapImage FindCachedImage(std::string_view key_or_name) {
   if (key_or_name.empty()) {
     return nullptr;
@@ -2171,8 +2268,8 @@ void EmitFileTransferJobAction(HWND owner_hwnd,
 
 void EnsureBrandIconLoaded() {
   if (!FindCachedImage("_brand_icon") &&
-      g_state.pending_image_keys.find("_brand_icon") ==
-          g_state.pending_image_keys.end()) {
+      g_state.pending_images.find("_brand_icon") ==
+          g_state.pending_images.end()) {
     TryLoadBrandAppIcon();
   }
 }
@@ -2630,7 +2727,7 @@ MD_WINUI_API HWND md_winui_page_hwnd(void) {
 
 MD_WINUI_API void md_winui_layout(int x, int y, int w, int h) {
   try {
-    LayoutOneSource(g_state.sidebar_source, x, y, w, h);
+    LayoutOneSource(g_state.sidebar_source, g_state.sidebar_layout, x, y, w, h);
   } catch (const winrt::hresult_error& e) {
     LogHresult("md_winui_layout failed", e.code());
   } catch (...) {
@@ -2646,10 +2743,10 @@ MD_WINUI_API void md_winui_layout_shell(int sidebar_x,
                                         int topbar_w,
                                         int topbar_h) {
   try {
-    LayoutOneSource(g_state.sidebar_source, sidebar_x, sidebar_y, sidebar_w,
-                    sidebar_h);
-    LayoutOneSource(g_state.topbar_source, topbar_x, topbar_y, topbar_w,
-                    topbar_h);
+    LayoutOneSource(g_state.sidebar_source, g_state.sidebar_layout, sidebar_x,
+                    sidebar_y, sidebar_w, sidebar_h);
+    LayoutOneSource(g_state.topbar_source, g_state.topbar_layout, topbar_x,
+                    topbar_y, topbar_w, topbar_h);
   } catch (const winrt::hresult_error& e) {
     LogHresult("md_winui_layout_shell failed", e.code());
   } catch (...) {
@@ -2658,23 +2755,8 @@ MD_WINUI_API void md_winui_layout_shell(int sidebar_x,
 
 MD_WINUI_API void md_winui_layout_page(int x, int y, int w, int h, int visible) {
   try {
-    if (!g_state.page_source) {
-      return;
-    }
-    auto bridge = g_state.page_source.SiteBridge();
-    if (!bridge) {
-      return;
-    }
-    if (w <= 0 || h <= 0) {
-      bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
-      bridge.Hide();
-    } else if (visible == 0) {
-      bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{x, y, w, h});
-      bridge.Hide();
-    } else {
-      bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{x, y, w, h});
-      bridge.Show();
-    }
+    LayoutOneSource(g_state.page_source, g_state.page_layout,
+                    x, y, w, h, visible != 0);
   } catch (const winrt::hresult_error& e) {
     LogHresult("md_winui_layout_page failed", e.code());
   } catch (...) {

@@ -2,11 +2,12 @@
 // latency, transport, encryption, fps, bandwidth, codec, quality and both
 // ends' system and version, with 复制全部信息.
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart' show isMacOS, showToast;
+import 'package:flutter_hbb/common.dart' show isMacOS, isWindows, showToast;
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -47,7 +48,7 @@ Future<void> showMdNativeConnectionInfo(
   MyDeskSessionState session, {
   required Future<({bool available, int? value})> Function(Map<String, Object?>)
       present,
-  required Future<void> Function(Map<String, Object?>) update,
+  required Future<bool> Function(Map<String, Object?>) update,
   required Future<void> Function() fallback,
   required bool Function() current,
 }) async {
@@ -79,13 +80,21 @@ Future<void> showMdNativeConnectionInfo(
     };
   }
 
-  final answer = present(snapshot());
+  final initial = snapshot();
+  var lastSent = isWindows ? jsonEncode(initial) : null;
+  final answer = present(initial);
   final tick = Timer.periodic(const Duration(seconds: 1), (timer) {
     if (!current()) {
       timer.cancel();
       return;
     }
-    unawaited(update(snapshot()));
+    final next = snapshot();
+    final encoded = isWindows ? jsonEncode(next) : null;
+    if (isWindows && encoded == lastSent) return;
+    lastSent = encoded;
+    unawaited(update(next).then<void>((ok) {
+      if (!ok && lastSent == encoded) lastSent = null;
+    }));
   });
   final result = await answer.whenComplete(tick.cancel);
   if (!current()) return;

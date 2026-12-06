@@ -635,6 +635,7 @@ struct SessionWindowState;
 struct FileTransferAttachment {
   std::string session_id;
   std::weak_ptr<SessionWindowState> session;
+  std::string last_layout;
 };
 
 struct SessionWindowState {
@@ -664,6 +665,7 @@ struct SessionWindowState {
   double chrome_logical_height = 40.0;
   double ft_titlebar_logical_height = 40.0;
   bool remote_chrome_attached = false;
+  std::string last_chrome_layout;
   bool remote_chrome_panels_enabled = false;
   bool file_transfer_attached = false;
   bool ft_showing_flutter = false;
@@ -944,6 +946,19 @@ void SendFileTransferActivate(HWND owner_hwnd, bool active) {
   RuntimeCall("fileTransferActivate", json);
 }
 
+UINT UnchangedViewPositionFlags(HWND owner, HWND view,
+                                int x, int y, int w, int h) {
+  RECT actual{};
+  if (!GetWindowRect(view, &actual)) return 0;
+  MapWindowPoints(HWND_DESKTOP, owner, reinterpret_cast<POINT*>(&actual), 2);
+  UINT flags = 0;
+  if (actual.left == x && actual.top == y) flags |= SWP_NOMOVE;
+  if (actual.right - actual.left == w && actual.bottom - actual.top == h) {
+    flags |= SWP_NOSIZE;
+  }
+  return flags;
+}
+
 bool LayoutSessionFileTransfer(SessionWindowState* session) {
   RECT client{};
   if (!HasSessionFileTransfer(*session) ||
@@ -979,7 +994,12 @@ bool LayoutSessionFileTransfer(SessionWindowState* session) {
   json += ",\"maximized\":";
   json += zoomed ? "true" : "false";
   json.push_back('}');
-  RuntimeCall("fileTransferLayout", json);
+  if (transfer->last_layout != json) {
+    std::string reply;
+    if (RuntimeCall("fileTransferLayout", json, &reply) && IsOkReply(reply)) {
+      transfer->last_layout = std::move(json);
+    }
+  }
 
   if (!HasSessionFileTransfer(*session) ||
       session->file_transfer != transfer || !IsWindow(session->view_hwnd) ||
@@ -999,9 +1019,10 @@ bool LayoutSessionFileTransfer(SessionWindowState* session) {
   }
   session->in_ft_layout = true;
   // Keep the Flutter view first for the multi-window plugin's refresh.
-  BOOL moved = SetWindowPos(view, HWND_TOP, left,
-                            show_flutter ? top + title_h : top, client_w,
-                            show_flutter ? view_h : client_h, flags);
+  int y = show_flutter ? top + title_h : top;
+  int h = show_flutter ? view_h : client_h;
+  flags |= UnchangedViewPositionFlags(session->owner_hwnd, view, left, y, client_w, h);
+  BOOL moved = SetWindowPos(view, HWND_TOP, left, y, client_w, h, flags);
   session->in_ft_layout = false;
   if (!moved || !HasSessionFileTransfer(*session) ||
       session->file_transfer != transfer || session->view_hwnd != view) {
@@ -1046,16 +1067,23 @@ bool LayoutSessionRemoteChrome(SessionWindowState* session) {
   json += ",\"maximized\":";
   json += zoomed ? "true" : "false";
   json.push_back('}');
-  RuntimeCall("remoteChromeLayout", json);
+  if (session->last_chrome_layout != json) {
+    std::string reply;
+    if (RuntimeCall("remoteChromeLayout", json, &reply) && IsOkReply(reply)) {
+      session->last_chrome_layout = std::move(json);
+    }
+  }
 
   if (!HasSessionRemoteChrome(*session) || !IsWindow(session->view_hwnd)) {
     return false;
   }
   session->in_chrome_layout = true;
   // The multi-window plugin refreshes the owner's first child.
+  UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER |
+               UnchangedViewPositionFlags(session->owner_hwnd, session->view_hwnd,
+                                          left, top + bar_h, client_w, view_h);
   BOOL moved = SetWindowPos(session->view_hwnd, HWND_TOP, left, top + bar_h,
-                            client_w, view_h,
-                            SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                            client_w, view_h, flags);
   session->in_chrome_layout = false;
   return moved && HasSessionRemoteChrome(*session);
 }
@@ -1234,6 +1262,7 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
       }
 
       case WM_DPICHANGED: {
+        session->last_chrome_layout.clear();
         LRESULT r = DefSubclassProc(hwnd, msg, wparam, lparam);
         LayoutSessionRemoteChrome(session.get());
         return r;
@@ -1362,6 +1391,7 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
       }
 
       case WM_DPICHANGED: {
+        if (session->file_transfer) session->file_transfer->last_layout.clear();
         LRESULT r = DefSubclassProc(hwnd, msg, wparam, lparam);
         LayoutSessionFileTransfer(session.get());
         return r;
@@ -1406,6 +1436,7 @@ void RemoveUnusedSessionSubclasses(const SessionWindowState& session) {
 
 void UnsubclassSessionRemoteChrome(SessionWindowState* session) {
   session->remote_chrome_attached = false;
+  session->last_chrome_layout.clear();
   session->remote_chrome_panels_enabled = false;
   session->chrome_hwnd = nullptr;
   RemoveUnusedSessionSubclasses(*session);
@@ -1477,24 +1508,21 @@ void DeliverFileTransferDirResult(
     return;
   }
   HWND owner_hwnd = session->owner_hwnd;
-  flutter::EncodableMap payload;
-  if (value) {
-    if (const auto* m = std::get_if<flutter::EncodableMap>(value)) {
-      payload = *m;
-    }
-  }
-  payload[flutter::EncodableValue("ownerHwnd")] =
-      flutter::EncodableValue(HwndToInt64(owner_hwnd));
-  payload[flutter::EncodableValue("local")] = flutter::EncodableValue(local);
-  payload[flutter::EncodableValue("requestID")] =
-      flutter::EncodableValue(request_id);
+  std::string json = value && std::holds_alternative<flutter::EncodableMap>(*value)
+                         ? MdWinuiHost::EncodableToJson(*value)
+                         : "{}";
+  json.pop_back();
+  if (json.size() > 1) json.push_back(',');
+  json += "\"ownerHwnd\":" + std::to_string(HwndToInt64(owner_hwnd));
+  json += local ? ",\"local\":true" : ",\"local\":false";
+  json += ",\"requestID\":";
+  AppendJsonEscaped(request_id, &json);
   if (error_message && !error_message->empty()) {
-    payload[flutter::EncodableValue("error")] =
-        flutter::EncodableValue(*error_message);
+    json += ",\"error\":";
+    AppendJsonEscaped(*error_message, &json);
   }
-  RuntimeCall("fileTransferDirResult",
-              MdWinuiHost::EncodableToJson(
-                  flutter::EncodableValue(std::move(payload))));
+  json.push_back('}');
+  RuntimeCall("fileTransferDirResult", json);
 }
 
 void DeliverFileTransferSendDone(
@@ -2297,7 +2325,7 @@ void HandleRemoteChromeMethodCall(
       args_map[flutter::EncodableValue("ownerHwnd")] =
           flutter::EncodableValue(HwndToInt64(owner_hwnd));
       std::string json =
-          MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+          MdWinuiHost::EncodableToJson(flutter::EncodableValue(std::move(args_map)));
       RuntimeCall("remoteChromeSnapshot", json);
     }
     result->Success();

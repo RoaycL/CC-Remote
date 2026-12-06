@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
@@ -293,6 +294,7 @@ class _FileTransferAdapter {
   bool _ready = false;
   bool _loopStarted = false;
   int _generation = 0;
+  List<Map<String, Object?>>? _lastJobs;
 
   FileModel get _model => _ffi.fileModel;
   String get _session => _ffi.sessionId.toString();
@@ -303,11 +305,12 @@ class _FileTransferAdapter {
       _ffi.ffiModel.permissions['file'] != false;
 
   Future<void> _publish(String method,
-      [Map<String, Object?> data = const {}]) async {
+      [Map<String, Object?> data = const {}, VoidCallback? onFailure]) async {
     try {
       await _channel
           .invokeMethod<void>(method, {'sessionID': _session, ...data});
     } catch (error) {
+      onFailure?.call();
       debugPrint('Native file transfer $method: $error');
     }
   }
@@ -538,7 +541,7 @@ class _FileTransferAdapter {
     }
   }
 
-  Future<void> _publishJobs() => _publish('jobs', {
+  Future<void> _publishJobs() => _publishJobSnapshot({
         'rows': [
           for (final job in _model.jobController.jobTable.reversed)
             {
@@ -567,6 +570,25 @@ class _FileTransferAdapter {
             },
         ],
       });
+
+  Future<void> _publishJobSnapshot(
+      Map<String, List<Map<String, Object?>>> snapshot) async {
+    final rows = snapshot['rows']!;
+    if (isWindows) {
+      final previous = _lastJobs;
+      if (previous != null && previous.length == rows.length) {
+        var index = 0;
+        while (index < rows.length && mapEquals(previous[index], rows[index])) {
+          index++;
+        }
+        if (index == rows.length) return;
+      }
+      _lastJobs = rows;
+    }
+    await _publish('jobs', snapshot, () {
+      if (identical(_lastJobs, rows)) _lastJobs = null;
+    });
+  }
 
   Future<({bool? decision, bool remember, bool dismissed})?> _overwrite(
       Map<String, dynamic> event) async {

@@ -17,8 +17,9 @@ struct PageState {
   MUXC::Grid content_host{nullptr};
 
   std::string current_kind;
-  std::string last_sig;
-  MdJsonValue last_shell_state;
+  MdJsonValue last_page;
+  MdJsonValue last_device_bar;
+  MUXC::StackPanel device_card{nullptr};
   uint64_t generation = 0;
 
   // DevicePage local UI state.
@@ -544,12 +545,13 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
     if (open) {
       if (const MdJsonValue* rows = group.Find("rows");
           rows && rows->IsArray()) {
-        MUXC::StackPanel rows_col;
-        rows_col.Margin(MUX::Thickness{0, 8, 0, 0});
-        for (const auto& row_val : rows->array_val) {
-          if (!row_val.IsObject()) {
-            continue;
-          }
+        std::vector<MdJsonValue> data;
+        for (const auto& row : rows->array_val) {
+          if (row.IsObject()) data.push_back(row);
+        }
+        const auto count = data.size();
+        auto rows_col = MakeVirtualRows([data = std::move(data)](size_t index) {
+          const auto& row_val = data[index];
           std::string peer_id = row_val.GetString("id");
           bool is_self = row_val.GetBool("self", false);
           bool can_connect = row_val.GetBool("canConnect", false);
@@ -681,8 +683,10 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
           }
 
           card.Child(grid);
-          rows_col.Children().Append(card);
-        }
+          return card;
+        });
+        rows_col.Margin(MUX::Thickness{0, 8, 0, 0});
+        SetVirtualRowCount(rows_col, count);
         outer.Children().Append(rows_col);
       }
     }
@@ -1695,6 +1699,7 @@ MUX::UIElement BuildDevicePage(const MdJsonValue& page,
   card_col.Children().Append(MakeDivider(0.0, 0.0, kColorCardBorder));
   card_col.Children().Append(BuildDeviceToolRow(page));
 
+  g_pages.device_card = card_col;
   card.Child(card_col);
   col.Children().Append(card);
   wrapper.Children().Append(col);
@@ -2604,8 +2609,9 @@ void RebuildCurrentPage(bool reset_scroll) {
   StopClickTimer();
   StopSessionClock();
 
-  const MdJsonValue* page = g_pages.last_shell_state.Find("page");
-  if (!page || !page->IsObject()) {
+  g_pages.device_card = nullptr;
+  const auto* page = &g_pages.last_page;
+  if (!page->IsObject()) {
     ResetAssistPartnerBox();
     g_pages.content_host.Children().Clear();
     g_pages.current_kind.clear();
@@ -2633,7 +2639,7 @@ void RebuildCurrentPage(bool reset_scroll) {
   } else if (kind == "favorites") {
     built = BuildFavoritesPage(*page);
   } else if (kind == "device") {
-    built = BuildDevicePage(*page, g_pages.last_shell_state.Find("bar"));
+    built = BuildDevicePage(*page, &g_pages.last_device_bar);
   } else if (kind == "assist") {
     built = BuildAssistPage(*page);
   } else if (kind == "account") {
@@ -2695,8 +2701,9 @@ void InitPageHost(MUX::FrameworkElement const& page_fe) {
     throw winrt::hresult_error(E_FAIL, L"Invalid PageHost content");
   }
   g_pages.current_kind.clear();
-  g_pages.last_sig.clear();
-  g_pages.last_shell_state.Clear();
+  g_pages.last_page.Clear();
+  g_pages.last_device_bar.Clear();
+  g_pages.device_card = nullptr;
   g_pages.device_id.clear();
   g_pages.device_sessions_open = false;
   g_pages.assist_show_code = true;
@@ -2708,38 +2715,33 @@ void UpdateNativePage(const MdJsonValue& full_shell_state) {
   }
   const MdJsonValue* page = full_shell_state.Find("page");
   if (!page || !page->IsObject()) {
-    if (!g_pages.current_kind.empty() || !g_pages.last_sig.empty()) {
-      g_pages.last_sig.clear();
-      g_pages.last_shell_state.Clear();
+    if (!g_pages.last_page.IsNull()) {
+      g_pages.last_page.Clear();
+      g_pages.last_device_bar.Clear();
       RebuildCurrentPage(true);
     }
     return;
   }
 
-  std::string kind = page->GetString("kind");
-  std::string sig = MdJsonStringify(*page);
-  if (kind == "device") {
-    sig.push_back('|');
-    if (const MdJsonValue* bar = full_shell_state.Find("bar")) {
-      sig += MdJsonStringify(*bar);
-    }
-  }
-  if (sig == g_pages.last_sig) {
+  const auto kind = page->GetString("kind");
+  const auto* bar = kind == "device" ? full_shell_state.Find("bar") : nullptr;
+  const MdJsonValue empty;
+  const auto& device_bar = bar ? *bar : empty;
+  if (*page == g_pages.last_page && device_bar == g_pages.last_device_bar) {
     return;
   }
-
-  bool kind_changed = (kind != g_pages.current_kind);
-  g_pages.last_sig = std::move(sig);
-  g_pages.last_shell_state = full_shell_state;
-  RebuildCurrentPage(kind_changed);
+  g_pages.last_page = *page;
+  g_pages.last_device_bar = device_bar;
+  RebuildCurrentPage(kind != g_pages.current_kind);
 }
 
-void OnPageImageUpdated(std::string_view name, std::string_view /*key*/) {
-  if (!g_pages.content_host || g_pages.current_kind.empty()) {
-    return;
-  }
-  if (g_pages.current_kind == "device" && name.rfind("wp-", 0) == 0) {
-    RebuildCurrentPage(false);
+void OnPageImageUpdated(std::string_view name, std::string_view key) {
+  if (g_pages.current_kind == "device" && g_pages.device_card &&
+      name.rfind("wp-", 0) == 0) {
+    const auto* hero = g_pages.last_page.Find("hero");
+    if (hero && hero->GetString("wallpaper") == key) {
+      g_pages.device_card.Children().SetAt(0, BuildHeroView(*hero));
+    }
   } else if (g_pages.current_kind == "account" && name == "avatar") {
     RebuildCurrentPage(false);
   }
@@ -2760,8 +2762,9 @@ void DetachPageHost() {
   g_pages.scroll = nullptr;
   g_pages.content_host = nullptr;
   g_pages.current_kind.clear();
-  g_pages.last_sig.clear();
-  g_pages.last_shell_state.Clear();
+  g_pages.last_page.Clear();
+  g_pages.last_device_bar.Clear();
+  g_pages.device_card = nullptr;
   g_pages.device_id.clear();
   g_pages.device_sessions_open = false;
   g_pages.assist_show_code = true;

@@ -63,7 +63,7 @@ struct SettingsState {
 
   std::string active_tab;
   std::string last_title;
-  std::string last_state_sig;
+  MdJsonValue last_state;
   std::unordered_map<std::string, PersistentField> fields;
 };
 
@@ -1193,7 +1193,7 @@ void ReleaseXamlSource() {
 
   g_settings.active_tab.clear();
   g_settings.last_title.clear();
-  g_settings.last_state_sig.clear();
+  g_settings.last_state.Clear();
 }
 
 LRESULT CALLBACK SettingsWndProc(HWND hwnd,
@@ -1447,11 +1447,12 @@ void UpdateSettingsWindow(const MdJsonValue& state) {
     return;
   }
 
-  std::string sig = MdJsonStringify(state);
-  if (sig == g_settings.last_state_sig) {
-    return;
-  }
-  g_settings.last_state_sig = std::move(sig);
+  if (state == g_settings.last_state) return;
+  auto changed = [&](std::string_view key) {
+    const auto* before = g_settings.last_state.Find(key);
+    const auto* after = state.Find(key);
+    return before && after ? !(*before == *after) : before != after;
+  };
 
   std::string title = state.GetString("title");
   if (!title.empty() && title != g_settings.last_title) {
@@ -1464,8 +1465,11 @@ void UpdateSettingsWindow(const MdJsonValue& state) {
   g_settings.active_tab = tab;
 
   BuildingScope scope;
-  RebuildTabs(state, tab);
-  RebuildForm(state, tab_switched);
+  if (tab_switched || changed("tabs")) RebuildTabs(state, tab);
+  if (tab_switched || changed("groups") || changed("lock")) {
+    RebuildForm(state, tab_switched);
+  }
+  g_settings.last_state = state;
 }
 
 bool CloseSettingsWindow(bool emit_closed) {

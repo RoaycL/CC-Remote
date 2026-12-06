@@ -29,6 +29,13 @@ struct MdJsonValue {
   std::vector<MdJsonValue> array_val;
   std::map<std::string, MdJsonValue> object_val;
 
+  bool operator==(const MdJsonValue& other) const {
+    return type == other.type && bool_val == other.bool_val &&
+           int_val == other.int_val && double_val == other.double_val &&
+           string_val == other.string_val && array_val == other.array_val &&
+           object_val == other.object_val;
+  }
+
   bool IsNull() const { return type == Type::kNull; }
   bool IsBool() const { return type == Type::kBool; }
   bool IsInt() const { return type == Type::kInt; }

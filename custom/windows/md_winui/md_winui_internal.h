@@ -78,6 +78,11 @@ inline constexpr WUIT::FontWeight kWeightMedium{500};
 inline constexpr WUIT::FontWeight kWeightSemiBold{600};
 inline constexpr WUIT::FontWeight kWeightBold{700};
 
+// The surrounding ScrollViewer supplies the viewport to the repeater.
+MUXC::ItemsRepeater MakeVirtualRows(
+    std::function<MUX::UIElement(size_t)> build_row);
+void SetVirtualRowCount(MUXC::ItemsRepeater const& rows, size_t count);
+
 // Shared utilities implemented in md_winui.cpp.
 void LogDebug(const char* message);
 void LogHresult(const char* context, HRESULT hr);

@@ -70,6 +70,7 @@ struct FtPendingRequest {
 
 struct FtRow {
   std::string name;
+  std::wstring wide_name;
   int entry_type = 4;
   uint64_t size = 0;
   uint64_t modified = 0;
@@ -90,6 +91,20 @@ struct FtJob {
   std::string destination;
   bool resume = false;
   bool cancel = false;
+
+  bool HasSameLayout(const FtJob& other) const {
+    return id == other.id && download == other.download && name == other.name &&
+           state == other.state && size == other.size && source == other.source &&
+           destination == other.destination && resume == other.resume &&
+           cancel == other.cancel;
+  }
+};
+
+struct FtJobVisual {
+  FtJob data;
+  MUXC::TextBlock status{nullptr};
+  MUXC::Border progress{nullptr};
+  MUXC::Button action{nullptr};
 };
 
 struct FtPaneUi {
@@ -114,7 +129,7 @@ struct FtPaneUi {
   MUXC::TextBlock header_modified{nullptr};
   MUXC::TextBlock header_size{nullptr};
   MUXC::ScrollViewer list_scroll{nullptr};
-  MUXC::StackPanel rows_host{nullptr};
+  MUXC::ItemsRepeater rows_host{nullptr};
   MUXC::TextBlock empty_text{nullptr};
   MUXC::ProgressRing loading_ring{nullptr};
 
@@ -129,13 +144,6 @@ struct FtPaneUi {
   MUX::UIElement::GotFocus_revoker path_got_focus;
   MUXCP::ToggleButton::Checked_revoker select_all_checked;
   MUXCP::ToggleButton::Unchecked_revoker select_all_unchecked;
-};
-
-struct FtRowVisual {
-  std::string name;
-  bool is_drive = false;
-  MUXC::Grid container{nullptr};
-  MUXC::CheckBox checkbox{nullptr};
 };
 
 struct FtPaneState {
@@ -153,10 +161,10 @@ struct FtPaneState {
   bool updating_ui = false;
 
   FtPaneUi ui;
-  std::vector<FtRowVisual> row_visuals;
 };
 
-struct FileTransferInstance {
+struct FileTransferInstance
+    : std::enable_shared_from_this<FileTransferInstance> {
   HWND owner_hwnd = nullptr;
   HWND view_hwnd = nullptr;
   HWND island_hwnd = nullptr;
@@ -188,7 +196,7 @@ struct FileTransferInstance {
 
   FtPaneState panes[2];
   std::vector<FtJob> jobs;
-  std::string last_jobs_sig;
+  std::vector<FtJobVisual> job_visuals;
 
   MUXH::DesktopWindowXamlSource source{nullptr};
   MUXC::Grid root_grid{nullptr};
@@ -660,14 +668,21 @@ void RefreshAllChrome(FileTransferInstance& inst) {
 void UpdateRowVisualSelection(FileTransferInstance& inst, FtSide side) {
   auto& pane = inst.Pane(side);
   pane.updating_ui = true;
-  for (auto& vis : pane.row_visuals) {
-    bool sel = !vis.is_drive &&
-               pane.selection.find(vis.name) != pane.selection.end();
-    if (vis.container) {
-      vis.container.Background(Brush(sel ? kRowSelectedBg : kColorTransparent));
-    }
-    if (vis.checkbox && !vis.is_drive) {
-      vis.checkbox.IsChecked(sel);
+  if (auto rows = pane.ui.rows_host) {
+    using MUXMedia::VisualTreeHelper;
+    const int count = VisualTreeHelper::GetChildrenCount(rows);
+    for (int i = 0; i < count; ++i) {
+      auto presenter = VisualTreeHelper::GetChild(rows, i)
+                           .try_as<MUXC::ContentPresenter>();
+      auto grid = presenter ? presenter.Content().try_as<MUXC::Grid>() : nullptr;
+      if (!grid) continue;
+      const auto index = winrt::unbox_value<uint32_t>(grid.Tag());
+      if (index >= pane.rows.size() || pane.rows[index].IsDrive()) continue;
+      bool selected = pane.selection.count(pane.rows[index].name) != 0;
+      grid.Background(Brush(selected ? kRowSelectedBg : kColorTransparent));
+      auto box = grid.Children().GetAt(0).as<MUXC::CheckBox>();
+      auto checked = box.IsChecked();
+      if (!checked || checked.Value() != selected) box.IsChecked(selected);
     }
   }
   pane.updating_ui = false;
@@ -682,18 +697,19 @@ void BrowsePane(FileTransferInstance& inst,
                 const bool* hidden_override = nullptr,
                 const std::string* fallback = nullptr);
 
-void RebuildPaneRows(FileTransferInstance& inst, FtSide side) {
-  auto& pane = inst.Pane(side);
-  auto& ui = pane.ui;
-  if (!ui.rows_host) {
-    return;
-  }
-  ui.rows_host.Children().Clear();
-  pane.row_visuals.clear();
-  pane.row_visuals.reserve(pane.rows.size());
-
-  HWND owner = inst.owner_hwnd;
-  for (size_t idx = 0; idx < pane.rows.size(); ++idx) {
+void BindPaneRows(FileTransferInstance& instance, FtSide side) {
+  auto& ui = instance.Pane(side).ui;
+  if (!ui.list_scroll) return;
+  ui.rows_host = MakeVirtualRows([weak = instance.weak_from_this(), side](
+                                    size_t idx) -> MUX::UIElement {
+    auto transfer = weak.lock();
+    if (!transfer) return nullptr;
+    auto& inst = *transfer;
+    auto current = g_transfers.find(inst.owner_hwnd);
+    if (current == g_transfers.end() || current->second != transfer) return nullptr;
+    auto& pane = inst.Pane(side);
+    if (idx >= pane.rows.size()) return nullptr;
+    const auto owner = inst.owner_hwnd;
     const FtRow& row = pane.rows[idx];
     bool is_drive = row.IsDrive();
     bool is_dir = row.IsDirectory();
@@ -701,6 +717,7 @@ void RebuildPaneRows(FileTransferInstance& inst, FtSide side) {
                     pane.selection.find(row.name) != pane.selection.end();
 
     MUXC::Grid row_grid;
+    row_grid.Tag(winrt::box_value(static_cast<uint32_t>(idx)));
     row_grid.Height(30.0);
     row_grid.Background(Brush(selected ? kRowSelectedBg : kColorTransparent));
     row_grid.BorderBrush(Brush(kRowDivider));
@@ -774,7 +791,7 @@ void RebuildPaneRows(FileTransferInstance& inst, FtSide side) {
     name_panel.Children().Append(icon);
 
     MUXC::TextBlock name_tb;
-    name_tb.Text(Utf8ToWide(row.name));
+    name_tb.Text(row.wide_name);
     name_tb.FontFamily(UiFont());
     name_tb.FontSize(13.0);
     name_tb.Foreground(Brush(kColorTextPrimary));
@@ -904,16 +921,16 @@ void RebuildPaneRows(FileTransferInstance& inst, FtSide side) {
           });
     }
 
-    ui.rows_host.Children().Append(row_grid);
-    pane.row_visuals.push_back(FtRowVisual{row.name, is_drive, row_grid, cb});
-  }
+    return row_grid;
+  });
+  ui.list_scroll.Content(ui.rows_host);
 }
 
 void RebuildJobsUi(FileTransferInstance& inst) {
   if (!inst.queue_rows_host) {
     return;
   }
-  inst.queue_rows_host.Children().Clear();
+  auto children = inst.queue_rows_host.Children();
 
   bool has_paused = false;
   bool has_running = false;
@@ -942,7 +959,32 @@ void RebuildJobsUi(FileTransferInstance& inst) {
   }
 
   HWND owner = inst.owner_hwnd;
-  for (const auto& job : inst.jobs) {
+  for (size_t i = 0; i < inst.jobs.size(); ++i) {
+    const auto& job = inst.jobs[i];
+    const auto index = static_cast<uint32_t>(i);
+    if (i < inst.job_visuals.size() && inst.job_visuals[i].data.HasSameLayout(job)) {
+      auto& visual = inst.job_visuals[i];
+      if (visual.data.status != job.status) {
+        visual.status.Text(Utf8ToWide(job.status));
+        if (job.status.empty()) {
+          MUXC::ToolTipService::SetToolTip(visual.status, nullptr);
+        } else {
+          SetTooltipIfNonEmpty(visual.status, job.status);
+        }
+        visual.data.status = job.status;
+      }
+      if (visual.progress && visual.data.percent != job.percent) {
+        visual.progress.Width(std::round(64.0 * std::clamp(job.percent, 0.0, 1.0)));
+        visual.data.percent = job.percent;
+      }
+      if (visual.action && visual.action.IsEnabled() != inst.allowed) {
+        visual.action.IsEnabled(inst.allowed);
+      }
+      continue;
+    }
+
+    FtJobVisual visual;
+    visual.data = job;
     MUXC::Grid row;
     row.Height(34.0);
     row.BorderBrush(Brush(kRowDivider));
@@ -1010,10 +1052,12 @@ void RebuildJobsUi(FileTransferInstance& inst) {
       fill.Background(Brush(kColorAccent));
       fill.HorizontalAlignment(MUX::HorizontalAlignment::Left);
       track.Child(fill);
+      visual.progress = fill;
       MUXC::Grid::SetColumn(track, 0);
       st_grid.Children().Append(track);
 
       MUXC::TextBlock st_tb;
+      visual.status = st_tb;
       st_tb.Text(Utf8ToWide(job.status));
       st_tb.FontFamily(UiFont());
       st_tb.FontSize(12.0);
@@ -1028,6 +1072,7 @@ void RebuildJobsUi(FileTransferInstance& inst) {
       row.Children().Append(st_grid);
     } else {
       MUXC::TextBlock st_tb;
+      visual.status = st_tb;
       st_tb.Text(Utf8ToWide(job.status));
       st_tb.FontFamily(UiFont());
       st_tb.FontSize(12.0);
@@ -1069,6 +1114,7 @@ void RebuildJobsUi(FileTransferInstance& inst) {
     // Col 5: Cancel / Resume button.
     if (job.resume || job.cancel) {
       MUXC::Button act_btn;
+      visual.action = act_btn;
       act_btn.Height(24.0);
       act_btn.Padding(MUX::Thickness{8, 0, 8, 0});
       act_btn.Margin(MUX::Thickness{4, 0, 4, 0});
@@ -1107,8 +1153,16 @@ void RebuildJobsUi(FileTransferInstance& inst) {
       row.Children().Append(act_btn);
     }
 
-    inst.queue_rows_host.Children().Append(row);
+    if (i < inst.job_visuals.size()) {
+      children.SetAt(index, row);
+      inst.job_visuals[i] = std::move(visual);
+    } else {
+      children.Append(row);
+      inst.job_visuals.push_back(std::move(visual));
+    }
   }
+  while (children.Size() > inst.jobs.size()) children.RemoveAtEnd();
+  inst.job_visuals.resize(inst.jobs.size());
 }
 
 void BrowsePane(FileTransferInstance& inst,
@@ -1828,7 +1882,7 @@ void BindPaneControls(FileTransferInstance& inst,
   ui.header_modified = find(L"HeaderModified").try_as<MUXC::TextBlock>();
   ui.header_size = find(L"HeaderSize").try_as<MUXC::TextBlock>();
   ui.list_scroll = find(L"ListScroll").try_as<MUXC::ScrollViewer>();
-  ui.rows_host = find(L"RowsHost").try_as<MUXC::StackPanel>();
+  BindPaneRows(inst, side);
   ui.empty_text = find(L"EmptyText").try_as<MUXC::TextBlock>();
   ui.loading_ring = find(L"LoadingRing").try_as<MUXC::ProgressRing>();
 
@@ -2576,6 +2630,7 @@ void OnFileTransferDirResult(HWND owner_hwnd, const MdJsonValue& args) {
       FtRow r;
       r.name = ev.GetString("name");
       if (r.name.empty()) continue;
+      r.wide_name = Utf8ToWide(r.name);
       r.entry_type = static_cast<int>(ev.GetInt("entry_type", 4));
       int64_t sz = ev.GetInt("size", 0);
       r.size = sz > 0 ? static_cast<uint64_t>(sz) : 0;
@@ -2589,10 +2644,8 @@ void OnFileTransferDirResult(HWND owner_hwnd, const MdJsonValue& args) {
                 if (a.IsDirectory() != b.IsDirectory()) {
                   return a.IsDirectory();
                 }
-                std::wstring wa = Utf8ToWide(a.name);
-                std::wstring wb = Utf8ToWide(b.name);
-                int cmp = CompareStringOrdinal(wa.c_str(), -1, wb.c_str(), -1,
-                                               TRUE);
+                int cmp = CompareStringOrdinal(a.wide_name.c_str(), -1,
+                                               b.wide_name.c_str(), -1, TRUE);
                 return cmp == CSTR_LESS_THAN;
               });
     for (auto sit = pane.selection.begin(); sit != pane.selection.end();) {
@@ -2603,7 +2656,7 @@ void OnFileTransferDirResult(HWND owner_hwnd, const MdJsonValue& args) {
       }
     }
     pane.has_pending = false;
-    RebuildPaneRows(inst, side);
+    if (pane.ui.rows_host) SetVirtualRowCount(pane.ui.rows_host, pane.rows.size());
     RefreshAllChrome(inst);
     if (inst.island_hwnd) {
       EmitFileTransferCommitDir(inst.owner_hwnd, inst.session_id,
