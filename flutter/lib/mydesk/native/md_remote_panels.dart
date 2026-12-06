@@ -17,9 +17,7 @@ class MdRemotePanels {
   static bool enabled = false;
 
   static bool get requested =>
-      isWindows
-          ? bind.mainGetLocalOption(key: 'md-native-remote-panels') == 'Y'
-          : bind.mainGetLocalOption(key: 'md-native-remote-panels') != 'N';
+      bind.mainGetLocalOption(key: 'md-native-remote-panels') != 'N';
 }
 
 Future<T> mdWhileRemoteUnblocked<T>(

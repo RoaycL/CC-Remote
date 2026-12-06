@@ -27,7 +27,7 @@ bool _mdNativeFileTransferEnabled() {
   if (isWindows) {
     return mdNativeAvailable &&
         !kUseCompatibleUiMode &&
-        bind.mainGetLocalOption(key: _winOption) == 'Y';
+        bind.mainGetLocalOption(key: _winOption) != 'N';
   }
   return isMacOS;
 }
@@ -53,7 +53,7 @@ class MdFileTransferRoutes {
           windows.remove(existing);
         }
         // Shared switch md-native-file-transfer!=N; Windows additionally
-        // requires md-native-file-transfer-win=Y and md-native-shell!=N.
+        // is on unless md-native-file-transfer-win=N or md-native-shell=N.
         if (!_mdNativeFileTransferEnabled() ||
             await _channel.invokeMethod<bool>('available') != true) {
           return null;
