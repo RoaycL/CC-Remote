@@ -8013,9 +8013,12 @@ def patch_connecting_card(overlay):
     )
     model = "flutter/lib/models/model.dart"
     imp = "import 'package:flutter_hbb/utils/scale.dart';\n"
+    card_import = imp + "import 'package:flutter_hbb/mydesk/remote/connecting_card.dart'; // MYDESK_UI\n"
     overlay.literal(
         model, "MyDesk connecting card import", imp,
-        imp + "import 'package:flutter_hbb/mydesk/remote/connecting_card.dart'; // MYDESK_UI\n",
+        card_import + "import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart' show DesktopTabController;\n"
+        "import 'package:flutter_hbb/mydesk/remote/native_msgbox.dart' show mdConnectionErrorContent;\n",
+        previous=card_import,
     )
     old = ("    dialogManager.show(\n"
            "      (setState, close, context) => CustomAlertDialog(\n"
@@ -8029,6 +8032,59 @@ def patch_connecting_card(overlay):
         "          CustomAlertDialog(\n"
         "          title: null,\n"
         "          content: SelectionArea(child: msgboxContent(type, title, text)),\n",
+    )
+
+
+def patch_windows_session_dialogs(overlay):
+    model = "flutter/lib/models/model.dart"
+    anchor = ("    final link = evt['link'];\n\n"
+              "    // The peer-gone detector reconnects")
+    overlay.literal(
+        model, "Ignore late errors after a Windows remote tab closes", anchor,
+        "    final link = evt['link'];\n\n"
+        "    if (isWindows && desktopType == DesktopType.remote &&\n"
+        "        title == 'Connection Error' &&\n"
+        "        (!Get.isRegistered<DesktopTabController>() ||\n"
+        "            Get.find<DesktopTabController>().widget(peerId) == null)) {\n"
+        "      return;\n"
+        "    }\n\n"
+        "    // The peer-gone detector reconnects",
+    )
+    anchor = ("    dialogManager.show(tag: '$sessionId-$type', (setState, close, context) {\n"
+              "      onClose() {\n"
+              "        closeConnection();\n"
+              "        close();")
+    overlay.literal(
+        model, "Clear progress before the Windows relay error", anchor,
+        "    final mdConnectionError = isWindows && title == 'Connection Error';\n"
+        "    if (mdConnectionError) dialogManager.dismissAll();\n" + anchor,
+    )
+    anchor = ("      return CustomAlertDialog(\n"
+              "        title: null,\n"
+              "        content: msgboxContent(type, title, text2),\n")
+    overlay.literal(
+        model, "Use the MyDesk title and body for Windows relay errors", anchor,
+        "      return CustomAlertDialog(\n"
+        "        title: mdConnectionError ? Text(translate(title)) : null,\n"
+        "        content: mdConnectionError\n"
+        "            ? mdConnectionErrorContent(text2)\n"
+        "            : msgboxContent(type, title, text2),\n",
+    )
+    anchor = ("  dialogManager.show(\n"
+              "    (setState, close, context) => CustomAlertDialog(\n"
+              "      title: null,\n"
+              "      content: SelectionArea(child: msgboxContent(type, title, text)),\n"
+              "      actions: buttons,\n")
+    overlay.literal(
+        "flutter/lib/common.dart", "Use the MyDesk title and body for Windows connection errors", anchor,
+        "  final mdConnectionError = isWindows && title == 'Connection Error';\n"
+        "  dialogManager.show(\n"
+        "    (setState, close, context) => CustomAlertDialog(\n"
+        "      title: mdConnectionError ? Text(translate(title)) : null,\n"
+        "      content: mdConnectionError\n"
+        "          ? mdConnectionErrorContent(text)\n"
+        "          : SelectionArea(child: msgboxContent(type, title, text)),\n"
+        "      actions: buttons,\n",
     )
 
 
@@ -9953,6 +10009,7 @@ def main():
             patch_file_path_bar_uu(overlay)
             patch_file_list_mac_uu(overlay)
             patch_macos_native(overlay)
+            patch_windows_session_dialogs(overlay)
             patch_macos_swift_bridge(overlay)
             patch_windows_native(overlay, brand)
             patch_macos_file_transfer_bridge(overlay)

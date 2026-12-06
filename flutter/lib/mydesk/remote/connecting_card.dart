@@ -13,17 +13,22 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart'
-    show CustomAlertDialog, OverlayDialogManager, isDesktop;
+    show CustomAlertDialog, OverlayDialogManager, isDesktop, isWindows, translate;
 
 import '../i18n/i18n.dart';
 
 enum MdConnectingStage { connecting, screen }
 
-/// Shows the card in place of upstream's loading dialog for
-/// 「Connecting...」. False: not a connecting dialog (or not desktop).
+/// Shows the card during session connection progress.
 bool mdShowConnectingCard(OverlayDialogManager dialogManager, String text,
     VoidCallback? onCancel, String tag) {
-  if (!isDesktop || text != 'Connecting...') return false;
+  if (!isDesktop) return false;
+  if (text != 'Connecting...' &&
+      !(isWindows &&
+          (text == translate('Connecting...') ||
+              text == translate('Logging in...')))) {
+    return false;
+  }
   dialogManager.show(
     (setState, close, context) =>
         _CardDialog(MdConnectingStage.connecting, onCancel),
