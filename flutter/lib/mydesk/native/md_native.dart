@@ -8,18 +8,19 @@ import 'package:flutter_hbb/models/platform_model.dart';
 /// side is unavailable so callers can fall back to the Flutter path.
 const mdNativeChannel = MethodChannel('mydesk/native');
 
-bool get mdNativeAvailable => isMacOS && !isWeb && !_mdNativeOff;
+bool get mdNativeAvailable => isMacOS && !isWeb && !_mdNativeOff();
 
-/// md-native-shell=N (read once per engine, at first use) turns every native
-/// piece off — shell, settings, sheets, alerts and menus — in all windows.
-final bool _mdNativeOff = () {
-  if (!isMacOS || isWeb) return false;
+/// md-native-shell=N (read once per engine) turns every native piece off —
+/// shell, settings, sheets, alerts and menus — in all windows.
+bool? _off;
+bool _mdNativeOff() {
+  if (_off != null) return _off!;
   try {
-    return bind.mainGetLocalOption(key: 'md-native-shell') == 'N';
+    return _off = bind.mainGetLocalOption(key: 'md-native-shell') == 'N';
   } catch (_) {
-    return false;
+    return false; // Not ready yet: ask again next time.
   }
-}();
+}
 
 Future<T?> mdNativeCall<T>(String method, [Object? arguments]) async {
   if (!mdNativeAvailable) return null;
@@ -75,6 +76,12 @@ Future<MdAlertReply?> mdNativeAlert({
   }
 }
 
+final _dismissed = Expando<int>();
+
+/// How often [owner] dismissed its alerts; a reply that arrives after a
+/// change belongs to a prompt that is no longer wanted.
+int mdNativeDismissCount(Object owner) => _dismissed[owner] ?? 0;
+
 /// Open alerts, oldest first (AppKit stacks a newer one on top).
 final _alerts = <({Object? owner, String id})>[];
 var _alertSeq = 0;
@@ -83,6 +90,7 @@ var _alertSeq = 0;
 /// manager) opened one of them, so another tab's dismissAll leaves them
 /// alone — also when a later alert of someone else is stacked on top.
 void mdNativeDismissFor(Object owner) {
+  _dismissed[owner] = mdNativeDismissCount(owner) + 1;
   final ids = [
     for (final a in _alerts)
       if (identical(a.owner, owner)) a.id

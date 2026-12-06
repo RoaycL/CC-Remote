@@ -3102,8 +3102,8 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
 
     /// Only the engine that opened the window drives it while it shows.
     static func owned(by channel: FlutterMethodChannel) -> Bool {
-        guard let shared = shared, shared.window?.isVisible == true,
-              let owner = shared.channel else { return true }
+        // Until windowWillClose drops the controller (also while minimized).
+        guard let owner = shared?.channel else { return true }
         return owner === channel
     }
 
@@ -3341,7 +3341,9 @@ final class MdFormSheet: NSObject {
         setCapture(false)
         if MdFormSheet.sheets[token] === self { MdFormSheet.sheets[token] = nil }
         if notify { send("_closed") }
-        parent?.endSheet(panel)
+        // An alert on top of the form goes first (it replies -1).
+        if let child = panel.attachedSheet { panel.endSheet(child, returnCode: .abort) }
+        if panel.sheetParent != nil { parent?.endSheet(panel) }
     }
 
     private func send(_ id: String, _ value: Any? = nil) {

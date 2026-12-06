@@ -19,7 +19,6 @@ Future<T?> showMdDialog<T>(
   required WidgetBuilder builder,
   bool barrierDismissible = true,
 }) {
-  MdSheet.closeOpen();
   return showGeneralDialog<T>(
     context: context,
     barrierDismissible: barrierDismissible,
@@ -191,7 +190,8 @@ Future<bool> showMdConfirm(
     destructive: destructive ? 0 : null,
   );
   if (native != null) return native.button == 0;
-  if (!context.mounted) return false;
+  // A native form sheet would cover the Flutter dialog.
+  if (!await MdSheet.closeOpen() || !context.mounted) return false;
   final ok = await showMdDialog<bool>(
     context,
     builder: (ctx) => MdDialogFrame(
@@ -231,7 +231,8 @@ Future<String?> showMdTextInput(
     input: (secure: false, placeholder: hint, value: initial),
   );
   if (native != null) return native.button == 0 ? native.text.trim() : null;
-  if (!context.mounted) return null;
+  // A native form sheet would cover the Flutter dialog.
+  if (!await MdSheet.closeOpen() || !context.mounted) return null;
   return showMdDialog<String>(
     context,
     builder: (ctx) => _TextInputDialog(

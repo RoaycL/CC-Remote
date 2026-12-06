@@ -34,6 +34,7 @@ Future<RecordingResult?> showMdShortcutRecorder({
           native.onKey(value);
           sheet.refresh();
         case 'cancel':
+          result = null;
           sheet.close();
         case 'save':
           result = native.result();

@@ -164,7 +164,9 @@ class MdShellRouteObserver extends NavigatorObserver {
     for (final route in _routes.reversed) {
       if (route is ModalRoute && !route.opaque) {
         final color = route.barrierColor;
-        if (color != null && color.a > 0) return color.a;
+        // Color.alpha (not .a): CI's Linux/Windows Flutter 3.22/3.24.
+        // ignore: deprecated_member_use
+        if (color != null && color.alpha > 0) return color.alpha / 255;
       }
     }
     return 0;

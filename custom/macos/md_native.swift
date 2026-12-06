@@ -300,6 +300,12 @@ final class MdNativeAlert: NSObject {
     private final class Lane {
         var current: MdNativeAlert?
         var waiting: [MdNativeAlert] = []
+        var closing = false
+        var observer: NSObjectProtocol?
+
+        deinit {
+            if let observer = observer { NotificationCenter.default.removeObserver(observer) }
+        }
     }
 
     private static var lanes: [ObjectIdentifier: Lane] = [:]
@@ -309,6 +315,7 @@ final class MdNativeAlert: NSObject {
     private var timer: Timer?
     private var done: (([String: Any]) -> Void)?
     private var dismissed = false
+    private var startCountdown: (() -> Void)?
 
     static func show(_ args: [String: Any], in window: NSWindow,
                      done: @escaping ([String: Any]) -> Void) {
@@ -317,9 +324,29 @@ final class MdNativeAlert: NSObject {
         sheet.done = done
         sheet.configure(args)
         let key = ObjectIdentifier(window)
-        let lane = lanes[key] ?? Lane()
-        lanes[key] = lane
-        if lane.current == nil {
+        let lane: Lane
+        if let existing = lanes[key] {
+            lane = existing
+        } else {
+            lane = Lane()
+            lanes[key] = lane
+            // The window goes away: answer everything still waiting.
+            lane.observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: window, queue: .main
+            ) { _ in
+                lane.closing = true
+                for waiting in lane.waiting { waiting.finish(button: -1) }
+                lane.waiting.removeAll()
+                if let current = lane.current, let parent = current.alert.window.sheetParent {
+                    current.dismissed = true
+                    parent.endSheet(current.alert.window, returnCode: .abort)
+                }
+                if lane.current == nil { lanes[key] = nil }
+            }
+        }
+        if lane.closing {
+            sheet.finish(button: -1)
+        } else if lane.current == nil {
             present(sheet, lane: lane, key: key, root: window)
         } else {
             lane.waiting.append(sheet)
@@ -335,17 +362,26 @@ final class MdNativeAlert: NSObject {
         sheet.alert.beginSheetModal(for: target) { [weak root] response in
             let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             sheet.finish(button: sheet.dismissed ? -1 : index)
-            if lane.current === sheet { lane.current = nil }
-            if let root = root, !lane.waiting.isEmpty {
-                present(lane.waiting.removeFirst(), lane: lane, key: key, root: root)
-            } else if lane.current == nil {
-                for waiting in lane.waiting { waiting.finish(button: -1) }
-                lanes[key] = nil
+            // Let AppKit finish taking this sheet down before the next one
+            // looks for its parent (a form below may be closing too).
+            DispatchQueue.main.async {
+                if lane.current === sheet { lane.current = nil }
+                guard lane.current == nil else { return }
+                if let root = root, !lane.closing, !lane.waiting.isEmpty {
+                    present(lane.waiting.removeFirst(), lane: lane, key: key, root: root)
+                } else {
+                    for waiting in lane.waiting { waiting.finish(button: -1) }
+                    lane.waiting.removeAll()
+                    if lanes[key] === lane { lanes[key] = nil }
+                }
             }
         }
         if let field = sheet.field {
             sheet.alert.window.makeFirstResponder(field)
         }
+        // Countdowns run only while the alert shows.
+        sheet.startCountdown?()
+        sheet.startCountdown = nil
     }
 
     /// Replies once: the button index, or -1 when dismissed by code.
@@ -415,24 +451,29 @@ final class MdNativeAlert: NSObject {
         if let countdown = args["countdown"] as? [String: Any],
            let index = countdown["index"] as? Int, titles.indices.contains(index),
            alert.buttons.indices.contains(index),
-           var seconds = countdown["seconds"] as? Int, seconds > 0 {
+           let seconds = countdown["seconds"] as? Int, seconds > 0 {
             let button = alert.buttons[index]
             let auto = countdown["auto"] as? Bool == true
             button.title = "\(titles[index]) (\(seconds)s)"
-            let timer = Timer(timeInterval: 1, repeats: true) { [weak self, weak button] timer in
-                guard let button = button else { timer.invalidate(); return }
-                seconds -= 1
-                if seconds > 0 {
-                    button.title = "\(titles[index]) (\(seconds)s)"
-                    return
-                }
-                timer.invalidate()
-                button.title = titles[index]
-                if auto, self != nil { button.performClick(nil) }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            self.timer = timer
+            startCountdown = { [weak self] in self?.runCountdown(button, titles[index], seconds, auto) }
         }
+    }
+
+    private func runCountdown(_ button: NSButton, _ title: String, _ start: Int, _ auto: Bool) {
+        var seconds = start
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self, weak button] timer in
+            guard let button = button else { timer.invalidate(); return }
+            seconds -= 1
+            if seconds > 0 {
+                button.title = "\(title) (\(seconds)s)"
+                return
+            }
+            timer.invalidate()
+            button.title = title
+            if auto, self != nil { button.performClick(nil) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 }
 // MYDESK_NATIVE_END

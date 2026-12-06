@@ -87,11 +87,12 @@ class MdSheet {
 
   /// Closes the native sheet that is open (if any) before a Flutter dialog
   /// shows, which would otherwise sit unreachable behind the modal sheet.
-  static void closeOpen() {
+  /// False when it is still open (the dialog should not show then).
+  static Future<bool> closeOpen() async {
     final sheet = _open;
-    if (sheet == null) return;
-    mdNativeCall('sheetClose', {'sheet': sheet._token});
-    sheet._finish();
+    if (sheet == null) return true;
+    await sheet.close();
+    return sheet.closed;
   }
 
   void _finish() {

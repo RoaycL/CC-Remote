@@ -67,6 +67,7 @@ bool mdNativeMsgBox(
       : withReconnect
           ? (index: 1, seconds: reconnectTimeout, auto: false)
           : null;
+  final dismissCount = mdNativeDismissCount(dialogManager);
   mdNativeAlert(
     title: translate(title),
     message: _translateText(text),
@@ -79,6 +80,8 @@ bool mdNativeMsgBox(
     owner: dialogManager,
   ).then((reply) {
     if (reply == null) {
+      // Dismissed meanwhile (reconnect, first frame, tab closed): drop it.
+      if (mdNativeDismissCount(dialogManager) != dismissCount) return;
       // No native alert (e.g. the window has no view yet): Flutter's.
       _flutterFallback = true;
       try {

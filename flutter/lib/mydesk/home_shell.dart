@@ -157,13 +157,17 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       for (final value in [user.userName, user.displayName, user.avatar]) {
         _subs.add(value.listen((_) => shellChanged()));
       }
+      // The native side rejected the state: rebuild with the Flutter shell.
+      _subs.add(MdShell.active.listen((on) {
+        if (!on && mounted) setState(() {});
+      }));
       setState(() {});
       shellChanged();
     });
   }
 
   void shellDispose() {
-    if (MdShell.available != true) return;
+    if (_subs.isEmpty) return;
     MdShell.onEvent = null;
     for (final source in _sources) {
       source.removeListener(shellChanged);
