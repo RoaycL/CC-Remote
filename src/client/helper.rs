@@ -11,7 +11,6 @@ pub struct QualityStatus {
     pub target_bitrate: Option<i32>,
     pub codec_format: Option<CodecFormat>,
     pub chroma: Option<String>,
-    pub(crate) connection_stats: Option<super::md_quality_stats::Snapshot>,
 }
 
 #[inline]

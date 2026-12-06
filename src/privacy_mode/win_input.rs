@@ -103,14 +103,6 @@ pub fn hook() -> ResultType<()> {
         let hook_keyboard;
         let hook_mouse;
         unsafe {
-            // PostThreadMessage requires a queue, which must exist before do_hook signals.
-            PeekMessageA(
-                std::mem::MaybeUninit::<MSG>::uninit().as_mut_ptr(),
-                NULL as _,
-                WM_USER,
-                WM_USER,
-                PM_NOREMOVE,
-            );
             match do_hook(tx.clone()) {
                 Ok(hooks) => {
                     hook_keyboard = hooks.0;
@@ -162,10 +154,7 @@ pub fn hook() -> ResultType<()> {
                 );
             }
 
-            let mut cur_hook_thread_id = CUR_HOOK_THREAD_ID.lock().unwrap();
-            if *cur_hook_thread_id == GetCurrentThreadId() {
-                *cur_hook_thread_id = 0;
-            }
+            *CUR_HOOK_THREAD_ID.lock().unwrap() = 0;
         }
     });
 
@@ -185,7 +174,7 @@ pub fn hook() -> ResultType<()> {
 
 pub fn unhook() -> ResultType<()> {
     unsafe {
-        let mut cur_hook_thread_id = CUR_HOOK_THREAD_ID.lock().unwrap();
+        let cur_hook_thread_id = CUR_HOOK_THREAD_ID.lock().unwrap();
         if *cur_hook_thread_id != 0 {
             if FALSE == PostThreadMessageA(*cur_hook_thread_id, WM_USER_EXIT_HOOK, 0, 0) {
                 bail!(
@@ -193,7 +182,6 @@ pub fn unhook() -> ResultType<()> {
                     Error::last_os_error()
                 );
             }
-            *cur_hook_thread_id = 0;
         }
     }
     Ok(())

@@ -12,7 +12,7 @@
 <!--
 Adapted by RustDesk for Custom Dialogs insertions
 -->
-<WixLocalization Culture="en-us" Codepage="65001"
+<WixLocalization Culture="en-us"
 	xmlns="http://wixtoolset.org/schemas/v4/wxl">
 
 	<!-- Firewall Extension needs translation here -->

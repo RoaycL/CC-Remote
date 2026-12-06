@@ -16,21 +16,15 @@
 		<CustomAction Id="AddFirewallRules.SetParam" Return="check" Property="AddFirewallRules" Value="1[INSTALLFOLDER_INNER]$(var.Product).exe" />
 		<CustomAction Id="RemoveFirewallRules.SetParam" Return="check" Property="RemoveFirewallRules" Value="0[INSTALLFOLDER_INNER]$(var.Product).exe" />
 		<CustomAction Id="CreateStartService.SetParam" Return="check" Property="CreateStartService" Value="$(var.Product);&quot;[INSTALLFOLDER_INNER]$(var.Product).exe&quot; --service" />
-		<CustomAction Id="CcStartService.SetParam" Property="CcStartService" Value="+$(var.Product);&quot;[INSTALLFOLDER_INNER]$(var.Product).exe&quot; --service" />
-		<CustomAction Id="CcStopServiceOnRollback.SetParam" Property="CcStopServiceOnRollback" Value="-$(var.Product);" />
 		<CustomAction Id="TryStopDeleteService.SetParam" Return="check" Property="TryStopDeleteService" Value="$(var.Product)" />
 
 		<CustomAction Id="LaunchApp" ExeCommand="" Return="asyncNoWait" FileRef="App.exe" />
 		<CustomAction Id="LaunchAppTray" ExeCommand=" --tray" Return="asyncNoWait" FileRef="App.exe" />
-		<Property Id="CC_KEEP_SERVICE" Secure="yes" />
 		<Property Id="TerminateProcesses" Value="AppTest.exe" />
 		<CustomAction Id="TerminateProcesses.SetParam" Return="check" Property="TerminateProcesses" Value="$(var.Product).exe" />
 		<CustomAction Id="TerminateBrokers.SetParam" Return="check" Property="TerminateProcesses" Value="RuntimeBroker_rustdesk.exe" />
-		<CustomAction Id="StopDeleteLegacyService.SetParam" Property="StopDeleteLegacyService" Value="MyDesk" />
-		<CustomAction Id="RemoveLegacyFirewallRules.SetParam" Property="RemoveLegacyFirewallRules" Value="0MyDesk.exe" />
 		<CustomAction Id="SetPropertyIsServiceRunning.SetParam.AppName" Return="check" Property="AppName" Value="$(var.Product)" />
 		<CustomAction Id="SetPropertyIsServiceRunning.SetParam.PropertyName" Return="check" Property="PropertyName" Value="STOP_SERVICE" />
-		<CustomAction Id="SetLegacyServiceConfig" Property="LegacyConfigFile" Value="[AppDataFolder]MyDesk\config\MyDesk2.toml" />
 		<CustomAction Id="SetPropertyServiceStop.SetParam.ConfigFile" Return="check" Property="ConfigFile" Value="[AppDataFolder]$(var.Product)\config\$(var.Product)2.toml" />
 		<CustomAction Id="SetPropertyServiceStop.SetParam.ConfigKey" Return="check" Property="ConfigKey" Value="stop-service" />
 		<CustomAction Id="SetPropertyServiceStop.SetParam.PropertyName" Return="check" Property="PropertyName" Value="STOP_SERVICE" />
@@ -42,8 +36,8 @@
 		     MSI's NUL escape rather than that delimiter, so the action parses this
 		     itself. Passing the name keeps the dll free of it, so one build serves
 		     every custom client. -->
-		<CustomAction Id="InstallPrinter.SetParam" Return="check" Property="InstallPrinter" Value="$(var.Product)|[INSTALLFOLDER_INNER]" />
-		<CustomAction Id="UninstallPrinter.SetParam" Return="check" Property="UninstallPrinter" Value="$(var.Product)" />
+		<CustomAction Id="InstallPrinter.SetParam" Return="check" Property="InstallPrinter" Value="[ProductName]|[INSTALLFOLDER_INNER]" />
+		<CustomAction Id="UninstallPrinter.SetParam" Return="check" Property="UninstallPrinter" Value="[ProductName]" />
 		<InstallExecuteSequence>
 
 			<Custom Action="SetPropertyIsServiceRunning" After="InstallInitialize" Condition="Installed" />
@@ -51,24 +45,14 @@
 			<Custom Action="SetPropertyIsServiceRunning.SetParam.PropertyName" Before="SetPropertyIsServiceRunning" Condition="Installed" />
 
 			<Custom Action="SetPropertyServiceStop" After="InstallInitialize" Condition="NOT Installed" />
-			<Custom Action="SetLegacyServiceConfig" Before="SetPropertyServiceStop" Condition="NOT Installed" />
 			<Custom Action="SetPropertyServiceStop.SetParam.ConfigFile" Before="SetPropertyServiceStop" Condition="NOT Installed" />
 			<Custom Action="SetPropertyServiceStop.SetParam.ConfigKey" Before="SetPropertyServiceStop" Condition="NOT Installed" />
 			<Custom Action="SetPropertyServiceStop.SetParam.PropertyName" Before="SetPropertyServiceStop" Condition="NOT Installed" />
 
-			<Custom Action="StopDeleteLegacyService.SetParam" Before="StopDeleteLegacyService" Condition="NOT Installed" />
-			<Custom Action="StopDeleteLegacyService" Before="RemoveLegacyFirewallRules.SetParam" Condition="NOT Installed" />
-			<Custom Action="RemoveLegacyFirewallRules.SetParam" Before="RemoveLegacyFirewallRules" Condition="NOT Installed" />
-			<Custom Action="RemoveLegacyFirewallRules" Before="InstallFiles" Condition="NOT Installed" />
 			<!-- Do not call CreateStartService if is uninstalling. -->
 			<!-- (Installed AND REMOVE AND NOT UPGRADINGPRODUCTCODE) means uninstalling. -->
-			<Custom Action="CreateStartService" Before="InstallFinalize" Condition="(NOT (Installed AND REMOVE AND NOT UPGRADINGPRODUCTCODE)) AND CC_KEEP_SERVICE &lt;&gt; 1 AND (NOT STOP_SERVICE=&quot;&apos;Y&apos;&quot;) AND (NOT CC_CONNECTION_TYPE=&quot;outgoing&quot;)" />
-			<Custom Action="CreateStartService.SetParam" Before="CreateStartService" Condition="(NOT (Installed AND REMOVE AND NOT UPGRADINGPRODUCTCODE)) AND CC_KEEP_SERVICE &lt;&gt; 1 AND (NOT STOP_SERVICE=&quot;&apos;Y&apos;&quot;) AND (NOT CC_CONNECTION_TYPE=&quot;outgoing&quot;)" />
-
-			<Custom Action="CcStartService" Before="InstallFinalize" Condition="CC_KEEP_SERVICE = 1" />
-			<Custom Action="CcStartService.SetParam" Before="CcStartService" Condition="CC_KEEP_SERVICE = 1" />
-			<Custom Action="CcStopServiceOnRollback" Before="CcStartService.SetParam" Condition="CC_KEEP_SERVICE = 1" />
-			<Custom Action="CcStopServiceOnRollback.SetParam" Before="CcStopServiceOnRollback" Condition="CC_KEEP_SERVICE = 1" />
+			<Custom Action="CreateStartService" Before="InstallFinalize" Condition="(NOT (Installed AND REMOVE AND NOT UPGRADINGPRODUCTCODE)) AND (NOT STOP_SERVICE=&quot;&apos;Y&apos;&quot;) AND (NOT CC_CONNECTION_TYPE=&quot;outgoing&quot;)" />
+			<Custom Action="CreateStartService.SetParam" Before="CreateStartService" Condition="(NOT (Installed AND REMOVE AND NOT UPGRADINGPRODUCTCODE)) AND (NOT STOP_SERVICE=&quot;&apos;Y&apos;&quot;) AND (NOT CC_CONNECTION_TYPE=&quot;outgoing&quot;)" />
 
 			<Custom Action="CustomActionHello" Before="InstallFinalize" />
 
@@ -149,10 +133,6 @@
 			</Component>
 		</StandardDirectory>
 		<StandardDirectory Id="StartupFolder">
-			<Component Id="App.StartupFolder.LegacyCleanup" Guid="*">
-				<RemoveFile Id="RemoveLegacyStartupShortcut" Name="MyDesk Tray.lnk" On="install" />
-				<RegistryValue Root="HKCU" Key="Software\$(var.Product)" Name="App.StartupFolder.LegacyCleanup" Type="integer" Value="1" KeyPath="yes" />
-			</Component>
 			<Component Id="App.StartupFolder.ShortcutTray" Guid="B1D1E2BB-E53E-E159-DB7C-744D5C726A8C" Condition="STARTUPSHORTCUTS = 1 AND (NOT CC_CONNECTION_TYPE=&quot;outgoing&quot;)">
 				<Shortcut Id="App.StartupFolder.ShortcutTray" Name="!(loc.SC_Client_Tray)" Description="!(loc.SC_Client_Tray_Desc)" Target="[!App.exe]" Arguments="--tray" Icon="AppIcon" WorkingDirectory="INSTALLFOLDER_INNER" />
 				<RegistryValue Root="HKCU" Key="Software\$(var.Product)" Name="App.StartupFolder.ShortcutTray" Type="string" Value="1" KeyPath="yes" />
@@ -172,7 +152,6 @@
 			<ComponentRef Id="App.StartMenu.Shortcut" />
 			<ComponentRef Id="App.StartMenu.ShortcutUninstall" />
 			<ComponentRef Id="App.StartupFolder.ShortcutTray" />
-			<ComponentRef Id="App.StartupFolder.LegacyCleanup" />
 
 			<!--$AutoComonentStart$-->
 			<!--$AutoComponentEnd$-->

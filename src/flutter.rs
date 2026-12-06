@@ -671,10 +671,6 @@ impl FlutterHandler {
 }
 
 impl InvokeUiSession for FlutterHandler {
-    fn md_auto_unlock_changed(&self, state: &str) {
-        self.push_event(crate::md_auto_unlock::EVENT, &[("state", state)], &[]);
-    }
-
     // On the event stream, so that it keeps its order with the cursor_id events around it.
     fn set_cursor_data(&self, cd: CursorData) {
         let colors = cd.colors.to_vec();
@@ -719,56 +715,36 @@ impl InvokeUiSession for FlutterHandler {
     fn close_success(&self) {}
 
     fn update_quality_status(&self, status: QualityStatus) {
-        let mut fields = vec![
-            ("speed", status.speed.unwrap_or_default()),
-            ("fps", serde_json::ser::to_string(&status.fps).unwrap_or_default()),
-            ("delay", status.delay.map(|it| it.to_string()).unwrap_or_default()),
-            ("target_bitrate", status.target_bitrate.map(|it| it.to_string()).unwrap_or_default()),
-            ("codec_format", status.codec_format.map(|it| it.to_string()).unwrap_or_default()),
-            ("chroma", status.chroma.unwrap_or_default()),
-        ];
-        if let Some(stats) = status.connection_stats {
-            fields.extend([
-                ("delay_avg", stats.delay_avg.map(|it| format!("{it:.1}")).unwrap_or_default()),
-                ("delay_max", stats.delay_max.map(|it| it.to_string()).unwrap_or_default()),
-                ("packet_loss", stats.packet_loss.map(|it| format!("{it:.1}%")).unwrap_or_default()),
-                ("frame_delay", stats.frame_delay.map(|it| format!("{it:.1}")).unwrap_or_default()),
-                ("decoder", stats.decoder.unwrap_or_default().to_owned()),
-                // The peer advertises codec support. The active encoder backend is unavailable.
-                ("encoder", String::new()),
-                ("decoder_backend", stats.decoder_backend.unwrap_or_default()),
-                ("decoder_hw", stats.decoder_hw.map(|it| it.to_string()).unwrap_or_default()),
-                ("cpu_readback", stats.cpu_readback.map(|it| it.to_string()).unwrap_or_default()),
-                ("target_fps", stats.target_fps.map(|it| it.to_string()).unwrap_or_default()),
-                ("received_fps", stats.received_fps.map(|it| format!("{it:.1}")).unwrap_or_default()),
-                ("decoded_fps", stats.decoded_fps.map(|it| format!("{it:.1}")).unwrap_or_default()),
-                ("freeze_count_60s", stats.freeze_count_60s.to_string()),
-                ("longest_freeze_ms_60s", stats.longest_freeze_ms_60s.to_string()),
-                ("conn_path", stats.conn_path.unwrap_or_default().to_owned()),
-                ("timeline_total_ms", stats.timeline_total_ms.map(|it| it.to_string()).unwrap_or_default()),
-                ("timeline_phases", stats.timeline_phases.unwrap_or_default()),
-            ]);
-        }
-        self.push_event("update_quality_status", &fields, &[]);
-    }
-
-    fn mydesk_lan_unverified(&self, request: uuid::Uuid, fingerprint: &str, encrypted: bool) -> bool {
-        self.push_event(crate::md_lan::UNVERIFIED_EVENT, &[
-            ("request_id", request.to_string().as_str()),
-            ("fingerprint", fingerprint),
-            ("encrypted", if encrypted { "true" } else { "false" }),
-        ], &[]);
-        true
+        const NULL: String = String::new();
+        self.push_event(
+            "update_quality_status",
+            &[
+                ("speed", &status.speed.map_or(NULL, |it| it)),
+                (
+                    "fps",
+                    &serde_json::ser::to_string(&status.fps).unwrap_or(NULL.to_owned()),
+                ),
+                ("delay", &status.delay.map_or(NULL, |it| it.to_string())),
+                (
+                    "target_bitrate",
+                    &status.target_bitrate.map_or(NULL, |it| it.to_string()),
+                ),
+                (
+                    "codec_format",
+                    &status.codec_format.map_or(NULL, |it| it.to_string()),
+                ),
+                ("chroma", &status.chroma.map_or(NULL, |it| it.to_string())),
+            ],
+            &[],
+        );
     }
 
     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str) {
         self.push_event(
             "connection_ready",
             &[
-                ("secure", &(is_secured && stream_type != crate::md_lan::UNVERIFIED).to_string()),
+                ("secure", &is_secured.to_string()),
                 ("direct", &direct.to_string()),
-                ("lan", &matches!(stream_type, crate::md_lan::VERIFIED | crate::md_lan::UNVERIFIED).to_string()),
-                ("lan_unverified", &(stream_type == crate::md_lan::UNVERIFIED).to_string()),
                 ("stream_type", &stream_type.to_string()),
             ],
             &[],
@@ -1444,14 +1420,6 @@ pub fn session_start_(
     }
 
     if let Some(session) = sessions::get_session_by_session_id(session_id) {
-        if session.is_default() {
-            let unlock = session.md_auto_unlock.lock().unwrap();
-            session.push_event_to(
-                crate::md_auto_unlock::EVENT,
-                &[("state", unlock.published.as_str())],
-                &[session_id],
-            );
-        }
         let is_first_ui_session = session.session_handlers.read().unwrap().len() == 1;
         if !is_connected && is_first_ui_session {
             log::info!(
@@ -2395,27 +2363,20 @@ pub mod sessions {
 }
 
 pub(super) mod async_tasks {
-    #[cfg(target_os = "macos")]
-    pub(crate) use crate::md_bridge_onlines::{
-        query_flutter as query_onlines, start_flutter as start_flutter_async_runner,
-    };
-    #[cfg(not(target_os = "macos"))]
     use hbb_common::{bail, tokio, ResultType};
-    use std::collections::HashMap;
-    #[cfg(not(target_os = "macos"))]
-    use std::sync::{
-        mpsc::{sync_channel, SyncSender},
-        Arc, Mutex,
+    use std::{
+        collections::HashMap,
+        sync::{
+            mpsc::{sync_channel, SyncSender},
+            Arc, Mutex,
+        },
     };
 
-    #[cfg(not(target_os = "macos"))]
     type TxQueryOnlines = SyncSender<Vec<String>>;
-    #[cfg(not(target_os = "macos"))]
     lazy_static::lazy_static! {
         static ref TX_QUERY_ONLINES: Arc<Mutex<Option<TxQueryOnlines>>> = Default::default();
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[inline]
     pub fn start_flutter_async_runner() {
         std::thread::spawn(start_flutter_async_runner_);
@@ -2423,13 +2384,9 @@ pub(super) mod async_tasks {
 
     #[allow(dead_code)]
     pub fn stop_flutter_async_runner() {
-        #[cfg(target_os = "macos")]
-        crate::md_bridge_onlines::stop_flutter();
-        #[cfg(not(target_os = "macos"))]
         let _ = TX_QUERY_ONLINES.lock().unwrap().take();
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[tokio::main(flavor = "current_thread")]
     async fn start_flutter_async_runner_() {
         // Only one task is allowed to run at the same time.
@@ -2449,7 +2406,6 @@ pub(super) mod async_tasks {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
     pub fn query_onlines(ids: Vec<String>) -> ResultType<()> {
         if let Some(tx) = TX_QUERY_ONLINES.lock().unwrap().as_ref() {
             // Ignore if the channel is full.
@@ -2460,7 +2416,7 @@ pub(super) mod async_tasks {
         Ok(())
     }
 
-    pub(crate) fn handle_query_onlines(onlines: Vec<String>, offlines: Vec<String>) {
+    fn handle_query_onlines(onlines: Vec<String>, offlines: Vec<String>) {
         let data = HashMap::from([
             ("name", "callback_query_onlines".to_owned()),
             ("onlines", onlines.join(",")),

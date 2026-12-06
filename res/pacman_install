@@ -5,43 +5,43 @@
 # arg 1:  the new package version
 post_install() {
 	# do something here
-	cp /usr/share/cc-remote/files/rustdesk.service /etc/systemd/system/cc-remote.service
-	cp /usr/share/cc-remote/files/rustdesk.desktop /usr/share/applications/cc-remote.desktop
-	cp /usr/share/cc-remote/files/rustdesk-link.desktop /usr/share/applications/cc-remote-link.desktop
+	cp /usr/share/rustdesk/files/rustdesk.service /etc/systemd/system/rustdesk.service
+	cp /usr/share/rustdesk/files/rustdesk.desktop /usr/share/applications/
+	cp /usr/share/rustdesk/files/rustdesk-link.desktop /usr/share/applications/
 	systemctl daemon-reload
-	systemctl enable cc-remote
-	systemctl start cc-remote
+	systemctl enable rustdesk
+	systemctl start rustdesk
 	update-desktop-database
 }
 
 # arg 1:  the new package version
 # arg 2:  the old package version
 pre_upgrade() {
-    systemctl stop cc-remote || true
+    systemctl stop rustdesk || true
 }
 
 # arg 1:  the new package version
 # arg 2:  the old package version
 post_upgrade() {
-	cp /usr/share/cc-remote/files/rustdesk.service /etc/systemd/system/cc-remote.service
-	cp /usr/share/cc-remote/files/rustdesk.desktop /usr/share/applications/cc-remote.desktop
-	cp /usr/share/cc-remote/files/rustdesk-link.desktop /usr/share/applications/cc-remote-link.desktop
+	cp /usr/share/rustdesk/files/rustdesk.service /etc/systemd/system/rustdesk.service
+	cp /usr/share/rustdesk/files/rustdesk.desktop /usr/share/applications/
+	cp /usr/share/rustdesk/files/rustdesk-link.desktop /usr/share/applications/
 	systemctl daemon-reload
-	systemctl enable cc-remote
-	systemctl start cc-remote
+	systemctl enable rustdesk
+	systemctl start rustdesk
 	update-desktop-database
 }
 
 # arg 1:  the old package version
 pre_remove() {
-	systemctl stop cc-remote || true
-	systemctl disable cc-remote || true
-	rm /etc/systemd/system/cc-remote.service || true
+	systemctl stop rustdesk || true
+	systemctl disable rustdesk || true
+	rm /etc/systemd/system/rustdesk.service || true
 }
 
 # arg 1:  the old package version
 post_remove() {
-	rm /usr/share/applications/cc-remote.desktop || true
-	rm /usr/share/applications/cc-remote-link.desktop || true
+	rm /usr/share/applications/rustdesk.desktop || true
+	rm /usr/share/applications/rustdesk-link.desktop || true
 	update-desktop-database
 }

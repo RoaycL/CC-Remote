@@ -3,9 +3,6 @@
 
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
-#include <flutter/method_channel.h>
-
-#include "md_winui_host.h"
 
 #include <memory>
 
@@ -15,12 +12,8 @@
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
-  explicit FlutterWindow(const flutter::DartProject& project,
-                         bool enable_native_shell = false);
+  explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
-
-  bool PreTranslateMessage(MSG* msg) const;
-  void ShutdownNativeShell();
 
  protected:
   // Win32Window:
@@ -43,12 +36,6 @@ class FlutterWindow : public Win32Window {
 
   // Number of force-redraw attempts made so far.
   UINT force_redraw_tries_ = 0;
-
-  void UpdateContentLayout();
-
-  bool enable_native_shell_ = false;
-  std::unique_ptr<MdWinuiHost> winui_host_;
-  std::unique_ptr<flutter::MethodChannel<>> native_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

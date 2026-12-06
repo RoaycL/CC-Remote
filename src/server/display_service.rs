@@ -574,10 +574,6 @@ pub(super) fn check_display_changed(
 
 #[inline]
 pub fn set_last_changed_resolution(display_name: &str, original: (i32, i32), changed: (i32, i32)) {
-    #[cfg(target_os = "macos")]
-    if crate::platform::macos::virtual_display::is_ours(display_name) {
-        return;
-    }
     let mut lock = CHANGED_RESOLUTIONS.write().unwrap();
     match lock.get_mut(display_name) {
         Some(res) => res.changed = changed,
@@ -686,15 +682,7 @@ fn check_get_displays_changed_msg() -> Option<Message> {
             return get_displays_msg();
         }
     }
-    #[cfg(target_os = "macos")]
-    check_update_displays(&crate::platform::macos::virtual_display::displays_on_poll().ok().flatten()?);
-    #[cfg(not(any(windows, target_os = "macos")))]
     check_update_displays(&try_get_displays().ok()?);
-    #[cfg(windows)]
-    {
-        let displays = try_get_displays_on_poll().ok().flatten()?;
-        check_update_displays(&displays);
-    }
     get_displays_msg()
 }
 
@@ -707,11 +695,6 @@ pub fn check_displays_changed() -> ResultType<()> {
             return Ok(());
         }
     }
-    #[cfg(target_os = "macos")]
-    if let Some(displays) = crate::platform::macos::virtual_display::displays_on_refresh()? {
-        check_update_displays(&displays);
-    }
-    #[cfg(not(target_os = "macos"))]
     check_update_displays(&try_get_displays()?);
     Ok(())
 }
@@ -761,9 +744,7 @@ pub(super) fn get_original_resolution(
     #[cfg(windows)]
     let is_rustdesk_virtual_display =
         crate::virtual_display_manager::rustdesk_idd::is_virtual_display(&display_name);
-    #[cfg(target_os = "macos")]
-    let is_rustdesk_virtual_display = crate::platform::macos::virtual_display::is_ours(display_name);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(windows))]
     let is_rustdesk_virtual_display = false;
     Some(if is_rustdesk_virtual_display {
         Resolution {
@@ -958,9 +939,7 @@ pub async fn update_get_sync_displays_on_login() -> ResultType<(Vec<DisplayInfo>
             return Ok((displays, primary_display_idx));
         }
     }
-    #[cfg(target_os = "macos")]
-    let displays = crate::platform::macos::virtual_display::displays_on_login().await;
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(windows))]
     let displays = display_service::try_get_displays();
     #[cfg(windows)]
     let displays = display_service::try_get_displays_add_amyuni_headless();
@@ -1013,13 +992,7 @@ fn no_displays(displays: &Vec<Display>) -> bool {
 }
 
 #[inline]
-#[cfg(target_os = "macos")]
-pub fn try_get_displays() -> ResultType<Vec<Display>> {
-    Ok(crate::platform::macos::virtual_display::displays()?)
-}
-
-#[inline]
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(windows))]
 pub fn try_get_displays() -> ResultType<Vec<Display>> {
     Ok(Display::all()?)
 }
@@ -1028,72 +1001,6 @@ pub fn try_get_displays() -> ResultType<Vec<Display>> {
 #[cfg(windows)]
 pub fn try_get_displays() -> ResultType<Vec<Display>> {
     try_get_displays_(false)
-}
-
-#[cfg(all(test, not(target_os = "macos")))]
-mod macos_virtual_display_policy {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/custom/macos_virtual_display_policy.rs"
-    ));
-}
-
-#[cfg(any(windows, test))]
-mod headless_backoff {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/custom/headless_backoff.rs"
-    ));
-}
-
-#[cfg(windows)]
-fn try_get_displays_on_poll() -> ResultType<Option<Vec<Display>>> {
-    use std::time::Instant;
-
-    static BACKOFF: Mutex<headless_backoff::HeadlessBackoff> =
-        Mutex::new(headless_backoff::HeadlessBackoff::new());
-
-    let displays = try_get_displays()?;
-    if !virtual_display_manager::is_amyuni_idd() {
-        return Ok(Some(displays));
-    }
-    let mut backoff = BACKOFF.lock().unwrap();
-    if !no_displays(&displays) {
-        backoff.reset();
-        return Ok(Some(displays));
-    }
-    if !crate::platform::is_installed() || !virtual_display_manager::is_virtual_display_supported()
-    {
-        return Ok(Some(displays));
-    }
-    if TEMP_IGNORE_DISPLAYS_CHANGED.load(Ordering::Relaxed)
-        || crate::privacy_mode::is_in_privacy_mode()
-        || !backoff.is_ready(Instant::now())
-    {
-        return Ok(None);
-    }
-
-    let displays = Display::all()?;
-    if !no_displays(&displays) {
-        backoff.reset();
-        return Ok(Some(displays));
-    }
-    log::trace!("no displays, create virtual display");
-    if let Err(e) = virtual_display_manager::plug_in_headless() {
-        backoff.failed(Instant::now());
-        hbb_common::throttled_log!(
-            Duration::from_secs(60),
-            error,
-            "plug in headless failed {}",
-            e
-        );
-        return Ok(None);
-    }
-
-    backoff.reset();
-    let displays = Display::all()?;
-    // An empty snapshot would replace the controller's layout while the driver is coming up.
-    Ok((!no_displays(&displays)).then_some(displays))
 }
 
 // We can't get full control of the virtual display if we use amyuni idd.
@@ -1144,14 +1051,9 @@ pub fn try_get_displays_(add_amyuni_headless: bool) -> ResultType<Vec<Display>> 
 
     let no_displays_v = no_displays(&displays);
     if no_displays_v {
-        log::trace!("no displays, create virtual display");
+        log::debug!("no displays, create virtual display");
         if let Err(e) = virtual_display_manager::plug_in_headless() {
-            hbb_common::throttled_log!(
-                Duration::from_secs(60),
-                error,
-                "plug in headless failed {}",
-                e
-            );
+            log::error!("plug in headless failed {}", e);
         } else {
             displays = Display::all()?;
         }

@@ -8,14 +8,6 @@ pub use windows::*;
 #[cfg(windows)]
 pub mod windows;
 
-#[cfg(any(windows, test))]
-mod windows_session_recovery {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/custom/windows_session_recovery.rs"
-    ));
-}
-
 #[cfg(windows)]
 pub mod win_device;
 

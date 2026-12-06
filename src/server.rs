@@ -217,48 +217,9 @@ pub async fn create_tcp_connection(
     secure: bool,
     meta: ConnectionMeta,
 ) -> ResultType<()> {
-    create_tcp_connection_inner(server, stream, addr, secure, meta, ConnectionHandshake::Upstream).await
-}
-
-pub(crate) async fn create_tcp_connection_for_handoff(
-    server: ServerPtr,
-    stream: Stream,
-    addr: SocketAddr,
-    meta: ConnectionMeta,
-) -> ResultType<()> {
-    create_tcp_connection_inner(server, stream, addr, true, meta, ConnectionHandshake::RelayHandoff).await
-}
-
-pub(crate) async fn create_mydesk_lan_connection(
-    server: ServerPtr,
-    stream: Stream,
-    addr: SocketAddr,
-) -> ResultType<()> {
-    create_tcp_connection_inner(
-        server, stream, addr, true, ConnectionMeta::default(), ConnectionHandshake::Lan,
-    ).await
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ConnectionHandshake {
-    Upstream,
-    RelayHandoff,
-    Lan,
-}
-
-async fn create_tcp_connection_inner(
-    server: ServerPtr,
-    stream: Stream,
-    addr: SocketAddr,
-    secure: bool,
-    meta: ConnectionMeta,
-    handshake: ConnectionHandshake,
-) -> ResultType<()> {
     let mut stream = stream;
     // The address the connection layer keys on, whitelist and admission alike.
     let addr = hbb_common::try_into_v4(addr);
-    #[cfg(target_os = "macos")]
-    let _incoming = crate::platform::macos::service_recovery::admit_incoming()?;
     let id = server.write().unwrap().get_new_id();
     // Admitted before the identity handshake, so a peer that stalls in it, or after it without
     // logging in, holds its place the whole time; an address over its share is turned away.
@@ -268,26 +229,10 @@ async fn create_tcp_connection_inner(
     // Before the handshake, so its read is bounded too; lifted again at authorization.
     stream.set_max_packet_length(MAX_UNAUTHORIZED_MESSAGE);
     tokio::select! {
-        handshake = async {
-            if handshake == ConnectionHandshake::Lan {
-                tokio::time::timeout(crate::md_lan::HANDSHAKE_TIME, async {
-                    identity_handshake(&mut stream, true, true).await?;
-                    if !stream.is_secured() || !crate::md_lan::hosting() {
-                        bail!("LAN handshake could not be completed");
-                    }
-                    stream.send_raw(crate::md_lan::READY.to_vec()).await
-                }).await?
-            } else {
-                identity_handshake(&mut stream, secure, false).await
-            }
-        } => handshake?,
+        handshake = identity_handshake(&mut stream, secure) => handshake?,
         _ = unauthorized.evicted() => {
             bail!("evicted to make room for a newer unauthenticated connection");
         }
-    }
-
-    if handshake == ConnectionHandshake::RelayHandoff && !stream.is_secured() {
-        bail!("Relay hand-off did not establish end-to-end encryption");
     }
 
     #[cfg(target_os = "macos")]
@@ -316,7 +261,7 @@ async fn create_tcp_connection_inner(
 
 /// Our signed identity goes out and, when `secure`, the controller's reply keys `stream`.
 /// Separate so it can be raced against the connection's eviction.
-async fn identity_handshake(stream: &mut Stream, secure: bool, lan: bool) -> ResultType<()> {
+async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()> {
     let (sk, pk) = Config::get_key_pair();
     if secure && pk.len() == sign::PUBLICKEYBYTES && sk.len() == sign::SECRETKEYBYTES {
         let mut sk_ = [0u8; sign::SECRETKEYBYTES];
@@ -342,7 +287,6 @@ async fn identity_handshake(stream: &mut Stream, secure: bool, lan: bool) -> Res
             tcp::KX_VERSION_LATEST
         };
         msg_out.set_signed_id(SignedId {
-            lan_public_key: if lan { pk.into() } else { Default::default() },
             id: sign::sign(
                 &IdPk {
                     id: Config::get_id(),
@@ -364,9 +308,6 @@ async fn identity_handshake(stream: &mut Stream, secure: bool, lan: bool) -> Res
                 let bytes = res?;
                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
                     if let Some(message::Union::PublicKey(pk)) = msg_in.union {
-                        if lan && (pk.kx_version == 0 || pk.asymmetric_value.len() != box_::PUBLICKEYBYTES) {
-                            bail!("Invalid LAN key exchange");
-                        }
                         if pk.asymmetric_value.len() == box_::PUBLICKEYBYTES {
                             let key = tcp::Encrypt::decode(
                                 &pk.symmetric_value,
@@ -396,8 +337,6 @@ async fn identity_handshake(stream: &mut Stream, secure: bool, lan: bool) -> Res
                         } else {
                             bail!("Handshake failed: invalid public sign key length from peer");
                         }
-                    } else if lan {
-                        bail!("Expected LAN key exchange");
                     } else {
                         log::error!("Handshake failed: invalid message type");
                     }
@@ -467,7 +406,6 @@ async fn create_relay_connection_(
 ) -> ResultType<()> {
     // The proxy's address family does not constrain the relay target.
     let relay_server = crate::check_port(relay_server, RELAY_PORT);
-    let relay_key = crate::md_relay::relay_key(&relay_server);
     let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
     let mut stream = socket_client::connect_tcp(
         socket_client::ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
@@ -475,10 +413,7 @@ async fn create_relay_connection_(
     )
     .await?;
     let mut msg_out = RendezvousMessage::new();
-    let licence_key = match relay_key {
-        Some(key) => key,
-        None => crate::get_key(true).await,
-    };
+    let licence_key = crate::get_key(true).await;
     msg_out.set_request_relay(RequestRelay {
         licence_key,
         uuid,
@@ -748,8 +683,6 @@ pub async fn start_server(is_server: bool, no_server: bool) {
                 return;
             }
         }
-        #[cfg(target_os = "macos")]
-        crate::platform::macos::service_recovery::started_build();
         crate::common::set_server_running(true);
         if !cfg!(windows) || crate::is_server() {
             std::thread::spawn(move || {
@@ -799,8 +732,6 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         wait_initial_config_sync().await;
-        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-        crate::md_wake::start_background();
         allow_err!(crate::trusted_devices::initialize());
         #[cfg(target_os = "windows")]
         crate::platform::try_kill_broker();
@@ -808,17 +739,7 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         scrap::hwcodec::start_check_process();
         crate::RendezvousMediator::start_all().await;
     } else {
-        #[cfg(target_os = "macos")]
-        let connection = loop {
-            let connection = crate::ipc::connect(1000, "").await;
-            if connection.is_ok() || !crate::platform::macos::service_recovery::installed() {
-                break connection;
-            }
-            hbb_common::sleep(1.0).await;
-        };
-        #[cfg(not(target_os = "macos"))]
-        let connection = crate::ipc::connect(1000, "").await;
-        match connection {
+        match crate::ipc::connect(1000, "").await {
             Ok(mut conn) => {
                 if conn.send(&Data::SyncConfig(None)).await.is_ok() {
                     if let Ok(Some(data)) = conn.next_timeout(1000).await {

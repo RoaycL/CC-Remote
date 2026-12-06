@@ -129,11 +129,10 @@ impl PrivacyMode for PrivacyModeImpl {
         state: Option<PrivacyModeState>,
     ) -> ResultType<()> {
         self.check_off_conn_id(conn_id)?;
-        allow_err!(super::win_input::unhook());
+        super::win_input::unhook()?;
         let hwnds = find_privacy_hwnds()?;
         let hide_result = set_privacy_windows_visible(&hwnds, false);
-        let missing_windows = self.conn_id != INVALID_PRIVACY_MODE_CONN_ID && hwnds.is_empty();
-        if hide_result.is_err() || missing_windows {
+        if hide_result.is_err() {
             self.stop();
         }
 

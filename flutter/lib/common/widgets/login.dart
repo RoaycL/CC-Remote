@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/hbbs/hbbs.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/user_model.dart';
-import 'package:flutter_hbb/mydesk/widgets/login_dialog.dart'; // MYDESK_UI
 import 'package:get/get.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -113,13 +112,6 @@ class ButtonOP extends StatelessWidget {
   Widget build(BuildContext context) {
     final branding = _oidcProviderBranding(op);
     final buttonLabel = translate("Continue with {${branding.label}}");
-    final mdStyle = MdOidcStyle.maybeOf(context); // MYDESK_UI
-    if (mdStyle != null) {
-      return Obx(() => mdStyle.buildButton(
-          buttonLabel,
-          _IconOP(op: branding.iconKey, icon: icon, margin: EdgeInsets.zero),
-          curOP.value == 'rustdesk' || !canStartAuth() ? null : onTap));
-    }
     return Row(children: [
       Container(
         height: height,
@@ -955,43 +947,6 @@ Future<bool?> _openLoginDialog() async {
           );
         });
 
-    if (isDesktop && desktopType == DesktopType.main && !bind.isIncomingOnly()) { // MYDESK_UI
-      return MdLoginDialog(
-        username: username,
-        password: password,
-        userFocusNode: userFocusNode,
-        usernameMsg: usernameMsg,
-        passwordMsg: passwordMsg,
-        isInProgress: isInProgress,
-        curOP: curOP,
-        showUserPass: !hideAccountPasswordLogin,
-        onLogin: onLogin,
-        onClose: onDialogCancel,
-        loginOptions: loginOptions,
-        optionsError: loginOptionsError,
-        optionsInProgress: loginOptionsInProgress,
-        onRetryOptions: fetchLoginOptions,
-        buildOidc: (e) => WidgetOP(
-          config: ConfigOP(op: e['name'], icon: e['icon']),
-          curOP: curOP,
-          startAuth: oidcAuth.start,
-          cancelAuth: oidcAuth.cancelCurrent,
-          canStartAuth: oidcAuth.canStart,
-          cbLogin: (Map<String, dynamic> authBody) async {
-            LoginResponse? resp;
-            try {
-              resp = gFFI.userModel.getLoginResponseFromAuthBody(authBody);
-            } catch (e) {
-              debugPrint('Failed to parse oidc login body: "$authBody"');
-            }
-            close(true);
-            if (resp != null) {
-              handleLoginResponse(resp, false, null);
-            }
-          },
-        ),
-      );
-    }
     final title = Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.start,

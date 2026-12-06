@@ -24,13 +24,6 @@ fn build_mac() {
         }
     }
     b.flag("-std=c++17").file(file).compile("macos");
-    let virtual_display = "custom/macos_virtual_display.m";
-    cc::Build::new()
-        .flag("-fobjc-arc")
-        .flag("-fobjc-arc-exceptions")
-        .file(virtual_display)
-        .compile("macos_virtual_display");
-    println!("cargo:rerun-if-changed={virtual_display}");
     println!("cargo:rerun-if-changed={}", file);
 }
 
@@ -98,7 +91,6 @@ fn install_android_deps() {
 }
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=CC_REMOTE_VERSION");
     hbb_common::gen_version();
     install_android_deps();
     #[cfg(all(windows, feature = "inline"))]

@@ -3,10 +3,10 @@
 <plist version="1.0">
     <dict>
         <key>Label</key>
-        <string>com.mydesk.CC-Remote_service</string>
+        <string>com.carriez.RustDesk_service</string>
 
 	<key>AssociatedBundleIdentifiers</key>
-	<string>com.mydesk.mydesk</string>
+	<string>com.carriez.rustdesk</string>
     
         <key>KeepAlive</key>
         <true/>
@@ -14,15 +14,15 @@
         <integer>1</integer>
         <key>ProgramArguments</key>
         <array>
-        <string>/Applications/CC-Remote.app/Contents/MacOS/service</string>
+        <string>/Applications/RustDesk.app/Contents/MacOS/service</string>
         </array>
         <key>RunAtLoad</key>
         <true/>
         <key>WorkingDirectory</key>
-        <string>/Applications/CC-Remote.app/Contents/MacOS/</string>
+        <string>/Applications/RustDesk.app/Contents/MacOS/</string>
         <key>StandardErrorPath</key>
-        <string>/var/log/cc-remote_service.err</string>
+        <string>/var/log/rustdesk_service.err</string>
         <key>StandardOutPath</key>
-        <string>/var/log/cc-remote_service.out</string>
+        <string>/var/log/rustdesk_service.out</string>
     </dict>
 </plist>

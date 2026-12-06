@@ -87,12 +87,6 @@ pub(super) fn is_matching_entry(
     }
 
     match entry.get_value::<String, _>(REG_NAME_DISPLAY_NAME) {
-        Ok(display_name) if app_name == "CC-Remote" && display_name == "CC远程" => {
-            let (_, installed, _, _) = super::get_install_info();
-            Ok(entry.get_value::<String, _>("InstallLocation").is_ok_and(|location| {
-                location.trim_end_matches('\\').eq_ignore_ascii_case(&installed)
-            }))
-        }
         Ok(display_name) => Ok(display_name.eq_ignore_ascii_case(app_name)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(err) => bail!(

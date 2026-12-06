@@ -1,11 +1,11 @@
 [Desktop Entry]
-Name=CC远程
+Name=RustDesk
 NoDisplay=true
-MimeType=x-scheme-handler/cc-remote;x-scheme-handler/mydesk;
-TryExec=cc-remote
-Exec=cc-remote %u
-Icon=cc-remote
+MimeType=x-scheme-handler/rustdesk;
+TryExec=rustdesk
+Exec=rustdesk %u
+Icon=rustdesk
 Terminal=false
 Type=Application
 StartupNotify=false
-StartupWMClass=cc-remote
+StartupWMClass=rustdesk

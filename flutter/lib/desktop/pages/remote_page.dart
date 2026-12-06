@@ -7,8 +7,6 @@ import 'package:flutter/scheduler.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_hbb/models/state_model.dart';
-import 'package:flutter_hbb/mydesk/remote/session_state.dart'; // MYDESK_UI
-import 'package:flutter_hbb/mydesk/remote/network_status.dart';
 
 import '../../consts.dart';
 import '../../common/widgets/overlay.dart';
@@ -178,9 +176,6 @@ class _RemotePageState extends State<RemotePage>
             tabController: widget.tabController,
             toolbarState: widget.toolbarState);
         registerToolbarShortcuts(context, widget.id, _ffi);
-        if (widget.toolbarState case MyDeskSessionState session) { // MYDESK_UI
-          session.onFirstImage(_ffi, widget.tabController);
-        }
       }
     });
     _ffi.canvasModel.initializeEdgeScrollFallback(this);
@@ -1014,7 +1009,7 @@ class _RemotePageState extends State<RemotePage>
         top: 10,
         right: 10,
         child: _buildRawTouchAndPointerRegion(
-            MdNetworkStatus(ffi: _ffi), null, null), // MYDESK_UI
+            QualityMonitor(_ffi.qualityMonitorModel), null, null),
       ),
     );
     return Stack(

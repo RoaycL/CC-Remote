@@ -627,63 +627,6 @@ impl Decoder {
         self.valid
     }
 
-    pub fn backend_kind(&self) -> Option<&'static str> {
-        #[cfg(feature = "vram")]
-        if self.h264_vram.is_some() || self.h265_vram.is_some() {
-            return Some("hw");
-        }
-        #[cfg(feature = "hwcodec")]
-        if let Some(decoder) = self.h264_ram.as_ref().or(self.h265_ram.as_ref()) {
-            return Some(if matches!(
-                decoder.info.hwdevice,
-                ::hwcodec::ffmpeg::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE
-            ) {
-                "sw"
-            } else {
-                "hw"
-            });
-        }
-        if self.vp8.is_some() || self.vp9.is_some() || self.av1.is_some() {
-            return Some("sw");
-        }
-        // The MediaCodec decoder is selected by MIME type and exposes no acceleration flag here.
-        None
-    }
-
-    pub fn backend_name(&self) -> Option<String> {
-        #[cfg(feature = "vram")]
-        if self.h264_vram.is_some() || self.h265_vram.is_some() {
-            return Some("vram".to_owned());
-        }
-        #[cfg(feature = "hwcodec")]
-        if let Some(decoder) = self.h264_ram.as_ref().or(self.h265_ram.as_ref()) {
-            if matches!(
-                decoder.info.hwdevice,
-                ::hwcodec::ffmpeg::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE
-            ) {
-                return Some(decoder.info.name.clone());
-            }
-            let hw = format!("{:?}", decoder.info.hwdevice).to_lowercase();
-            let hw = hw.strip_prefix("av_hwdevice_type_").unwrap_or(&hw);
-            return Some(if decoder.info.name.contains(hw) {
-                decoder.info.name.clone()
-            } else {
-                format!("{}/{hw}", decoder.info.name)
-            });
-        }
-        if self.vp8.is_some() || self.vp9.is_some() {
-            return Some("libvpx".to_owned());
-        }
-        if self.av1.is_some() {
-            return Some("libaom".to_owned());
-        }
-        #[cfg(feature = "mediacodec")]
-        if self.h264_media_codec.is_some() || self.h265_media_codec.is_some() {
-            return Some("mediacodec".to_owned());
-        }
-        None
-    }
-
     // rgb [in/out] fmt and stride must be set in ImageRgb
     pub fn handle_video_frame(
         &mut self,

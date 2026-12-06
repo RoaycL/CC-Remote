@@ -112,10 +112,6 @@ extern "C" bool Elevate(char* process, char** args) {
     return true;
 }
 
-extern "C" void QuitCcUpdateGuiOnMainThread() {
-    dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
-}
-
 extern "C" bool MacCheckAdminAuthorization() {
     return Elevate(NULL, NULL);
 }
