@@ -4754,6 +4754,17 @@ def patch_md_legacy_dialogs(overlay):
                     "  if (isDesktop) {\n"
                     "    return mdLegacyButton(translate(text), onPressed, isOutline, buttonStyle);\n"
                     "  }\n" + anchor)
+    # Upstream asks for 'No Displays', but the translation key is 'No displays'.
+    overlay.literal("flutter/lib/models/model.dart", "No displays prompt uses the translated key",
+                    "'Prompt', 'No Displays', ''", "'Prompt', 'No displays', ''")
+    # The peer has no screen (headless Mac mini, lid closed, monitor off):
+    # say what to do instead of a bare "no displays".
+    overlay.literal("src/lang/cn.rs", "No displays explains the fix",
+                    '("No displays", "没有显示器。")',
+                    '("No displays", "对方电脑当前没有可用的显示器，无法显示画面。请接上显示器或 HDMI 显示器模拟器（欺骗器）后重新连接。")')
+    overlay.literal("src/lang/tw.rs", "No displays explains the fix",
+                    '("No displays", "沒有已連結的螢幕")',
+                    '("No displays", "對方電腦目前沒有可用的顯示器，無法顯示畫面。請接上顯示器或 HDMI 顯示器模擬器（欺騙器）後重新連線。")')
 
 
 def patch_same_account(overlay):
