@@ -1,15 +1,17 @@
 import SwiftUI
 
 @available(macOS 11, *)
-private final class MdSwiftDevicesPage: MdNativePage {
-    override var kind: String { "allDevices" }
-    private let store = MdSwiftDevicesStore()
+private final class MdSwiftPage: MdNativePage {
+    private let pageKind: String
+    override var kind: String { pageKind }
+    let state = MdSwiftPageState()
+    var visibleIDs: Set<String> = []
+    var tracksPeers: Bool { kind == "allDevices" || kind == "favorites" }
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        let hosting = NSHostingView(rootView: MdSwiftDevicesView(store: store) { [weak self] id, value in
-            self?.send(id, value)
-        })
+    init<Content: View>(kind: String, content: (MdSwiftPage) -> Content) {
+        pageKind = kind
+        super.init(frame: .zero)
+        let hosting = NSHostingView(rootView: content(self))
         hosting.frame = bounds
         hosting.autoresizingMask = [.width, .height]
         addSubview(hosting)
@@ -18,47 +20,98 @@ private final class MdSwiftDevicesPage: MdNativePage {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     override func update(_ state: [String: Any]) {
-        store.update(state)
+        self.state.update(state)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let window = window {
-            store.start(in: window) { [weak self] in self?.send("reloadLocal") }
+        if window != nil {
+            MdSwiftBridgeStore.shared.attach(self)
         } else {
-            store.stop()
+            MdSwiftBridgeStore.shared.detach(self)
+        }
+    }
+
+    var actions: (String, Any?) -> Void {
+        { [weak self] id, value in
+            guard let self = self, self.window != nil else { return }
+            self.send(id, value)
+        }
+    }
+
+    var visibility: (Set<String>) -> Void {
+        { [weak self] ids in self?.visibleIDs = ids }
+    }
+
+    var images: (String?, Bool) -> NSImage? {
+        { [weak self] key, blurred in
+            if blurred, let image = self?.shell?.blurredImage(key) { return image }
+            return self?.shell?.image(key)
         }
     }
 }
 
 @available(macOS 11, *)
-private final class MdSwiftDevicesStore: ObservableObject {
-    @Published private(set) var state: [String: Any] = [:]
+private final class MdSwiftPageState: ObservableObject {
+    @Published private(set) var values: [String: Any] = [:]
+
+    func update(_ state: [String: Any]) {
+        if !NSDictionary(dictionary: values).isEqual(to: state) {
+            values = state
+        }
+    }
+}
+
+@available(macOS 11, *)
+@MainActor
+private final class MdSwiftBridgeStore: ObservableObject {
+    static let shared = MdSwiftBridgeStore()
+
     @Published private(set) var peers: [String: MdBridgePeer] = [:]
+    @Published private(set) var favoriteIDs: [String] = []
     @Published private(set) var statuses: [String: Bool] = [:]
     @Published private(set) var rendezvousOnline = false
 
     private let bridge = MdBridge.shared
+    private let pages = NSHashTable<MdSwiftPage>.weakObjects()
     private let reads = DispatchQueue(label: "mydesk.swiftui.peers", qos: .userInitiated)
     private var timer: Timer?
     private var visibleIDs: [String] = []
     private var nextID = 0
-    private static var lastBatch: TimeInterval = -.infinity
+    private var lastBatch: TimeInterval = -.infinity
 
-    func update(_ state: [String: Any]) {
-        if !NSDictionary(dictionary: self.state).isEqual(to: state) {
-            self.state = state
+    private init() {}
+
+    func attach(_ page: MdSwiftPage) {
+        guard !pages.contains(page) else { return }
+        pages.add(page)
+        if timer == nil { start() }
+        if page.tracksPeers {
+            readPeers()
+            page.send("reloadLocal")
         }
     }
 
-    func start(in window: NSWindow, reloadLocal: @escaping () -> Void) {
-        guard timer == nil else { return }
+    func detach(_ page: MdSwiftPage) {
+        pages.remove(page)
+        guard pages.count == 0, let timer = timer else { return }
+        timer.invalidate()
+        self.timer = nil
+        bridge.onEvent = nil
+        visibleIDs = []
+        nextID = 0
+        if !statuses.isEmpty { statuses = [:] }
+    }
+
+    private func start() {
         bridge.onEvent = { [weak self] event in
             guard let self = self else { return }
             switch event {
             case .peersChanged:
+                let lists = self.pages.allObjects.filter { $0.tracksPeers }
+                guard !lists.isEmpty else { return }
                 self.readPeers()
-                reloadLocal()
+                for page in lists { page.send("reloadLocal") }
             case let .onlineState(_, online):
                 self.setOnline(online)
             case let .peersOnline(onlines, offlines, error):
@@ -74,39 +127,33 @@ private final class MdSwiftDevicesStore: ObservableObject {
         do {
             setOnline(try bridge.onlineState().online)
         } catch {
+            setOnline(false)
             NSLog("MyDesk SwiftUI online state: %@", String(describing: error))
         }
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self, weak window] _ in
-            DispatchQueue.main.async { [weak self, weak window] in
-                guard let window = window, window.isVisible, !window.isMiniaturized else { return }
-                self?.queryVisible()
-            }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.queryVisible() }
         }
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
-        readPeers()
-        reloadLocal()
-    }
-
-    func stop() {
-        guard let timer = timer else { return }
-        timer.invalidate()
-        self.timer = nil
-        bridge.onEvent = nil
     }
 
     private func readPeers() {
+        guard let timer = timer else { return }
+        // The poll this read belongs to (a later stop/start makes it stale).
+        let token = ObjectIdentifier(timer)
         reads.async { [weak self, bridge] in
-            guard self != nil else { return }
             do {
                 let snapshot = try bridge.peers()
                 var peers: [String: MdBridgePeer] = [:]
                 for peer in snapshot.favorites { peers[peer.id] = peer }
                 for peer in snapshot.recent { peers[peer.id] = peer }
                 let result = peers
+                let favoriteIDs = snapshot.favorites.map { $0.id }
                 DispatchQueue.main.async { [weak self] in
-                    guard let self = self, self.timer != nil, self.peers != result else { return }
-                    self.peers = result
+                    guard let self = self, let timer = self.timer,
+                          ObjectIdentifier(timer) == token else { return }
+                    if self.peers != result { self.peers = result }
+                    if self.favoriteIDs != favoriteIDs { self.favoriteIDs = favoriteIDs }
                 }
             } catch {
                 NSLog("MyDesk SwiftUI peer snapshot: %@", String(describing: error))
@@ -120,19 +167,23 @@ private final class MdSwiftDevicesStore: ObservableObject {
         if !online { statuses = [:] }
     }
 
-    func setVisible(_ ids: Set<String>) {
-        let sorted = ids.sorted()
-        guard visibleIDs != sorted else { return }
-        visibleIDs = sorted
-        nextID = 0
-    }
-
     private func queryVisible() {
         let now = ProcessInfo.processInfo.systemUptime
-        guard timer != nil, rendezvousOnline, !visibleIDs.isEmpty, now - Self.lastBatch >= 5 else { return }
+        guard timer != nil, rendezvousOnline, now - lastBatch >= 5 else { return }
+        var ids: Set<String> = []
+        for page in pages.allObjects where page.tracksPeers {
+            guard let window = page.window, window.isVisible, !window.isMiniaturized else { continue }
+            ids.formUnion(page.visibleIDs)
+        }
+        let sorted = ids.sorted()
+        if visibleIDs != sorted {
+            visibleIDs = sorted
+            nextID = 0
+        }
+        guard !visibleIDs.isEmpty else { return }
         let batch = Array(visibleIDs.dropFirst(nextID).prefix(20))
         nextID = (nextID + batch.count) % visibleIDs.count
-        Self.lastBatch = now
+        lastBatch = now
         do {
             try bridge.queryOnlines(batch)
         } catch {
@@ -152,8 +203,10 @@ private struct MdVisibleDevices: PreferenceKey {
 
 @available(macOS 11, *)
 private struct MdSwiftDevicesView: View {
-    @ObservedObject var store: MdSwiftDevicesStore
+    @ObservedObject var page: MdSwiftPageState
+    @ObservedObject var store: MdSwiftBridgeStore
     let send: (String, Any?) -> Void
+    let setVisible: (Set<String>) -> Void
 
     private let coordinateSpace = "mdAllDevicesScroll"
 
@@ -161,12 +214,12 @@ private struct MdSwiftDevicesView: View {
         GeometryReader { viewport in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if let tip = store.state["tip"] as? [String: String] {
+                    if let tip = page.values["tip"] as? [String: String] {
                         tipCard(tip).padding(.bottom, 17)
                     }
-                    let groups = store.state["groups"] as? [[String: Any]] ?? []
+                    let groups = page.values["groups"] as? [[String: Any]] ?? []
                     if groups.isEmpty {
-                        empty(store.state["empty"] as? [String: String] ?? [:])
+                        empty(page.values["empty"] as? [String: String] ?? [:])
                     }
                     ForEach(["computer", "mobile"], id: \.self) { id in
                         if let group = groups.first(where: { $0["id"] as? String == id }) {
@@ -192,7 +245,7 @@ private struct MdSwiftDevicesView: View {
                 .padding(.vertical, 24)
             }
             .coordinateSpace(name: coordinateSpace)
-            .onPreferenceChange(MdVisibleDevices.self) { store.setVisible($0) }
+            .onPreferenceChange(MdVisibleDevices.self, perform: setVisible)
         }
     }
 
@@ -208,7 +261,7 @@ private struct MdSwiftDevicesView: View {
         }
         let canConnect = row.data["canConnect"] as? Bool == true
         let online = row.isSelf ? store.rendezvousOnline : (store.statuses[row.id] ?? peer?.online ?? canConnect)
-        let labels = store.state["swiftUI"] as? [String: String] ?? [:]
+        let labels = page.values["swiftUI"] as? [String: String] ?? [:]
         return MdSwiftDeviceCard(
             row: row, name: name, online: online, canConnect: canConnect && online,
             labels: labels, send: send

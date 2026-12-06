@@ -52,8 +52,8 @@ class MdShell {
   /// Whether the main window's attached Flutter view is hidden.
   static final flutterHidden = ValueNotifier<bool>(false);
 
-  static bool _swiftUIAllDevices = false;
-  static bool get swiftUIAllDevices => _swiftUIAllDevices;
+  static bool _swiftUIPages = false;
+  static bool get swiftUIPages => _swiftUIPages;
 
   static Future<bool>? _probe;
   static MdShellEvent? _onEvent;
@@ -68,7 +68,7 @@ class MdShell {
           ok = false;
         }
         if (ok) {
-          _swiftUIAllDevices =
+          _swiftUIPages =
               (await mdNativeCall<bool>('shellSwiftUIAvailable')) ?? false;
         }
         available = ok;

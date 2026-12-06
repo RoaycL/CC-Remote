@@ -95,7 +95,7 @@ private class MdHotView: NSView {
 }
 
 final class MdShellController: NSViewController {
-    static let swiftUIAllDevices: Bool = {
+    static let swiftUIPages: Bool = {
         guard #available(macOS 11, *),
               UserDefaults.standard.bool(forKey: "md-swiftui") else { return false }
         return MdBridge.isAvailable
@@ -245,35 +245,42 @@ final class MdShellController: NSViewController {
 
     private func setPage(_ state: [String: Any]?) {
         guard let state = state, let kind = state["kind"] as? String else {
-            if #available(macOS 11, *), page is MdSwiftDevicesPage {
+            if #available(macOS 11, *), page is MdSwiftPage {
                 page?.removeFromSuperview()
                 page = nil
             }
             pageHost.isHidden = true
             return
         }
-        if page?.kind != kind {
-            page?.removeFromSuperview()
+        let swiftUI = Self.swiftUIPages && state["swiftUI"] != nil
+        var replace = page?.kind != kind
+        if #available(macOS 11, *), MdSwiftPage.supports(kind) {
+            replace = replace || swiftUI != (page is MdSwiftPage)
+        }
+        if replace {
+            let previous = page
             let made: MdNativePage
-            switch kind {
-            case "allDevices" where Self.swiftUIAllDevices:
-                if #available(macOS 11, *), state["swiftUI"] != nil {
-                    made = MdSwiftDevicesPage()
-                } else {
-                    made = MdAllDevicesPage()
+            if #available(macOS 11, *), swiftUI, let hosted = MdSwiftPage.make(kind) {
+                made = hosted
+            } else {
+                previous?.removeFromSuperview()
+                switch kind {
+                case "device": made = MdDevicePage()
+                case "favorites": made = MdFavoritesPage()
+                case "assist": made = MdAssistPage()
+                case "account": made = MdAccountPage()
+                case "lock": made = MdLockPage()
+                case "incoming": made = MdIncomingPage()
+                default: made = MdAllDevicesPage()
                 }
-            case "device": made = MdDevicePage()
-            case "favorites": made = MdFavoritesPage()
-            case "assist": made = MdAssistPage()
-            case "account": made = MdAccountPage()
-            case "lock": made = MdLockPage()
-            case "incoming": made = MdIncomingPage()
-            default: made = MdAllDevicesPage()
             }
             made.shell = self
             made.frame = pageHost.bounds
             made.autoresizingMask = [.width, .height]
             pageHost.addSubview(made)
+            if #available(macOS 11, *), made is MdSwiftPage {
+                previous?.removeFromSuperview()
+            }
             page = made
         }
         // Flutter paints nothing over a native page, only dialogs/toasts.
@@ -2079,7 +2086,7 @@ private final class MdDevicePage: MdScrollPage {
         return box
     }
 
-    private static func platformSymbol(_ platform: String) -> String {
+    fileprivate static func platformSymbol(_ platform: String) -> String {
         switch platform {
         case "mac": return "laptopcomputer"
         case "mobile": return "iphone"
@@ -2089,7 +2096,7 @@ private final class MdDevicePage: MdScrollPage {
     }
 
     /// No remote screenshot: a gradient near the system's default wallpaper.
-    private static func gradient(_ platform: String) -> CAGradientLayer {
+    fileprivate static func gradient(_ platform: String) -> CAGradientLayer {
         let layer = CAGradientLayer()
         // Layer space is not flipped: y = 1 is the top.
         switch platform {

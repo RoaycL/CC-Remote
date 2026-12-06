@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show gFFI;
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
-import 'package:flutter_hbb/models/platform_model.dart' show bind;
 
 import '../connect.dart';
 import '../devices/device_actions.dart' show MdTool;
@@ -40,7 +39,7 @@ Map<String, Object> mdAllDevicesNative(List<Peer> all) {
   final prefs = MdDevicePrefs.instance;
   final peers = mdPeersWithSelf(all);
   final selfId = MdDevices.instance.selfId;
-  final swiftUI = MdShell.swiftUIAllDevices;
+  final swiftUI = MdShell.swiftUIPages;
   final useLocalNames = swiftUI && !gFFI.userModel.isLogin;
   return {
     'kind': 'allDevices',
@@ -131,10 +130,7 @@ void mdAllDevicesNativeEvent(BuildContext context, String? id, Object? value,
     case 'connect':
       final p = peer();
       if (p != null && p.online) mdConnect(context, p.id);
-    case 'reloadLocal' when MdShell.swiftUIAllDevices:
-      bind.mainLoadRecentPeers();
-      bind.mainLoadFavPeers();
-    case 'menu' when MdShell.swiftUIAllDevices:
+    case 'menu' when MdShell.swiftUIPages:
       if (value case [String peerId, String action]) {
         final p = MdDevices.instance.byId(peerId);
         if (p != null) _runNativeDeviceMenu(context, p, action);

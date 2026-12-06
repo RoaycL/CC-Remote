@@ -42,7 +42,7 @@ enum MdNative {
                     result(false)
                 }
             case "shellSwiftUIAvailable":
-                result(MdShellController.swiftUIAllDevices)
+                result(MdShellController.swiftUIPages)
             case "settingsShow":
                 guard MdSettingsWindow.owned(by: channel) else { result(false); return }
                 MdSettingsWindow.show(call.arguments as? [String: Any] ?? [:], channel: channel,

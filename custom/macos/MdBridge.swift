@@ -457,3 +457,6 @@ public final class MdBridge {
         }
     }
 }
+
+/// Calls are serialized by the Rust side and `lock`; safe to share across queues.
+extension MdBridge: @unchecked Sendable {}
