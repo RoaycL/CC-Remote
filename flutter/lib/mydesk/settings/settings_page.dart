@@ -8,6 +8,8 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart' show showToast;
 
 import '../brand.dart';
 import '../server_config.dart';
@@ -95,6 +97,20 @@ String? mdWakeAgentStatus() {
     }
   }
   return status;
+}
+
+/// 「本机身份指纹」: what the other side checks before an IP connection.
+String mdIpDirectInfoText(({String fingerprint, int port})? info) {
+  if (info == null) return tr('正在读取…');
+  final port = info.port > 0 ? tr('加密端口 {0}', [info.port]) : tr('直连服务正在启动…');
+  return '${info.fingerprint}\n$port';
+}
+
+Future<void> mdCopyIpDirectFingerprint() async {
+  final info = MdSettings.instance.ipDirectInfo;
+  if (info == null) return;
+  await Clipboard.setData(ClipboardData(text: info.fingerprint));
+  showToast(tr('已复制'));
 }
 
 String mdWakeAgentHint() =>
@@ -859,7 +875,25 @@ class _NetworkTabState extends State<_NetworkTab> {
           _Row(
             icon: Icons.lan_outlined,
             title: tr('允许通过 IP 地址连接'),
-            desc: tr('其他设备可输入本机 IP 地址直接连接。同一局域网内按 ID 连接时会自动直连，无需开启。'),
+            desc: tr('其他设备可输入本机 IP 地址直接连接，连接全程加密。同一局域网内按 ID 连接时会自动直连，无需开启。'),
+            trailing: _Toggle(value: s.ipDirect, onChanged: s.setIpDirect),
+          ),
+          if (s.ipDirect)
+            _Row(
+              icon: Icons.fingerprint_rounded,
+              title: tr('本机身份指纹'),
+              desc: mdIpDirectInfoText(s.ipDirectInfo),
+              muted: true,
+              trailing: _Button(
+                  label: tr('复制'),
+                  onTap: s.ipDirectInfo == null
+                      ? null
+                      : mdCopyIpDirectFingerprint),
+            ),
+          _Row(
+            icon: Icons.history_rounded,
+            title: tr('兼容旧版客户端'),
+            desc: tr('允许 RustDesk 等旧版客户端通过 IP 地址连接。这类连接不加密，只在可信的网络中开启。'),
             trailing:
                 _Toggle(value: s.directAccess, onChanged: s.setDirectAccess),
           ),

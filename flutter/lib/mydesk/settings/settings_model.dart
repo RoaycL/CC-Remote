@@ -57,6 +57,11 @@ class MdSettings extends ChangeNotifier {
   static const sameAccountKey = 'mydesk-allow-same-account';
   static const remotePowerKey = 'mydesk-allow-remote-power';
 
+  /// Encrypted connections by IP address from outside this network link
+  /// (custom/lan.rs; the same link always works). Off unless 'Y'.
+  static const ipDirectKey = 'md-ip-direct';
+  static const _ipDirectInfoKey = 'md-ip-direct-info';
+
   static const _permissions = {
     kOptionEnableFileTransfer,
     kOptionEnableClipboard,
@@ -75,6 +80,7 @@ class MdSettings extends ChangeNotifier {
     kOptionDirectAccessPort,
     sameAccountKey,
     remotePowerKey,
+    ipDirectKey,
   };
   static const _securityKeys = {
     ..._serverKeys,
@@ -120,6 +126,7 @@ class MdSettings extends ChangeNotifier {
   List<MdShortcut> _shortcuts = const [];
   bool _shortcutsEnabled = false;
   String _proxySummary = '';
+  ({String fingerprint, int port})? _ipDirectInfo;
 
   bool get canManageService => _canManageService;
   bool get serviceInstalled => _serviceInstalled;
@@ -170,6 +177,11 @@ class MdSettings extends ChangeNotifier {
   bool get allowRemotePower => _options[remotePowerKey] != 'N';
   bool get directAccess => _boolOption(kOptionDirectServer);
   String get directPort => _options[kOptionDirectAccessPort] ?? '';
+  bool get ipDirect => _options[ipDirectKey] == 'Y';
+
+  /// This machine's key fingerprint and encrypted listener port (0 while
+  /// the listener is not running), shown so the other side can check them.
+  ({String fingerprint, int port})? get ipDirectInfo => _ipDirectInfo;
 
   bool _boolOption(String key) => option2bool(key, _options[key] ?? '');
 
@@ -293,6 +305,8 @@ class MdSettings extends ChangeNotifier {
     final storedMode = bind.mainGetUserDefaultOption(key: kOptionKeyboardMode);
     final shortcutConfig = _readShortcutConfig();
     final shortcuts = _readShortcuts(shortcutConfig);
+    final ipDirectInfo =
+        options[ipDirectKey] == 'Y' ? await _readIpDirectInfo() : null;
 
     if (_installed != installed) {
       _securityUnlocked = false;
@@ -304,6 +318,7 @@ class MdSettings extends ChangeNotifier {
           bind.mainGetOptionSync(key: kOptionVerificationMethod);
     }
     _options = options;
+    _ipDirectInfo = ipDirectInfo;
     _supportsService = isDesktop && canReadSecurity;
     _serviceInstalled = installed && bind.mainIsInstalledDaemon(prompt: false);
     _canManageService = _supportsService &&
@@ -636,6 +651,31 @@ class MdSettings extends ChangeNotifier {
       proxyKey, () => bind.mainSetSocks(proxy: '', username: '', password: ''));
 
   Future<void> setDirectAccess(bool v) => _setBool(kOptionDirectServer, v);
+  Future<void> setIpDirect(bool v) async {
+    await _write(
+        ipDirectKey,
+        () async =>
+            await bind.mainSetOption(key: ipDirectKey, value: v ? 'Y' : 'N'));
+    // The service starts the listener on its own schedule; look again.
+    if (v && (_ipDirectInfo?.port ?? 0) == 0) {
+      Future.delayed(const Duration(seconds: 2), load);
+    }
+  }
+
+  static Future<({String fingerprint, int port})?> _readIpDirectInfo() async {
+    try {
+      final info = jsonDecode(await bind.cmGetConfig(name: _ipDirectInfoKey));
+      if (info is! Map) return null;
+      final fingerprint = '${info['fingerprint'] ?? ''}';
+      if (fingerprint.isEmpty) return null;
+      return (
+        fingerprint: fingerprint,
+        port: (info['port'] as num?)?.toInt() ?? 0
+      );
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<void> setDirectPort(String port) async {
     final number = int.tryParse(port);

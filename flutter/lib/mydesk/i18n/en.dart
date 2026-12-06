@@ -973,5 +973,26 @@ const Map<String, String> mdEn = {
   '当前有 {0} 台外部设备正在控制{1}': '{0} external devices are controlling {1}',
   '当前有 {0} 台设备正在控制{1}': '{0} devices are controlling {1}',
   '外部设备': 'External devices',
-  '画面卡顿时，可提升流畅度，仅本次远控生效。': 'Can smooth out stutter. Applies to this session only.',
+  '画面卡顿时，可提升流畅度，仅本次远控生效。':
+      'Can smooth out stutter. Applies to this session only.',
+  '其他设备可输入本机 IP 地址直接连接，连接全程加密。同一局域网内按 ID 连接时会自动直连，无需开启。':
+      'Other devices can connect by typing this device\'s IP address, fully encrypted. Connections by ID on the same network are direct anyway; no need to turn this on for that.',
+  '本机身份指纹': 'This device\'s fingerprint',
+  '兼容旧版客户端': 'Allow older clients',
+  '允许 RustDesk 等旧版客户端通过 IP 地址连接。这类连接不加密，只在可信的网络中开启。':
+      'Let older clients such as RustDesk connect by IP address. These connections are not encrypted; turn this on only on networks you trust.',
+  '正在读取…': 'Loading…',
+  '加密端口 {0}': 'Encrypted port {0}',
+  '直连服务正在启动…': 'Direct connection service is starting…',
+  '调整顺序…': 'Reorder…',
+  '连接未加密': 'Connection not encrypted',
+  '找到了设备 {0}，但现在无法通过服务器核实它的身份，也没有与它连接过的记录。':
+      'Found {0}, but its identity can\'t be verified through the server right now, and you haven\'t connected to it before.',
+  '可以在对方设备的「设置 › 网络」中核对身份指纹，一致后再继续。继续之前不会发送密码。':
+      'Compare the fingerprint with the one under Settings › Network on that device, and continue only if they match. No password is sent before you continue.',
+  '{0} 使用旧版协议，无法加密，也无法核实它的身份。':
+      '{0} uses the old protocol, so the connection can\'t be encrypted and its identity can\'t be verified.',
+  '之后的画面和键盘输入都不加密，同一网络中的其他人可能看到。只在可信的网络中继续。':
+      'The screen and your keyboard input won\'t be encrypted, and others on the same network may see them. Continue only on a network you trust.',
+  '对方身份指纹': 'Remote device\'s fingerprint',
 };

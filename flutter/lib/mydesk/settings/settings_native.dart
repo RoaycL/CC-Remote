@@ -20,7 +20,12 @@ import '../widgets/relay_guide.dart';
 import '../widgets/wake_setup_sheet.dart';
 import 'settings_model.dart';
 import 'settings_page.dart'
-    show MdSettingsTab, mdWakeAgentHint, mdWakeAgentStatus;
+    show
+        MdSettingsTab,
+        mdCopyIpDirectFingerprint,
+        mdIpDirectInfoText,
+        mdWakeAgentHint,
+        mdWakeAgentStatus;
 
 typedef _Handler = FutureOr<void> Function(Object? value);
 
@@ -548,9 +553,25 @@ class MdNativeSettings {
                 f.button('proxy', tr('设置'), (_) => _dialog(s.editProxy)),
               ],
               desc: s.proxySummary.isEmpty ? tr('不使用代理') : s.proxySummary);
-          f.toggle('directAccess', tr('允许通过 IP 地址连接'), s.directAccess,
+          f.toggle('ipDirect', tr('允许通过 IP 地址连接'), s.ipDirect,
+              (v) => s.setIpDirect(v == true),
+              desc: tr('其他设备可输入本机 IP 地址直接连接，连接全程加密。同一局域网内按 ID 连接时会自动直连，无需开启。'));
+          if (s.ipDirect) {
+            f.buttons(
+                tr('本机身份指纹'),
+                [
+                  f.button(
+                      'copyFingerprint',
+                      tr('复制'),
+                      s.ipDirectInfo == null
+                          ? null
+                          : (_) => mdCopyIpDirectFingerprint()),
+                ],
+                desc: mdIpDirectInfoText(s.ipDirectInfo));
+          }
+          f.toggle('directAccess', tr('兼容旧版客户端'), s.directAccess,
               (v) => s.setDirectAccess(v == true),
-              desc: tr('其他设备可输入本机 IP 地址直接连接。同一局域网内按 ID 连接时会自动直连，无需开启。'));
+              desc: tr('允许 RustDesk 等旧版客户端通过 IP 地址连接。这类连接不加密，只在可信的网络中开启。'));
         });
   }
 }

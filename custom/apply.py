@@ -4323,7 +4323,7 @@ message PeerDiscovery {
         }""",
                         """        showMdLanUnverified(
             parent.target!.dialogManager, mydeskLan, evt['request_id'] ?? '', peerId,
-            encrypted: evt['encrypted'] != 'false');"""), previous=previous)
+            encrypted: evt['encrypted'] != 'false', fingerprint: evt['fingerprint'] ?? '');"""), previous=previous)
 
     web = "flutter/lib/web/bridge.dart"
     anchor = """  Future<void> sessionSetCommon(
