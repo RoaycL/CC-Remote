@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common.dart' show gFFI, showToast;
 import 'package:get/get.dart';
 
 import '../i18n/i18n.dart';
+import '../native/md_native.dart';
 import '../native/md_sheet.dart';
 import '../theme.dart';
 import '../widgets/md_dialog.dart';
@@ -335,7 +336,18 @@ Future<void> mdChangeAvatar(
   final box = anchor.findRenderObject() as RenderBox?;
   final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
   String? action = 'pick';
-  if (hasAvatar && box != null && overlay != null) {
+  var native = false;
+  if (hasAvatar) {
+    // macOS: an NSMenu under the avatar.
+    final r = await mdNativePopUpMenu(anchor, [
+      MdNativeMenuItem('pick', tr('更换头像…'), symbol: 'photo'),
+      MdNativeMenuItem('remove', tr('移除头像'),
+          symbol: 'trash', destructive: true),
+    ], alignLeft: true);
+    native = r.available;
+    if (native) action = r.value;
+  }
+  if (!native && hasAvatar && box != null && overlay != null) {
     final topLeft =
         box.localToGlobal(Offset(0, box.size.height + 6), ancestor: overlay);
     action = await showMenu<String>(
