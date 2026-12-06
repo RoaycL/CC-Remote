@@ -7616,6 +7616,30 @@ fn take_fast_refresh(
             }''')
 
 
+def patch_macos_clipboard(overlay):
+    old = """        let _lock = ARBOARD_MTX.lock().unwrap();
+        let data = self.get_formats(formats)?;
+        if data.is_empty() {"""
+    new = """        let _lock = ARBOARD_MTX.lock().unwrap();
+        #[cfg(target_os = "macos")]
+        if side == ClipboardSide::Host
+            && !force
+            && formats.iter().any(|f| matches!(f, ClipboardFormat::ImageRgba))
+        {
+            // Avoid asking AppKit to materialize images we would discard.
+            let owner_format = [ClipboardFormat::Special(RUSTDESK_CLIPBOARD_OWNER_FORMAT)];
+            if self.get_formats(&owner_format)?.iter().any(|data| {
+                matches!(data, ClipboardData::Special((_, owner)) if side.is_owner(owner))
+            }) {
+                return Ok(vec![]);
+            }
+        }
+        let data = self.get_formats(formats)?;
+        if data.is_empty() {"""
+    overlay.literal("src/clipboard.rs", "check macOS host ownership before reading clipboard data",
+                    old, new)
+
+
 def patch_crash_restart(overlay):
     # The crash handler exited with 0, so launchd (KeepAlive SuccessfulExit
     # = false) and other supervisors treated a segfault as a clean quit and
@@ -7987,6 +8011,7 @@ def main():
         patch_macos_service_recovery(overlay)
         patch_macos_sysinfo(overlay)
         patch_macos_quartz_capturer(overlay)
+        patch_macos_clipboard(overlay)
         patch_servers(overlay, brand)
         patch_icons(overlay)
         patch_incoming_sessions(overlay)
