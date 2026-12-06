@@ -34,7 +34,11 @@ class MdRemoteChrome {
 
   static bool get requested =>
       mdNativeAvailable &&
-      bind.mainGetLocalOption(key: 'md-native-remote-chrome') != 'N';
+      _optIn(bind.mainGetLocalOption(key: 'md-native-remote-chrome'));
+
+  /// Default-on for macOS (opt out with N); Windows stays opt-in (Y) until
+  /// tested on real machines.
+  static bool _optIn(String value) => isWindows ? value == 'Y' : value != 'N';
 
   static Future<void> attach() async {
     _channel.setMethodCallHandler((call) async {
