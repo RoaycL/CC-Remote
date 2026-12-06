@@ -11,6 +11,8 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 
 import '../i18n/i18n.dart';
+import '../native/md_native.dart' show mdNativeAlert;
+import '../native/md_sheet.dart';
 import '../pages/server_settings_page.dart';
 import '../settings/settings_page.dart';
 import '../theme.dart';
@@ -66,6 +68,27 @@ bool mdHandleMainWindowCall(String method) {
 /// configured a relay but it could not be reached.
 Future<void> showMdRelayRequired(BuildContext context,
     {bool unreachable = false}) async {
+  // macOS: a native alert sheet (查看部署方法 is the default).
+  final native = await mdNativeAlert(
+    title: _relayTitle(unreachable),
+    message: _relayMessage(unreachable),
+    buttons: [
+      tr('查看部署方法'),
+      if (unreachable) tr('检查网络设置'),
+      tr('取消'),
+    ],
+    cancel: unreachable ? 2 : 1,
+  );
+  if (native != null) {
+    if (!context.mounted) return;
+    if (native.button == 0) {
+      await showMdRelayGuide(context);
+    } else if (unreachable && native.button == 1) {
+      openMdRelaySettings(context);
+    }
+    return;
+  }
+  if (!context.mounted) return;
   final next = await showMdDialog<String>(
     context,
     builder: (ctx) => _RelayRequiredFrame(
@@ -83,8 +106,89 @@ Future<void> showMdRelayRequired(BuildContext context,
   }
 }
 
+String _relayTitle(bool unreachable) =>
+    unreachable ? tr('无法连接你的中继服务器') : tr('这次连接需要中继服务器');
+
+String _relayMessage(bool unreachable) => unreachable
+    ? tr('直连和打洞都没有成功，转而使用你设置的中继服务器时也连接失败。请确认中继服务器正在运行、端口已放行，并且地址填写正确。')
+    : tr(
+        '两台设备之间无法直接建立连接（常见于运营商网络或公司网络），需要通过中继服务器转发。{0} 不提供公共中继，你可以在自己的服务器上部署一个，只需几分钟。',
+        [tr('CC远程')]);
+
+String _guideIntro() => tr(
+    '中继只在两台设备无法直连时转发画面，流量走你自己的服务器。需要一台有公网 IPv4 或 IPv6 地址的服务器（Linux，已安装 Docker）。');
+
+/// The guide's steps: (title, description, code).
+List<(String, String, String?)> _guideSteps() => [
+      (
+        tr('创建配置文件'),
+        tr('在服务器上新建一个目录，保存为 docker-compose.yml：'),
+        _kComposeSnippet
+      ),
+      (tr('启动中继'), tr('在该目录下运行：'), _kStartCommand),
+      (tr('查看中继密钥'), tr('密钥用于阻止其他人使用你的中继，运行以下命令后复制输出内容：'), _kKeyCommand),
+      (
+        tr('放行端口'),
+        tr('在服务器防火墙和云服务商安全组中放行 TCP 21117 端口。如果改用其他端口，端口号需不小于 1024。'),
+        null
+      ),
+      (
+        tr('填写到 {0}', [tr('CC远程')]),
+        tr('打开「设置 → 网络」，填写中继地址和密钥。登录后会自动同步到你的其他设备；由你发起连接时，对方也会使用你的中继，无需在对方设备上设置。'),
+        null
+      ),
+    ];
+
 /// Step-by-step guide for running a relay on the user's own server.
-Future<void> showMdRelayGuide(BuildContext context) {
+Future<void> showMdRelayGuide(BuildContext context) async {
+  // macOS: a native sheet.
+  final steps = _guideSteps();
+  final native = await MdSheet.show(
+    build: () => {
+      'title': tr('部署自己的中继服务器'),
+      'width': 520,
+      'maxHeight': 440,
+      'message': _guideIntro(),
+      'groups': [
+        {
+          'plain': true,
+          'rows': [
+            for (var i = 0; i < steps.length; i++)
+              {
+                't': 'step',
+                'n': i + 1,
+                'title': steps[i].$1,
+                'desc': steps[i].$2,
+                if (steps[i].$3 != null) ...{
+                  'code': steps[i].$3,
+                  'copy': 'copy$i',
+                  'copyLabel': tr('复制'),
+                },
+              },
+          ],
+        },
+      ],
+      'buttons': [
+        {'id': 'close', 'label': tr('关闭'), 'cancel': true},
+        {'id': 'fill', 'label': tr('填写中继地址'), 'primary': true},
+      ],
+    },
+    onEvent: (sheet, id, _) async {
+      if (id == 'close') return sheet.close();
+      if (id == 'fill') {
+        sheet.close();
+        if (context.mounted) openMdRelaySettings(context);
+        return;
+      }
+      final i = int.tryParse(id.replaceFirst('copy', ''));
+      final code = i != null && i >= 0 && i < steps.length ? steps[i].$3 : null;
+      if (code != null) {
+        await Clipboard.setData(ClipboardData(text: code));
+        showToast(tr('已复制'));
+      }
+    },
+  );
+  if (native || !context.mounted) return;
   return showMdDialog<void>(
     context,
     builder: (ctx) => _RelayGuideFrame(
@@ -157,7 +261,8 @@ void showMdSessionAccountGate(
               onTap: () {
                 if (unavailable) {
                   close();
-                  bind.sessionReconnect(sessionId: sessionId, forceRelay: false);
+                  bind.sessionReconnect(
+                      sessionId: sessionId, forceRelay: false);
                 } else {
                   rustDeskWinManager.call(WindowType.Main, kMdOpenLogin, '');
                   end();
@@ -199,8 +304,7 @@ class _RelayRequiredFrame extends StatelessWidget {
       title: unreachable ? tr('无法连接你的中继服务器') : tr('这次连接需要中继服务器'),
       actions: [
         MdButton(label: tr('取消'), onTap: onCancel),
-        if (unreachable)
-          MdButton(label: tr('检查网络设置'), onTap: onSettings),
+        if (unreachable) MdButton(label: tr('检查网络设置'), onTap: onSettings),
         MdButton(
           label: tr('查看部署方法'),
           kind: MdButtonKind.primary,
@@ -224,8 +328,10 @@ class _RelayRequiredFrame extends StatelessWidget {
           Expanded(
             child: Text(
               unreachable
-                  ? tr('直连和打洞都没有成功，转而使用你设置的中继服务器时也连接失败。请确认中继服务器正在运行、端口已放行，并且地址填写正确。')
-                  : tr('两台设备之间无法直接建立连接（常见于运营商网络或公司网络），需要通过中继服务器转发。{0} 不提供公共中继，你可以在自己的服务器上部署一个，只需几分钟。',
+                  ? tr(
+                      '直连和打洞都没有成功，转而使用你设置的中继服务器时也连接失败。请确认中继服务器正在运行、端口已放行，并且地址填写正确。')
+                  : tr(
+                      '两台设备之间无法直接建立连接（常见于运营商网络或公司网络），需要通过中继服务器转发。{0} 不提供公共中继，你可以在自己的服务器上部署一个，只需几分钟。',
                       [tr('CC远程')]),
               style: const TextStyle(
                   fontSize: 13, height: 1.5, color: MdColors.textSecondary),
@@ -288,12 +394,14 @@ class _RelayGuideFrame extends StatelessWidget {
               _Step(
                 index: 4,
                 title: tr('放行端口'),
-                desc: tr('在服务器防火墙和云服务商安全组中放行 TCP 21117 端口。如果改用其他端口，端口号需不小于 1024。'),
+                desc: tr(
+                    '在服务器防火墙和云服务商安全组中放行 TCP 21117 端口。如果改用其他端口，端口号需不小于 1024。'),
               ),
               _Step(
                 index: 5,
                 title: tr('填写到 {0}', [tr('CC远程')]),
-                desc: tr('打开「设置 → 网络」，填写中继地址和密钥。登录后会自动同步到你的其他设备；由你发起连接时，对方也会使用你的中继，无需在对方设备上设置。'),
+                desc: tr(
+                    '打开「设置 → 网络」，填写中继地址和密钥。登录后会自动同步到你的其他设备；由你发起连接时，对方也会使用你的中继，无需在对方设备上设置。'),
                 last: true,
               ),
             ],

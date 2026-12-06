@@ -2698,12 +2698,16 @@ final class MdForm: NSObject {
             }
             y = 26
         }
+        // "plain" groups (guide steps) have no card and no separators.
+        let plain = group["plain"] as? Bool == true
         let card: NSView = locked ? MdBlockingView() : MdFlippedView()
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(md: 0xFAFAFA).cgColor
-        card.layer?.cornerRadius = 8
-        card.layer?.borderWidth = 0.5
-        card.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
+        if !plain {
+            card.layer?.backgroundColor = NSColor(md: 0xFAFAFA).cgColor
+            card.layer?.cornerRadius = 8
+            card.layer?.borderWidth = 0.5
+            card.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
+        }
         var rowY: CGFloat = 0
         let rows = group["rows"] as? [[String: Any]] ?? []
         let labelFont = NSFont.systemFont(ofSize: 13, weight: .medium)
@@ -2712,7 +2716,7 @@ final class MdForm: NSObject {
             return max(width, ceil((label as NSString).size(withAttributes: [.font: labelFont]).width) + 12)
         }
         for (index, row) in rows.enumerated() {
-            if index > 0 {
+            if index > 0, !plain {
                 let line = NSView(frame: NSRect(x: 10, y: rowY, width: width - 20, height: hairline))
                 line.wantsLayer = true
                 line.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.08).cgColor
@@ -2748,6 +2752,7 @@ final class MdForm: NSObject {
         switch row["t"] as? String {
         case "field": return fieldRow(row, width: width)
         case "info": return infoRow(row, width: width)
+        case "step": return stepRow(row, width: width)
         default: break
         }
         let view = MdFlippedView()
@@ -2903,6 +2908,69 @@ final class MdForm: NSObject {
             actions[ObjectIdentifier(button)] = (spec["id"] as? String ?? "", "button")
             return button
         }
+    }
+
+    /// A numbered guide step: title, description and an optional code block
+    /// with a copy button (its id is "copy").
+    private func stepRow(_ row: [String: Any], width: CGFloat) -> NSView {
+        let view = MdFlippedView()
+        let badge = NSView(frame: NSRect(x: 2, y: 9, width: 22, height: 22))
+        badge.wantsLayer = true
+        badge.layer?.cornerRadius = 11
+        badge.layer?.backgroundColor = MdShellStyle.accent.cgColor
+        let number = MdShellStyle.label("\(row["n"] as? Int ?? 0)", .systemFont(ofSize: 12, weight: .semibold), .white)
+        number.alignment = .center
+        number.frame = NSRect(x: 0, y: 3, width: 22, height: 16)
+        badge.addSubview(number)
+        view.addSubview(badge)
+        let textX: CGFloat = 36
+        let textWidth = width - textX - 2
+        var y: CGFloat = 10
+        func text(_ string: String, _ font: NSFont, _ color: NSColor, gap: CGFloat) {
+            guard !string.isEmpty else { return }
+            let label = NSTextField(wrappingLabelWithString: string)
+            label.font = font
+            label.textColor = color
+            label.isSelectable = false
+            label.preferredMaxLayoutWidth = textWidth
+            let height = ceil(label.fittingSize.height)
+            label.frame = NSRect(x: textX, y: y, width: textWidth, height: height)
+            view.addSubview(label)
+            y += height + gap
+        }
+        text(row["title"] as? String ?? "", .systemFont(ofSize: 13.5, weight: .semibold), MdShellStyle.text, gap: 4)
+        text(row["desc"] as? String ?? "", .systemFont(ofSize: 12.5), MdShellStyle.textSecondary, gap: 0)
+        if let code = row["code"] as? String, !code.isEmpty {
+            y += 8
+            let box = MdFlippedView()
+            box.wantsLayer = true
+            box.layer?.backgroundColor = NSColor(md: 0xF4F5F7).cgColor
+            box.layer?.cornerRadius = 8
+            box.layer?.borderWidth = 0.5
+            box.layer?.borderColor = NSColor(md: 0xE5E6EB).cgColor
+            let label = NSTextField(wrappingLabelWithString: code)
+            if #available(macOS 10.15, *) {
+                label.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            } else {
+                label.font = .userFixedPitchFont(ofSize: 12)
+            }
+            label.textColor = MdShellStyle.text
+            label.isSelectable = true
+            label.preferredMaxLayoutWidth = textWidth - 12 - 40
+            let height = ceil(label.fittingSize.height)
+            label.frame = NSRect(x: 12, y: 10, width: textWidth - 12 - 40, height: height)
+            box.addSubview(label)
+            box.frame = NSRect(x: textX, y: y, width: textWidth, height: height + 20)
+            if let copy = buttons([["id": row["copy"] as? String ?? "", "symbol": "doc.on.doc",
+                                    "label": row["copyLabel"] as? String ?? ""]]).first {
+                copy.frame.origin = NSPoint(x: textWidth - 30, y: 6)
+                box.addSubview(copy)
+            }
+            view.addSubview(box)
+            y = box.frame.maxY
+        }
+        view.frame.size = NSSize(width: width, height: y + 12)
+        return view
     }
 
     /// Label / value (selectable) / trailing buttons, e.g. 设备信息.
@@ -3166,7 +3234,7 @@ final class MdFormSheet: NSObject {
         self.state = state
         let restore = form.begin(in: panel)
         content.subviews.forEach { $0.removeFromSuperview() }
-        let width = CGFloat(state["width"] as? Double ?? 420)
+        let width = CGFloat((state["width"] as? NSNumber)?.doubleValue ?? 420)
         let inner = width - 40
         var y: CGFloat = 20
         if let title = state["title"] as? String, !title.isEmpty {
@@ -3198,7 +3266,7 @@ final class MdFormSheet: NSObject {
         let bodyHeight = max(0, form.render(state["groups"] as? [[String: Any]] ?? [], lock: nil, in: body,
                                             x: 0, y: 0, width: inner) - 10)
         body.frame = NSRect(x: 0, y: 0, width: inner, height: bodyHeight)
-        let maxBody = CGFloat(state["maxHeight"] as? Double ?? 480)
+        let maxBody = CGFloat((state["maxHeight"] as? NSNumber)?.doubleValue ?? 480)
         if bodyHeight > maxBody {
             let offset = scroll.documentView == nil ? .zero : scroll.contentView.bounds.origin
             scroll.frame = NSRect(x: 20, y: y, width: inner, height: maxBody)
