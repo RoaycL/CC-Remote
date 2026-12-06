@@ -530,6 +530,31 @@ async fn reload_services_async() -> bool {
 
 static PROGRAMMATIC_QUIT: AtomicBool = AtomicBool::new(false);
 
+/// Set (user config) once a quit paused the services; only then does the
+/// next launch load them again. Cleared when they are back.
+#[cfg(feature = "flutter")]
+const PAUSED_FOR_RUN: &str = "md-paused-for-run";
+
+#[cfg(feature = "flutter")]
+fn paused_for_run() -> bool {
+    config::LocalConfig::get_option(PAUSED_FOR_RUN) == "Y"
+}
+
+#[cfg(feature = "flutter")]
+fn set_paused_for_run(paused: bool) {
+    config::LocalConfig::set_option(
+        PAUSED_FOR_RUN.to_owned(),
+        if paused { "Y" } else { "" }.to_owned(),
+    );
+}
+
+/// Only the installed app's own GUI pauses or resumes the installed
+/// services (not a copy run from a disk image).
+#[cfg(feature = "flutter")]
+fn is_installed_main() -> bool {
+    crate::is_main() && std::env::current_exe().is_ok_and(|exe| exe == installed_agent())
+}
+
 /// quit_gui(): updates, uninstall and IPC close end the app on purpose.
 pub(crate) fn mark_programmatic_quit() {
     PROGRAMMATIC_QUIT.store(true, Ordering::Release);
@@ -548,8 +573,9 @@ on run {daemon_label, agent_label, user_id, prompt_text}
     set gui_target to quoted form of ("gui/" & user_id & "/" & agent_label)
     set user_target to quoted form of ("user/" & user_id & "/" & agent_label)
     set stop_daemon to "/bin/launchctl bootout " & daemon_target & " 2>/dev/null || true; "
-    set stop_agent to "/bin/launchctl bootout " & gui_target & " 2>/dev/null || /bin/launchctl bootout " & user_target & " 2>/dev/null || true"
-    do shell script stop_daemon & stop_agent with prompt prompt_text with administrator privileges
+    set stop_agent to "/bin/launchctl bootout " & gui_target & " 2>/dev/null || /bin/launchctl bootout " & user_target & " 2>/dev/null || true; "
+    set check_stopped to "for job in " & daemon_target & " " & gui_target & " " & user_target & "; do if /bin/launchctl print \"$job\" >/dev/null 2>&1; then echo \"Still loaded: $job\" >&2; exit 1; fi; done"
+    do shell script stop_daemon & stop_agent & check_stopped with prompt prompt_text with administrator privileges
 end run
 "#;
 
@@ -559,8 +585,11 @@ fn daemon_label() -> String {
 
 /// Whether launchd has the daemon loaded (no privileges needed to ask).
 async fn daemon_loaded() -> bool {
-    matches!(launchctl(&["print", &format!("system/{}", daemon_label())]).await,
-             Ok(output) if output.status.success())
+    job_loaded(&format!("system/{}", daemon_label())).await
+}
+
+async fn job_loaded(target: &str) -> bool {
+    matches!(launchctl(&["print", target]).await, Ok(output) if output.status.success())
 }
 
 /// Called (off the main thread) when the user quits the app. True when the
@@ -575,7 +604,15 @@ pub extern "C" fn md_quit_services_for_run() -> bool {
 #[cfg(feature = "flutter")]
 #[tokio::main(flavor = "current_thread")]
 async fn quit_services_for_run() -> bool {
-    if !installed() || stopped() || !daemon_loaded().await {
+    if !is_installed_main() || !installed() || stopped() {
+        return true;
+    }
+    let agent = format!("{}_server", crate::get_full_name());
+    let user = uid();
+    if !daemon_loaded().await
+        && !job_loaded(&format!("gui/{user}/{agent}")).await
+        && !job_loaded(&format!("user/{user}/{agent}")).await
+    {
         return true;
     }
     let prompt = crate::client::translate(
@@ -586,14 +623,17 @@ async fn quit_services_for_run() -> bool {
             "-e",
             QUIT_SCRIPT,
             &daemon_label(),
-            &format!("{}_server", crate::get_full_name()),
-            &uid().to_string(),
+            &agent,
+            &user.to_string(),
             &prompt,
         ])
         .output()
         .await;
     match output {
-        Ok(output) if output.status.success() => true,
+        Ok(output) if output.status.success() => {
+            set_paused_for_run(true);
+            true
+        }
         Ok(output) => {
             log::info!(
                 "Quit kept the macOS services: {}",
@@ -608,15 +648,19 @@ async fn quit_services_for_run() -> bool {
     }
 }
 
-/// Opening the app again after a quit loads the daemon and agent (one
-/// administrator prompt). A daemon that is merely slow to start at login is
-/// still loaded in launchd, so it never prompts.
+/// Opening the app again after a quit paused the services loads the daemon
+/// and agent (one administrator prompt). Only a pause this app recorded is
+/// undone; once launchd has them again (next boot / login) the mark goes.
 async fn restart_after_quit() {
     #[cfg(feature = "flutter")]
-    if installed() && !stopped() && !daemon_loaded().await {
-        // Give launchd a moment at login before deciding it is not coming.
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        if installed() && !stopped() && !daemon_loaded().await && !reload_services_async().await {
+    if paused_for_run() && is_installed_main() {
+        if !installed() || stopped() || daemon_loaded().await {
+            set_paused_for_run(false);
+            return;
+        }
+        if reload_services_async().await {
+            set_paused_for_run(false);
+        } else {
             log::info!("macOS services stay stopped after the last quit");
         }
     }
