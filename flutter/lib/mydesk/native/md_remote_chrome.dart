@@ -438,6 +438,16 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
       case 'more':
       case 'tabMenu':
         if (!tabMenu) {
+          add(translate('New Connection'), () async {
+            await DesktopMultiWindow.invokeMethod(
+                kMainWindowId, kWindowMainWindowOnTop, '');
+          });
+          if (ready && !panels) {
+            add(
+              tr('网络延时'),
+              () => showMdConnectionInfo(context, ffi, session, centered: true),
+            );
+          }
           final fullscreen = stateGlobal.fullscreen.value;
           add(translate(fullscreen ? 'Exit Fullscreen' : 'Fullscreen'),
               () => stateGlobal.setFullscreen(!fullscreen));
@@ -494,6 +504,8 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
               () => ffi.recordingModel.toggle());
         }
         if (tabMenu) {
+          add(translate('Copy Fingerprint'),
+              () => onCopyFingerprint(FingerprintState.find(target.key).value));
           add(translate('Close'),
               panels ? () => _closeTab(target) : target.onTabCloseButton);
         }

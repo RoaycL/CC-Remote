@@ -25,9 +25,7 @@ bool mdShowConnectingCard(OverlayDialogManager dialogManager, String text,
     VoidCallback? onCancel, String tag) {
   if (!isDesktop) return false;
   if (text != 'Connecting...' &&
-      !(isWindows &&
-          (text == translate('Connecting...') ||
-              text == translate('Logging in...')))) {
+      !(isWindows && text == translate('Connecting...'))) {
     return false;
   }
   dialogManager.show(

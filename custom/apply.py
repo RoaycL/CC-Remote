@@ -3332,17 +3332,24 @@ def patch_ui(overlay, brand):
         + "    this.barContentBuilder,\n"
         + constructor_end,
     )
+    light_title_bar = (
+        "                  child: widget.barColor == null // MYDESK_UI\n"
+        "                      ? _buildBar()\n"
+        "                      : Theme(\n"
+        "                          data: MyTheme.lightTheme,\n"
+        "                          child: Material(\n"
+        "                            color: widget.barColor, child: _buildBar(),\n"
+        "                          ),\n"
+        "                        ),"
+    )
     overlay.literal(
         TAB_BAR, "MyDesk UI title bar color",
         "                  child: _buildBar(),",
-        "                  child: widget.barColor == null // MYDESK_UI\n"
-        + "                      ? _buildBar()\n"
-        + "                      : Theme(\n"
-        + "                          data: MyTheme.lightTheme,\n"
-        + "                          child: Material(\n"
-        + "                            color: widget.barColor, child: _buildBar(),\n"
-        + "                          ),\n"
-        + "                        ),",
+        light_title_bar.replace(
+            "data: MyTheme.lightTheme,",
+            "data: isMacOS ? Theme.of(context) : MyTheme.lightTheme,",
+        ),
+        previous=light_title_bar,
     )
     anchor = "                onTap: !isIncomingHomePage && showMaximize\n"
     overlay.literal(

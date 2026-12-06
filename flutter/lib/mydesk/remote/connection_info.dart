@@ -15,6 +15,7 @@ import '../i18n/i18n.dart';
 import '../theme.dart';
 import '../widgets/popover.dart';
 import 'network_status.dart' show mdBitrate, mdClock;
+import 'security_panel.dart' show MdSessionSecurity;
 import 'session_state.dart';
 
 Future<void> showMdConnectionInfo(
@@ -231,7 +232,7 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
       FFI ffi, MyDeskSessionState session, String quality, String version) {
     final data = ffi.qualityMonitorModel.data;
     final pi = ffi.ffiModel.pi;
-    final type = ConnectionTypeState.find(ffi.id);
+    final security = MdSessionSecurity(ffi.id);
     final fps = (data.fps ?? '').trim();
     final codec = [
       if ((data.codecFormat ?? '').isNotEmpty) data.codecFormat!,
@@ -246,10 +247,8 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
     return [
       (tr('连接时间'), mdClock(session.elapsed.elapsed)),
       (tr('连接方式'), _transport(ffi)),
-      (
-        tr('加密通道'),
-        type.secure.value == ConnectionType.strSecure ? tr('已加密') : tr('未加密')
-      ),
+      (tr('加密通道'), security.encrypted ? tr('已加密') : tr('未加密')),
+      if (security.lanUnverified) (tr('安全状态'), security.summary),
       (tr('帧率'), _fps(data, fps)),
       (
         tr('帧延时'),
