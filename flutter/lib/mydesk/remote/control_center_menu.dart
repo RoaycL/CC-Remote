@@ -572,6 +572,22 @@ List<Map<String, Object?>> _native(
         },
     ];
 
+Future<void> showMdRemoteControlMenu(
+  BuildContext context,
+  FFI ffi,
+  MyDeskSessionState session, {
+  required Future<int?> Function(List<Map<String, Object?>>) present,
+  required bool Function() current,
+}) async {
+  final nodes = await _SessionMenu(context, ffi, session).load();
+  if (!current()) return;
+  final actions = <VoidCallback>[];
+  final chosen = await present(_native(nodes, actions));
+  if (current() && chosen != null && chosen >= 0 && chosen < actions.length) {
+    actions[chosen]();
+  }
+}
+
 const _nativeChannel = MethodChannel('mydesk/native');
 
 _Item _toggle(String label, TToggleMenu menu) => _item(

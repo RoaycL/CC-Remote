@@ -10,6 +10,12 @@ enum MdNative {
         let channel = FlutterMethodChannel(name: "mydesk/native", binaryMessenger: registrar.messenger)
         channel.setMethodCallHandler { call, result in
             switch call.method {
+            case "remoteChromeAttach":
+                guard #available(macOS 11, *),
+                      let args = call.arguments as? [String: Any],
+                      let height = args["height"] as? NSNumber, height.doubleValue > 0
+                else { result(false); return }
+                result(MdRemoteChrome.attach(registrar, height: CGFloat(height.doubleValue)))
             case "popUpMenu":
                 guard let args = call.arguments as? [String: Any],
                       let view = registrar.view else {

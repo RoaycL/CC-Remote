@@ -3252,7 +3252,10 @@ def patch_ui(overlay, brand):
     overlay.literal(
         remote_tab, "MyDesk UI fullscreen control center",
         "        pageViewBuilder: (pageView) => pageView,",
-        "        pageViewBuilder: (pageView) => Stack( // MYDESK_UI\n"
+        "        pageViewBuilder: (pageView) => stateGlobal.nativeRemoteChrome\n"
+        "            ? MdRemoteChromeHost(\n"
+        "                controller: tabController, windowId: windowId(), child: pageView)\n"
+        "            : Stack( // MYDESK_UI\n"
         + "          fit: StackFit.expand,\n"
         + "          children: [\n"
         + "            pageView,\n"
@@ -3263,6 +3266,17 @@ def patch_ui(overlay, brand):
         + "            ),\n"
         + "          ],\n"
         + "        ),",
+        previous="        pageViewBuilder: (pageView) => Stack( // MYDESK_UI\n"
+        "          fit: StackFit.expand,\n"
+        "          children: [\n"
+        "            pageView,\n"
+        "            Positioned.fill(\n"
+        "              child: MyDeskSessionControls(\n"
+        "                controller: tabController, floating: true,\n"
+        "              ),\n"
+        "            ),\n"
+        "          ],\n"
+        "        ),",
     )
     for peer in ("peerId!", "id", "key"):
         anchor = (
@@ -4290,6 +4304,7 @@ def patch_macos_native(overlay):
                (ROOT / "custom/macos/MdSwiftShell.swift").read_text() +
                (ROOT / "custom/macos/MdSwiftFileTransfer.swift").read_text() +
                (ROOT / "custom/macos/MdFileTransferWindowController.swift").read_text() +
+               (ROOT / "custom/macos/MdRemoteChrome.swift").read_text() +
                "// MYDESK_NATIVE_END\n")
     overlay.block(swift, "MyDesk native bridge",
                   "// MYDESK_UI: traffic lights centred in the custom title bars.\n",
@@ -8316,6 +8331,158 @@ def patch_file_list_mac_uu(overlay):
                     "                      ? MyTheme.button\n                      : mdFileRowColor(Theme.of(context).cardColor), // MYDESK_UI\n                  borderRadius: BorderRadius.all(\n                    Radius.circular(mdFileRowRadius),\n                  ),")
 
 
+def patch_macos_remote_chrome(overlay):
+    adapter = "import 'package:flutter_hbb/mydesk/native/md_remote_chrome.dart'"
+    main = "flutter/lib/main.dart"
+    anchor = "import 'package:flutter_hbb/desktop/screen/desktop_remote_screen.dart';\n"
+    overlay.literal(main, "import the native remote presenter", anchor,
+                    anchor + adapter + " show MdRemoteChrome;\n")
+    anchor = """  WindowController.fromWindowId(kWindowId!).setPreventClose(true);
+  if (isMacOS) {
+    disableWindowMovable(kWindowId);
+  }
+  late Widget widget;
+"""
+    overlay.literal(main, "select the remote presenter at window startup", anchor, """  WindowController.fromWindowId(kWindowId!).setPreventClose(true);
+  if (isMacOS) {
+    if (appType == kAppTypeDesktopRemote && MdRemoteChrome.requested) {
+      await MdRemoteChrome.attach();
+    }
+    if (!stateGlobal.nativeRemoteChrome) disableWindowMovable(kWindowId);
+  }
+  late Widget widget;
+""")
+
+    state = "flutter/lib/models/state_model.dart"
+    anchor = "  double get tabBarHeight => fullscreen.isTrue ? 0 : kDesktopRemoteTabBarHeight;\n"
+    overlay.literal(state, "reserve the native toolbar inset in fullscreen", anchor, """  bool nativeRemoteChrome = false;
+  double get tabBarHeight =>
+      fullscreen.isTrue && !nativeRemoteChrome ? 0 : kDesktopRemoteTabBarHeight;
+""")
+
+    tabs = "flutter/lib/desktop/widgets/tabbar_widget.dart"
+    anchor = """    return Column(children: [
+      Obx(() {
+"""
+    overlay.literal(tabs, "keep the canvas inset under the native toolbar", anchor, """    return Column(children: [
+      if (stateGlobal.nativeRemoteChrome && tabType == DesktopTabType.remoteScreen)
+        SizedBox(height: _kTabBarHeight)
+      else
+      Obx(() {
+""")
+    anchor = """  void onWindowFocus() {
+    stateGlobal.isFocused.value = true;
+  }
+
+  @override
+  void onWindowBlur() {
+    stateGlobal.isFocused.value = false;
+  }
+"""
+    overlay.literal(tabs, "use key-window and sheet focus in native remote windows", anchor, """  void onWindowFocus() {
+    if (!stateGlobal.nativeRemoteChrome) stateGlobal.isFocused.value = true;
+  }
+
+  @override
+  void onWindowBlur() {
+    if (!stateGlobal.nativeRemoteChrome) stateGlobal.isFocused.value = false;
+  }
+""")
+
+    remote_tab = "flutter/lib/desktop/pages/remote_tab_page.dart"
+    anchor = "import 'package:bot_toast/bot_toast.dart';\n"
+    overlay.literal(remote_tab, "import the native tab projection", anchor,
+                    anchor + adapter + " show MdRemoteChromeHost;\n")
+
+    remote_page = "flutter/lib/desktop/pages/remote_page.dart"
+    anchor = "import '../../models/shortcut_model.dart';\n"
+    overlay.literal(remote_page, "import native canvas focus", anchor,
+                    anchor + adapter + " show MdRemoteChrome;\n")
+    anchor = """    required this.toolbarState,
+    this.sessionId,
+"""
+    overlay.literal(remote_page, "accept a session UUID before the native tab mounts", anchor,
+                    anchor.replace("this.sessionId", "SessionID? sessionId"))
+    anchor = """  }) : super(key: key) {
+    initSharedStates(id);
+"""
+    overlay.literal(remote_page, "allocate native tabs' UUIDs for the existing FFI session", anchor, """  })  : sessionId = sessionId ??
+            (stateGlobal.nativeRemoteChrome ? MdRemoteChrome.newSessionId() : null),
+        super(key: key) {
+    initSharedStates(id);
+""")
+    anchor = "  StreamSubscription<DesktopTabState>? _tabStateSubscription;\n"
+    overlay.literal(remote_page, "track the native canvas focus transition", anchor,
+                    anchor + "  bool _nativeCanvasFocused = false;\n")
+    anchor = "    Get.put<FFI>(_ffi, tag: widget.id);\n"
+    overlay.literal(remote_page, "listen for canvas focus and completed tab switches", anchor,
+                    anchor + """    if (stateGlobal.nativeRemoteChrome) {
+      MdRemoteChrome.canvasFocused.addListener(_syncNativeCanvasFocus);
+      widget.tabController?.state.value.pageController
+          .addListener(_syncNativeCanvasFocus);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncNativeCanvasFocus();
+      });
+    }
+""")
+    anchor = "  void _onMacOSTabStateChanged(DesktopTabState _) {\n"
+    overlay.literal(remote_page, "release the outgoing native tab before focusing its replacement",
+                    anchor, anchor + """    if (stateGlobal.nativeRemoteChrome) {
+      _syncNativeCanvasFocus();
+      return;
+    }
+""")
+    anchor = "  void _releaseMacOSRemoteInput() {\n"
+    overlay.literal(remote_page, "apply native focus to the visible selected session", anchor, """  bool get _wantsNativeCanvasFocus {
+    if (!_isSelectedTab || !MdRemoteChrome.canvasFocused.value) return false;
+    final tabs = widget.tabController?.state.value;
+    final pages = tabs?.pageController;
+    return pages != null &&
+        pages.hasClients &&
+        pages.position.hasContentDimensions &&
+        pages.page == tabs?.selected.toDouble();
+  }
+
+  void _syncNativeCanvasFocus() {
+    if (!_wantsNativeCanvasFocus) {
+      if (_nativeCanvasFocused) {
+        _nativeCanvasFocused = false;
+        _handleWindowBlur();
+      }
+      return;
+    }
+    scheduleMicrotask(() {
+      if (!mounted || _nativeCanvasFocused || !_wantsNativeCanvasFocus) return;
+      _nativeCanvasFocused = true;
+      _handleWindowFocus();
+    });
+  }
+
+""" + anchor)
+    for event in ("Blur", "Focus"):
+        anchor = f"  void onWindow{event}() {{\n    super.onWindow{event}();\n"
+        overlay.literal(remote_page, f"share the existing remote window {event.lower()} transition",
+                        anchor, anchor + f"""    if (!stateGlobal.nativeRemoteChrome) _handleWindow{event}();
+  }}
+
+  void _handleWindow{event}() {{
+""")
+    anchor = "      _tabStateSubscription?.cancel();\n"
+    overlay.literal(remote_page, "remove this session's native focus listeners", anchor,
+                    anchor + """      if (stateGlobal.nativeRemoteChrome) {
+        MdRemoteChrome.canvasFocused.removeListener(_syncNativeCanvasFocus);
+        widget.tabController?.state.value.pageController
+            .removeListener(_syncNativeCanvasFocus);
+      }
+""")
+    anchor = "          if (onEnter == null || onExit == null) return;\n"
+    overlay.literal(remote_page, "restore the native Flutter responder on canvas clicks", anchor,
+                    anchor + """          if (stateGlobal.nativeRemoteChrome) {
+            unawaited(MdRemoteChrome.restoreCanvas());
+          }
+""")
+
+
 def patch_macos_file_transfer_window(overlay):
     adapter = "import 'package:flutter_hbb/mydesk/native/md_file_transfer.dart'"
     main = "flutter/lib/main.dart"
@@ -9790,6 +9957,7 @@ def main():
             patch_windows_native(overlay, brand)
             patch_macos_file_transfer_bridge(overlay)
             patch_macos_file_transfer_window(overlay)
+            patch_macos_remote_chrome(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)
