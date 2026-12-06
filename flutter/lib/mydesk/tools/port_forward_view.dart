@@ -11,6 +11,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 
 import '../i18n/i18n.dart';
+import '../native/md_sheet.dart';
 import '../remote/session_state.dart' show myDeskDeviceName;
 import '../theme.dart';
 import '../widgets/md_dialog.dart';
@@ -88,19 +89,72 @@ class _MdPortForwardViewState extends State<MdPortForwardView> {
   }
 
   Future<void> _add() async {
-    final rule = await showMdDialog<(String, _Rule)>(
-      context,
-      builder: (_) =>
-          _AddRuleDialog(taken: {for (final r in _rules) r.localPort}),
+    final taken = {for (final r in _rules) r.localPort};
+    (String, _Rule)? rule;
+    // macOS: a native sheet on this window.
+    String? error;
+    final native = await MdSheet.show(
+      build: () => {
+        'title': tr('添加映射规则'),
+        'width': 420,
+        'groups': [
+          {
+            'rows': [
+              for (final (id, label, hint, value) in [
+                ('name', tr('名称'), tr('选填'), ''),
+                ('local', tr('本地端口'), '8080', ''),
+                ('host', tr('目标地址'), 'localhost', 'localhost'),
+                ('remote', tr('目标端口'), '80', ''),
+              ])
+                {
+                  't': 'field',
+                  'id': id,
+                  'label': label,
+                  'placeholder': hint,
+                  'value': value,
+                  'rev': '0',
+                },
+            ],
+          },
+        ],
+        if (error != null) 'error': error,
+        'buttons': [
+          {'id': 'cancel', 'label': tr('取消'), 'cancel': true},
+          {'id': 'ok', 'label': tr('确定'), 'primary': true},
+        ],
+      },
+      onEvent: (sheet, id, value) {
+        if (id == 'cancel') return sheet.close();
+        if (id != 'ok') return;
+        final r = _parseRule(
+            mdSheetField(value, 'name'),
+            mdSheetField(value, 'local'),
+            mdSheetField(value, 'host'),
+            mdSheetField(value, 'remote'),
+            taken);
+        if (r.$1 != null) {
+          error = r.$1;
+          return sheet.refresh();
+        }
+        rule = r.$2;
+        sheet.close();
+      },
     );
-    if (rule == null) return;
+    if (!native && mounted) {
+      rule = await showMdDialog<(String, _Rule)>(
+        context,
+        builder: (_) => _AddRuleDialog(taken: taken),
+      );
+    }
+    final added = rule;
+    if (added == null || !mounted) return;
     await bind.sessionAddPortForward(
       sessionId: widget.ffi.sessionId,
-      localPort: rule.$2.localPort,
-      remoteHost: rule.$2.host,
-      remotePort: rule.$2.remotePort,
+      localPort: added.$2.localPort,
+      remoteHost: added.$2.host,
+      remotePort: added.$2.remotePort,
     );
-    await _saveName(rule.$2.localPort, rule.$1);
+    await _saveName(added.$2.localPort, added.$1);
     _reload();
   }
 
@@ -289,6 +343,35 @@ class _RemoveLink extends StatelessWidget {
       );
 }
 
+int? _port(String text) {
+  final v = int.tryParse(text.trim());
+  return v != null && v > 0 && v < 65536 ? v : null;
+}
+
+/// Checks a new rule: (error, null) or (null, (name, rule)).
+(String?, (String, _Rule)?) _parseRule(String name, String localText,
+    String hostText, String remoteText, Set<int> taken) {
+  final local = _port(localText);
+  final remote = _port(remoteText);
+  final host = hostText.trim().isEmpty ? 'localhost' : hostText.trim();
+  final error = local == null || remote == null
+      ? tr('请输入 1-65535 之间的端口')
+      : taken.contains(local)
+          ? tr('本地端口已被占用')
+          : host.contains(RegExp(r'\s')) || host.length > 255
+              ? tr('目标地址格式不正确')
+              : null;
+  if (error != null) return (error, null);
+  final trimmed = name.trim();
+  return (
+    null,
+    (
+      trimmed.length > 64 ? trimmed.substring(0, 64) : trimmed,
+      _Rule(local!, host, remote!)
+    )
+  );
+}
+
 class _AddRuleDialog extends StatefulWidget {
   const _AddRuleDialog({required this.taken});
   final Set<int> taken;
@@ -312,28 +395,14 @@ class _AddRuleDialogState extends State<_AddRuleDialog> {
     super.dispose();
   }
 
-  static int? _port(String text) {
-    final v = int.tryParse(text.trim());
-    return v != null && v > 0 && v < 65536 ? v : null;
-  }
-
   void _submit() {
-    final local = _port(_local.text);
-    final remote = _port(_remote.text);
-    final host = _host.text.trim().isEmpty ? 'localhost' : _host.text.trim();
-    final error = local == null || remote == null
-        ? tr('请输入 1-65535 之间的端口')
-        : widget.taken.contains(local)
-            ? tr('本地端口已被占用')
-            : host.contains(RegExp(r'\s'))
-                ? tr('目标地址格式不正确')
-                : null;
-    if (error != null) {
-      setState(() => _error = error);
+    final r = _parseRule(
+        _name.text, _local.text, _host.text, _remote.text, widget.taken);
+    if (r.$1 != null) {
+      setState(() => _error = r.$1);
       return;
     }
-    Navigator.of(context)
-        .pop((_name.text.trim(), _Rule(local!, host, remote!)));
+    Navigator.of(context).pop(r.$2);
   }
 
   Widget _field(String label, TextEditingController c,

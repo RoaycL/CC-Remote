@@ -15,8 +15,9 @@ typedef MdSheetEvent = FutureOr<void> Function(
 class MdSheet {
   MdSheet._(this._token, this._build, this._onEvent, this._listen);
 
-  /// Whether sheets can be shown (the native main-window shell is on).
-  static bool get available => MdShell.available == true;
+  /// Whether sheets can be tried: on macOS, unless the main window's shell
+  /// was turned off. Session windows never probe the shell (null).
+  static bool get available => mdNativeAvailable && MdShell.available != false;
 
   static int _next = 0;
   static MdSheet? _open;
@@ -40,6 +41,7 @@ class MdSheet {
   }) async {
     if (!available) return false;
     final sheet = MdSheet._(++_next, build, onEvent, listen);
+    MdShell.listen();
     MdShell.onSheetEvent = _dispatch;
     _open?._finish();
     _open = sheet;

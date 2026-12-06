@@ -64,6 +64,9 @@ enum MdNative {
                 ])
                 result(true)
             case "sheetShow":
+                // Any window of this engine (main window, session windows).
+                // Symbols in the form need macOS 11.
+                guard #available(macOS 11.0, *) else { result(false); return }
                 result(MdFormSheet.show(call.arguments as? [String: Any] ?? [:], channel: channel,
                                         parent: registrar.view?.window))
             case "sheetUpdate":

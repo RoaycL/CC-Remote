@@ -68,6 +68,12 @@ class MdShell {
         return ok;
       }();
 
+  /// Receives native events in a window without the shell (session
+  /// windows: sheets and alerts only). Their engines have no other handler.
+  static void listen() {
+    if (available != true) mdNativeChannel.setMethodCallHandler(_handle);
+  }
+
   static Future<Object?> _handle(MethodCall call) async {
     final args = (call.arguments as Map?) ?? const {};
     if (call.method == 'sheetEvent') {
