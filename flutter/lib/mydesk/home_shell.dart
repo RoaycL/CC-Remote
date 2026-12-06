@@ -23,6 +23,8 @@ import 'pages/all_devices_page.dart'
     show mdAllDevicesNative, mdAllDevicesNativeEvent;
 import 'pages/device_page_native.dart'
     show MdDeviceNative, mdDeviceNative, mdDeviceNativeEvent;
+import 'pages/favorites_page.dart'
+    show mdFavoritesNative, mdFavoritesNativeEvent;
 import 'pages/server_settings_page.dart'
     show mdSettingsMenuNative, mdSettingsMenuRun;
 import 'remote_sessions/remote_sessions.dart';
@@ -61,15 +63,6 @@ import 'widgets/top_bar.dart' show mdPeerMenuItems, mdPeerMenuRun;
   return (page: page, peer: peer, title: title);
 }
 
-String _osSymbol(Peer p) {
-  final s = p.platform.toLowerCase();
-  if (s.contains('mac')) return 'apple.logo';
-  if (s.contains('ios')) return 'iphone';
-  if (s.contains('android')) return 'candybarphone';
-  if (s.contains('linux')) return 'terminal.fill';
-  return 'square.grid.2x2.fill'; // Windows
-}
-
 mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   MdNavState get shellNav;
   void shellGo(MdNavState s);
@@ -84,6 +77,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     if (!shellOn) return false;
     final current = mdHomePage(s);
     return current.page == MdNav.allDevices ||
+        current.page == MdNav.favorites ||
         (current.page == MdNav.device && current.peer != null);
   }
 
@@ -205,6 +199,8 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     switch (page) {
       case MdNav.device when peer != null:
         return mdDeviceNative(peer);
+      case MdNav.favorites:
+        return mdFavoritesNative();
       default:
         return mdAllDevicesNative(MdDevices.instance.all);
     }
@@ -228,7 +224,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
               'label': mdDisplayName(p),
               'online': p.online,
               'dim': !p.online,
-              'symbol': _osSymbol(p),
+              'symbol': mdPlatformSymbol(p),
               'fallback': 'desktopcomputer',
               'selected': s.nav == MdNav.device && s.deviceId == p.id,
               'badge': sessions.countOf(p.id),
@@ -355,6 +351,9 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         if (peer != null) {
           await mdDeviceNativeEvent(context, peer, id, value, _remoteBlocked);
         }
+      case 'page' when mdHomePage(shellNav).page == MdNav.favorites:
+        await mdFavoritesNativeEvent(
+            context, id, value, (p) => shellGo(MdNavState(MdNav.device, p.id)));
       case 'page':
         mdAllDevicesNativeEvent(
             context, id, value, (p) => shellGo(MdNavState(MdNav.device, p.id)));

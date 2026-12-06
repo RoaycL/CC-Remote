@@ -222,6 +222,7 @@ final class MdShellController: NSViewController {
             let made: MdNativePage
             switch kind {
             case "device": made = MdDevicePage()
+            case "favorites": made = MdFavoritesPage()
             default: made = MdAllDevicesPage()
             }
             made.shell = self
@@ -972,7 +973,8 @@ private class MdScrollPage: MdNativePage {
 
 /// A rounded card with hover (UU: FBFBFB, 1 pt EFEFEF border, radius 8).
 private class MdCardView: MdHotView {
-    var hoverColor: NSColor? = NSColor(md: 0xF5F5F5)
+    var hoverColor: NSColor? = NSColor(md: 0xF5F5F5) { didSet { paint() } }
+    var restColor = NSColor(md: 0xFBFBFB) { didSet { paint() } }
     var onDoubleClick: (() -> Void)?
 
     override init(frame: NSRect) {
@@ -989,16 +991,32 @@ private class MdCardView: MdHotView {
 
     private func paint() {
         let hot = hovering && hoverColor != nil
-        layer?.backgroundColor = (hot ? hoverColor! : NSColor(md: 0xFBFBFB)).cgColor
+        layer?.backgroundColor = (hot ? hoverColor! : restColor).cgColor
     }
+
+    private var pendingClick: DispatchWorkItem?
 
     override func mouseUp(with event: NSEvent) {
         guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-        if event.clickCount == 2, let double = onDoubleClick {
-            double()
-        } else if event.clickCount == 1 {
-            onClick?()
+        guard let double = onDoubleClick else {
+            if event.clickCount == 1 { onClick?() }
+            return
         }
+        // Like Flutter's onTap beside onDoubleTap: the single click waits
+        // out the double-click interval so a double click is not also an
+        // open (which would leave the page before the second click).
+        pendingClick?.cancel()
+        pendingClick = nil
+        if event.clickCount >= 2 {
+            if event.clickCount == 2 { double() }
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.pendingClick = nil
+            self?.onClick?()
+        }
+        pendingClick = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: work)
     }
 }
 
@@ -1801,4 +1819,122 @@ private final class MdPowerButton: MdHotView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+/// UU's small grey button (E9EBEE, hover DFE1E5, radius 4, 13 pt).
+private final class MdGreyButton: MdHotView {
+    private let title: NSTextField
+
+    init(_ text: String, height: CGFloat, minWidth: CGFloat = 72) {
+        title = MdShellStyle.label(text, .systemFont(ofSize: 13), MdShellStyle.text)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 4
+        title.alignment = .center
+        addSubview(title)
+        frame.size = NSSize(width: max(minWidth, ceil(title.fittingSize.width) + 28), height: height)
+        paint()
+        onHover = { [weak self] _ in self?.paint() }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    private func paint() {
+        layer?.backgroundColor = NSColor(md: hovering ? 0xDFE1E5 : 0xE9EBEE).cgColor
+    }
+
+    override func layout() {
+        super.layout()
+        let h = ceil(title.fittingSize.height)
+        title.frame = NSRect(x: 0, y: (bounds.height - h) / 2, width: bounds.width, height: h)
+    }
+}
+
+/// 收藏设备: grey rows with 连接 and ···, 「添加收藏设备」 above them.
+private final class MdFavoritesPage: MdScrollPage {
+    override var kind: String { "favorites" }
+
+    override func build(_ state: [String: Any], width: CGFloat) -> CGFloat {
+        let left: CGFloat = 40, listWidth = min(1080, width - 80)
+        let add = MdGreyButton(state["add"] as? String ?? "", height: 24)
+        add.frame.origin = NSPoint(x: left + listWidth - add.frame.width, y: 15)
+        add.onClick = { [weak self] in self?.send("add") }
+        content.addSubview(add)
+        var y = add.frame.maxY + 10
+        let rows = state["rows"] as? [[String: Any]] ?? []
+        if rows.isEmpty, let empty = state["empty"] as? [String: Any] {
+            let view = emptyView(empty, width: listWidth)
+            view.frame.origin = NSPoint(x: left, y: y + 80)
+            content.addSubview(view)
+            return view.frame.maxY + 28
+        }
+        let menu = state["menu"] as? [[String: Any]] ?? []
+        let connect = state["connect"] as? String ?? ""
+        for row in rows {
+            let view = favoriteRow(row, width: listWidth, connect: connect, menu: menu)
+            view.frame.origin = NSPoint(x: left, y: y)
+            content.addSubview(view)
+            y += 56 + 8
+        }
+        return y + 20
+    }
+
+    private func favoriteRow(_ row: [String: Any], width: CGFloat, connect: String,
+                             menu: [[String: Any]]) -> NSView {
+        let id = row["id"] as? String ?? ""
+        let card = MdCardView()
+        card.frame = NSRect(x: 0, y: 0, width: width, height: 56)
+        card.layer?.cornerRadius = 6
+        card.layer?.borderColor = NSColor(md: 0xEBEDF0).cgColor
+        card.restColor = NSColor(md: 0xF7F8FA)
+        card.hoverColor = NSColor(md: 0xF2F3F5)
+        card.onClick = { [weak self] in self?.send("open", id) }
+        card.onDoubleClick = { [weak self] in self?.send("connect", id) }
+
+        let tile = NSView(frame: NSRect(x: 15, y: 12, width: 32, height: 32))
+        tile.wantsLayer = true
+        tile.layer?.cornerRadius = 6
+        tile.layer?.backgroundColor = MdShellStyle.accent.cgColor
+        let glyph = NSImageView(frame: NSRect(x: 5, y: 5, width: 22, height: 22))
+        glyph.image = MdShellStyle.symbol(row["symbol"] as? String ?? "desktopcomputer", 15, weight: .semibold,
+                                          fallback: "desktopcomputer")
+        glyph.contentTintColor = .white
+        tile.addSubview(glyph)
+        card.addSubview(tile)
+
+        let more = MdIconButton(symbol: "ellipsis", size: 14, tint: MdShellStyle.textMuted)
+        more.layer?.cornerRadius = 4
+        more.frame = NSRect(x: width - 14 - 24, y: 17, width: 24, height: 22)
+        more.onClick = { [weak self, weak more] in
+            guard let self = self, let more = more,
+                  let choice = MdNativeMenu.popUp(menu, below: more, alignLeft: false) else { return }
+            self.send("menu", ["peer": id, "choice": choice])
+        }
+        card.addSubview(more)
+        let button = MdGreyButton(connect, height: 22)
+        button.frame.origin = NSPoint(x: more.frame.minX - 6 - button.frame.width, y: 17)
+        button.onClick = { [weak self] in self?.send("connect", id) }
+        card.addSubview(button)
+
+        let name = MdShellStyle.label(row["name"] as? String ?? "", .systemFont(ofSize: 14), MdShellStyle.text)
+        name.frame = NSRect(x: 57, y: 18, width: max(0, button.frame.minX - 12 - 57), height: 20)
+        card.addSubview(name)
+        return card
+    }
+
+    private func emptyView(_ empty: [String: Any], width: CGFloat) -> NSView {
+        let view = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 100))
+        let icon = NSImageView(frame: NSRect(x: (width - 40) / 2, y: 0, width: 40, height: 40))
+        icon.image = MdShellStyle.symbol("bookmark", 28)
+        icon.contentTintColor = MdShellStyle.textMuted
+        let title = MdShellStyle.label(empty["title"] as? String ?? "", .systemFont(ofSize: 14, weight: .medium),
+                                       MdShellStyle.text)
+        title.alignment = .center
+        title.frame = NSRect(x: 0, y: 52, width: width, height: 19)
+        let hint = MdShellStyle.label(empty["hint"] as? String ?? "", .systemFont(ofSize: 12.5), MdShellStyle.textMuted)
+        hint.alignment = .center
+        hint.frame = NSRect(x: 0, y: 77, width: width, height: 17)
+        [icon, title, hint].forEach(view.addSubview)
+        return view
+    }
 }

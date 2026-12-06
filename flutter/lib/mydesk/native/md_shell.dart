@@ -5,10 +5,21 @@ import 'dart:convert' show jsonEncode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 
 import 'md_native.dart';
+
+/// SF Symbol of [p]'s system for native tiles.
+String mdPlatformSymbol(Peer p) {
+  final s = p.platform.toLowerCase();
+  if (s.contains('mac')) return 'apple.logo';
+  if (s.contains('ios')) return 'iphone';
+  if (s.contains('android')) return 'candybarphone';
+  if (s.contains('linux')) return 'terminal.fill';
+  return 'square.grid.2x2.fill'; // Windows
+}
 
 typedef MdShellEvent = void Function(String type, String? id, Object? value);
 

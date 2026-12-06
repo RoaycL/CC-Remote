@@ -11,6 +11,7 @@ import '../devices.dart';
 import '../theme.dart';
 import '../brand.dart';
 import '../i18n/i18n.dart';
+import '../native/md_shell.dart' show mdPlatformSymbol;
 
 /// [peers] with this device first (added when missing).
 List<Peer> mdPeersWithSelf(List<Peer> peers) {
@@ -26,15 +27,6 @@ List<Peer> mdPeersWithSelf(List<Peer> peers) {
   final self = MdDevices.instance.selfPeer();
   if (self == null) return peers;
   return [self, ...peers];
-}
-
-String _symbolOf(Peer p) {
-  final s = p.platform.toLowerCase();
-  if (s.contains('mac')) return 'apple.logo';
-  if (s.contains('ios')) return 'iphone';
-  if (s.contains('android')) return 'candybarphone';
-  if (s.contains('linux')) return 'terminal.fill';
-  return 'square.grid.2x2.fill';
 }
 
 /// macOS: the page as native state (custom/macos/md_shell.swift
@@ -69,7 +61,7 @@ Map<String, Object> mdAllDevicesNative(List<Peer> all) {
                 {
                   'id': p.id,
                   'name': mdDisplayName(p),
-                  'symbol': _symbolOf(p),
+                  'symbol': mdPlatformSymbol(p),
                   'self': p.id == selfId,
                   if (p.id == selfId) 'tag': tr('本机'),
                   'canConnect': p.id != selfId && p.online,

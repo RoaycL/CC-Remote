@@ -9,11 +9,82 @@ import '../connect.dart';
 import '../devices/device_actions.dart';
 import '../devices.dart';
 import '../i18n/i18n.dart';
+import '../native/md_shell.dart' show mdPlatformSymbol;
 import '../theme.dart';
 import '../widgets/md_dialog.dart';
 
 /// Per-peer option holding the code entered when the device was added.
 const mdFavCodeKey = 'mydesk-fav-code';
+
+/// Connects with the code saved when the device was added.
+Future<void> mdFavoriteConnect(BuildContext context, Peer p) async {
+  final code = bind.mainGetPeerOptionSync(id: p.id, key: mdFavCodeKey);
+  await mdConnect(context, p.id, password: code.isEmpty ? null : code);
+}
+
+/// Runs a row's ··· menu choice: 'rename' or 'remove'.
+Future<void> mdFavoriteMenuRun(
+    BuildContext context, Peer p, String choice) async {
+  switch (choice) {
+    case 'rename':
+      final name = await showMdTextInput(
+        context,
+        title: tr('修改备注'),
+        initial: p.alias,
+        hint: tr('请输入名称'),
+      );
+      if (name != null) await MdDeviceActions.instance.setAlias(p, name);
+    case 'remove':
+      await MdDevices.instance.toggleFavorite(p.id);
+      bind.mainSetPeerOptionSync(id: p.id, key: mdFavCodeKey, value: '');
+  }
+}
+
+const _menuActions = ['rename', 'remove'];
+
+/// macOS native shell: state of MdFavoritesPage (custom/macos/md_shell.swift).
+Map<String, Object?> mdFavoritesNative() {
+  final peers = MdDevices.instance.favorites;
+  return {
+    'kind': 'favorites',
+    'add': tr('添加收藏设备'),
+    'connect': tr('连接'),
+    'menu': [
+      {'t': 'item', 'id': 0, 'label': tr('修改备注')},
+      {'t': 'item', 'id': 1, 'label': tr('取消收藏')},
+    ],
+    'rows': [
+      for (final p in peers)
+        {'id': p.id, 'name': mdDisplayName(p), 'symbol': mdPlatformSymbol(p)},
+    ],
+    'empty': {
+      'title': tr('暂无收藏设备'),
+      'hint': tr('点击右上角「添加收藏设备」，把常用设备放在这里'),
+    },
+  };
+}
+
+/// Runs what MdFavoritesPage reports clicked.
+Future<void> mdFavoritesNativeEvent(BuildContext context, String? id,
+    Object? value, ValueChanged<Peer> onOpen) async {
+  if (id == 'add') return showMdAddFavorite(context);
+  final args = value is Map ? value : const {};
+  final peer = MdDevices.instance.favorites
+      .where((p) => p.id == (args['peer'] ?? value))
+      .firstOrNull;
+  if (peer == null) return;
+  switch (id) {
+    case 'open':
+      onOpen(peer);
+    case 'connect':
+      await mdFavoriteConnect(context, peer);
+    case 'menu':
+      final index = args['choice'];
+      if (index is int && index >= 0 && index < _menuActions.length) {
+        await mdFavoriteMenuRun(context, peer, _menuActions[index]);
+      }
+  }
+}
 
 class FavoritesPage extends StatelessWidget {
   final ValueChanged<Peer> onOpen;
@@ -75,12 +146,7 @@ class _FavoriteRowState extends State<_FavoriteRow> {
   bool _hover = false;
   final _moreKey = GlobalKey();
 
-  Future<void> _connect() async {
-    final code =
-        bind.mainGetPeerOptionSync(id: widget.peer.id, key: mdFavCodeKey);
-    await mdConnect(context, widget.peer.id,
-        password: code.isEmpty ? null : code);
-  }
+  Future<void> _connect() => mdFavoriteConnect(context, widget.peer);
 
   Future<void> _more() async {
     final box = _moreKey.currentContext?.findRenderObject() as RenderBox?;
@@ -98,24 +164,8 @@ class _FavoriteRowState extends State<_FavoriteRow> {
         _item('remove', tr('取消收藏')),
       ],
     );
-    if (!mounted) return;
-    final devices = MdDevices.instance;
-    switch (choice) {
-      case 'rename':
-        final name = await showMdTextInput(
-          context,
-          title: tr('修改备注'),
-          initial: widget.peer.alias,
-          hint: tr('请输入名称'),
-        );
-        if (name != null) {
-          await MdDeviceActions.instance.setAlias(widget.peer, name);
-        }
-      case 'remove':
-        await devices.toggleFavorite(widget.peer.id);
-        bind.mainSetPeerOptionSync(
-            id: widget.peer.id, key: mdFavCodeKey, value: '');
-    }
+    if (!mounted || choice == null) return;
+    await mdFavoriteMenuRun(context, widget.peer, choice);
   }
 
   PopupMenuItem<String> _item(String v, String label) => PopupMenuItem(
