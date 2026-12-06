@@ -1485,6 +1485,7 @@ void LayoutOneSource(MUXH::DesktopWindowXamlSource const& source,
 }
 
 void DetachIslands() {
+  ShutdownRemotePanels();
   ShutdownFileTransfers();
   ShutdownRemoteChromes();
   ShutdownDialogs();
@@ -1939,6 +1940,29 @@ void EmitSheetEvent(std::string_view sheet_token,
   EmitEvent("sheetEvent", json);
 }
 
+void EmitSessionSheetEvent(HWND owner_hwnd,
+                           std::string_view sheet_token,
+                           std::string_view id,
+                           std::string_view raw_json_value) {
+  if (!owner_hwnd || sheet_token.empty() || id.empty()) {
+    return;
+  }
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(
+      static_cast<int64_t>(reinterpret_cast<uintptr_t>(owner_hwnd)));
+  json += ",\"sheet\":\"";
+  json += MdJsonEscape(sheet_token);
+  json += "\",\"id\":\"";
+  json += MdJsonEscape(id);
+  json.push_back('"');
+  if (!raw_json_value.empty()) {
+    json += ",\"value\":";
+    json += raw_json_value;
+  }
+  json.push_back('}');
+  EmitEvent("sheetEvent", json);
+}
+
 void EmitAlertResult(HWND owner_hwnd,
                      int64_t request_id,
                      bool ok,
@@ -2024,6 +2048,29 @@ void EmitRemoteChromeMenuResult(HWND owner_hwnd,
   }
   json.push_back('}');
   EmitEvent("remoteChromeMenuResult", json);
+}
+
+void EmitRemoteChromePanelResult(HWND owner_hwnd,
+                                 int64_t request_id,
+                                 bool ok,
+                                 const int64_t* chosen_id) {
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(
+      static_cast<int64_t>(reinterpret_cast<uintptr_t>(owner_hwnd)));
+  json += ",\"requestId\":";
+  json += std::to_string(request_id);
+  json += ",\"ok\":";
+  json += ok ? "true" : "false";
+  if (ok) {
+    json += ",\"chosen\":";
+    if (chosen_id) {
+      json += std::to_string(*chosen_id);
+    } else {
+      json += "null";
+    }
+  }
+  json.push_back('}');
+  EmitEvent("remoteChromePanelResult", json);
 }
 
 void EmitRemoteChromeCanvasFocus(HWND owner_hwnd, bool focused) {
@@ -2741,37 +2788,6 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
                               : "{\"ok\":true,\"on\":false}");
     }
 
-    if (name == "sheetShow") {
-      if (!g_state.initialized || !g_state.host_hwnd) {
-        return AllocUtf8("false");
-      }
-      MdJsonValue state;
-      if (!json_args || !MdJsonParse(json_args, &state) || !state.IsObject()) {
-        return AllocUtf8("false");
-      }
-      return AllocUtf8(ShowFormSheet(state) ? "true" : "false");
-    }
-
-    if (name == "sheetUpdate") {
-      if (!g_state.initialized) {
-        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
-      }
-      MdJsonValue state;
-      if (!json_args || !MdJsonParse(json_args, &state) || !state.IsObject()) {
-        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
-      }
-      UpdateFormSheet(state);
-      return AllocUtf8("{\"ok\":true}");
-    }
-
-    if (name == "sheetClose") {
-      MdJsonValue args;
-      if (json_args) {
-        MdJsonParse(json_args, &args);
-      }
-      return AllocUtf8(CloseFormSheet(args) ? "true" : "false");
-    }
-
     auto parse_owner_hwnd = [](const MdJsonValue& args,
                                bool* out_specified = nullptr) -> HWND {
       if (out_specified) {
@@ -2811,6 +2827,64 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       return nullptr;
     };
 
+    if (name == "sheetShow") {
+      if (!g_state.initialized) {
+        return AllocUtf8("false");
+      }
+      MdJsonValue state;
+      if (!json_args || !MdJsonParse(json_args, &state) || !state.IsObject()) {
+        return AllocUtf8("false");
+      }
+      bool specified = false;
+      HWND owner = parse_owner_hwnd(state, &specified);
+      if (specified && owner != g_state.host_hwnd) {
+        if (!owner || !IsWindow(owner) ||
+            g_state.session_windows.find(owner) ==
+                g_state.session_windows.end()) {
+          return AllocUtf8("false");
+        }
+        return AllocUtf8(ShowSessionFormSheet(owner, state) ? "true" : "false");
+      }
+      if (!g_state.host_hwnd) {
+        return AllocUtf8("false");
+      }
+      return AllocUtf8(ShowFormSheet(state) ? "true" : "false");
+    }
+
+    if (name == "sheetUpdate") {
+      if (!g_state.initialized) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
+      }
+      MdJsonValue state;
+      if (!json_args || !MdJsonParse(json_args, &state) || !state.IsObject()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      bool specified = false;
+      HWND owner = parse_owner_hwnd(state, &specified);
+      if (specified && owner != g_state.host_hwnd) {
+        if (owner) {
+          UpdateSessionFormSheet(owner, state);
+        }
+        return AllocUtf8("{\"ok\":true}");
+      }
+      UpdateFormSheet(state);
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "sheetClose") {
+      MdJsonValue args;
+      if (json_args) {
+        MdJsonParse(json_args, &args);
+      }
+      bool specified = false;
+      HWND owner = parse_owner_hwnd(args, &specified);
+      if (specified && owner != g_state.host_hwnd) {
+        return AllocUtf8(
+            (owner && CloseSessionFormSheet(owner, args)) ? "true" : "false");
+      }
+      return AllocUtf8(CloseFormSheet(args) ? "true" : "false");
+    }
+
     if (name == "sessionRegister") {
       if (!g_state.initialized) {
         return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
@@ -2833,6 +2907,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
         HWND owner = parse_owner_hwnd(args);
         if (owner) {
           g_state.session_windows.erase(owner);
+          CleanupWindowRemotePanels(owner);
           DetachFileTransfer(owner);
           DetachRemoteChrome(owner);
           CleanupWindowDialogs(owner);
@@ -2917,6 +2992,64 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       return AllocUtf8(ShowRemoteChromeMenu(owner, args)
                            ? "{\"ok\":true}"
                            : "{\"ok\":false,\"error\":\"unavailable\"}");
+    }
+
+    if (name == "remoteChromeEnablePanels") {
+      if (!g_state.initialized) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
+      }
+      MdJsonValue args;
+      if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      HWND owner = parse_owner_hwnd(args);
+      if (!owner || !IsWindow(owner) ||
+          g_state.session_windows.find(owner) ==
+              g_state.session_windows.end()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_hwnd\"}");
+      }
+      return AllocUtf8(EnableRemoteChromePanels(owner)
+                           ? "{\"ok\":true}"
+                           : "{\"ok\":false,\"error\":\"unavailable\"}");
+    }
+
+    if (name == "remoteChromePanel") {
+      if (!g_state.initialized) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
+      }
+      MdJsonValue args;
+      if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      HWND owner = parse_owner_hwnd(args);
+      if (!owner) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"unavailable\"}");
+      }
+      return AllocUtf8(ShowRemotePanel(owner, args)
+                           ? "{\"ok\":true}"
+                           : "{\"ok\":false,\"error\":\"unavailable\"}");
+    }
+
+    if (name == "remoteChromePanelUpdate") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          UpdateRemotePanel(owner, args);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "remoteChromePanelDismiss") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          DismissRemotePanel(owner, args.GetString("sessionID"));
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
     }
 
     if (name == "remoteChromeActionDone") {
@@ -3196,7 +3329,8 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
               g_state.session_windows.end()) {
         return AllocUtf8("{}");
       }
-      return AllocUtf8("{\"alert\":true,\"menu\":true,\"toast\":true}");
+      return AllocUtf8(
+          "{\"sheet\":true,\"alert\":true,\"menu\":true,\"toast\":true}");
     }
 
     if (name == "alert") {
@@ -3293,7 +3427,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
     }
 
     if (name == "ping") {
-      std::string reply = "{\"ok\":true,\"phase\":\"W7\",\"attached\":";
+      std::string reply = "{\"ok\":true,\"phase\":\"W8\",\"attached\":";
       reply += (g_state.sidebar_hwnd && g_state.topbar_hwnd && g_state.page_hwnd)
                    ? "true"
                    : "false";
@@ -3307,6 +3441,10 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       reply += std::to_string(g_state.session_windows.size());
       reply += ",\"remoteChromes\":";
       reply += std::to_string(GetRemoteChromeCount());
+      reply += ",\"remotePanels\":";
+      reply += std::to_string(GetActiveRemotePanelCount());
+      reply += ",\"sessionSheets\":";
+      reply += std::to_string(GetSessionSheetCount());
       reply += ",\"fileTransfers\":";
       reply += std::to_string(GetFileTransferCount());
       reply += "}";
@@ -3362,7 +3500,7 @@ MD_WINUI_API int md_winui_pretranslate(MSG* msg) {
     return 0;
   }
   if (!g_state.shell_on && !IsSettingsWindowOpen() && !IsAnyDialogWindowOpen() &&
-      !HasAnyRemoteChrome() && !HasAnyFileTransfer()) {
+      !HasAnyRemoteChrome() && !HasAnyFileTransfer() && !HasAnySessionSheet()) {
     return 0;
   }
   if (IsRemoteChromeFlutterViewHwnd(msg->hwnd) ||

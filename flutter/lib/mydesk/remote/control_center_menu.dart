@@ -635,7 +635,11 @@ Future<void> showMdRemoteControlMenu(
   final chosen = await present(_native([
     for (final node in nodes)
       if (panel != null && node is _Sub)
-        _item(node.label, onPressed: () => selectedPanel = node)
+        _item(
+          node.label,
+          icon: isWindows ? node.icon : null,
+          onPressed: () => selectedPanel = node,
+        )
       else
         node,
   ], actions));

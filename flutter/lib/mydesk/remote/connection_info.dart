@@ -28,6 +28,23 @@ Future<void> showMdConnectionInfo(
       builder: (_) => _ConnectionInfo(ffi: ffi, session: session),
     );
 
+/// Fallback presenter when a native remote info panel cannot be shown (e.g.
+/// XamlRoot missing or presentation refused on Windows).
+Future<void> showMdConnectionInfoDialog(
+        BuildContext context, FFI ffi, MyDeskSessionState session) =>
+    showDialog<void>(
+      context: context,
+      builder: (_) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 340),
+          child: _ConnectionInfo(ffi: ffi, session: session),
+        ),
+      ),
+    );
+
 Future<void> showMdNativeConnectionInfo(
   FFI ffi,
   MyDeskSessionState session, {

@@ -656,6 +656,8 @@ struct SessionWindowState {
   std::unordered_map<int64_t, std::unique_ptr<flutter::MethodResult<>>>
       pending_chrome_menu_results;
   std::unordered_map<int64_t, std::unique_ptr<flutter::MethodResult<>>>
+      pending_chrome_panel_results;
+  std::unordered_map<int64_t, std::unique_ptr<flutter::MethodResult<>>>
       pending_ft_overwrite_results;
   std::mutex events_mutex;
   std::vector<SessionPendingEvent> pending_events;
@@ -1744,6 +1746,49 @@ void DrainSessionEvents(const std::shared_ptr<SessionWindowState>& session) {
         }
       }
       res->Success();
+    } else if (ev.name == "remoteChromePanelResult") {
+      auto pit = session->pending_chrome_panel_results.find(req_id);
+      if (pit == session->pending_chrome_panel_results.end()) {
+        continue;
+      }
+      auto res = std::move(pit->second);
+      session->pending_chrome_panel_results.erase(pit);
+      if (!res) {
+        continue;
+      }
+      if (!ok) {
+        res->Error("unavailable", "Native remote panel unavailable");
+        continue;
+      }
+      auto ch_it = map->find(flutter::EncodableValue("chosen"));
+      if (ch_it != map->end()) {
+        if (const auto* i32 = std::get_if<int32_t>(&ch_it->second)) {
+          res->Success(flutter::EncodableValue(*i32));
+          continue;
+        }
+        if (const auto* i64 = std::get_if<int64_t>(&ch_it->second)) {
+          res->Success(flutter::EncodableValue(static_cast<int32_t>(*i64)));
+          continue;
+        }
+      }
+      res->Success();
+    } else if (ev.name == "sheetEvent") {
+      if (!session->channel) {
+        continue;
+      }
+      flutter::EncodableMap args_map;
+      auto copy_field = [&](const char* key) {
+        auto it = map->find(flutter::EncodableValue(key));
+        if (it != map->end()) {
+          args_map.emplace(flutter::EncodableValue(key), it->second);
+        }
+      };
+      copy_field("sheet");
+      copy_field("id");
+      copy_field("value");
+      session->channel->InvokeMethod(
+          "sheetEvent",
+          std::make_unique<flutter::EncodableValue>(std::move(args_map)));
     } else if (ev.name == "fileTransferReadDir") {
       if (!session->file_transfer_channel || !session->file_transfer_attached) {
         continue;
@@ -1929,10 +1974,18 @@ void MarkSessionWindowDestroyed(SessionWindowState* session,
         kv.second->Success();
       }
     }
+    auto chrome_panels = std::move(session->pending_chrome_panel_results);
+    session->pending_chrome_panel_results.clear();
+    for (auto& kv : chrome_panels) {
+      if (kv.second) {
+        kv.second->Success();
+      }
+    }
   } else {
     session->pending_alert_results.clear();
     session->pending_menu_results.clear();
     session->pending_chrome_menu_results.clear();
+    session->pending_chrome_panel_results.clear();
   }
 }
 
@@ -2294,12 +2347,84 @@ void HandleRemoteChromeMethodCall(
   }
 
   if (method == "enablePanels") {
-    result->Success(flutter::EncodableValue(false));
+    bool enabled = false;
+    if (session && !session->destroyed && session->remote_chrome_attached &&
+        rt.initialized) {
+      std::string reply;
+      enabled = RuntimeCall("remoteChromeEnablePanels",
+                            MakeOwnerHwndJson(owner_hwnd), &reply) &&
+                IsOkReply(reply);
+    }
+    result->Success(flutter::EncodableValue(enabled));
     return;
   }
 
-  if (method == "panel" || method == "panelUpdate" ||
-      method == "panelDismiss") {
+  if (method == "panel") {
+    if (!session || session->destroyed || !session->remote_chrome_attached ||
+        !rt.initialized || !call.arguments()) {
+      result->Error("unavailable", "Native remote panel unavailable");
+      return;
+    }
+    flutter::EncodableMap args_map;
+    if (const auto* m = std::get_if<flutter::EncodableMap>(call.arguments())) {
+      args_map = *m;
+    }
+    int64_t req_id = session->next_request_id++;
+    args_map[flutter::EncodableValue("requestId")] =
+        flutter::EncodableValue(req_id);
+    args_map[flutter::EncodableValue("ownerHwnd")] =
+        flutter::EncodableValue(HwndToInt64(owner_hwnd));
+    session->pending_chrome_panel_results.emplace(req_id, std::move(result));
+    std::string json =
+        MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+    std::string reply;
+    bool ok = RuntimeCall("remoteChromePanel", json, &reply) && IsOkReply(reply);
+    if (!ok) {
+      auto it = session->pending_chrome_panel_results.find(req_id);
+      if (it != session->pending_chrome_panel_results.end()) {
+        auto res = std::move(it->second);
+        session->pending_chrome_panel_results.erase(it);
+        if (res) {
+          res->Error("unavailable", "Native remote panel unavailable");
+        }
+      }
+    }
+    return;
+  }
+
+  if (method == "panelUpdate") {
+    if (session && !session->destroyed && session->remote_chrome_attached &&
+        rt.initialized && call.arguments()) {
+      flutter::EncodableMap args_map;
+      if (const auto* m = std::get_if<flutter::EncodableMap>(call.arguments())) {
+        args_map = *m;
+      }
+      args_map[flutter::EncodableValue("ownerHwnd")] =
+          flutter::EncodableValue(HwndToInt64(owner_hwnd));
+      std::string json =
+          MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+      RuntimeCall("remoteChromePanelUpdate", json);
+    }
+    result->Success();
+    return;
+  }
+
+  if (method == "panelDismiss") {
+    if (session && !session->destroyed && session->remote_chrome_attached &&
+        rt.initialized) {
+      flutter::EncodableMap args_map;
+      if (call.arguments()) {
+        if (const auto* m =
+                std::get_if<flutter::EncodableMap>(call.arguments())) {
+          args_map = *m;
+        }
+      }
+      args_map[flutter::EncodableValue("ownerHwnd")] =
+          flutter::EncodableValue(HwndToInt64(owner_hwnd));
+      std::string json =
+          MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+      RuntimeCall("remoteChromePanelDismiss", json);
+    }
     result->Success();
     return;
   }
@@ -2447,6 +2572,66 @@ void HandleSessionMethodCall(
         MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
     std::string reply;
     bool ok = RuntimeCall("toast", json, &reply) && IsOkReply(reply);
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+
+  if (method == "sheetShow") {
+    if (!session || session->destroyed || !rt.initialized ||
+        !call.arguments()) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    flutter::EncodableMap args_map;
+    if (const auto* m = std::get_if<flutter::EncodableMap>(call.arguments())) {
+      args_map = *m;
+    }
+    args_map[flutter::EncodableValue("ownerHwnd")] =
+        flutter::EncodableValue(HwndToInt64(owner_hwnd));
+    std::string json =
+        MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+    std::string reply;
+    bool shown =
+        RuntimeCall("sheetShow", json, &reply) &&
+        (reply == "true" || IsOkReply(reply));
+    result->Success(flutter::EncodableValue(shown));
+    return;
+  }
+
+  if (method == "sheetUpdate") {
+    if (session && !session->destroyed && rt.initialized && call.arguments()) {
+      flutter::EncodableMap args_map;
+      if (const auto* m = std::get_if<flutter::EncodableMap>(call.arguments())) {
+        args_map = *m;
+      }
+      args_map[flutter::EncodableValue("ownerHwnd")] =
+          flutter::EncodableValue(HwndToInt64(owner_hwnd));
+      std::string json =
+          MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+      RuntimeCall("sheetUpdate", json);
+    }
+    result->Success();
+    return;
+  }
+
+  if (method == "sheetClose") {
+    bool ok = false;
+    if (session && !session->destroyed && rt.initialized) {
+      flutter::EncodableMap args_map;
+      if (call.arguments()) {
+        if (const auto* m =
+                std::get_if<flutter::EncodableMap>(call.arguments())) {
+          args_map = *m;
+        }
+      }
+      args_map[flutter::EncodableValue("ownerHwnd")] =
+          flutter::EncodableValue(HwndToInt64(owner_hwnd));
+      std::string json =
+          MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+      std::string reply;
+      ok = RuntimeCall("sheetClose", json, &reply) &&
+           (reply == "true" || IsOkReply(reply));
+    }
     result->Success(flutter::EncodableValue(ok));
     return;
   }
@@ -3188,8 +3373,10 @@ void MdWinuiHost::OnRuntimeEvent(const char* event_name,
   auto& rt = Runtime();
   std::string_view ev(event_name);
   bool is_window_scoped = (ev == "alertResult" || ev == "menuResult" ||
+                           ev == "sheetEvent" ||
                            ev == "remoteChromeAction" ||
                            ev == "remoteChromeMenuResult" ||
+                           ev == "remoteChromePanelResult" ||
                            ev == "remoteChromeCanvasFocus" ||
                            ev == "fileTransferReadDir" ||
                            ev == "fileTransferCommitDir" ||
