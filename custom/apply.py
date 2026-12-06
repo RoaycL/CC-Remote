@@ -2749,13 +2749,26 @@ def patch_windows_silent_update(overlay):
                     '    "Win32_System_Diagnostics_ToolHelp",')
 
 
-def patch_wake(overlay):
+def patch_wake(overlay, brand):
     desktop = 'any(target_os = "windows", target_os = "macos", target_os = "linux")'
-    overlay.literal(
-        "src/lib.rs", "desktop wake module", "mod ui_cm_interface;",
+    wake_module = (
         f'#[cfg({desktop})]\nmod md_wake {{\n'
-        '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/wake.rs"));\n}\n\n'
-        'mod ui_cm_interface;',
+        '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/wake.rs"));\n'
+    )
+    anchor = "mod ui_cm_interface;"
+    existing = wake_module + "}\n\n" + anchor
+    source = overlay.read("src/lib.rs").decode("utf-8").replace("\r\n", "\n")
+    relay_sync = (
+        '        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/relay_sync.rs"));\n'
+        if brand.get("ui", "mydesk") == "mydesk"
+        else "        pub(super) fn start() {}\n"
+    )
+    overlay.literal(
+        "src/lib.rs", "desktop wake module", existing if existing in source else anchor,
+        wake_module + '    #[cfg(any(feature = "flutter", test))]\n'
+        '    #[cfg_attr(not(feature = "flutter"), allow(dead_code))]\n'
+        '    pub(crate) mod relay_sync {\n'
+        + relay_sync + "    }\n}\n\n" + anchor,
     )
     overlay.literal(
         "src/server.rs", "start wake host in the background server",
@@ -3104,6 +3117,52 @@ def patch_verification_method(overlay):
         """                    || !tfa
                         && password::temporary_enabled()
                         && self.validate_password_plain(&session.random_password))""",
+    )
+
+
+def patch_relay_sync(overlay):
+    overlay.literal(
+        "src/core_main.rs", "lock relay settings before native GUI config sync",
+        "    if args.is_empty() || crate::common::is_empty_uni_link(&args[0]) {",
+        '''    if args.is_empty() || crate::common::is_empty_uni_link(&args[0]) {
+        #[cfg(all(
+            feature = "flutter",
+            any(target_os = "windows", target_os = "macos", target_os = "linux")
+        ))]
+        if !config::is_incoming_only() {
+            // Never blocks or fails startup; see relay_sync::hold_ui_lock.
+            crate::md_wake::relay_sync::hold_ui_lock();
+        }''',
+    )
+    overlay.literal(
+        CONFIG, "refresh the local settings cache and persist the relay owner",
+        "    // Usually get_option should be used.\n    pub fn get_option_from_file(k: &str) -> String {",
+        '''    /// Refresh the process cache and optionally update one option from the on-disk snapshot.
+    pub fn refresh_from_file(option: Option<(&str, &str)>) -> crate::ResultType<()> {
+        let mut cached = LOCAL_CONFIG.write().unwrap();
+        let path = Config::file_("_local");
+        let mut fresh: Self = try_load_path(path.clone())?;
+        if let Some((key, value)) = option {
+            let changed = if value.is_empty()
+                || !is_option_can_save(&OVERWRITE_LOCAL_SETTINGS, key, &DEFAULT_LOCAL_SETTINGS, value)
+            {
+                fresh.options.remove(key).is_some()
+            } else if fresh.options.get(key).map(String::as_str) != Some(value) {
+                fresh.options.insert(key.to_owned(), value.to_owned());
+                true
+            } else {
+                false
+            };
+            if changed {
+                store_path(path, &fresh)?;
+            }
+        }
+        *cached = fresh;
+        Ok(())
+    }
+
+    // Usually get_option should be used.
+    pub fn get_option_from_file(k: &str) -> String {''',
     )
 
 
@@ -5634,11 +5693,12 @@ def main():
         patch_updater(overlay)
         patch_windows_silent_update(overlay)
         patch_macos_silent_update(overlay, brand)
-        patch_wake(overlay)
+        patch_wake(overlay, brand)
         patch_wallpaper(overlay)
         patch_verification_method(overlay)
         if brand.get("ui", "mydesk") == "mydesk":
             patch_relay(overlay)
+            patch_relay_sync(overlay)
             patch_account_gate(overlay)
             patch_relay_handoff(overlay)
             patch_lan(overlay)

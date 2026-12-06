@@ -561,12 +561,14 @@ pub(super) fn start_background() {
     #[cfg(all(feature = "flutter", windows))]
     if !crate::platform::is_root() {
         tokio::spawn(remote_sessions::run());
+        relay_sync::start();
         tokio::spawn(wallpaper_upload::run());
         tokio::spawn(power::run());
     }
     #[cfg(all(feature = "flutter", unix))]
     if unsafe { hbb_common::libc::geteuid() } != 0 {
         tokio::spawn(remote_sessions::run());
+        relay_sync::start();
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         tokio::spawn(wallpaper_upload::run());
         tokio::spawn(power::run());

@@ -243,6 +243,8 @@ pub(super) async fn run() {
         #[cfg(feature = "flutter")]
         tokio::spawn(super::remote_sessions::run());
         #[cfg(feature = "flutter")]
+        super::relay_sync::start();
+        #[cfg(feature = "flutter")]
         tokio::spawn(super::wallpaper_upload::run());
         host().await;
     }
