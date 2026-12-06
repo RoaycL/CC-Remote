@@ -923,7 +923,10 @@ private final class MdToolCluster: NSView {
         dot.backgroundColor = NSColor(md: 0xE63E2A).cgColor
         dot.cornerRadius = 3.5
         dot.zPosition = 10
-        dot.frame = NSRect(x: Self.button.width - 12, y: Self.button.height - 11, width: 7, height: 7)
+        // Top-right of the glyph. NSButton is flipped, and so is its layer.
+        let top: CGFloat = 6
+        dot.frame = NSRect(x: Self.button.width - 13,
+                           y: button.isFlipped ? top : Self.button.height - top - 7, width: 7, height: 7)
         button.layer?.addSublayer(dot)
     }
 
