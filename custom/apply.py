@@ -8655,8 +8655,7 @@ def patch_macos_file_transfer_window(overlay):
     overlay.literal(windows, "track native file-transfer windows independently of the Flutter tabs",
                     anchor, anchor + "  final _nativeFileTransfer = MdFileTransferRoutes();\n")
     anchor = "    // separate window for file transfer is not supported"
-    overlay.literal(windows, "route opted-in macOS file transfers to per-peer windows",
-                    anchor, """    if (isMacOS && type == WindowType.FileTransfer) {
+    prev_route = """    if (isMacOS && type == WindowType.FileTransfer) {
       final id = await _nativeFileTransfer.open(remoteId, windows, () {
         params[MdFileTransferRoutes.launchKey] = true;
         return newSessionWindow(type, remoteId, jsonEncode(params),
@@ -8665,7 +8664,18 @@ def patch_macos_file_transfer_window(overlay):
       if (id != null) return MultiWindowCallResult(id, null);
     }
 
-""" + anchor)
+""" + anchor
+    overlay.literal(windows, "route opted-in native file transfers to per-peer windows",
+                    anchor, """    if ((isMacOS || isWindows) && type == WindowType.FileTransfer) {
+      final id = await _nativeFileTransfer.open(remoteId, windows, () {
+        params[MdFileTransferRoutes.launchKey] = true;
+        return newSessionWindow(type, remoteId, jsonEncode(params),
+            _nativeFileTransfer.windows, false);
+      });
+      if (id != null) return MultiWindowCallResult(id, null);
+    }
+
+""" + anchor, previous=prev_route)
     anchor = "      windows = _findWindowsByType(type);\n"
     overlay.literal(windows, "include native file transfers when closing all windows",
                     anchor, anchor + """      if (type == WindowType.FileTransfer &&
@@ -8695,9 +8705,11 @@ def patch_macos_file_transfer_window(overlay):
     overlay.literal(common, "import the native file-transfer close hook",
                     anchor, anchor + adapter + " show MdFileTransferScreen;\n")
     anchor = "      final controller = Get.find<DesktopTabController>();\n"
+    prev_close = """      if (isMacOS && MdFileTransferScreen.closeCurrent(id)) return;
+""" + anchor
     overlay.literal(common, "route session-dialog close to the native transfer window",
-                    anchor, """      if (isMacOS && MdFileTransferScreen.closeCurrent(id)) return;
-""" + anchor)
+                    anchor, """      if ((isMacOS || isWindows) && MdFileTransferScreen.closeCurrent(id)) return;
+""" + anchor, previous=prev_close)
     anchor = "class OverlayDialogManager {\n"
     overlay.literal(common, "let the session presenter reveal its Flutter overlays",
                     anchor, anchor + """  VoidCallback? onOverlayChanged;
@@ -9894,11 +9906,18 @@ def patch_windows_native(overlay, brand):
             '    });\n',
         )
     )
+    w7_channel = w4_channel.replace(
+        '  if (winui_host_) {\n',
+        '  if (winui_host_) {\n'
+        '    winui_host_->AttachFileTransferProbe(\n'
+        '        flutter_controller_->engine()->messenger());\n',
+        1,
+    )
     overlay.literal(
         cpp, "register mydesk/native channel and lay out island beside Flutter",
         '  SetChildContent(flutter_controller_->view()->GetNativeWindow());\n',
-        w4_channel,
-        previous=(w1_channel, w2_channel, w3_channel),
+        w7_channel,
+        previous=(w1_channel, w2_channel, w3_channel, w4_channel),
     )
     w0_on_destroy = (
         'void FlutterWindow::OnDestroy() {\n'

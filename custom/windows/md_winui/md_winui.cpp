@@ -417,6 +417,7 @@ void DecodeAndCacheImageAsync(std::string name,
           if (name == "_brand_icon") {
             ApplyBrandIconBitmap(bitmap);
             OnRemoteChromeBrandIconUpdated();
+            OnFileTransferBrandIconUpdated();
           } else if (name == "avatar" && g_state.last_tools.IsArray()) {
             RebuildTopBarTools(g_state.last_tools);
           }
@@ -1484,6 +1485,7 @@ void LayoutOneSource(MUXH::DesktopWindowXamlSource const& source,
 }
 
 void DetachIslands() {
+  ShutdownFileTransfers();
   ShutdownRemoteChromes();
   ShutdownDialogs();
   ShutdownSettingsWindow();
@@ -2032,6 +2034,92 @@ void EmitRemoteChromeCanvasFocus(HWND owner_hwnd, bool focused) {
   json += focused ? "true" : "false";
   json.push_back('}');
   EmitEvent("remoteChromeCanvasFocus", json);
+}
+
+void EmitFileTransferReadDir(HWND owner_hwnd,
+                             std::string_view session_id,
+                             bool local,
+                             std::string_view request_id,
+                             std::string_view path,
+                             std::string_view current,
+                             bool include_hidden,
+                             std::string_view navigation) {
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(
+      static_cast<int64_t>(reinterpret_cast<uintptr_t>(owner_hwnd)));
+  json += ",\"sessionID\":\"";
+  json += MdJsonEscape(session_id);
+  json += "\",\"local\":";
+  json += local ? "true" : "false";
+  json += ",\"requestID\":\"";
+  json += MdJsonEscape(request_id);
+  json += "\",\"path\":\"";
+  json += MdJsonEscape(path);
+  json += "\",\"current\":\"";
+  json += MdJsonEscape(current);
+  json += "\",\"includeHidden\":";
+  json += include_hidden ? "true" : "false";
+  json += ",\"navigation\":\"";
+  json += MdJsonEscape(navigation);
+  json += "\"}";
+  EmitEvent("fileTransferReadDir", json);
+}
+
+void EmitFileTransferCommitDir(HWND owner_hwnd,
+                               std::string_view session_id,
+                               bool local,
+                               std::string_view path,
+                               bool include_hidden) {
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(
+      static_cast<int64_t>(reinterpret_cast<uintptr_t>(owner_hwnd)));
+  json += ",\"sessionID\":\"";
+  json += MdJsonEscape(session_id);
+  json += "\",\"local\":";
+  json += local ? "true" : "false";
+  json += ",\"path\":\"";
+  json += MdJsonEscape(path);
+  json += "\",\"includeHidden\":";
+  json += include_hidden ? "true" : "false";
+  json.push_back('}');
+  EmitEvent("fileTransferCommitDir", json);
+}
+
+void EmitFileTransferSendFiles(HWND owner_hwnd,
+                               std::string_view session_id,
+                               bool local,
+                               std::string_view entries_json) {
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(
+      static_cast<int64_t>(reinterpret_cast<uintptr_t>(owner_hwnd)));
+  json += ",\"sessionID\":\"";
+  json += MdJsonEscape(session_id);
+  json += "\",\"local\":";
+  json += local ? "true" : "false";
+  json += ",\"entries\":";
+  json += entries_json.empty() ? "[]" : std::string(entries_json);
+  json.push_back('}');
+  EmitEvent("fileTransferSendFiles", json);
+}
+
+void EmitFileTransferJobAction(HWND owner_hwnd,
+                               std::string_view session_id,
+                               std::string_view action,
+                               const int64_t* action_id) {
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(
+      static_cast<int64_t>(reinterpret_cast<uintptr_t>(owner_hwnd)));
+  json += ",\"sessionID\":\"";
+  json += MdJsonEscape(session_id);
+  json += "\",\"action\":\"";
+  json += MdJsonEscape(action);
+  json.push_back('"');
+  if (action_id) {
+    json += ",\"actionID\":";
+    json += std::to_string(*action_id);
+  }
+  json.push_back('}');
+  EmitEvent("fileTransferJobAction", json);
 }
 
 void EnsureBrandIconLoaded() {
@@ -2745,6 +2833,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
         HWND owner = parse_owner_hwnd(args);
         if (owner) {
           g_state.session_windows.erase(owner);
+          DetachFileTransfer(owner);
           DetachRemoteChrome(owner);
           CleanupWindowDialogs(owner);
         }
@@ -2888,6 +2977,211 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       return AllocUtf8("{\"ok\":true}");
     }
 
+    if (name == "fileTransferAvailable") {
+      return AllocUtf8(g_state.initialized ? "{\"ok\":true}"
+                                           : "{\"ok\":false}");
+    }
+
+    if (name == "fileTransferAttach") {
+      if (!g_state.initialized) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
+      }
+      MdJsonValue args;
+      if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      HWND owner = parse_owner_hwnd(args);
+      if (!owner || !IsWindow(owner) ||
+          g_state.session_windows.find(owner) ==
+              g_state.session_windows.end()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_hwnd\"}");
+      }
+      HWND view = nullptr;
+      if (const MdJsonValue* vv = args.Find("viewHwnd"); vv && vv->IsNumber()) {
+        int64_t raw = vv->AsInt(0);
+        if (raw != 0) {
+          view = reinterpret_cast<HWND>(static_cast<uintptr_t>(raw));
+        }
+      }
+      HWND island_hwnd = nullptr;
+      if (!AttachFileTransfer(owner, view, args, &island_hwnd) ||
+          !island_hwnd) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"attach_failed\"}");
+      }
+      std::string reply = "{\"ok\":true,\"islandHwnd\":";
+      reply += std::to_string(
+          static_cast<int64_t>(reinterpret_cast<uintptr_t>(island_hwnd)));
+      reply.push_back('}');
+      return AllocUtf8(reply);
+    }
+
+    if (name == "fileTransferLayout") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          LayoutFileTransfer(
+              owner, static_cast<int>(args.GetInt("x", 0)),
+              static_cast<int>(args.GetInt("y", 0)),
+              static_cast<int>(args.GetInt("w", 0)),
+              static_cast<int>(args.GetInt("h", 0)),
+              args.GetBool("titleOnly", false),
+              args.GetBool("maximized", false));
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "fileTransferFocus") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          FocusFileTransfer(owner);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "fileTransferReady") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnFileTransferReady(owner, args);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "fileTransferState") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnFileTransferState(owner, args);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "fileTransferJobs") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnFileTransferJobs(owner, args);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "fileTransferRefresh") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnFileTransferRefresh(owner);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "fileTransferDirResult") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnFileTransferDirResult(owner, args);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "fileTransferSendDone") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnFileTransferSendDone(owner, args);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "fileTransferActionError") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnFileTransferActionError(owner, args);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "fileTransferOverwrite") {
+      if (!g_state.initialized) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
+      }
+      MdJsonValue args;
+      if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      HWND owner = parse_owner_hwnd(args);
+      if (!owner) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"unavailable\"}");
+      }
+      return AllocUtf8(ShowFileTransferOverwrite(owner, args)
+                           ? "{\"ok\":true}"
+                           : "{\"ok\":false,\"error\":\"unavailable\"}");
+    }
+
+    if (name == "fileTransferConflictDone") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnFileTransferConflictDone(owner);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "fileTransferActivate") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnFileTransferWindowActivate(owner, args.GetBool("active", false));
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "fileTransferNcState") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnFileTransferNcState(owner, args.GetBool("maxHover", false),
+                                args.GetBool("maxPressed", false));
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "fileTransferDetach") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          DetachFileTransfer(owner);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
     if (name == "sessionCapabilities") {
       if (!g_state.initialized) {
         return AllocUtf8("{}");
@@ -2999,7 +3293,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
     }
 
     if (name == "ping") {
-      std::string reply = "{\"ok\":true,\"phase\":\"W6\",\"attached\":";
+      std::string reply = "{\"ok\":true,\"phase\":\"W7\",\"attached\":";
       reply += (g_state.sidebar_hwnd && g_state.topbar_hwnd && g_state.page_hwnd)
                    ? "true"
                    : "false";
@@ -3013,6 +3307,8 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       reply += std::to_string(g_state.session_windows.size());
       reply += ",\"remoteChromes\":";
       reply += std::to_string(GetRemoteChromeCount());
+      reply += ",\"fileTransfers\":";
+      reply += std::to_string(GetFileTransferCount());
       reply += "}";
       return AllocUtf8(reply);
     }
@@ -3066,10 +3362,11 @@ MD_WINUI_API int md_winui_pretranslate(MSG* msg) {
     return 0;
   }
   if (!g_state.shell_on && !IsSettingsWindowOpen() && !IsAnyDialogWindowOpen() &&
-      !HasAnyRemoteChrome()) {
+      !HasAnyRemoteChrome() && !HasAnyFileTransfer()) {
     return 0;
   }
-  if (IsRemoteChromeFlutterViewHwnd(msg->hwnd)) {
+  if (IsRemoteChromeFlutterViewHwnd(msg->hwnd) ||
+      IsFileTransferFlutterViewHwnd(msg->hwnd)) {
     return 0;
   }
   try {

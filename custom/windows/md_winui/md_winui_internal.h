@@ -149,6 +149,27 @@ void EmitRemoteChromeMenuResult(HWND owner_hwnd,
                                 int64_t request_id,
                                 const int64_t* chosen_id = nullptr);
 void EmitRemoteChromeCanvasFocus(HWND owner_hwnd, bool focused);
+void EmitFileTransferReadDir(HWND owner_hwnd,
+                             std::string_view session_id,
+                             bool local,
+                             std::string_view request_id,
+                             std::string_view path,
+                             std::string_view current,
+                             bool include_hidden,
+                             std::string_view navigation);
+void EmitFileTransferCommitDir(HWND owner_hwnd,
+                               std::string_view session_id,
+                               bool local,
+                               std::string_view path,
+                               bool include_hidden);
+void EmitFileTransferSendFiles(HWND owner_hwnd,
+                               std::string_view session_id,
+                               bool local,
+                               std::string_view entries_json);
+void EmitFileTransferJobAction(HWND owner_hwnd,
+                               std::string_view session_id,
+                               std::string_view action,
+                               const int64_t* action_id = nullptr);
 void EnsureBrandIconLoaded();
 void EnsureContentPreTranslateResolved();
 bool IsSessionWindowRegistered(HWND owner_hwnd);
@@ -215,5 +236,36 @@ bool HasAnyRemoteChrome();
 size_t GetRemoteChromeCount();
 bool IsRemoteChromeFlutterViewHwnd(HWND hwnd);
 void ShutdownRemoteChromes();
+
+// Session-window native file-transfer hooks implemented in md_file_transfer.cpp.
+bool AttachFileTransfer(HWND owner_hwnd,
+                        HWND view_hwnd,
+                        const MdJsonValue& args,
+                        HWND* out_island_hwnd);
+void LayoutFileTransfer(HWND owner_hwnd,
+                        int x,
+                        int y,
+                        int w,
+                        int h,
+                        bool title_only,
+                        bool maximized);
+void FocusFileTransfer(HWND owner_hwnd);
+void OnFileTransferReady(HWND owner_hwnd, const MdJsonValue& args);
+void OnFileTransferState(HWND owner_hwnd, const MdJsonValue& args);
+void OnFileTransferJobs(HWND owner_hwnd, const MdJsonValue& args);
+void OnFileTransferRefresh(HWND owner_hwnd);
+void OnFileTransferDirResult(HWND owner_hwnd, const MdJsonValue& args);
+void OnFileTransferSendDone(HWND owner_hwnd, const MdJsonValue& args);
+void OnFileTransferActionError(HWND owner_hwnd, const MdJsonValue& args);
+bool ShowFileTransferOverwrite(HWND owner_hwnd, const MdJsonValue& args);
+void OnFileTransferConflictDone(HWND owner_hwnd);
+void OnFileTransferWindowActivate(HWND owner_hwnd, bool active);
+void OnFileTransferNcState(HWND owner_hwnd, bool max_hover, bool max_pressed);
+void OnFileTransferBrandIconUpdated();
+void DetachFileTransfer(HWND owner_hwnd);
+bool HasAnyFileTransfer();
+size_t GetFileTransferCount();
+bool IsFileTransferFlutterViewHwnd(HWND hwnd);
+void ShutdownFileTransfers();
 
 }  // namespace md_winui_internal

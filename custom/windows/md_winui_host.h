@@ -16,6 +16,7 @@
 #include "md_winui/md_winui.h"
 
 namespace flutter {
+class BinaryMessenger;
 class FlutterViewController;
 }  // namespace flutter
 
@@ -71,6 +72,10 @@ class MdWinuiHost {
   bool Attach(HWND host_hwnd,
               const wchar_t* app_name,
               const char* display_name_utf8 = nullptr);
+
+  // Registers the main-window "mydesk/file_transfer" probe channel
+  // ("available") against the process-wide md_winui.dll runtime.
+  void AttachFileTransferProbe(flutter::BinaryMessenger* messenger);
 
   bool IsAttached() const {
     return sidebar_hwnd_ != nullptr && topbar_hwnd_ != nullptr &&

@@ -1,0 +1,718 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Grid
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    x:Name="FileTransferRoot"
+    RequestedTheme="Light"
+    Background="#FFF2F4F8">
+  <Grid.RowDefinitions>
+    <RowDefinition Height="40"/>
+    <RowDefinition Height="*"/>
+  </Grid.RowDefinitions>
+
+  <!-- Top: UU 4.50 FileTransferTitle 40px title bar -->
+  <Grid
+      x:Name="TitleBarGrid"
+      Grid.Row="0"
+      Background="#FFE9ECF1">
+    <Grid x:Name="TitleDragArea" Background="Transparent">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="46"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+
+      <Border
+          x:Name="BrandIconHost"
+          Grid.Column="0"
+          Width="20"
+          Height="20"
+          HorizontalAlignment="Center"
+          VerticalAlignment="Center"/>
+
+      <TextBlock
+          x:Name="TitleText"
+          Grid.Column="1"
+          Text="&#x6587;&#x4EF6;&#x4F20;&#x8F93;"
+          FontFamily="Microsoft YaHei UI"
+          FontSize="13"
+          FontWeight="SemiBold"
+          Foreground="#FF040B18"
+          VerticalAlignment="Center"
+          TextTrimming="CharacterEllipsis"/>
+
+      <Border
+          x:Name="ConnectionBadge"
+          Grid.Column="2"
+          Visibility="Collapsed"
+          Background="#FFFFECEA"
+          BorderBrush="#FFF6C9CA"
+          BorderThickness="1"
+          CornerRadius="4"
+          Padding="8,2,8,2"
+          Margin="8,0,8,0"
+          VerticalAlignment="Center">
+        <TextBlock
+            x:Name="ConnectionText"
+            FontFamily="Microsoft YaHei UI"
+            FontSize="12"
+            Foreground="#FFB4232A"/>
+      </Border>
+
+      <StackPanel
+          Grid.Column="3"
+          Orientation="Horizontal"
+          VerticalAlignment="Stretch">
+        <Button
+            x:Name="MinimizeButton"
+            Width="46"
+            Height="40"
+            Padding="0"
+            Background="Transparent"
+            Foreground="#E6000000"
+            BorderThickness="0"
+            CornerRadius="0"
+            IsTabStop="False"
+            AllowFocusOnInteraction="False">
+          <FontIcon
+              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+              Glyph="&#xE921;"
+              FontSize="10"/>
+        </Button>
+        <Button
+            x:Name="MaximizeButton"
+            Width="46"
+            Height="40"
+            Padding="0"
+            Background="Transparent"
+            Foreground="#E6000000"
+            BorderThickness="0"
+            CornerRadius="0"
+            IsTabStop="False"
+            AllowFocusOnInteraction="False">
+          <FontIcon
+              x:Name="MaximizeGlyph"
+              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+              Glyph="&#xE922;"
+              FontSize="10"/>
+        </Button>
+        <Button
+            x:Name="CloseButton"
+            Width="46"
+            Height="40"
+            Padding="0"
+            Background="Transparent"
+            Foreground="#E6000000"
+            BorderThickness="0"
+            CornerRadius="0"
+            IsTabStop="False"
+            AllowFocusOnInteraction="False">
+          <FontIcon
+              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+              Glyph="&#xE8BB;"
+              FontSize="10"/>
+        </Button>
+      </StackPanel>
+    </Grid>
+    <Border
+        Height="1"
+        VerticalAlignment="Bottom"
+        Background="#14000000"
+        IsHitTestVisible="False"/>
+  </Grid>
+
+  <!-- Body: UU 4.50 FileTransferContentWindow (two panes + transfer queue) -->
+  <Grid
+      x:Name="BodyGrid"
+      Grid.Row="1"
+      Padding="20,12,20,16"
+      RowSpacing="14">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="196"/>
+    </Grid.RowDefinitions>
+
+    <!-- Upper: machine headers + local/remote panes -->
+    <Grid Grid.Row="0" ColumnSpacing="20">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="44"/>
+        <RowDefinition Height="*"/>
+      </Grid.RowDefinitions>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+
+      <!-- Local header -->
+      <Grid Grid.Row="0" Grid.Column="0">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel
+            Grid.Column="0"
+            Orientation="Horizontal"
+            VerticalAlignment="Center"
+            Spacing="8">
+          <TextBlock
+              x:Name="LocalNameText"
+              FontFamily="Microsoft YaHei UI"
+              FontSize="20"
+              FontWeight="Bold"
+              Foreground="#FF262626"
+              VerticalAlignment="Center"
+              MaxWidth="260"
+              TextTrimming="CharacterEllipsis"/>
+          <Border
+              Background="#FFE6E8EC"
+              CornerRadius="3"
+              Padding="6,2,6,2"
+              VerticalAlignment="Center">
+            <TextBlock
+                x:Name="LocalBadgeText"
+                Text="&#x672C;&#x673A;"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="12"
+                Foreground="#FF606266"/>
+          </Border>
+          <TextBlock
+              x:Name="LocalSelectedText"
+              FontFamily="Microsoft YaHei UI"
+              FontSize="12"
+              Foreground="#FF8A8D91"
+              VerticalAlignment="Center"/>
+        </StackPanel>
+        <Button
+            x:Name="LocalSendButton"
+            Grid.Column="1"
+            Height="28"
+            MinWidth="74"
+            Padding="12,0,12,0"
+            CornerRadius="4"
+            BorderThickness="0"
+            VerticalAlignment="Center"
+            IsEnabled="False">
+          <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+            <TextBlock
+                x:Name="LocalSendLabel"
+                Text="&#x53D1;&#x9001;"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="13"
+                VerticalAlignment="Center"/>
+            <FontIcon
+                FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                Glyph="&#xE72A;"
+                FontSize="11"
+                VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
+      </Grid>
+
+      <!-- Remote header -->
+      <Grid Grid.Row="0" Grid.Column="1">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Button
+            x:Name="RemoteSendButton"
+            Grid.Column="0"
+            Height="28"
+            MinWidth="74"
+            Padding="12,0,12,0"
+            CornerRadius="4"
+            BorderThickness="0"
+            VerticalAlignment="Center"
+            IsEnabled="False">
+          <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+            <FontIcon
+                FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                Glyph="&#xE72B;"
+                FontSize="11"
+                VerticalAlignment="Center"/>
+            <TextBlock
+                x:Name="RemoteSendLabel"
+                Text="&#x53D1;&#x9001;"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="13"
+                VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
+        <StackPanel
+            Grid.Column="1"
+            Orientation="Horizontal"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Center"
+            Spacing="8">
+          <TextBlock
+              x:Name="RemoteSelectedText"
+              FontFamily="Microsoft YaHei UI"
+              FontSize="12"
+              Foreground="#FF8A8D91"
+              VerticalAlignment="Center"/>
+          <Border
+              Background="#FFD8F3E6"
+              CornerRadius="3"
+              Padding="6,2,6,2"
+              VerticalAlignment="Center">
+            <TextBlock
+                x:Name="RemoteBadgeText"
+                Text="&#x8FDC;&#x7AEF;"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="12"
+                Foreground="#FF1C9B62"/>
+          </Border>
+          <TextBlock
+              x:Name="RemoteNameText"
+              FontFamily="Microsoft YaHei UI"
+              FontSize="20"
+              FontWeight="Bold"
+              Foreground="#FF262626"
+              VerticalAlignment="Center"
+              MaxWidth="260"
+              TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+      </Grid>
+
+      <!-- Local file pane card -->
+      <Border
+          x:Name="LocalPaneCard"
+          Grid.Row="1"
+          Grid.Column="0"
+          Background="#FFFFFFFF"
+          BorderBrush="#FFD9D9D9"
+          BorderThickness="1"
+          CornerRadius="4">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="28"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+
+          <!-- Local path toolbar -->
+          <Grid Grid.Row="0" Padding="8,6,8,6" ColumnSpacing="4">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2">
+              <Button x:Name="LocalBackButton" Width="32" Height="32" Padding="0" CornerRadius="4" BorderThickness="0" IsEnabled="False">
+                <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE72B;" FontSize="14"/>
+              </Button>
+              <Button x:Name="LocalUpButton" Width="32" Height="32" Padding="0" CornerRadius="4" BorderThickness="0" IsEnabled="False">
+                <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE74A;" FontSize="14"/>
+              </Button>
+              <Button x:Name="LocalHomeButton" Width="32" Height="32" Padding="0" CornerRadius="4" BorderThickness="0" IsEnabled="False">
+                <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE80F;" FontSize="14"/>
+              </Button>
+              <Button x:Name="LocalDrivesButton" Width="32" Height="32" Padding="0" CornerRadius="4" BorderThickness="0">
+                <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE7F4;" FontSize="14"/>
+              </Button>
+            </StackPanel>
+            <TextBox
+                x:Name="LocalPathBox"
+                Grid.Column="1"
+                Height="32"
+                MinHeight="32"
+                Padding="8,5,8,5"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="13"
+                Foreground="#FF040B18"
+                Background="#FFFFFFFF"
+                BorderBrush="#FFDCDFE6"
+                BorderThickness="1"
+                CornerRadius="4"
+                VerticalContentAlignment="Center"/>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
+              <Button x:Name="LocalRefreshButton" Width="32" Height="32" Padding="0" CornerRadius="4" BorderThickness="0" IsEnabled="False">
+                <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE72C;" FontSize="14"/>
+              </Button>
+              <Button x:Name="LocalHiddenButton" Width="32" Height="32" Padding="0" CornerRadius="4" BorderThickness="0" IsEnabled="False">
+                <FontIcon x:Name="LocalHiddenGlyph" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE7B3;" FontSize="14"/>
+              </Button>
+            </StackPanel>
+          </Grid>
+
+          <!-- Local error banner -->
+          <Border
+              x:Name="LocalErrorBanner"
+              Grid.Row="1"
+              Visibility="Collapsed"
+              Background="#FFFFECEA"
+              Padding="10,4,10,5">
+            <TextBlock
+                x:Name="LocalErrorText"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="12"
+                Foreground="#FFB4232A"
+                TextWrapping="WrapWholeWords"
+                MaxLines="2"/>
+          </Border>
+
+          <!-- Local list header -->
+          <Border
+              Grid.Row="2"
+              Background="#FFF9FBFD"
+              BorderBrush="#FFD9D9D9"
+              BorderThickness="0,1,0,1">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="34"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="136"/>
+                <ColumnDefinition Width="84"/>
+              </Grid.ColumnDefinitions>
+              <CheckBox
+                  x:Name="LocalSelectAllBox"
+                  Grid.Column="0"
+                  MinWidth="0"
+                  Padding="0"
+                  HorizontalAlignment="Center"
+                  VerticalAlignment="Center"/>
+              <Border Grid.Column="1" BorderBrush="#FFD9D9D9" BorderThickness="0,0,1,0" Padding="7,0,7,0">
+                <TextBlock
+                    x:Name="LocalHeaderName"
+                    Text="&#x540D;&#x79F0;"
+                    FontFamily="Microsoft YaHei UI"
+                    FontSize="12"
+                    Foreground="#9A000000"
+                    VerticalAlignment="Center"/>
+              </Border>
+              <Border Grid.Column="2" BorderBrush="#FFD9D9D9" BorderThickness="0,0,1,0" Padding="7,0,7,0">
+                <TextBlock
+                    x:Name="LocalHeaderModified"
+                    Text="&#x4FEE;&#x6539;&#x65F6;&#x95F4;"
+                    FontFamily="Microsoft YaHei UI"
+                    FontSize="12"
+                    Foreground="#9A000000"
+                    VerticalAlignment="Center"/>
+              </Border>
+              <Border Grid.Column="3" Padding="7,0,7,0">
+                <TextBlock
+                    x:Name="LocalHeaderSize"
+                    Text="&#x5927;&#x5C0F;"
+                    FontFamily="Microsoft YaHei UI"
+                    FontSize="12"
+                    Foreground="#9A000000"
+                    VerticalAlignment="Center"/>
+              </Border>
+            </Grid>
+          </Border>
+
+          <!-- Local list body -->
+          <Grid Grid.Row="3">
+            <ScrollViewer
+                x:Name="LocalListScroll"
+                VerticalScrollBarVisibility="Auto"
+                HorizontalScrollBarVisibility="Disabled">
+              <StackPanel x:Name="LocalRowsHost" Orientation="Vertical"/>
+            </ScrollViewer>
+            <TextBlock
+                x:Name="LocalEmptyText"
+                Text="&#x6682;&#x65E0;&#x6587;&#x4EF6;"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="13"
+                Foreground="#FF8A8D91"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Visibility="Collapsed"/>
+            <ProgressRing
+                x:Name="LocalLoadingRing"
+                Width="24"
+                Height="24"
+                IsActive="False"
+                Visibility="Collapsed"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"/>
+          </Grid>
+        </Grid>
+      </Border>
+
+      <!-- Remote file pane card -->
+      <Border
+          x:Name="RemotePaneCard"
+          Grid.Row="1"
+          Grid.Column="1"
+          Background="#FFFFFFFF"
+          BorderBrush="#FFD9D9D9"
+          BorderThickness="1"
+          CornerRadius="4">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="28"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+
+          <!-- Remote path toolbar -->
+          <Grid Grid.Row="0" Padding="8,6,8,6" ColumnSpacing="4">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2">
+              <Button x:Name="RemoteBackButton" Width="32" Height="32" Padding="0" CornerRadius="4" BorderThickness="0" IsEnabled="False">
+                <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE72B;" FontSize="14"/>
+              </Button>
+              <Button x:Name="RemoteUpButton" Width="32" Height="32" Padding="0" CornerRadius="4" BorderThickness="0" IsEnabled="False">
+                <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE74A;" FontSize="14"/>
+              </Button>
+              <Button x:Name="RemoteHomeButton" Width="32" Height="32" Padding="0" CornerRadius="4" BorderThickness="0" IsEnabled="False">
+                <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE80F;" FontSize="14"/>
+              </Button>
+              <Button x:Name="RemoteDrivesButton" Width="32" Height="32" Padding="0" CornerRadius="4" BorderThickness="0" Visibility="Collapsed">
+                <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE7F4;" FontSize="14"/>
+              </Button>
+            </StackPanel>
+            <TextBox
+                x:Name="RemotePathBox"
+                Grid.Column="1"
+                Height="32"
+                MinHeight="32"
+                Padding="8,5,8,5"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="13"
+                Foreground="#FF040B18"
+                Background="#FFFFFFFF"
+                BorderBrush="#FFDCDFE6"
+                BorderThickness="1"
+                CornerRadius="4"
+                VerticalContentAlignment="Center"/>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
+              <Button x:Name="RemoteRefreshButton" Width="32" Height="32" Padding="0" CornerRadius="4" BorderThickness="0" IsEnabled="False">
+                <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE72C;" FontSize="14"/>
+              </Button>
+              <Button x:Name="RemoteHiddenButton" Width="32" Height="32" Padding="0" CornerRadius="4" BorderThickness="0" IsEnabled="False">
+                <FontIcon x:Name="RemoteHiddenGlyph" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE7B3;" FontSize="14"/>
+              </Button>
+            </StackPanel>
+          </Grid>
+
+          <!-- Remote error banner -->
+          <Border
+              x:Name="RemoteErrorBanner"
+              Grid.Row="1"
+              Visibility="Collapsed"
+              Background="#FFFFECEA"
+              Padding="10,4,10,5">
+            <TextBlock
+                x:Name="RemoteErrorText"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="12"
+                Foreground="#FFB4232A"
+                TextWrapping="WrapWholeWords"
+                MaxLines="2"/>
+          </Border>
+
+          <!-- Remote list header -->
+          <Border
+              Grid.Row="2"
+              Background="#FFF9FBFD"
+              BorderBrush="#FFD9D9D9"
+              BorderThickness="0,1,0,1">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="34"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="136"/>
+                <ColumnDefinition Width="84"/>
+              </Grid.ColumnDefinitions>
+              <CheckBox
+                  x:Name="RemoteSelectAllBox"
+                  Grid.Column="0"
+                  MinWidth="0"
+                  Padding="0"
+                  HorizontalAlignment="Center"
+                  VerticalAlignment="Center"/>
+              <Border Grid.Column="1" BorderBrush="#FFD9D9D9" BorderThickness="0,0,1,0" Padding="7,0,7,0">
+                <TextBlock
+                    x:Name="RemoteHeaderName"
+                    Text="&#x540D;&#x79F0;"
+                    FontFamily="Microsoft YaHei UI"
+                    FontSize="12"
+                    Foreground="#9A000000"
+                    VerticalAlignment="Center"/>
+              </Border>
+              <Border Grid.Column="2" BorderBrush="#FFD9D9D9" BorderThickness="0,0,1,0" Padding="7,0,7,0">
+                <TextBlock
+                    x:Name="RemoteHeaderModified"
+                    Text="&#x4FEE;&#x6539;&#x65F6;&#x95F4;"
+                    FontFamily="Microsoft YaHei UI"
+                    FontSize="12"
+                    Foreground="#9A000000"
+                    VerticalAlignment="Center"/>
+              </Border>
+              <Border Grid.Column="3" Padding="7,0,7,0">
+                <TextBlock
+                    x:Name="RemoteHeaderSize"
+                    Text="&#x5927;&#x5C0F;"
+                    FontFamily="Microsoft YaHei UI"
+                    FontSize="12"
+                    Foreground="#9A000000"
+                    VerticalAlignment="Center"/>
+              </Border>
+            </Grid>
+          </Border>
+
+          <!-- Remote list body -->
+          <Grid Grid.Row="3">
+            <ScrollViewer
+                x:Name="RemoteListScroll"
+                VerticalScrollBarVisibility="Auto"
+                HorizontalScrollBarVisibility="Disabled">
+              <StackPanel x:Name="RemoteRowsHost" Orientation="Vertical"/>
+            </ScrollViewer>
+            <TextBlock
+                x:Name="RemoteEmptyText"
+                Text="&#x6682;&#x65E0;&#x6587;&#x4EF6;"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="13"
+                Foreground="#FF8A8D91"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Visibility="Collapsed"/>
+            <ProgressRing
+                x:Name="RemoteLoadingRing"
+                Width="24"
+                Height="24"
+                IsActive="False"
+                Visibility="Collapsed"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"/>
+          </Grid>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <!-- Lower: UU 4.50 TransferListMainWindow queue card -->
+    <Border
+        x:Name="QueueCard"
+        Grid.Row="1"
+        Background="#FFFFFFFF"
+        BorderBrush="#FFD9D9D9"
+        BorderThickness="1"
+        CornerRadius="4">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="40"/>
+          <RowDefinition Height="28"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Queue header bar -->
+        <Grid Grid.Row="0" Padding="14,0,14,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock
+              x:Name="QueueTitleText"
+              Grid.Column="0"
+              Text="&#x4F20;&#x8F93;&#x5217;&#x8868;"
+              FontFamily="Microsoft YaHei UI"
+              FontSize="14"
+              FontWeight="SemiBold"
+              Foreground="#FF262626"
+              VerticalAlignment="Center"/>
+          <StackPanel
+              Grid.Column="2"
+              Orientation="Horizontal"
+              VerticalAlignment="Center"
+              Spacing="4">
+            <Button
+                x:Name="ResumeAllButton"
+                Height="26"
+                Padding="8,0,8,0"
+                CornerRadius="4"
+                BorderThickness="0"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="12"
+                Content="&#x5168;&#x90E8;&#x5F00;&#x59CB;"
+                IsEnabled="False"/>
+            <Button
+                x:Name="CancelAllButton"
+                Height="26"
+                Padding="8,0,8,0"
+                CornerRadius="4"
+                BorderThickness="0"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="12"
+                Content="&#x5168;&#x90E8;&#x53D6;&#x6D88;"
+                IsEnabled="False"/>
+            <Button
+                x:Name="ClearFinishedButton"
+                Height="26"
+                Padding="8,0,8,0"
+                CornerRadius="4"
+                BorderThickness="0"
+                FontFamily="Microsoft YaHei UI"
+                FontSize="12"
+                Content="&#x6E05;&#x9664;&#x5B8C;&#x7ED3;&#x4EFB;&#x52A1;"
+                IsEnabled="False"/>
+          </StackPanel>
+        </Grid>
+
+        <!-- Queue table header -->
+        <Border
+            Grid.Row="1"
+            Background="#FFF9FBFD"
+            BorderBrush="#FFD9D9D9"
+            BorderThickness="0,1,0,1">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="4*"/>
+              <ColumnDefinition Width="4*"/>
+              <ColumnDefinition Width="2*"/>
+              <ColumnDefinition Width="4*"/>
+              <ColumnDefinition Width="4*"/>
+              <ColumnDefinition Width="2*"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" BorderBrush="#FFD9D9D9" BorderThickness="0,0,1,0" Padding="8,0,8,0">
+              <TextBlock x:Name="QueueHeaderName" Text="&#x540D;&#x79F0;" FontFamily="Microsoft YaHei UI" FontSize="12" Foreground="#9A000000" VerticalAlignment="Center"/>
+            </Border>
+            <Border Grid.Column="1" BorderBrush="#FFD9D9D9" BorderThickness="0,0,1,0" Padding="8,0,8,0">
+              <TextBlock x:Name="QueueHeaderStatus" Text="&#x72B6;&#x6001;" FontFamily="Microsoft YaHei UI" FontSize="12" Foreground="#9A000000" VerticalAlignment="Center"/>
+            </Border>
+            <Border Grid.Column="2" BorderBrush="#FFD9D9D9" BorderThickness="0,0,1,0" Padding="8,0,8,0">
+              <TextBlock x:Name="QueueHeaderSize" Text="&#x5927;&#x5C0F;" FontFamily="Microsoft YaHei UI" FontSize="12" Foreground="#9A000000" VerticalAlignment="Center"/>
+            </Border>
+            <Border Grid.Column="3" BorderBrush="#FFD9D9D9" BorderThickness="0,0,1,0" Padding="8,0,8,0">
+              <TextBlock x:Name="QueueHeaderSource" Text="&#x53D1;&#x9001;&#x8DEF;&#x5F84;" FontFamily="Microsoft YaHei UI" FontSize="12" Foreground="#9A000000" VerticalAlignment="Center"/>
+            </Border>
+            <Border Grid.Column="4" BorderBrush="#FFD9D9D9" BorderThickness="0,0,1,0" Padding="8,0,8,0">
+              <TextBlock x:Name="QueueHeaderDestination" Text="&#x63A5;&#x6536;&#x8DEF;&#x5F84;" FontFamily="Microsoft YaHei UI" FontSize="12" Foreground="#9A000000" VerticalAlignment="Center"/>
+            </Border>
+            <Border Grid.Column="5" Padding="8,0,8,0">
+              <TextBlock x:Name="QueueHeaderAction" Text="&#x64CD;&#x4F5C;" FontFamily="Microsoft YaHei UI" FontSize="12" Foreground="#9A000000" VerticalAlignment="Center"/>
+            </Border>
+          </Grid>
+        </Border>
+
+        <!-- Queue rows -->
+        <Grid Grid.Row="2">
+          <ScrollViewer
+              x:Name="QueueScroll"
+              VerticalScrollBarVisibility="Auto"
+              HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="QueueRowsHost" Orientation="Vertical"/>
+          </ScrollViewer>
+          <TextBlock
+              x:Name="QueueEmptyText"
+              Text="&#x6682;&#x65E0;&#x4F20;&#x8F93;&#x4EFB;&#x52A1;"
+              FontFamily="Microsoft YaHei UI"
+              FontSize="12"
+              Foreground="#FF8A8D91"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"/>
+        </Grid>
+      </Grid>
+    </Border>
+  </Grid>
+</Grid>
