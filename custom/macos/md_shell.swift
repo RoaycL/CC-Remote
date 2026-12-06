@@ -2010,40 +2010,59 @@ private final class MdDevicePage: MdScrollPage {
             view.addSubview(glyph)
         }
         if online && !connected {
-            let shade = overlay(NSColor.black.withAlphaComponent(0.10))
+            // UU: 进入桌面 → always sits 42 pt above the wallpaper's bottom
+            // edge; on hover the wallpaper fades to a blurred copy (a light
+            // shade when there is no wallpaper), the label lifts 3 pt and the
+            // arrow slides 4 pt right.
+            let hot = heroHover
+            let blur = CALayer()
+            if let blurred = shell?.blurredImage(key), wallpaper != nil {
+                blur.contents = blurred
+                blur.contentsGravity = .resizeAspectFill
+            } else {
+                blur.backgroundColor = NSColor.black.withAlphaComponent(0.10).cgColor
+            }
+            blur.frame = view.bounds
+            blur.opacity = hot ? 1 : 0
+            view.layer?.insertSublayer(blur, above: background)
+
             let enter = MdFlippedView()
-            let text = MdShellStyle.label(hero["enter"] as? String ?? "", .systemFont(ofSize: 16, weight: .semibold), .white)
+            let text = MdShellStyle.label(hero["enter"] as? String ?? "", .systemFont(ofSize: 15, weight: .semibold), .white)
             let textSize = text.fittingSize
             text.frame = NSRect(x: 0, y: 0, width: ceil(textSize.width) + 1, height: ceil(textSize.height))
-            let arrow = NSImageView(frame: NSRect(x: text.frame.maxX + 8, y: (text.frame.height - 20) / 2, width: 20, height: 20))
-            arrow.image = MdShellStyle.symbol("arrow.right", 16, weight: .semibold)
+            let arrow = NSImageView(frame: NSRect(x: text.frame.maxX + 12, y: (text.frame.height - 18) / 2, width: 18, height: 18))
+            arrow.image = MdShellStyle.symbol("arrow.right", 14, weight: .regular)
             arrow.contentTintColor = .white
             enter.addSubview(text)
             enter.addSubview(arrow)
             enter.wantsLayer = true
             enter.shadow = {
                 let shadow = NSShadow()
-                shadow.shadowColor = NSColor.black.withAlphaComponent(0.2)
+                shadow.shadowColor = NSColor.black.withAlphaComponent(0.25)
                 shadow.shadowBlurRadius = 6
                 return shadow
             }()
-            let enterWidth = arrow.frame.maxX
-            enter.frame = NSRect(x: (size.width - enterWidth) / 2, y: (size.height - text.frame.height) / 2,
+            let enterWidth = arrow.frame.maxX + 4
+            let restY = size.height - 42 - text.frame.height / 2
+            enter.frame = NSRect(x: (size.width - enterWidth) / 2, y: restY - (hot ? 3 : 0),
                                  width: enterWidth, height: text.frame.height)
+            let arrowX = arrow.frame.origin.x
+            if hot { arrow.frame.origin.x = arrowX + 4 }
             view.addSubview(enter)
-            let show = { [weak self] (hot: Bool) in
+            view.onHover = { [weak self] hot in
                 self?.heroHover = hot
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(0.18)
+                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+                blur.opacity = hot ? 1 : 0
+                CATransaction.commit()
                 NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.15
-                    shade.animator().alphaValue = hot ? 1 : 0
-                    enter.animator().alphaValue = hot ? 1 : 0
-                    enter.animator().frame.origin.x = (size.width - enterWidth) / 2 + (hot ? 6 : 0)
+                    context.duration = 0.18
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    enter.animator().frame.origin.y = restY - (hot ? 3 : 0)
+                    arrow.animator().frame.origin.x = arrowX + (hot ? 4 : 0)
                 }
             }
-            shade.alphaValue = heroHover ? 1 : 0
-            enter.alphaValue = heroHover ? 1 : 0
-            if heroHover { enter.frame.origin.x += 6 }
-            view.onHover = show
             view.onClick = { [weak self] in self?.send("enter") }
         }
         if connected {
