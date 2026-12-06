@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         OnceLock,
     },
     thread,
@@ -72,17 +72,30 @@ impl BridgeEvents {
     }
 }
 
+fn events() -> &'static BridgeEvents {
+    EVENTS.get_or_init(|| BridgeEvents {
+        queue: event_queue(),
+        started_at: Instant::now(),
+        peers: PeerDebounce::default(),
+    })
+}
+
+/// Called by the main process's status loop; the file watcher itself starts
+/// only once Swift registers a callback (see `watch_peer_files_once`).
 pub(crate) fn start() {
-    if EVENTS
-        .set(BridgeEvents {
-            queue: event_queue(),
-            started_at: Instant::now(),
-            peers: PeerDebounce::default(),
-        })
-        .is_err()
-    {
+    events();
+}
+
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
+/// Starts the peer config watcher for a Swift subscriber. It lives for the
+/// rest of the process; if it cannot start (or stops), a later subscription
+/// tries again.
+pub(crate) fn watch_peer_files_once() {
+    if WATCHING.swap(true, Ordering::AcqRel) {
         return;
     }
+    events();
     let since = unsafe { fs::FSEventsGetCurrentEventId() };
     if let Err(error) = thread::Builder::new()
         .name("mydesk-peer-files".into())
@@ -90,8 +103,10 @@ pub(crate) fn start() {
             if let Err(error) = watch_peer_files(since) {
                 log::warn!("Could not watch peer config files: {error}");
             }
+            WATCHING.store(false, Ordering::Release);
         })
     {
+        WATCHING.store(false, Ordering::Release);
         log::warn!("Could not start peer config observer: {error}");
     }
 }

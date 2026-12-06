@@ -793,7 +793,11 @@ pub extern "C" fn md_bridge_set_callback(
             cb,
             ctx: ctx as usize,
         });
+        let subscribed = slot.is_some();
         event_callback_registry().set_callback(slot);
+        if subscribed {
+            crate::md_bridge_events::watch_peer_files_once();
+        }
     }));
 }
 
