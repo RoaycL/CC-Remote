@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'brand.dart';
+import 'native/md_sheet.dart';
 import 'theme.dart';
 import 'updater/update_model.dart';
 import 'i18n/i18n.dart';
@@ -35,6 +36,8 @@ Future<void> showMdUpdateDialog(BuildContext context) async {
   if (_dialogOpen) return;
   _dialogOpen = true;
   try {
+    if (await _showNative()) return;
+    if (!context.mounted) return;
     await showDialog<void>(
       context: context,
       barrierColor: Colors.black.mdAlpha(0.22),
@@ -45,6 +48,171 @@ Future<void> showMdUpdateDialog(BuildContext context) async {
   } finally {
     _dialogOpen = false;
   }
+}
+
+// ------------------------------------------------------------------ native
+//
+// macOS: the same states as a native sheet (MdSheet → md_shell.swift). The
+// release notes become a scrolling group; download progress is text plus the
+// title spinner (MdForm has no progress bar).
+
+String _plain(String s) =>
+    s.replaceAll('**', '').replaceAll('`', '').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+List<Map<String, Object?>> _notesRows(String? notes) {
+  final rows = <Map<String, Object?>>[];
+  String? title;
+  final lines = <String>[];
+  void flush() {
+    if (title == null && lines.isEmpty) return;
+    rows.add({
+      'title': title ?? tr('更新内容'),
+      if (lines.isNotEmpty) 'desc': lines.join('\n'),
+    });
+    title = null;
+    lines.clear();
+  }
+
+  for (final raw in (notes ?? '').split('\n')) {
+    final line = raw.trimRight();
+    if (line.trim().isEmpty) continue;
+    final h = RegExp(r'^#{1,6}\s+(.*)$').firstMatch(line.trim());
+    if (h != null) {
+      flush();
+      title = _plain(h.group(1)!);
+      continue;
+    }
+    final b = RegExp(r'^(\s*)[-*•]\s+(.*)$').firstMatch(line);
+    lines.add(b != null
+        ? '${'  ' * (b.group(1)!.length ~/ 2)}· ${_plain(b.group(2)!)}'
+        : _plain(line));
+  }
+  flush();
+  if (rows.isEmpty) {
+    rows.add({'title': tr('更新内容'), 'desc': tr('本次更新包含问题修复和体验改进。')});
+  }
+  return rows;
+}
+
+Map<String, Object?> _nativeState(MdUpdateModel m) {
+  final version = 'V${m.latestVersion ?? ''}';
+  Map<String, Object?> button(String id, String label,
+          {bool primary = false, bool cancel = false}) =>
+      {'id': id, 'label': label, 'primary': primary, 'cancel': cancel};
+  switch (m.phase) {
+    case MdUpdatePhase.idle:
+    case MdUpdatePhase.checking:
+      return {
+        'title': tr('正在检查更新…'),
+        'busy': true,
+        'width': 380,
+        'message': '$mdAppName ${m.currentVersion}',
+        'buttons': [button('close', tr('关闭'), cancel: true)],
+      };
+    case MdUpdatePhase.upToDate:
+      return {
+        'title': tr('已是最新版本'),
+        'width': 380,
+        'message': '$mdAppName ${m.currentVersion}',
+        'buttons': [button('close', tr('好的'), primary: true, cancel: true)],
+      };
+    case MdUpdatePhase.failed:
+      return {
+        'title': tr('更新失败'),
+        'width': 380,
+        'message': m.error ?? tr('请检查网络连接后重试。'),
+        'buttons': [
+          button('close', tr('关闭'), cancel: true),
+          button('retry', tr('重试'), primary: true),
+        ],
+      };
+    case MdUpdatePhase.available:
+    case MdUpdatePhase.downloading:
+    case MdUpdatePhase.ready:
+    case MdUpdatePhase.installing:
+      final ready = m.phase == MdUpdatePhase.ready ||
+          m.phase == MdUpdatePhase.installing;
+      final total = m.totalBytes;
+      final done = m.downloadedBytes;
+      final pct = m.progress;
+      final message = [
+        ready
+            ? tr('{0} 已下载完成，重启即可完成更新', [version])
+            : tr('请更新到新版本 {0}', [version]),
+        if (m.phase == MdUpdatePhase.downloading)
+          [
+            total != null && done != null
+                ? tr('正在下载 {0} / {1}', [_mb(done), _mb(total)])
+                : tr('正在下载…'),
+            if (pct != null) '${(pct * 100).clamp(0, 100).floor()}%',
+          ].join('  '),
+        if (m.phase == MdUpdatePhase.installing)
+          tr('正在安装更新，完成后会自动重启…'),
+      ].join('\n');
+      final String? warning = m.phase == MdUpdatePhase.ready
+          ? (m.error ??
+              (m.hasActiveSessions ? tr('当前有远程会话，更新时连接会短暂中断') : null))
+          : null;
+      return {
+        'title': ready ? tr('新版本已准备好！') : tr('有新版本发布！'),
+        'busy': m.phase == MdUpdatePhase.downloading ||
+            m.phase == MdUpdatePhase.installing,
+        'width': 460,
+        'maxHeight': 260,
+        'message': message,
+        'groups': [
+          {'rows': _notesRows(m.notes)},
+        ],
+        if (warning != null) 'error': warning,
+        'buttons': switch (m.phase) {
+          MdUpdatePhase.available => [
+              button('close', tr('稍后再说'), cancel: true),
+              m.canInstallInPlace
+                  ? button('download', tr('立即更新'), primary: true)
+                  : button('page', tr('前往下载'), primary: true),
+            ],
+          MdUpdatePhase.downloading => [
+              {'id': 'cancelDownload', 'label': tr('取消下载'), 'leading': true},
+              button('close', tr('后台下载'), primary: true, cancel: true),
+            ],
+          MdUpdatePhase.ready => [
+              button('close', tr('稍后再说'), cancel: true),
+              button('install', tr('重启更新'), primary: true),
+            ],
+          _ => const <Map<String, Object?>>[],
+        },
+      };
+  }
+}
+
+/// True when the native sheet was shown (and has closed).
+Future<bool> _showNative() async {
+  if (!MdSheet.available) return false;
+  final m = MdUpdateModel.instance;
+  return MdSheet.show(
+    listen: [m],
+    build: () => _nativeState(m),
+    onEvent: (sheet, id, value) async {
+      switch (id) {
+        case 'close':
+          if (m.phase == MdUpdatePhase.installing) return;
+          return sheet.close();
+        case 'retry':
+          unawaited(m.latestVersion == null ? m.check() : m.download());
+        case 'download':
+          unawaited(m.download());
+        case 'cancelDownload':
+          m.cancelDownload();
+        case 'page':
+          await sheet.close();
+          unawaited(launchUrl(Uri.parse(_kReleasesPage),
+              mode: LaunchMode.externalApplication));
+        case 'install':
+          unawaited(
+              m.installAndRestart(confirmActiveSessions: m.hasActiveSessions));
+      }
+    },
+  );
 }
 
 bool get mdUpdatePending {
