@@ -4094,6 +4094,8 @@ def patch_macos_native(overlay):
     content = ((ROOT / "custom/macos/md_native.swift").read_text().rstrip("\n")
                .removesuffix("// MYDESK_NATIVE_END") +
                (ROOT / "custom/macos/md_shell.swift").read_text() +
+               (ROOT / "custom/macos/MdBridge.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftDevices.swift").read_text() +
                "// MYDESK_NATIVE_END\n")
     overlay.block(swift, "MyDesk native bridge",
                   "// MYDESK_UI: traffic lights centred in the custom title bars.\n",

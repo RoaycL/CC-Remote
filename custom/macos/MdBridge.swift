@@ -1,9 +1,11 @@
+import Darwin
 import Foundation
 
 public enum MdBridgeError: Error, Equatable, CustomStringConvertible {
     case bridge(String)
     case decode(String)
     case nullResult
+    case unavailable
 
     public var description: String {
         switch self {
@@ -13,6 +15,8 @@ public enum MdBridgeError: Error, Equatable, CustomStringConvertible {
             return "MdBridgeError.decode(\(message))"
         case .nullResult:
             return "MdBridgeError.nullResult"
+        case .unavailable:
+            return "MdBridgeError.unavailable"
         }
     }
 }
@@ -176,9 +180,37 @@ public enum MdBridgeEvent: Equatable {
 public final class MdBridge {
     public static let shared = MdBridge()
 
-    public static var version: UInt32 {
-        md_bridge_version()
+    private typealias Version = @convention(c) () -> UInt32
+    private typealias Call = @convention(c) (
+        UnsafePointer<CChar>?, UnsafePointer<CChar>?
+    ) -> UnsafeMutablePointer<CChar>?
+    private typealias Free = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
+    private typealias Callback = @convention(c) (UnsafePointer<CChar>?, UnsafeMutableRawPointer?) -> Void
+    private typealias SetCallback = @convention(c) (Callback?, UnsafeMutableRawPointer?) -> Void
+
+    private struct Symbols {
+        let version: UInt32
+        let call: Call
+        let free: Free
+        let setCallback: SetCallback
     }
+
+    private static let symbols: Symbols? = {
+        // Darwin's RTLD_DEFAULT is a pointer-valued C macro.
+        let process = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let version = dlsym(process, "md_bridge_version"),
+              let call = dlsym(process, "md_bridge_call"),
+              let free = dlsym(process, "md_bridge_free"),
+              let setCallback = dlsym(process, "md_bridge_set_callback") else { return nil }
+        let abi = unsafeBitCast(version, to: Version.self)()
+        guard abi == 1 else { return nil }
+        return Symbols(version: abi, call: unsafeBitCast(call, to: Call.self),
+                       free: unsafeBitCast(free, to: Free.self),
+                       setCallback: unsafeBitCast(setCallback, to: SetCallback.self))
+    }()
+
+    public static var isAvailable: Bool { symbols != nil }
+    public static var version: UInt32 { symbols?.version ?? 0 }
 
     private let lock = NSLock()
     private var eventHandler: ((MdBridgeEvent) -> Void)?
@@ -191,15 +223,16 @@ public final class MdBridge {
             return eventHandler
         }
         set {
+            guard let symbols = Self.symbols else { return }
             lock.lock()
             eventHandler = newValue
             if newValue != nil && !isCallbackRegistered {
                 isCallbackRegistered = true
                 let ctx = Unmanaged.passUnretained(self).toOpaque()
-                md_bridge_set_callback(MdBridge.eventTrampoline, ctx)
+                symbols.setCallback(MdBridge.eventTrampoline, ctx)
             } else if newValue == nil && isCallbackRegistered {
                 isCallbackRegistered = false
-                md_bridge_set_callback(nil, nil)
+                symbols.setCallback(nil, nil)
             }
             lock.unlock()
         }
@@ -215,7 +248,7 @@ public final class MdBridge {
         isCallbackRegistered = false
         eventHandler = nil
         if wasRegistered {
-            md_bridge_set_callback(nil, nil)
+            Self.symbols?.setCallback(nil, nil)
         }
         lock.unlock()
     }
@@ -366,18 +399,19 @@ public final class MdBridge {
     }
 
     private func invokeRaw(_ method: String, argsJSON: String?) throws -> Data {
+        guard let symbols = Self.symbols else { throw MdBridgeError.unavailable }
         let rawPtr: UnsafeMutablePointer<CChar>? = method.withCString { cMethod in
             if let argsJSON = argsJSON {
                 return argsJSON.withCString { cArgs in
-                    md_bridge_call(cMethod, cArgs)
+                    symbols.call(cMethod, cArgs)
                 }
             }
-            return md_bridge_call(cMethod, nil)
+            return symbols.call(cMethod, nil)
         }
         guard let rawPtr = rawPtr else {
             throw MdBridgeError.nullResult
         }
-        defer { md_bridge_free(rawPtr) }
+        defer { symbols.free(rawPtr) }
         return Data(String(cString: rawPtr).utf8)
     }
 

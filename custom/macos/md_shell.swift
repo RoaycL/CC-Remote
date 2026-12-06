@@ -95,6 +95,12 @@ private class MdHotView: NSView {
 }
 
 final class MdShellController: NSViewController {
+    static let swiftUIAllDevices: Bool = {
+        guard #available(macOS 11, *),
+              UserDefaults.standard.bool(forKey: "md-swiftui") else { return false }
+        return MdBridge.isAvailable
+    }()
+
     private let flutter: NSViewController
     private let sidebar = MdShellSidebar()
     private let bar = MdShellBar()
@@ -239,6 +245,10 @@ final class MdShellController: NSViewController {
 
     private func setPage(_ state: [String: Any]?) {
         guard let state = state, let kind = state["kind"] as? String else {
+            if #available(macOS 11, *), page is MdSwiftDevicesPage {
+                page?.removeFromSuperview()
+                page = nil
+            }
             pageHost.isHidden = true
             return
         }
@@ -246,6 +256,12 @@ final class MdShellController: NSViewController {
             page?.removeFromSuperview()
             let made: MdNativePage
             switch kind {
+            case "allDevices" where Self.swiftUIAllDevices:
+                if #available(macOS 11, *), state["swiftUI"] != nil {
+                    made = MdSwiftDevicesPage()
+                } else {
+                    made = MdAllDevicesPage()
+                }
             case "device": made = MdDevicePage()
             case "favorites": made = MdFavoritesPage()
             case "assist": made = MdAssistPage()
