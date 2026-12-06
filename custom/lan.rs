@@ -1,7 +1,7 @@
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -11,12 +11,14 @@ use base::message_proto::{message, Message, PublicKey};
 use hbb_common::{
     anyhow::{anyhow, bail},
     config::{self, Config, RENDEZVOUS_PORT},
-    futures::{stream::FuturesUnordered, StreamExt},
+    futures::{stream::FuturesUnordered, FutureExt, StreamExt},
     log,
     protobuf::{Message as _, MessageField},
     rendezvous_proto::{MydeskLanProbe, PeerDiscovery, RendezvousMessage},
     sha2::{Digest, Sha256},
     sodiumoxide::crypto::sign,
+    socket2::{Domain, Protocol, Socket, Type},
+    socket_client::connect_tcp_local,
     tcp,
     tokio::{
         self,
@@ -36,7 +38,13 @@ const REPLY: &str = "mydesk-id-reply";
 const DISCOVERY_PORT: u16 = (RENDEZVOUS_PORT + 3) as u16;
 const DISCOVERY_TIME: Duration = Duration::from_millis(300);
 const HBBS_IDENTITY_GRACE: Duration = Duration::from_secs(1);
-const HBBS_GRANT_GRACE: Duration = Duration::from_secs(4);
+const HBBS_GRANT_GRACE: Duration = Duration::from_millis(800);
+const DIAL_STAGGER: Duration = Duration::from_millis(200);
+const MAX_DIALS: usize = 2;
+const DEFAULT_PORT: u16 = (RENDEZVOUS_PORT + 2) as u16;
+const ALL_NODES: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
+#[cfg(not(target_os = "ios"))]
+pub(crate) const IP_DIRECT_INFO: &str = "md-ip-direct-info";
 pub(crate) const HANDSHAKE_TIME: Duration = Duration::from_secs(2);
 const MAX_PROBE_BYTES: usize = 512;
 const MAX_REPLY_FACTOR: usize = 2;
@@ -93,6 +101,15 @@ impl Link {
         }
     }
 
+    fn multicast(self) -> Option<SocketAddrV6> {
+        match self.addr {
+            IpAddr::V6(ip) if ipv6_scope(ip) == Some(1) && self.index != 0 => {
+                Some(SocketAddrV6::new(ip, 0, 0, self.index))
+            }
+            _ => None,
+        }
+    }
+
     fn broadcast(self) -> Option<(Ipv4Addr, Ipv4Addr)> {
         let IpAddr::V4(local) = self.addr else {
             return None;
@@ -117,6 +134,10 @@ fn links() -> Vec<Link> {
         })
         .flat_map(|iface| {
             let index = iface.index;
+            #[cfg(windows)]
+            let v6_index = if index == 0 { windows_ipv6_index(&iface.name) } else { index };
+            #[cfg(not(windows))]
+            let v6_index = index;
             iface
                 .ipv4
                 .into_iter()
@@ -126,16 +147,47 @@ fn links() -> Vec<Link> {
                     index,
                 })
                 .chain(iface.ipv6.into_iter().map(move |net| Link {
-                    addr: net.addr.into(),
+                    addr: interface_ipv6(net.addr, v6_index).into(),
                     prefix: net.prefix_len,
-                    index,
+                    index: v6_index,
                 }))
         })
         .collect()
 }
 
-// default-net's iOS simulator build depends on unavailable system symbols. iOS only probes
-// over IPv4 and doesn't host sessions, so it only needs the BSD broadcast interface addresses.
+#[cfg(windows)]
+fn windows_ipv6_index(adapter: &str) -> u32 {
+    use winapi::shared::{
+        guiddef::GUID,
+        netioapi::{ConvertInterfaceGuidToLuid, ConvertInterfaceLuidToIndex},
+    };
+
+    // netdev exposes the IPv4 adapter index, which can be zero on IPv6-only adapters.
+    let Ok(uuid) = Uuid::parse_str(adapter) else { return 0 };
+    let (data1, data2, data3, data4) = uuid.as_fields();
+    let guid = GUID { Data1: data1, Data2: data2, Data3: data3, Data4: *data4 };
+    let mut luid = std::mem::MaybeUninit::uninit();
+    let mut index = 0;
+    unsafe {
+        if ConvertInterfaceGuidToLuid(&guid, luid.as_mut_ptr()) != 0
+            || ConvertInterfaceLuidToIndex(luid.as_ptr(), &mut index) != 0
+        {
+            return 0;
+        }
+    }
+    index
+}
+
+fn interface_ipv6(ip: Ipv6Addr, index: u32) -> Ipv6Addr {
+    let mut segments = ip.segments();
+    // getifaddrs on Darwin can embed the link-local zone in the address.
+    if ipv6_scope(ip) == Some(1) && u32::from(segments[1]) == index {
+        segments[1] = 0;
+    }
+    Ipv6Addr::from(segments)
+}
+
+// default-net's iOS simulator build depends on unavailable system symbols.
 #[cfg(target_os = "ios")]
 fn links() -> Vec<Link> {
     use hbb_common::libc;
@@ -154,15 +206,30 @@ fn links() -> Vec<Link> {
                 && flags & (libc::IFF_LOOPBACK | libc::IFF_POINTOPOINT) == 0
                 && !iface.ifa_addr.is_null()
                 && !iface.ifa_netmask.is_null()
-                && (*iface.ifa_addr).sa_family as libc::c_int == libc::AF_INET
             {
-                let addr = &*iface.ifa_addr.cast::<libc::sockaddr_in>();
-                let mask = &*iface.ifa_netmask.cast::<libc::sockaddr_in>();
-                result.push(Link {
-                    addr: Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes()).into(),
-                    prefix: mask.sin_addr.s_addr.count_ones() as u8,
-                    index: 0,
-                });
+                match (*iface.ifa_addr).sa_family as libc::c_int {
+                    libc::AF_INET => {
+                        let addr = &*iface.ifa_addr.cast::<libc::sockaddr_in>();
+                        let mask = &*iface.ifa_netmask.cast::<libc::sockaddr_in>();
+                        result.push(Link {
+                            addr: Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes()).into(),
+                            prefix: mask.sin_addr.s_addr.count_ones() as u8,
+                            index: 0,
+                        });
+                    }
+                    libc::AF_INET6 => {
+                        let addr = &*iface.ifa_addr.cast::<libc::sockaddr_in6>();
+                        let mask = &*iface.ifa_netmask.cast::<libc::sockaddr_in6>();
+                        let index = libc::if_nametoindex(iface.ifa_name);
+                        result.push(Link {
+                            addr: interface_ipv6(Ipv6Addr::from(addr.sin6_addr.s6_addr), index)
+                                .into(),
+                            prefix: u128::from_be_bytes(mask.sin6_addr.s6_addr).count_ones() as u8,
+                            index,
+                        });
+                    }
+                    _ => {}
+                }
             }
             entry = iface.ifa_next;
         }
@@ -241,8 +308,19 @@ mod host {
         sync::{atomic::AtomicU16, Arc},
     };
 
-    const DEFAULT_PORT: u16 = (RENDEZVOUS_PORT + 2) as u16;
+    const ATTEMPT_WINDOW: Duration = Duration::from_secs(15 * 60);
+    const SOURCE_ATTEMPTS: usize = 5;
+    const HOST_ATTEMPTS: usize = 20;
     static ACTIVE_PORT: AtomicU16 = AtomicU16::new(0);
+
+    pub(crate) fn ip_direct_info() -> String {
+        let port = ACTIVE_PORT.load(Ordering::Acquire);
+        let (_, key) = Config::get_key_pair();
+        serde_json::json!({
+            "port": port,
+            "fingerprint": crate::common::pk_to_fingerprint(key),
+        }).to_string()
+    }
 
     pub(crate) fn hosting() -> bool {
         !config::is_outgoing_only()
@@ -303,6 +381,28 @@ mod host {
     }
 
     #[derive(Default)]
+    struct OffLinkAttempts(VecDeque<(Instant, IpAddr)>);
+
+    impl OffLinkAttempts {
+        fn admit(&mut self, source: IpAddr, now: Instant) -> bool {
+            let source = match source {
+                IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from(u128::from(ip) & (u128::MAX << 64))),
+                ip => ip,
+            };
+            while self.0.front().is_some_and(|(at, _)| now.duration_since(*at) >= ATTEMPT_WINDOW) {
+                self.0.pop_front();
+            }
+            if self.0.len() >= HOST_ATTEMPTS
+                || self.0.iter().filter(|(_, ip)| *ip == source).count() >= SOURCE_ATTEMPTS
+            {
+                return false;
+            }
+            self.0.push_back((now, source));
+            true
+        }
+    }
+
+    #[derive(Default)]
     pub(crate) struct Replies {
         on_link: OnLink,
         rate: RateBudget,
@@ -340,6 +440,69 @@ mod host {
                 socket.send_to(&response, source)?;
             }
             Ok(())
+        }
+    }
+
+    async fn reply_ipv6() -> ResultType<()> {
+        let socket = ipv6_udp(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, DISCOVERY_PORT, 0, 0), None)?;
+        let mut refresh = time::interval(Duration::from_secs(1));
+        let mut interfaces = Vec::new();
+        let mut joined = HashSet::new();
+        let mut rate = RateBudget::default();
+        let mut buf = [0; MAX_PROBE_BYTES + 1];
+        loop {
+            tokio::select! {
+                _ = refresh.tick() => {
+                    interfaces = tokio::task::spawn_blocking(links).await?;
+                    let wanted: HashSet<_> = interfaces.iter()
+                        .filter_map(|link| link.multicast().map(|addr| addr.scope_id()))
+                        .collect();
+                    joined.retain(|index| {
+                        if wanted.contains(index) {
+                            return true;
+                        }
+                        if let Err(err) = socket.leave_multicast_v6(&ALL_NODES, *index) {
+                            log::trace!("LAN IPv6 multicast leave: {err}");
+                        }
+                        false
+                    });
+                    for index in wanted {
+                        if !joined.contains(&index) {
+                            match socket.join_multicast_v6(&ALL_NODES, index) {
+                                Ok(()) => { joined.insert(index); }
+                                Err(err) => log::trace!("LAN IPv6 multicast join: {err}"),
+                            }
+                        }
+                    }
+                }
+                received = socket.recv_from(&mut buf) => {
+                    let (size, SocketAddr::V6(source)) = received? else { continue };
+                    let port = ACTIVE_PORT.load(Ordering::Acquire);
+                    if size > MAX_PROBE_BYTES || port == 0 || !hosting()
+                        || !joined.contains(&source.scope_id())
+                        || !interfaces.iter().any(|link| {
+                            link.index == source.scope_id() && link.accepts(source.into())
+                        })
+                    {
+                        continue;
+                    }
+                    let Ok(message) = RendezvousMessage::parse_from_bytes(&buf[..size]) else {
+                        continue;
+                    };
+                    let query = message.peer_discovery();
+                    let id = Config::get_id();
+                    if query.cmd != PROBE || query.id != id || !rate.admit((*source.ip()).into(), 2, 64) {
+                        continue;
+                    }
+                    let (_, pk) = Config::get_key_pair();
+                    let Ok(pk) = pk.try_into() else { continue };
+                    if let Some(response) = reply(query, size, &id, port, &pk)? {
+                        if let Err(err) = socket.send_to(&response, source).await {
+                            log::trace!("LAN IPv6 discovery reply: {err}");
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -409,7 +572,17 @@ mod host {
                         port,
                         tokio::spawn(async move {
                             let _active = active;
-                            accept(listener, server).await;
+                            tokio::select! {
+                                _ = accept(listener, server) => {}
+                                _ = async {
+                                    loop {
+                                        if let Err(err) = reply_ipv6().await {
+                                            log::trace!("LAN IPv6 discovery: {err}");
+                                        }
+                                        time::sleep(Duration::from_secs(1)).await;
+                                    }
+                                } => {}
+                            }
                         }),
                     ));
                     self.bind_failed = None;
@@ -435,7 +608,6 @@ mod host {
     }
 
     fn listen(port: u16) -> io::Result<TcpListener> {
-        use hbb_common::socket2::{Domain, Protocol, Socket, Type};
         let bind = |addr: SocketAddr| {
             let domain = if addr.is_ipv6() {
                 Domain::ipv6()
@@ -464,6 +636,7 @@ mod host {
     async fn accept(listener: TcpListener, server: crate::ServerPtr) {
         let mut on_link = OnLink::default();
         let mut rate = RateBudget::default();
+        let mut off_link = OffLinkAttempts::default();
         loop {
             let (stream, peer) = match listener.accept().await {
                 Ok(connection) => connection,
@@ -475,10 +648,17 @@ mod host {
             let Ok(local) = stream.local_addr() else {
                 continue;
             };
-            if !hosting()
-                || !on_link.accepts(local, peer)
-                || !rate.admit(hbb_common::try_into_v4(peer).ip(), 8, 64)
-            {
+            if !hosting() {
+                continue;
+            }
+            let source = hbb_common::try_into_v4(peer).ip();
+            let allowed = if on_link.accepts(local, peer) {
+                rate.admit(source, 8, 64)
+            } else {
+                Config::get_option(base::config::keys::OPTION_MD_IP_DIRECT) == "Y"
+                    && off_link.admit(source, Instant::now())
+            };
+            if !allowed {
                 continue;
             }
             if let Err(err) = stream.set_nodelay(true) {
@@ -495,10 +675,28 @@ mod host {
             });
         }
     }
+
+    #[cfg(test)]
+    #[test]
+    fn off_link_budget_caps_a_source_and_the_host_until_attempts_expire() {
+        let now = Instant::now();
+        let source = "2001:db8::1".parse().unwrap();
+        let mut attempts = OffLinkAttempts::default();
+        for _ in 0..SOURCE_ATTEMPTS {
+            assert!(attempts.admit(source, now));
+        }
+        assert!(!attempts.admit("2001:db8::2".parse().unwrap(), now));
+        for host in 0..HOST_ATTEMPTS - SOURCE_ATTEMPTS {
+            assert!(attempts.admit(Ipv4Addr::new(192, 0, 2, host as u8).into(), now));
+        }
+        let other = Ipv4Addr::new(192, 0, 2, 100).into();
+        assert!(!attempts.admit(other, now + ATTEMPT_WINDOW - Duration::from_secs(1)));
+        assert!(attempts.admit(source, now + ATTEMPT_WINDOW));
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
-pub(crate) use host::{hosting, Listener, Replies};
+pub(crate) use host::{hosting, ip_direct_info, Listener, Replies};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RendezvousIdentity {
@@ -630,9 +828,21 @@ fn trust(key: PeerKey, current: Option<PeerKey>, cached: Option<PeerKey>) -> Tru
 }
 
 struct Endpoint {
-    local: Ipv4Addr,
+    local: SocketAddr,
     addr: SocketAddr,
     key: PeerKey,
+}
+
+fn ipv6_udp(local: SocketAddrV6, multicast_if: Option<u32>) -> io::Result<UdpSocket> {
+    let socket = Socket::new(Domain::ipv6(), Type::dgram(), Some(Protocol::udp()))?;
+    socket.set_only_v6(true)?;
+    if let Some(index) = multicast_if {
+        socket.set_multicast_if_v6(index)?;
+        socket.set_multicast_hops_v6(1)?;
+    }
+    socket.set_nonblocking(true)?;
+    socket.bind(&local.into())?;
+    UdpSocket::from_std(socket.into())
 }
 
 async fn probe_interface(
@@ -642,12 +852,22 @@ async fn probe_interface(
     query: &[u8],
     endpoints: &mpsc::Sender<Endpoint>,
 ) -> ResultType<()> {
-    let Some((local, broadcast)) = link.broadcast() else {
-        return Ok(());
-    };
-    let socket = UdpSocket::bind((local, 0)).await?;
-    socket.set_broadcast(true)?;
-    socket.send_to(query, (broadcast, DISCOVERY_PORT)).await?;
+    let (socket, local, destination): (_, SocketAddr, SocketAddr) =
+        if let Some((local, broadcast)) = link.broadcast() {
+            let socket = UdpSocket::bind((local, 0)).await?;
+            socket.set_broadcast(true)?;
+            (socket, (local, 0).into(), (broadcast, DISCOVERY_PORT).into())
+        } else if let Some(local) = link.multicast() {
+            let index = local.scope_id();
+            (
+                ipv6_udp(local, Some(index))?,
+                local.into(),
+                SocketAddrV6::new(ALL_NODES, DISCOVERY_PORT, 0, index).into(),
+            )
+        } else {
+            return Ok(());
+        };
+    socket.send_to(query, destination).await?;
     let mut buf = [0; MAX_PROBE_BYTES * MAX_REPLY_FACTOR + 1];
     loop {
         let (len, source) = socket.recv_from(&mut buf).await?;
@@ -657,7 +877,11 @@ async fn probe_interface(
         let Some((port, key)) = decode_reply(&buf[..len], id, nonce, query.len()) else {
             continue;
         };
-        let addr = SocketAddr::new(source.ip(), port);
+        let mut addr = source;
+        addr.set_port(port);
+        if let SocketAddr::V6(addr) = &mut addr {
+            addr.set_scope_id(link.index);
+        }
         if endpoints.send(Endpoint { local, addr, key }).await.is_err() {
             return Ok(());
         }
@@ -685,32 +909,44 @@ async fn probe(id: String, endpoints: mpsc::Sender<Endpoint>) -> ResultType<()> 
     Ok(())
 }
 
-fn signed_share(message: &[u8], peer: &str, key: &PeerKey) -> ResultType<([u8; 32], u32)> {
-    let msg = Message::parse_from_bytes(message)?;
-    let Some(message::Union::SignedId(signed)) = msg.union else {
-        bail!("Expected signed LAN identity");
-    };
+fn signed_share(signed: &[u8], key: &PeerKey) -> ResultType<(String, [u8; 32], u32)> {
     let (id, share, fingerprint, version) =
-        crate::decode_id_pk_dtls(&signed.id, &sign::PublicKey(*key))?;
-    if id != peer || !fingerprint.is_empty() || version == 0 {
+        crate::decode_id_pk_dtls(signed, &sign::PublicKey(*key))?;
+    if !crate::common::is_valid_untrusted_peer_id(&id) || !fingerprint.is_empty() || version == 0 {
         bail!("Invalid signed LAN identity");
     }
-    Ok((share, version))
+    Ok((id, share, version))
+}
+
+async fn greeting(stream: &mut Stream) -> ResultType<message::Union> {
+    stream.set_max_packet_length(4096);
+    let bytes = stream.next().await.ok_or_else(|| anyhow!("LAN peer closed during handshake"))??;
+    Message::parse_from_bytes(&bytes)?.union.ok_or_else(|| anyhow!("Missing LAN greeting"))
 }
 
 async fn dial(peer: &str, endpoint: Endpoint) -> ResultType<(Stream, PeerKey)> {
-    let socket = TcpSocket::new_v4()?;
-    socket.bind(SocketAddrV4::new(endpoint.local, 0).into())?;
+    let socket = if endpoint.addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    socket.bind(endpoint.local)?;
     let stream = socket.connect(endpoint.addr).await?;
     stream.set_nodelay(true)?;
     let local = stream.local_addr()?;
     let mut stream = Stream::from(stream, local);
-    stream.set_max_packet_length(4096);
-    let message = stream
-        .next()
-        .await
-        .ok_or_else(|| anyhow!("LAN peer closed during handshake"))??;
-    let (share, advertised) = signed_share(&message, peer, &endpoint.key)?;
+    let message::Union::SignedId(signed) = greeting(&mut stream).await? else {
+        bail!("Expected signed LAN identity");
+    };
+    let (id, share, advertised) = signed_share(&signed.id, &endpoint.key)?;
+    if id != peer {
+        bail!("Invalid signed LAN identity");
+    }
+    finish_handshake(&mut stream, share, advertised).await?;
+    Ok((stream, endpoint.key))
+}
+
+async fn finish_handshake(stream: &mut Stream, share: [u8; 32], advertised: u32) -> ResultType<()> {
     let (asymmetric_value, symmetric_value, key) = crate::create_symmetric_key_msg(share);
     let picked = tcp::kx_version_for(advertised);
     let mut message = Message::new();
@@ -739,7 +975,7 @@ async fn dial(peer: &str, endpoint: Endpoint) -> ResultType<(Stream, PeerKey)> {
         bail!("Invalid LAN key confirmation");
     }
     stream.set_max_packet_length(usize::MAX);
-    Ok((stream, endpoint.key))
+    Ok(())
 }
 
 async fn lan_leg(
@@ -759,6 +995,9 @@ async fn lan_leg(
     let cached = load_cache(cache).await;
     let mut seen = HashSet::new();
     let mut dials = FuturesUnordered::new();
+    let mut queued: VecDeque<Endpoint> = VecDeque::new();
+    let mut last_family = None;
+    let mut next_dial = Instant::now();
     let mut candidates = Vec::new();
     let mut probing = true;
     let mut identity_deadline: Option<Instant> = None;
@@ -785,7 +1024,7 @@ async fn lan_leg(
             let (stream, key) = candidates.swap_remove(0);
             return Some((stream, key, Trust::Unverified));
         }
-        if !probing && dials.is_empty() && candidates.is_empty() {
+        if !probing && queued.is_empty() && dials.is_empty() && candidates.is_empty() {
             return None;
         }
         tokio::select! {
@@ -800,10 +1039,9 @@ async fn lan_leg(
             endpoint = rx.recv(), if probing => {
                 if let Some(endpoint) = endpoint {
                     if key.map_or(true, |key| key == endpoint.key)
-                        && seen.insert(endpoint.addr.ip())
+                        && seen.insert(endpoint.addr)
                     {
-                        dialing.store(true, Ordering::Relaxed);
-                        dials.push(time::timeout(HANDSHAKE_TIME, dial(id, endpoint)));
+                        queued.push_back(endpoint);
                     }
                     if seen.len() >= MAX_CANDIDATES {
                         probing = false;
@@ -811,6 +1049,18 @@ async fn lan_leg(
                     }
                 } else {
                     probing = false;
+                }
+            }
+            _ = time::sleep_until(next_dial), if !queued.is_empty() && dials.len() < MAX_DIALS => {
+                let index = queued.iter().position(|endpoint| Some(endpoint.addr.is_ipv4()) != last_family)
+                    .unwrap_or(0);
+                if let Some(endpoint) = queued.remove(index) {
+                    if key.map_or(true, |key| key == endpoint.key) {
+                        dialing.store(true, Ordering::Relaxed);
+                        last_family = Some(endpoint.addr.is_ipv4());
+                        next_dial = Instant::now() + DIAL_STAGGER;
+                        dials.push(time::timeout(HANDSHAKE_TIME, dial(id, endpoint)));
+                    }
                 }
             }
             outcome = dials.next(), if !dials.is_empty() => {
@@ -847,7 +1097,8 @@ async fn wait_for_hbbs_grant(
     let mut updates = identity.subscribe();
     let status = *updates.borrow();
     if status.https_key == Some(key)
-        || !(status.intranet || status.https_requested && trust == Trust::Verified)
+        || !status.https_requested
+        || !(status.intranet || trust == Trust::Verified)
     {
         return None;
     }
@@ -872,6 +1123,16 @@ pub(crate) async fn race(
     let cache = cache_path(id, other_server, key);
     let dialing = AtomicBool::new(false);
     let lan = lan_leg(id, cache.clone(), identity.subscribe(), &dialing);
+    race_legs(cache, identity, &dialing, lan, normal).await
+}
+
+async fn race_legs(
+    cache: PathBuf,
+    identity: &watch::Sender<RendezvousIdentity>,
+    dialing: &AtomicBool,
+    lan: impl std::future::Future<Output = Option<(Stream, PeerKey, Trust)>>,
+    normal: impl std::future::Future<Output = StartResult>,
+) -> StartResult {
     tokio::pin!(lan, normal);
     let mut fallback = None;
     loop {
@@ -879,6 +1140,14 @@ pub(crate) async fn race(
             biased;
             candidate = &mut lan => {
                 if let Some((stream, key, trust)) = candidate {
+                    if trust == Trust::Unverified && fallback.is_none() {
+                        if let Some(result) = normal.as_mut().now_or_never() {
+                            if result.as_ref().is_ok_and(|((stream, _, _, _, _, _), _, _)| stream.is_secured()) {
+                                return cache_normal(result, identity, cache);
+                            }
+                            fallback = Some(result);
+                        }
+                    }
                     if fallback.is_none() {
                         if let Some(result) =
                             wait_for_hbbs_grant(normal.as_mut(), identity, key, trust).await
@@ -951,18 +1220,93 @@ fn cache_normal(
     result
 }
 
+pub(crate) fn typed_target(peer: &str) -> Option<String> {
+    if let Ok(addr) = peer.parse::<SocketAddr>() {
+        return (addr.port() != 0).then(|| addr.to_string());
+    }
+    if let Ok(ip) = peer.parse::<IpAddr>() {
+        return Some(SocketAddr::new(ip, DEFAULT_PORT).to_string());
+    }
+    if peer.starts_with('[') && peer.ends_with(']') {
+        return format!("{peer}:{DEFAULT_PORT}").parse::<SocketAddr>().ok().map(|addr| addr.to_string());
+    }
+    let (host, port) = peer.rsplit_once(':')?;
+    let port = port.parse::<u16>().ok().filter(|port| *port != 0)?;
+    let name = host.strip_suffix('.').unwrap_or(host);
+    (name.len() <= 253 && name.split('.').all(|label| {
+        !label.is_empty() && label.len() <= 63
+            && !label.starts_with('-') && !label.ends_with('-')
+            && label.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+    })).then(|| format!("{host}:{port}"))
+}
+
+fn address_identity(greeting: message::Union) -> ResultType<Option<(String, PeerKey, [u8; 32], u32)>> {
+    match greeting {
+        message::Union::SignedId(signed) => {
+            let key: PeerKey = signed.lan_public_key.as_ref().try_into()
+                .map_err(|_| anyhow!("LAN peer did not advertise its signing key"))?;
+            let (id, share, version) = signed_share(&signed.id, &key)?;
+            Ok(Some((id, key, share, version)))
+        }
+        // A challenge is the first frame of an upstream direct-server session.
+        message::Union::Hash(hash) if !hash.challenge.is_empty() => Ok(None),
+        _ => bail!("Unexpected direct-address greeting"),
+    }
+}
+
+pub(crate) async fn dial_address(target: &str, rendezvous_key: &str) -> StartResult {
+    let mut stream = time::timeout(
+        HANDSHAKE_TIME,
+        connect_tcp_local(target, None, HANDSHAKE_TIME.as_millis() as u64),
+    ).await??;
+    let mut public_key = None;
+    let mut kind = UNVERIFIED;
+    time::timeout(HANDSHAKE_TIME, async {
+        if let Some((id, key, share, version)) = address_identity(greeting(&mut stream).await?)? {
+            match trust(key, None, load_cache(cache_path(&id, "", rendezvous_key)).await) {
+                Trust::Mismatch => bail!("Direct-address peer key does not match its verified identity"),
+                Trust::Verified => kind = VERIFIED,
+                Trust::Unverified => {}
+            }
+            finish_handshake(&mut stream, share, version).await?;
+            public_key = Some(key.to_vec());
+        }
+        Ok::<(), hbb_common::anyhow::Error>(())
+    }).await??;
+    Ok(((stream, true, public_key, None, kind, Default::default()), (0, String::new()), false))
+}
+
+pub(crate) fn split_peer_key(
+    kind: &str,
+    key: Option<Vec<u8>>,
+) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    if kind == UNVERIFIED {
+        (None, key)
+    } else {
+        (key, None)
+    }
+}
+
 pub(crate) async fn confirm_unverified(
     interface: &impl crate::client::Interface,
     receiver: &mut mpsc::UnboundedReceiver<crate::client::Data>,
+    key: Option<Vec<u8>>,
+    encrypted: bool,
 ) -> bool {
     use crate::client::Data;
     let request = Uuid::new_v4();
-    if !interface.mydesk_lan_unverified(request) {
+    let fingerprint = key.map(crate::common::pk_to_fingerprint).unwrap_or_default();
+    if !interface.mydesk_lan_unverified(request, &fingerprint, encrypted) {
         return false;
     }
     while let Some(data) = receiver.recv().await {
         match data {
-            Data::MydeskLanDecision(id, allow) if id == request => return allow,
+            Data::MydeskLanDecision(id, allow) if id == request => {
+                if allow && !encrypted {
+                    interface.on_error("Legacy direct access cannot encrypt login. Use the MyDesk LAN listener port.");
+                }
+                return allow && encrypted;
+            }
             Data::Close => return false,
             _ => {}
         }
@@ -1077,7 +1421,7 @@ mod tests {
             ..Default::default()
         });
         let normal = async {
-            time::sleep(Duration::from_secs(2)).await;
+            time::sleep(Duration::from_millis(400)).await;
             let (io, _peer) = tokio::io::duplex(64);
             let mut stream = Stream::Tcp(tcp::FramedStream::from(io, ([127, 0, 0, 1], 0).into()));
             stream.set_key(secretbox::Key([0; 32]));
@@ -1115,6 +1459,70 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(started.elapsed() >= HBBS_GRANT_GRACE);
+    }
+
+    fn fake_stream() -> Stream {
+        let (io, _peer) = tokio::io::duplex(64);
+        let mut stream = Stream::Tcp(tcp::FramedStream::from(io, ([127, 0, 0, 1], 0).into()));
+        stream.set_key(hbb_common::sodiumoxide::crypto::secretbox::Key([0; 32]));
+        stream
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn verified_lan_wins_after_immediate_hbbs_failure() {
+        let (identity, _) = watch::channel(RendezvousIdentity::default());
+        let lan = async {
+            time::sleep(Duration::from_millis(300)).await;
+            Some((fake_stream(), [3; 32], Trust::Verified))
+        };
+        let result = race_legs(PathBuf::new(), &identity, &AtomicBool::new(true), lan, async {
+            bail!("hbbs refused connection")
+        }).await.unwrap();
+        assert_eq!(result.0.4, VERIFIED);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn verified_lan_does_not_wait_for_slow_hbbs_without_an_account() {
+        let (identity, _) = watch::channel(RendezvousIdentity {
+            intranet: true,
+            ..Default::default()
+        });
+        let started = Instant::now();
+        let lan = async { Some((fake_stream(), [3; 32], Trust::Verified)) };
+        let result = race_legs(PathBuf::new(), &identity, &AtomicBool::new(true), lan,
+            std::future::pending()).await.unwrap();
+        assert_eq!(result.0.4, VERIFIED);
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn successful_hbbs_wins_over_unverified_lan() {
+        let (identity, _) = watch::channel(RendezvousIdentity::default());
+        let lan = async { Some((fake_stream(), [3; 32], Trust::Unverified)) };
+        let normal = async {
+            Ok(((fake_stream(), false, None, None, "Relay", Default::default()),
+                (0, String::new()), false))
+        };
+        let result = race_legs(PathBuf::new(), &identity, &AtomicBool::new(true), lan, normal)
+            .await.unwrap();
+        assert_eq!(result.0.4, "Relay");
+    }
+
+    #[test]
+    fn typed_targets_preserve_port_and_ipv6_scope() {
+        for (peer, target) in [
+            ("192.168.1.1", "192.168.1.1:21118"),
+            ("::1", "[::1]:21118"),
+            ("[fe80::a%3]", "[fe80::a%3]:21118"),
+            ("[fe80::a%3]:22000", "[fe80::a%3]:22000"),
+            ("workstation:22000", "workstation:22000"),
+        ] {
+            assert_eq!(typed_target(peer).as_deref(), Some(target));
+        }
+        assert!(typed_target("123456").is_none());
+        assert!(typed_target("workstation:0").is_none());
+        let link = Link { addr: "fe80::a".parse().unwrap(), prefix: 64, index: 3 };
+        assert_eq!(link.multicast().map(|addr| addr.scope_id()), Some(3));
     }
 
     #[test]
@@ -1164,16 +1572,17 @@ mod tests {
         assert_eq!(trust(peer_key.0, None, None), Trust::Unverified);
 
         let mut greeting = Message::new();
-        greeting.set_signed_id(base::message_proto::SignedId {
+        let mut signed_id = base::message_proto::SignedId {
             id: signed(&peer_key.0, &peer_secret).into(),
+            lan_public_key: peer_key.0.to_vec().into(),
             ..Default::default()
-        });
-        let greeting = greeting.write_to_bytes().unwrap();
-        assert_eq!(
-            signed_share(&greeting, "peer42", &peer_key.0).unwrap(),
-            (peer_key.0, 1)
-        );
-        assert!(signed_share(&greeting, "peer42", &impostor.0).is_err());
-        assert!(signed_share(&greeting, "another", &peer_key.0).is_err());
+        };
+        greeting.set_signed_id(signed_id.clone());
+        let (id, key, share, version) = address_identity(greeting.union.unwrap()).unwrap().unwrap();
+        assert_eq!((id.as_str(), key, share, version), ("peer42", peer_key.0, peer_key.0, 1));
+        signed_id.lan_public_key = impostor.0.to_vec().into();
+        assert!(address_identity(message::Union::SignedId(signed_id)).is_err());
+        let hash = base::message_proto::Hash { challenge: "123456".into(), ..Default::default() };
+        assert!(address_identity(message::Union::Hash(hash)).unwrap().is_none());
     }
 }
