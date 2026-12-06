@@ -15,12 +15,14 @@ import '../widgets/popover.dart';
 import '../widgets/tool_target.dart';
 import '../brand.dart';
 import '../i18n/i18n.dart';
+import '../native/md_native.dart' show mdNativeCall;
 import '../widgets/remote_config_guard.dart';
 
 void showMdServerSettings(BuildContext context) {
   Navigator.of(
     context,
-  ).push(MaterialPageRoute<void>(builder: (_) => mdRemoteConfigGuard(const MdServerSettingsPage())));
+  ).push(MaterialPageRoute<void>(
+      builder: (_) => mdRemoteConfigGuard(const MdServerSettingsPage())));
 }
 
 class MdSettingsMenu extends StatelessWidget {
@@ -164,6 +166,15 @@ class _MenuIconButtonState extends State<_MenuIconButton> {
 /// Small 「关于」 card.
 Future<void> showMdAbout(BuildContext context) async {
   final version = await bind.mainGetVersion();
+  // macOS: the standard About panel.
+  if (await mdNativeCall<bool>('aboutPanel', {
+        'name': mdAppName,
+        'version': version,
+        'credits': tr('基于 RustDesk 开源项目（AGPL-3.0）'),
+      }) ==
+      true) {
+    return;
+  }
   if (!context.mounted) return;
   await showDialog<void>(
     context: context,

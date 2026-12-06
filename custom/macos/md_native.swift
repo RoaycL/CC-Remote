@@ -46,6 +46,23 @@ enum MdNative {
             case "settingsUpdate":
                 MdSettingsWindow.shared?.update(call.arguments as? [String: Any] ?? [:])
                 result(nil)
+            case "aboutPanel":
+                let args = call.arguments as? [String: Any] ?? [:]
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.alignment = .center
+                let credits = NSAttributedString(string: args["credits"] as? String ?? "", attributes: [
+                    .font: NSFont.systemFont(ofSize: 11),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                    .paragraphStyle: paragraph,
+                ])
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.orderFrontStandardAboutPanel(options: [
+                    .applicationName: args["name"] as? String ?? "",
+                    .applicationVersion: args["version"] as? String ?? "",
+                    .version: "",
+                    .credits: credits,
+                ])
+                result(true)
             case "mainWindowFront":
                 registrar.view?.window?.makeKeyAndOrderFront(nil)
                 result(nil)
