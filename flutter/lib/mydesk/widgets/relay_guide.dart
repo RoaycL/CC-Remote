@@ -6,7 +6,6 @@ import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
-import 'package:flutter_hbb/common/widgets/login.dart' show loginDialog;
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 
@@ -18,6 +17,7 @@ import '../settings/settings_page.dart';
 import '../theme.dart';
 import 'md_dialog.dart';
 import 'md_overlay_dialog.dart';
+import '../account/md_login_sheet.dart';
 
 const _kComposeSnippet = '''services:
   hbbr:
@@ -55,7 +55,7 @@ bool mdHandleMainWindowCall(String method) {
   () async {
     await windowOnTop(null);
     if (method == kMdOpenLogin) {
-      await loginDialog();
+      await mdLogin();
       return;
     }
     final ctx = globalKey.currentContext;

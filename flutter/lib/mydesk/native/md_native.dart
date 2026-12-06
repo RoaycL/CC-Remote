@@ -1,3 +1,4 @@
+import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/common.dart'
@@ -54,6 +55,17 @@ bool mdNativeToast(String text, Duration timeout) {
     }
   });
   return true;
+}
+
+/// Upstream models call BotToast.showText directly (custom/apply.py points
+/// them here): the native HUD when the shell is on, else BotToast as before.
+void mdBotToast({required String text, Color? contentColor}) {
+  if (mdNativeToast(text, const Duration(seconds: 2))) return;
+  if (contentColor == null) {
+    BotToast.showText(text: text);
+  } else {
+    BotToast.showText(text: text, contentColor: contentColor);
+  }
 }
 
 /// Set by the main window once its native shell is on (MdShell.probe).

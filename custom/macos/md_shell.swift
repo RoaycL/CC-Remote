@@ -103,6 +103,8 @@ final class MdShellController: NSViewController {
     fileprivate let pageHost = MdPageHost()
     private var page: MdNativePage?
     private var on = false
+    /// A full-window native page (lock cover): no sidebar or top bar.
+    private var full = false
     fileprivate weak var channel: FlutterMethodChannel?
     fileprivate var blocked = false
     /// Images Flutter handed over once ("shellImage"), by name: key + image.
@@ -177,6 +179,11 @@ final class MdShellController: NSViewController {
             flutter.view.frame = bounds
             return
         }
+        if full {
+            flutter.view.frame = bounds
+            pageHost.frame = bounds
+            return
+        }
         let side = MdShellStyle.sidebarWidth, top = MdShellStyle.barHeight
         sidebar.frame = NSRect(x: 0, y: 0, width: side, height: bounds.height)
         bar.frame = NSRect(x: side, y: 0, width: bounds.width - side, height: top - 1)
@@ -194,9 +201,11 @@ final class MdShellController: NSViewController {
         self.channel = channel
         let state = state ?? [:]
         let enable = state["on"] as? Bool == true
-        if enable != on {
+        let fullPage = enable ? state["full"] as? [String: Any] : nil
+        if enable != on || (fullPage != nil) != full {
             on = enable
-            [sidebar, bar, barLine].forEach { $0.isHidden = !enable }
+            full = fullPage != nil
+            [sidebar, bar, barLine].forEach { $0.isHidden = !enable || full }
         }
         blocked = state["blocked"] as? Bool == true
         // Flutter's modal barrier only covers its own view: dim the native
@@ -204,8 +213,23 @@ final class MdShellController: NSViewController {
         let dim = enable ? (state["dim"] as? Double ?? 0) : 0
         sidebar.dimLayer(dim)
         bar.dimLayer(dim)
-        setPage(enable ? state["page"] as? [String: Any] : nil)
-        if enable {
+        setPage(fullPage ?? (enable ? state["page"] as? [String: Any] : nil))
+        // Nothing Flutter on screen over a native page: take the transparent
+        // view out so clicks, scrolling and cursors reach the native views.
+        let hideFlutter = enable && !pageHost.isHidden && state["hideFlutter"] as? Bool == true
+        if flutter.view.isHidden != hideFlutter {
+            if hideFlutter, let window = view.window,
+               let responder = window.firstResponder as? NSView, responder.isDescendant(of: flutter.view) {
+                window.makeFirstResponder(nil)
+            }
+            flutter.view.isHidden = hideFlutter
+            // A Flutter dialog is coming up: give it the keyboard (Esc, Tab)
+            // unless a native control holds it.
+            if !hideFlutter, let window = view.window, window.firstResponder === window {
+                window.makeFirstResponder(flutter.view)
+            }
+        }
+        if enable && !full {
             sidebar.update(state)
             bar.update(state["bar"] as? [String: Any] ?? [:], tools: state["tools"] as? [[String: Any]] ?? [])
         }
@@ -225,6 +249,8 @@ final class MdShellController: NSViewController {
             case "favorites": made = MdFavoritesPage()
             case "assist": made = MdAssistPage()
             case "account": made = MdAccountPage()
+            case "lock": made = MdLockPage()
+            case "incoming": made = MdIncomingPage()
             default: made = MdAllDevicesPage()
             }
             made.shell = self
@@ -924,6 +950,365 @@ private class MdNativePage: NSView {
     override var isFlipped: Bool { true }
     func update(_ state: [String: Any]) {}
     func send(_ id: String, _ value: Any? = nil) { shell?.send("page", id, value) }
+}
+
+/// 安全锁定 cover over the whole window: lock glyph, title, text, 解锁.
+/// Drags anywhere move the window (there is no title bar view above it).
+private final class MdLockPage: MdNativePage {
+    override var kind: String { "lock" }
+    private let circle = NSView()
+    private let glyph = NSImageView()
+    private let title = MdShellStyle.label("", .systemFont(ofSize: 18, weight: .semibold), MdShellStyle.text)
+    private let desc = NSTextField(wrappingLabelWithString: "")
+    private var button: MdFilledButton?
+    private let spinner = NSProgressIndicator()
+    private let error = MdShellStyle.label("", .systemFont(ofSize: 12), NSColor(md: 0xE63E2A))
+    private var buttonText = ""
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.white.cgColor
+        circle.wantsLayer = true
+        circle.layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
+        circle.layer?.cornerRadius = 32
+        glyph.contentTintColor = MdShellStyle.accent
+        circle.addSubview(glyph)
+        desc.font = .systemFont(ofSize: 12.5)
+        desc.textColor = MdShellStyle.textSecondary
+        desc.alignment = .center
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isHidden = true
+        desc.isSelectable = false
+        title.alignment = .center
+        error.alignment = .center
+        [circle, title, desc, error, spinner].forEach(addSubview)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+
+    override func update(_ state: [String: Any]) {
+        glyph.image = MdShellStyle.symbol(state["symbol"] as? String ?? "lock.fill", 28, weight: .medium)
+        title.stringValue = state["title"] as? String ?? ""
+        desc.stringValue = state["desc"] as? String ?? ""
+        let text = state["unlock"] as? String ?? ""
+        if button == nil || text != buttonText {
+            button?.removeFromSuperview()
+            let made = MdFilledButton(text, height: 38, minWidth: 160, font: .systemFont(ofSize: 14, weight: .semibold),
+                                      radius: 19)
+            addSubview(made)
+            button = made
+            buttonText = text
+        }
+        let busy = state["busy"] as? Bool == true
+        // Busy: a spinner in the button's place (system authentication or
+        // the PIN sheet is up).
+        button?.setEnabled(!busy) { [weak self] in self?.send("unlock") }
+        button?.isHidden = busy
+        spinner.isHidden = !busy
+        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        error.stringValue = state["error"] as? String ?? ""
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        desc.preferredMaxLayoutWidth = min(320, width - 40)
+        let descSize = desc.fittingSize
+        let titleHeight = ceil(title.fittingSize.height)
+        // 64 circle, 18, title, 8, text, 24, 38 button, 30 error line.
+        let total = 64 + 18 + titleHeight + 8 + ceil(descSize.height) + 24 + 38 + 30
+        var y = max(44, (bounds.height - total) / 2)
+        circle.frame = NSRect(x: (width - 64) / 2, y: y, width: 64, height: 64)
+        glyph.frame = circle.bounds
+        y += 64 + 18
+        title.frame = NSRect(x: 20, y: y, width: width - 40, height: titleHeight)
+        y += titleHeight + 8
+        let descWidth = min(320, width - 40)
+        desc.frame = NSRect(x: (width - descWidth) / 2, y: y, width: descWidth, height: ceil(descSize.height))
+        y += ceil(descSize.height) + 24
+        if let button = button {
+            button.frame.origin = NSPoint(x: (width - button.frame.width) / 2, y: y)
+            spinner.frame = NSRect(x: (width - 16) / 2, y: y + 11, width: 16, height: 16)
+        }
+        y += 38 + 12
+        error.frame = NSRect(x: 20, y: y, width: width - 40, height: 16)
+    }
+}
+
+/// Small rounded text button (被控详情: 断开远控 / 断开所有远控).
+private final class MdPill: MdHotView {
+    private let title: NSTextField
+    private let rest: NSColor, hot: NSColor
+    private var enabled = true
+
+    init(_ text: String, rest: UInt32, hot: UInt32) {
+        title = MdShellStyle.label(text, .systemFont(ofSize: 12.5, weight: .medium), MdShellStyle.text)
+        self.rest = NSColor(md: rest)
+        self.hot = NSColor(md: hot)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 4
+        title.alignment = .center
+        addSubview(title)
+        frame.size = NSSize(width: ceil(title.fittingSize.width) + 20, height: 26)
+        paint()
+        onHover = { [weak self] _ in self?.paint() }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func setEnabled(_ on: Bool, action: (() -> Void)?) {
+        enabled = on
+        onClick = on ? action : nil
+        title.textColor = on ? MdShellStyle.text : MdShellStyle.textMuted
+        window?.invalidateCursorRects(for: self)
+        paint()
+    }
+
+    private func paint() {
+        layer?.backgroundColor = (hovering && enabled ? hot : rest).cgColor
+    }
+
+    override func layout() {
+        super.layout()
+        let h = ceil(title.fittingSize.height)
+        title.frame = NSRect(x: 0, y: (bounds.height - h) / 2, width: bounds.width, height: h)
+    }
+}
+
+/// 本机被控中, expanded over the whole window (UU): an inset bordered panel,
+/// a blue hero with the timer, 收起 and 断开所有远控, then grey session cards.
+/// Timers tick every second, so the cards are rebuilt only when the sessions
+/// change; their duration labels are updated in place.
+private final class MdIncomingPage: MdNativePage {
+    override var kind: String { "incoming" }
+    private static let inset: CGFloat = 5, gutter: CGFloat = 40, heroHeight: CGFloat = 140
+
+    private let panel = MdFlippedView()
+    private let hero = MdFlippedView()
+    private let gradient = CAGradientLayer()
+    private let watermark = NSImageView()
+    private let title = MdShellStyle.label("", .monospacedDigitSystemFont(ofSize: 26, weight: .bold), .white)
+    private let subtitle = MdShellStyle.label("", .systemFont(ofSize: 14, weight: .medium),
+                                              NSColor.white.withAlphaComponent(0.95))
+    private let collapse = MdHotView()
+    private let collapseGlyph = NSImageView()
+    private var disconnectAll: MdPill?
+    private var disconnectAllText = ""
+    private let scroll = NSScrollView()
+    private let content = MdFlippedView()
+    private var listSignature = ""
+    private var durations: [NSTextField] = []
+    private var state: [String: Any] = [:]
+    private var builtWidth: CGFloat = -1
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.white.cgColor
+        panel.wantsLayer = true
+        panel.layer?.backgroundColor = NSColor.white.cgColor
+        panel.layer?.borderWidth = 1
+        panel.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
+        panel.layer?.cornerRadius = 6
+        panel.layer?.masksToBounds = true
+        addSubview(panel)
+        hero.wantsLayer = true
+        gradient.colors = [NSColor(md: 0x2678F6).cgColor, NSColor(md: 0x5397FF).cgColor]
+        gradient.startPoint = CGPoint(x: 0, y: 0.5)
+        gradient.endPoint = CGPoint(x: 1, y: 0.5)
+        hero.layer?.addSublayer(gradient)
+        hero.layer?.masksToBounds = true
+        watermark.image = MdShellStyle.symbol("display", 120, weight: .regular)
+        watermark.contentTintColor = NSColor.white.withAlphaComponent(0.13)
+        watermark.imageScaling = .scaleProportionallyUpOrDown
+        hero.addSubview(watermark)
+        hero.addSubview(title)
+        hero.addSubview(subtitle)
+        collapse.wantsLayer = true
+        collapse.layer?.cornerRadius = 6
+        collapseGlyph.image = MdShellStyle.symbol("arrow.down.right.and.arrow.up.left", 14, weight: .semibold)
+        collapseGlyph.contentTintColor = .white
+        collapse.addSubview(collapseGlyph)
+        collapse.onHover = { [weak self] hot in
+            self?.collapse.layer?.backgroundColor = hot ? NSColor.white.withAlphaComponent(0.18).cgColor : nil
+        }
+        collapse.onClick = { [weak self] in self?.send("collapse") }
+        hero.addSubview(collapse)
+        panel.addSubview(hero)
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.documentView = content
+        panel.addSubview(scroll)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+
+    override func update(_ state: [String: Any]) {
+        self.state = state
+        title.stringValue = state["title"] as? String ?? ""
+        subtitle.stringValue = state["subtitle"] as? String ?? ""
+        collapse.toolTip = state["collapse"] as? String
+        let busy = state["busy"] as? Bool == true
+        let allText = state["disconnectAll"] as? String ?? ""
+        if allText != disconnectAllText {
+            disconnectAll?.removeFromSuperview()
+            disconnectAll = nil
+            disconnectAllText = allText
+            if !allText.isEmpty {
+                let pill = MdPill(allText, rest: 0xFFFFFF, hot: 0xF2F5FA)
+                hero.addSubview(pill)
+                disconnectAll = pill
+            }
+        }
+        disconnectAll?.setEnabled(!busy) { [weak self] in self?.send("disconnectAll") }
+        // Rebuild the list only when something other than the timers changed.
+        var list = state
+        ["title", "subtitle"].forEach { list.removeValue(forKey: $0) }
+        let sessions = state["sessions"] as? [[String: Any]] ?? []
+        list["sessions"] = sessions.map { row -> [String: Any] in
+            var row = row
+            row.removeValue(forKey: "duration")
+            return row
+        }
+        let data = (try? JSONSerialization.data(withJSONObject: list, options: [.sortedKeys])) ?? Data()
+        let key = String(decoding: data, as: UTF8.self)
+        if key != listSignature || durations.count != sessions.count {
+            listSignature = key
+            rebuildList()
+        } else {
+            for (label, row) in zip(durations, sessions) {
+                label.stringValue = row["duration"] as? String ?? ""
+            }
+        }
+        needsLayout = true
+    }
+
+    private func rebuildList() {
+        let width = scroll.bounds.width
+        guard width > 0 else { return }
+        builtWidth = width
+        content.subviews.forEach { $0.removeFromSuperview() }
+        durations = []
+        let gutter = Self.gutter, inner = width - 2 * gutter
+        var y: CGFloat = 26
+        let heading = MdShellStyle.label(state["heading"] as? String ?? "", .systemFont(ofSize: 14, weight: .semibold),
+                                         MdShellStyle.text)
+        heading.frame = NSRect(x: gutter, y: y, width: inner, height: 18)
+        content.addSubview(heading)
+        y += 18 + 12
+        if let notice = state["notice"] as? String, !notice.isEmpty {
+            let label = MdShellStyle.label(notice, .systemFont(ofSize: 12), MdShellStyle.textSecondary)
+            label.frame = NSRect(x: gutter, y: y, width: inner, height: 16)
+            content.addSubview(label)
+            y += 16 + 12
+        }
+        let busy = state["busy"] as? Bool == true
+        for row in state["sessions"] as? [[String: Any]] ?? [] {
+            content.addSubview(card(row, frame: NSRect(x: gutter, y: y, width: inner, height: 82), busy: busy))
+            y += 82 + 10
+        }
+        y += 18
+        content.frame = NSRect(x: 0, y: 0, width: width, height: max(y, scroll.contentSize.height))
+    }
+
+    private func card(_ row: [String: Any], frame: NSRect, busy: Bool) -> NSView {
+        let card = MdFlippedView(frame: frame)
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(md: 0xF7F8FA).cgColor
+        card.layer?.cornerRadius = 6
+        card.layer?.borderWidth = 1
+        card.layer?.borderColor = NSColor(md: 0xEDEFF2).cgColor
+        let tile = NSView(frame: NSRect(x: 16, y: 21, width: 40, height: 40))
+        tile.wantsLayer = true
+        tile.layer?.cornerRadius = 8
+        tile.layer?.masksToBounds = true
+        let tileGradient = CAGradientLayer()
+        tileGradient.colors = [NSColor(md: 0x5397FF).cgColor, NSColor(md: 0x2678F6).cgColor]
+        tileGradient.startPoint = CGPoint(x: 0, y: 1)
+        tileGradient.endPoint = CGPoint(x: 1, y: 0)
+        tileGradient.frame = tile.bounds
+        tile.layer?.addSublayer(tileGradient)
+        let glyph = NSImageView(frame: tile.bounds)
+        glyph.image = MdShellStyle.symbol(row["symbol"] as? String ?? "desktopcomputer", 18, weight: .medium)
+        glyph.contentTintColor = .white
+        tile.addSubview(glyph)
+        card.addSubview(tile)
+        // Trailing: 断开远控 pill, or a hint when sessions are not listed.
+        var right = frame.width - 16
+        if let text = row["disconnect"] as? String, !text.isEmpty, let id = row["id"] as? Int {
+            let pill = MdPill(text, rest: 0xEBEDF0, hot: 0xE1E4E8)
+            pill.setEnabled(!busy) { [weak self] in self?.send("disconnect", id) }
+            pill.frame.origin = NSPoint(x: right - pill.frame.width, y: (82 - 26) / 2)
+            card.addSubview(pill)
+            right = pill.frame.minX - 12
+        } else if let text = row["trailing"] as? String, !text.isEmpty {
+            let label = MdShellStyle.label(text, .systemFont(ofSize: 12), MdShellStyle.textMuted)
+            let w = min(ceil(label.fittingSize.width) + 2, frame.width / 2)
+            label.frame = NSRect(x: right - w, y: 33, width: w, height: 16)
+            card.addSubview(label)
+            right = label.frame.minX - 12
+        }
+        let textX: CGFloat = 16 + 40 + 12, textWidth = max(0, right - textX)
+        let name = MdShellStyle.label(row["title"] as? String ?? "", .systemFont(ofSize: 14, weight: .medium),
+                                      MdShellStyle.text)
+        name.frame = NSRect(x: textX, y: 20, width: textWidth, height: 18)
+        card.addSubview(name)
+        let kind = MdShellStyle.label(row["kind"] as? String ?? "", .systemFont(ofSize: 12), MdShellStyle.textSecondary)
+        let kindWidth = min(ceil(kind.fittingSize.width) + 2, textWidth / 2)
+        kind.frame = NSRect(x: textX, y: 44, width: kindWidth, height: 16)
+        card.addSubview(kind)
+        let bar = NSView(frame: NSRect(x: kind.frame.maxX + 8, y: 47, width: 1, height: 10))
+        bar.wantsLayer = true
+        bar.layer?.backgroundColor = NSColor(md: 0xD5D8DD).cgColor
+        card.addSubview(bar)
+        let duration = MdShellStyle.label(row["duration"] as? String ?? "",
+                                          .monospacedDigitSystemFont(ofSize: 12, weight: .regular),
+                                          MdShellStyle.textSecondary)
+        duration.frame = NSRect(x: bar.frame.maxX + 8, y: 44, width: max(0, textX + textWidth - bar.frame.maxX - 8),
+                                height: 16)
+        card.addSubview(duration)
+        durations.append(duration)
+        return card
+    }
+
+    override func layout() {
+        super.layout()
+        let inset = Self.inset, top: CGFloat = 46
+        panel.frame = NSRect(x: inset, y: top, width: max(0, bounds.width - 2 * inset),
+                             height: max(0, bounds.height - top - inset))
+        let width = panel.bounds.width, heroHeight = Self.heroHeight, gutter = Self.gutter
+        hero.frame = NSRect(x: 0, y: 0, width: width, height: heroHeight)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradient.frame = hero.bounds
+        CATransaction.commit()
+        // Big faint mark, cropped by the hero's bottom edge.
+        watermark.frame = NSRect(x: width - 54 - 150, y: heroHeight + 26 - 150, width: 150, height: 150)
+        let titleHeight = ceil(title.fittingSize.height), subHeight = ceil(subtitle.fittingSize.height)
+        var y = (heroHeight - titleHeight - 10 - subHeight) / 2
+        title.frame = NSRect(x: gutter, y: y, width: max(0, width - 2 * gutter), height: titleHeight)
+        y += titleHeight + 10
+        subtitle.frame = NSRect(x: gutter, y: y, width: max(0, width - 2 * gutter), height: subHeight)
+        collapse.frame = NSRect(x: width - 12 - 28, y: 10, width: 28, height: 28)
+        collapseGlyph.frame = collapse.bounds
+        if let pill = disconnectAll {
+            pill.frame.origin = NSPoint(x: width - gutter - pill.frame.width, y: heroHeight - 38 - 26)
+        }
+        scroll.frame = NSRect(x: 0, y: heroHeight, width: width, height: max(0, panel.bounds.height - heroHeight))
+        if builtWidth != scroll.bounds.width { rebuildList() }
+    }
 }
 
 /// A vertically scrolling page whose content is rebuilt from the state.

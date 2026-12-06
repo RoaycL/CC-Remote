@@ -4000,8 +4000,24 @@ def patch_wake(overlay, brand):
         await reset(resetOther: true);
       } finally {
         MdWakeAgent.instance.afterLogout();
+        if (tag != null) gFFI.dialogManager.dismissByTag(tag);
+      }''',
+        previous='''      try {
+        await reset(resetOther: true);
+      } finally {
+        MdWakeAgent.instance.afterLogout();
         gFFI.dialogManager.dismissByTag(tag);
       }''',
+    )
+    overlay.literal(
+        "flutter/lib/models/user_model.dart", "logout without the Flutter Waiting dialog",
+        '''  Future<void> logOut({String? apiServer}) async {
+    final tag = gFFI.dialogManager.showLoading(translate('Waiting'));''',
+        '''  Future<void> logOut({String? apiServer, bool showWaiting = true}) async {
+    // MyDesk: macOS shows its own native progress sheet instead.
+    final tag = showWaiting
+        ? gFFI.dialogManager.showLoading(translate('Waiting'))
+        : null;''',
     )
     overlay.literal(
         "flutter/lib/models/user_model.dart", "invalidate incoming-session reads on account reset",
@@ -7616,6 +7632,68 @@ fn take_fast_refresh(
             }''')
 
 
+def patch_native_bot_toasts(overlay):
+    """Account / address book toasts go through mdBotToast (native HUD on
+    macOS with the native shell; BotToast otherwise)."""
+    imp = "import 'package:bot_toast/bot_toast.dart';\n"
+    for path, count in (("flutter/lib/models/user_model.dart", 1),
+                        ("flutter/lib/models/ab_model.dart", 14)):
+        overlay.literal(
+            path, "MyDesk native toast import", imp,
+            "// ignore: unused_import\n" + imp +
+            "import '../mydesk/native/md_native.dart' show mdBotToast; // MYDESK_UI\n",
+        )
+        overlay.literal(path, "MyDesk native toasts", "BotToast.showText(",
+                        "mdBotToast(", count=count)
+
+
+def patch_shared_login_and_password_dialogs(overlay):
+    # The native login sheet (flutter/lib/mydesk/account/md_login_sheet.dart)
+    # shares the in-flight login with upstream callers of loginDialog().
+    overlay.literal(
+        "flutter/lib/common/widgets/login.dart",
+        "share one in-flight login between Flutter and native presenters",
+        """// call this directly
+Future<bool?> loginDialog() {
+  final activeDialog = _activeLoginDialog;
+  if (activeDialog != null) {
+    return activeDialog;
+  }
+  final dialog = _openLoginDialogOnce();
+  _activeLoginDialog = dialog;
+  return dialog;
+}
+
+Future<bool?> _openLoginDialogOnce() async {
+  try {
+    return await _openLoginDialog();
+  } finally {""",
+        """/// Shares one in-flight login between Flutter and native presenters.
+Future<bool?> loginDialog({
+  Future<bool?> Function(Future<bool?> Function())? present,
+}) {
+  final activeDialog = _activeLoginDialog;
+  if (activeDialog != null) {
+    return activeDialog;
+  }
+  final dialog = _openLoginDialogOnce(present);
+  _activeLoginDialog = dialog;
+  return dialog;
+}
+
+Future<bool?> _openLoginDialogOnce(
+    Future<bool?> Function(Future<bool?> Function())? present) async {
+  try {
+    return await (present?.call(_openLoginDialog) ?? _openLoginDialog());
+  } finally {""")
+    # Callers can wait until the dialog is open (it was fire-and-forget).
+    overlay.literal(
+        "flutter/lib/desktop/pages/desktop_home_page.dart",
+        "setPasswordDialog returns its future",
+        "void setPasswordDialog({VoidCallback? notEmptyCallback}) async {",
+        "Future<void> setPasswordDialog({VoidCallback? notEmptyCallback}) async {")
+
+
 def patch_macos_clipboard(overlay):
     old = """        let _lock = ARBOARD_MTX.lock().unwrap();
         let data = self.get_formats(formats)?;
@@ -8476,6 +8554,8 @@ def main():
         patch_macos_sysinfo(overlay)
         patch_macos_quartz_capturer(overlay)
         patch_macos_clipboard(overlay)
+        patch_shared_login_and_password_dialogs(overlay)
+        patch_native_bot_toasts(overlay)
         patch_servers(overlay, brand)
         patch_icons(overlay)
         patch_incoming_sessions(overlay)

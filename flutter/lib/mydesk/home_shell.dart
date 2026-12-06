@@ -6,8 +6,6 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show gFFI, isMacOS, isWindows;
-import 'package:flutter_hbb/common/widgets/login.dart'
-    show loginDialog;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
@@ -37,13 +35,15 @@ import 'server_config.dart' show MdServerSettings;
 import 'settings/settings_model.dart' show MdSettings;
 import 'widgets/setup_cards.dart' show MdSetupState;
 import 'security/app_lock.dart';
+import 'security/lock_native.dart';
 import 'update.dart' show mdUpdatePending;
 import 'updater/update_model.dart';
 import 'wake/wake_model.dart' show MdWake;
 import 'wallpaper/wallpaper_service.dart' show MdWallpapers;
-import 'widgets/incoming_banner.dart' show MdIncomingState;
+import 'widgets/incoming_banner.dart' show MdIncomingNative, MdIncomingState;
 import 'widgets/service_reload_notice.dart' show MdServiceReload;
 import 'widgets/top_bar.dart' show mdPeerMenuItems, mdPeerMenuRun;
+import 'account/md_login_sheet.dart';
 
 /// The page shown for [s] (account falls back to assist when logged out),
 /// its peer and its top-bar title. Shared with the Flutter top bar.
@@ -106,6 +106,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     MdDevices.instance,
     MdIncomingState.instance,
     MdAppLock.instance,
+    MdLockNative.instance,
     MdRemoteSessions.instance,
     MdServiceReload.instance,
     MdUpdateModel.instance,
@@ -158,6 +159,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       for (final source in _sources) {
         source.addListener(shellChanged);
       }
+      MdIncomingState.instance.ticker.addListener(_incomingTick);
       MdRemoteSessions.instance.watch();
       MdServiceReload.instance.start();
       final user = gFFI.userModel;
@@ -179,12 +181,36 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     for (final source in _sources) {
       source.removeListener(shellChanged);
     }
+    MdIncomingState.instance.ticker.removeListener(_incomingTick);
     for (final sub in _subs) {
       unawaited(sub.cancel());
     }
     MdRemoteSessions.instance.unwatch();
     _showNative(null);
     MdShell.off();
+  }
+
+  /// Hide the (transparent) Flutter view while a native page fills the
+  /// content area and nothing Flutter is up (dialogs, popovers, forms):
+  /// clicks, scrolling and the cursor then go straight to the native views.
+  /// Local option md-hide-flutter=N keeps it visible.
+  bool _hideFlutter(MdShellRouteObserver routes, {bool native = true}) {
+    final hide = native &&
+        !routes.blocked &&
+        bind.mainGetLocalOption(key: 'md-hide-flutter') != 'N';
+    MdShell.flutterHidden.value = hide;
+    return hide;
+  }
+
+  /// The expanded being-controlled page shows running timers.
+  void _incomingTick() {
+    if (_incomingNative) shellChanged();
+  }
+
+  /// macOS: the expanded being-controlled view is a native page.
+  bool get _incomingNative {
+    final incoming = MdIncomingState.instance;
+    return MdLockNative.supported && incoming.expanded && incoming.count > 0;
   }
 
   /// Re-sends the state after the current burst of changes.
@@ -195,11 +221,32 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   void _report() {
     final native = shellNativePage(shellNav) && !shellFullWindow;
     _showNative(native ? mdHomePage(shellNav).page : null);
+    final routes = MdShellRouteObserver.instance;
+    if (MdLockNative.showing) {
+      // Native lock cover over the whole window (no sidebar or top bar).
+      MdShell.update({
+        'on': true,
+        'blocked': routes.blocked,
+        'dim': routes.dim,
+        'full': MdLockNative.instance.state(),
+        'hideFlutter': _hideFlutter(routes),
+      });
+      return;
+    }
+    if (_incomingNative) {
+      MdShell.update({
+        'on': true,
+        'blocked': routes.blocked,
+        'dim': routes.dim,
+        'full': MdIncomingState.instance.nativePage(),
+        'hideFlutter': _hideFlutter(routes),
+      });
+      return;
+    }
     if (shellFullWindow) {
       MdShell.off();
       return;
     }
-    final routes = MdShellRouteObserver.instance;
     final current = mdHomePage(shellNav);
     final peer = current.peer;
     final barPeer = isWindows ? null : peer;
@@ -250,6 +297,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       },
       'tools': _tools(),
       if (shellNativePage(shellNav)) 'page': _page(current.page, peer),
+      'hideFlutter': _hideFlutter(routes, native: shellNativePage(shellNav)),
     });
   }
 
@@ -377,6 +425,16 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
 
   Future<void> _onEvent(String type, String? id, Object? value) async {
     if (!mounted) return;
+    if (MdLockNative.showing) {
+      if (type == 'page') await MdLockNative.instance.onEvent(context, id);
+      return;
+    }
+    if (_incomingNative) {
+      if (type == 'page') {
+        await MdIncomingState.instance.nativeEvent(id, value, mdRemoteBlocked);
+      }
+      return;
+    }
     switch (type) {
       case 'nav':
         if (id == null) return;
@@ -438,7 +496,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     if (await mdRemoteBlocked() || !mounted) return;
     switch (id) {
       case 'login':
-        await loginDialog();
+        await mdLogin();
         await MdDevices.instance.refreshAccount();
       case 'account':
         if (value == 1) shellGo(const MdNavState(MdNav.account));

@@ -8,6 +8,8 @@ import 'package:flutter_hbb/common/widgets/dialog.dart'
     show checkUnlockPinDialog;
 import 'package:flutter_hbb/models/platform_model.dart';
 
+import 'md_password_sheets.dart';
+
 class MdAppLock extends ChangeNotifier {
   MdAppLock._();
 
@@ -81,9 +83,14 @@ class MdAppLock extends ChangeNotifier {
       final pin = _unlockPin();
       var accepted = false;
       if (pin.isNotEmpty) {
-        await _runDialog(ctx, () {
-          checkUnlockPinDialog(pin, () => accepted = true);
-        });
+        final native = await mdNativeCheckPin(pin, parentSettings: false);
+        if (native != null) {
+          accepted = native;
+        } else if (ctx.mounted) {
+          await _runDialog(ctx, () {
+            checkUnlockPinDialog(pin, () => accepted = true);
+          });
+        }
       } else if (_canUseSystemAuth) {
         accepted = await callMainCheckSuperUserPermission();
       }

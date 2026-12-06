@@ -135,7 +135,10 @@ class MdShell {
     mdNativeToasts = false;
   }
 
-  static void off() => update(const {'on': false});
+  static void off() {
+    flutterHidden.value = false;
+    update(const {'on': false});
+  }
 
   static final _images = <String, Uint8List>{};
 
@@ -160,16 +163,31 @@ class MdShellRouteObserver extends NavigatorObserver {
   static final instance = MdShellRouteObserver._();
 
   final _routes = <Route<dynamic>>[];
+  int _formOverlays = 0;
 
   /// Bumped after a burst of route changes.
   final revision = ValueNotifier<int>(0);
   late final _revisionUpdate = MdCoalescedCallback(() => revision.value++);
 
   /// Something sits above the home route.
-  bool get blocked => _routes.length > 1;
+  bool get blocked => _formOverlays > 0 || _routes.length > 1;
+
+  /// Overlay entries do not produce navigator route callbacks.
+  Future<T> withFormOverlay<T>(Future<T> Function() show) async {
+    if (!MdShell.active.value) return show();
+    _formOverlays++;
+    _changed();
+    try {
+      return await show();
+    } finally {
+      _formOverlays--;
+      _changed();
+    }
+  }
 
   /// Opacity of the top-most barrier, 0 when it has none.
   double get dim {
+    if (_formOverlays > 0) return 0.18;
     for (final route in _routes.reversed) {
       if (route is ModalRoute && !route.opaque) {
         final color = route.barrierColor;

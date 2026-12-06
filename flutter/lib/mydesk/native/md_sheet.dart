@@ -32,20 +32,26 @@ class MdSheet {
   final MdSheetEvent _onEvent;
   final List<Listenable> _listen;
   final _done = Completer<void>();
-  bool _busy = false;
+  Completer<void>? _event;
 
   bool get closed => _done.isCompleted;
 
   /// Shows a sheet; completes when it closes. Returns false (and shows
   /// nothing) when sheets are unavailable, so callers fall back to Flutter.
   /// [build] runs again on [refresh] and whenever one of [listen] changes.
+  /// [waitForEventOnClose] lets an in-flight write finish before disposal.
+  /// [onCreate] gets the sheet right away, e.g. to close it when work that
+  /// runs meanwhile is done.
   static Future<bool> show({
     required Map<String, Object?> Function() build,
     required MdSheetEvent onEvent,
     List<Listenable> listen = const [],
+    bool waitForEventOnClose = false,
+    void Function(MdSheet sheet)? onCreate,
   }) async {
     if (!available) return false;
     final sheet = MdSheet._('$_salt-${++_next}', build, onEvent, listen);
+    onCreate?.call(sheet);
     MdShell.listen();
     MdShell.onSheetEvent = _dispatch;
     // Close the previous sheet too when it sits on another window.
@@ -55,16 +61,17 @@ class MdSheet {
       previous._finish();
     }
     _open = sheet;
+    for (final l in listen) {
+      l.addListener(sheet.refresh);
+    }
     final shown =
         await mdNativeCall<bool>('sheetShow', sheet._state()) ?? false;
     if (!shown) {
       sheet._finish();
       return false;
     }
-    for (final l in listen) {
-      l.addListener(sheet.refresh);
-    }
     await sheet._done.future;
+    if (waitForEventOnClose) await sheet._event?.future;
     return true;
   }
 
@@ -114,12 +121,13 @@ class MdSheet {
       return;
     }
     // One click at a time (a save that is still running ignores repeats).
-    if (sheet._busy) return;
-    sheet._busy = true;
+    if (sheet._event != null) return;
+    final event = sheet._event = Completer<void>();
     try {
       await sheet._onEvent(sheet, id, value);
     } finally {
-      sheet._busy = false;
+      sheet._event = null;
+      event.complete();
     }
   }
 }

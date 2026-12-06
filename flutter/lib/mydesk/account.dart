@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import 'i18n/i18n.dart';
+import 'native/md_sheet.dart';
 import 'widgets/md_dialog.dart';
 
 Future<void> openMdAccountCenter({bool register = false}) async {
@@ -59,5 +61,35 @@ Future<String> fetchMdAccountEmail(String username) async {
 Future<void> mdConfirmLogOut(BuildContext context) async {
   final ok = await showMdConfirm(context,
       title: translate('logout_tip'), message: '', confirmLabel: tr('退出登录'));
-  if (ok) await gFFI.userModel.logOut();
+  if (ok) await mdLogOut();
+}
+
+/// Logs out; on macOS a native 「正在退出登录…」 sheet replaces the Flutter
+/// Waiting dialog while the request runs.
+Future<void> mdLogOut({String? apiServer}) async {
+  if (!MdSheet.available) {
+    return gFFI.userModel.logOut(apiServer: apiServer);
+  }
+  MdSheet? sheet;
+  final showing = MdSheet.show(
+    build: () => {
+      'title': tr('正在退出登录…'),
+      'busy': true,
+      'width': 320,
+      'buttons': const <Object>[],
+    },
+    onEvent: (_, __, ___) {},
+    onCreate: (s) => sheet = s,
+  );
+  try {
+    await gFFI.userModel.logOut(apiServer: apiServer, showWaiting: false);
+  } finally {
+    // The sheet has no buttons: make sure it goes (sheetClose can race the
+    // sheetShow it follows).
+    for (var i = 0; i < 5 && sheet != null && !sheet!.closed; i++) {
+      if (i > 0) await Future<void>.delayed(const Duration(milliseconds: 200));
+      await sheet!.close();
+    }
+    unawaited(showing);
+  }
 }

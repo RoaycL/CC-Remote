@@ -3,7 +3,6 @@ import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../server_config.dart';
@@ -17,6 +16,7 @@ import '../brand.dart';
 import '../i18n/i18n.dart';
 import '../native/md_native.dart' show mdNativeCall;
 import '../widgets/remote_config_guard.dart';
+import '../account/md_login_sheet.dart';
 
 void showMdServerSettings(BuildContext context) {
   Navigator.of(
@@ -278,7 +278,7 @@ class MdServerSetupGate extends StatelessWidget {
                         if (!settings.loggedIn)
                           TextButton(
                             onPressed:
-                                settings.busy ? null : () => loginDialog(),
+                                settings.busy ? null : () => mdLogin(),
                             child: Text(tr('登录账号')),
                           ),
                         TextButton(
