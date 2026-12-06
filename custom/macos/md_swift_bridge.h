@@ -50,6 +50,15 @@ uint32_t md_bridge_version(void);
  *                        (non-blocking; up to 20 valid distinct ids per batch,
  *                         merged while a query is pending; the answer arrives
  *                         as a "peers_online" event)
+ *   - "account"          args: none                         -> {"ok": {"logged_in": bool, "username": "...", "display_name": "..."}}
+ *                        (never exposes access tokens or authorization headers)
+ *   - "query_account_devices"
+ *                        args: none                         -> {"ok": true}
+ *                        (non-blocking; at most one request in flight, with
+ *                         concurrent calls coalesced; fetches GET /api/peers
+ *                         with pageSize=100, <=100 pages, filtered to the
+ *                         signed-in user; result arrives as an
+ *                         "account_devices" event)
  *   - "get_option"       args: {"key": "..."}               -> {"ok": "<value>"}
  *   - "get_local_option" args: {"key": "..."}               -> {"ok": "<value>"}
  *   - "set_local_option" args: {"key", "value"}             -> {"ok": true}
@@ -79,12 +88,15 @@ uint32_t md_bridge_version(void);
  *     not delete favorites or other records.
  *   - Successful set_alias, set_favorite, and remove_peer calls emit
  *     {"type":"peers_changed"} to the registered event callback.
+ *   - account reads local account metadata only and never returns access
+ *     tokens or HTTP headers; query_account_devices never logs tokens or URLs
+ *     with credentials.
  *   - No connection-starting methods are exposed in this prototype.
  *
  * Blocking, timeouts & panic behavior:
- *   - app_version: non-blocking in-memory read.
- *   - get_option / get_local_option: in-memory lock read (first call in a
- *     process may perform a synchronous local config file load, typically
+ *   - app_version / query_onlines / query_account_devices: non-blocking.
+ *   - get_option / get_local_option / account: in-memory lock read (first call
+ *     in a process may perform a synchronous local config file load, typically
  *     <10ms).
  *   - peers / set_local_option / set_alias / set_favorite / remove_peer:
  *     synchronous local config disk I/O (typically milliseconds; bounded by
@@ -121,7 +133,9 @@ void md_bridge_free(char *ptr);
  *   event_json - NUL-terminated UTF-8 JSON object describing the event
  *                (e.g. {"type":"peers_changed"} or
  *                 {"type":"online_state","status_num":1,"online":true} or
- *                 {"type":"peers_online","onlines":[...],"offlines":[...]}).
+ *                 {"type":"peers_online","onlines":[...],"offlines":[...]} or
+ *                 {"type":"account_devices","devices":[{"id","alias","hostname","username","platform","online"?}]} or
+ *                 {"type":"account_devices","error":"..."}).
  *                Borrowed ONLY for the duration of the callback; copy before
  *                returning or hopping to another thread.
  *   ctx        - Opaque pointer supplied to md_bridge_set_callback().
@@ -152,11 +166,13 @@ typedef void (*md_bridge_event_cb)(const char *event_json, void *ctx);
  *   - Do not synchronously wait inside an event callback on another thread
  *     that calls md_bridge_set_callback(), as that would deadlock the drain.
  *
- * Event sources (custom/md_bridge_events.rs, custom/md_bridge_onlines.rs):
+ * Event sources (custom/md_bridge_events.rs, custom/md_bridge_onlines.rs,
+ * custom/md_bridge_account.rs):
  *   online_state on main-process rendezvous status transitions;
  *   peers_changed after favorites writes, relay favorites refreshes and peer
  *   config file changes (coalesced, 250 ms quiet window), and after the
- *   bridge's own peer write methods; peers_online after query_onlines.
+ *   bridge's own peer write methods; peers_online after query_onlines;
+ *   account_devices after query_account_devices.
  */
 void md_bridge_set_callback(md_bridge_event_cb cb, void *ctx);
 

@@ -80,6 +80,36 @@ do {
     fail("MdBridgePeer compatibility decode failed: \(error)")
 }
 
+// Read-only account check (no network request; print booleans only).
+do {
+    let account = try bridge.account()
+    if !account.loggedIn && (!account.username.isEmpty || !account.displayName.isEmpty) {
+        fail("account() returned user fields while logged_in is false")
+    }
+    print("account: logged_in=\(account.loggedIn ? "yes" : "no")")
+} catch {
+    fail("account() threw unexpected error: \(error)")
+}
+
+// Verify account_devices event decoding (success and error payloads) in memory.
+do {
+    let okJSON = "{\"type\":\"account_devices\",\"devices\":[{\"id\":\"111222333\",\"alias\":\"\",\"hostname\":\"h\",\"username\":\"u\",\"platform\":\"Mac OS\"}]}"
+    guard case .accountDevices(let devices, let error)? = MdBridgeEvent.decode(from: okJSON),
+          error == nil,
+          devices.count == 1,
+          devices[0].platform == "Mac OS",
+          devices[0].online == nil else {
+        fail("account_devices success event decode mismatch")
+    }
+    let errJSON = "{\"type\":\"account_devices\",\"error\":\"not logged in\"}"
+    guard case .accountDevices(let errDevices, let errMsg)? = MdBridgeEvent.decode(from: errJSON),
+          errDevices.isEmpty,
+          errMsg == "not logged in" else {
+        fail("account_devices error event decode mismatch")
+    }
+    print("account_devices_event_decode: ok")
+}
+
 do {
     let audioOpt = try bridge.option("enable-audio")
     print("option(enable-audio): \(formatOptionalValue(audioOpt))")
