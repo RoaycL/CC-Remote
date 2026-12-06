@@ -52,30 +52,35 @@ Future<MdAlertReply?> mdNativeAlert({
   Object? owner,
 }) async {
   if (!mdNativeAvailable) return null;
-  final token = Object();
-  final entry = (owner: owner, token: token);
+  final id = 'a${++_alertSeq}';
+  final entry = (owner: owner, id: id);
   _alerts.add(entry);
   try {
-    return await _alertCall(title, message, buttons, style, cancel, destructive,
-        checkbox, checked, input, countdown);
+    return await _alertCall(id, title, message, buttons, style, cancel,
+        destructive, checkbox, checked, input, countdown);
   } finally {
     _alerts.remove(entry);
   }
 }
 
 /// Open alerts, oldest first (AppKit stacks a newer one on top).
-final _alerts = <({Object? owner, Object token})>[];
+final _alerts = <({Object? owner, String id})>[];
+var _alertSeq = 0;
 
 /// Closes the native alerts only if [owner] (e.g. a session's dialog
 /// manager) opened one of them, so another tab's dismissAll leaves them
 /// alone — also when a later alert of someone else is stacked on top.
 void mdNativeDismissFor(Object owner) {
-  if (!_alerts.any((a) => identical(a.owner, owner))) return;
-  _alerts.clear();
-  mdNativeDismissAlerts();
+  final ids = [
+    for (final a in _alerts)
+      if (identical(a.owner, owner)) a.id
+  ];
+  if (ids.isEmpty) return;
+  mdNativeCall<void>('dismissAlerts', {'ids': ids});
 }
 
 Future<MdAlertReply?> _alertCall(
+  String id,
   String title,
   String message,
   List<String> buttons,
@@ -88,6 +93,7 @@ Future<MdAlertReply?> _alertCall(
   ({int index, int seconds, bool auto})? countdown,
 ) async {
   final reply = await mdNativeCall<Map<Object?, Object?>>('alert', {
+    'id': id,
     'title': title,
     'message': message,
     'buttons': buttons,

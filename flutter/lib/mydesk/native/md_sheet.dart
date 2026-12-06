@@ -46,7 +46,8 @@ class MdSheet {
     final sheet = MdSheet._('$_salt-${++_next}', build, onEvent, listen);
     MdShell.listen();
     MdShell.onSheetEvent = _dispatch;
-    _open?._finish();
+    // Close the previous sheet too when it sits on another window.
+    _open?.close();
     _open = sheet;
     final shown =
         await mdNativeCall<bool>('sheetShow', sheet._state()) ?? false;

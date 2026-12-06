@@ -101,11 +101,26 @@ enum MdNative {
                 while let sheet = target.attachedSheet { target = sheet }
                 MdNativeAlert.show(args, on: target) { result($0) }
             case "dismissAlerts":
+                // The window and its stacked sheets, bottom first.
+                var chain: [NSWindow] = []
                 var window = registrar.view?.window
                 while let current = window {
+                    chain.append(current)
                     window = current.attachedSheet
-                    MdNativeAlert.dismiss(on: current)
                 }
+                // With "ids", start at the lowest alert among them; the ones
+                // stacked above it go too (they would be left hanging).
+                var start = 0
+                if let ids = (call.arguments as? [String: Any])?["ids"] as? [String] {
+                    guard let index = chain.firstIndex(where: {
+                        MdNativeAlert.id(on: $0).map(ids.contains) == true
+                    }) else {
+                        result(nil)
+                        return
+                    }
+                    start = index
+                }
+                for current in chain[start...].reversed() { MdNativeAlert.dismiss(on: current) }
                 result(nil)
             default:
                 result(FlutterMethodNotImplemented)
@@ -294,6 +309,7 @@ final class MdNativeMenu: NSObject {
 final class MdNativeAlert: NSObject {
     private static var live: [ObjectIdentifier: MdNativeAlert] = [:]
     private let alert = NSAlert()
+    private var alertId = ""
     private var field: NSTextField?
     private var timer: Timer?
 
@@ -301,6 +317,7 @@ final class MdNativeAlert: NSObject {
                      done: @escaping ([String: Any]) -> Void) {
         dismiss(on: window)
         let sheet = MdNativeAlert()
+        sheet.alertId = args["id"] as? String ?? ""
         sheet.configure(args)
         let key = ObjectIdentifier(window)
         live[key] = sheet
@@ -318,6 +335,10 @@ final class MdNativeAlert: NSObject {
         if let field = sheet.field {
             sheet.alert.window.makeFirstResponder(field)
         }
+    }
+
+    static func id(on window: NSWindow) -> String? {
+        live[ObjectIdentifier(window)]?.alertId
     }
 
     static func dismiss(on window: NSWindow) {

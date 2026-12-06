@@ -3241,7 +3241,8 @@ final class MdFormSheet: NSObject {
     private let form = MdForm()
     private let scroll = NSScrollView()
     private var state: [String: Any] = [:]
-    private var token = ""
+    private var token = ""          // registry key
+    private var dartToken: Any = ""  // what Flutter sent
 
     static func show(_ state: [String: Any], channel: FlutterMethodChannel, parent: NSWindow?) -> Bool {
         // "parent": "settings" puts the sheet on the native settings window.
@@ -3254,7 +3255,8 @@ final class MdFormSheet: NSObject {
         // A newer sheet on the same window replaces the old one.
         for old in sheets.values where old.parent === parent { old.close(notify: true) }
         let sheet = MdFormSheet(channel: channel, parent: parent)
-        sheet.token = "\(state["sheet"] ?? "")"
+        sheet.token = key(channel, state["sheet"])
+        sheet.dartToken = state["sheet"] ?? ""
         sheets[sheet.token] = sheet
         sheet.update(state)
         parent.beginSheet(sheet.panel) { [weak sheet] _ in
@@ -3269,13 +3271,18 @@ final class MdFormSheet: NSObject {
 
     /// Updates the sheet the state's token names (ignored once it closed).
     static func update(_ state: [String: Any], channel: FlutterMethodChannel) {
-        guard let sheet = sheets["\(state["sheet"] ?? "")"], sheet.channel === channel else { return }
+        guard let sheet = sheets[key(channel, state["sheet"])] else { return }
         sheet.update(state)
     }
 
     static func close(_ token: Any?, channel: FlutterMethodChannel) {
-        guard let sheet = sheets["\(token ?? "")"], sheet.channel === channel else { return }
+        guard let sheet = sheets[key(channel, token)] else { return }
         sheet.close(notify: false)
+    }
+
+    /// Registry key: the engine's channel plus its token.
+    private static func key(_ channel: FlutterMethodChannel, _ token: Any?) -> String {
+        "\(ObjectIdentifier(channel).hashValue):\(token ?? "")"
     }
 
     private init(channel: FlutterMethodChannel, parent: NSWindow) {
@@ -3331,7 +3338,7 @@ final class MdFormSheet: NSObject {
     }
 
     private func send(_ id: String, _ value: Any? = nil) {
-        var args: [String: Any] = ["sheet": token, "id": id]
+        var args: [String: Any] = ["sheet": dartToken, "id": id]
         if let value = value { args["value"] = value }
         channel?.invokeMethod("sheetEvent", arguments: args)
     }
