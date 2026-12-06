@@ -544,4 +544,48 @@ final class MdNativeAlert: NSObject {
         self.timer = timer
     }
 }
+
+/// ⌘Q / Dock quit ends this run only (UU Remote, like the Windows tray's
+/// 退出): the background service is paused behind one administrator prompt
+/// (custom/macos_service_recovery.rs) and comes back at the next boot or
+/// launch. Logout / restart / shutdown and quits the app makes itself
+/// (updates, uninstall) quit straight away; a cancelled prompt keeps the app.
+enum MdQuit {
+    private static var pausing = false
+    private static var paused = false
+
+    private typealias Fn = @convention(c) () -> Bool
+
+    private static func symbol(_ name: String) -> Fn? {
+        guard let pointer = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { return nil }
+        return unsafeBitCast(pointer, to: Fn.self)
+    }
+
+    /// The system asks every app to quit at logout, restart and shutdown.
+    private static var systemQuit: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventClass == kCoreEventClass, event.eventID == kAEQuitApplication,
+              let reason = event.attributeDescriptor(forKeyword: kAEQuitReason) else { return false }
+        return [kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAEShowShutdownDialog,
+                kAERestart, kAEShutDown].contains(reason.enumCodeValue)
+    }
+
+    static func shouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
+        if paused || systemQuit || symbol("md_quit_is_programmatic")?() != false {
+            return .terminateNow
+        }
+        guard let quit = symbol("md_quit_services_for_run") else { return .terminateNow }
+        guard !pausing else { return .terminateCancel }
+        pausing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = quit()
+            DispatchQueue.main.async {
+                pausing = false
+                paused = ok
+                app.reply(toApplicationShouldTerminate: ok)
+            }
+        }
+        return .terminateLater
+    }
+}
 // MYDESK_NATIVE_END
