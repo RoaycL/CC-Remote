@@ -2,6 +2,9 @@ name: CC-Remote WinUI W0 prototype
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - 'winui/**'
 
 permissions:
   contents: read
