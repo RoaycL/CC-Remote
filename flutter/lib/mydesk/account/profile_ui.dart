@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common.dart' show gFFI, showToast;
 import 'package:get/get.dart';
 
 import '../i18n/i18n.dart';
+import '../native/md_sheet.dart';
 import '../theme.dart';
 import '../widgets/md_dialog.dart';
 import 'profile.dart';
@@ -130,6 +131,72 @@ String mdProfileErrorText(Object e) {
 
 /// 修改昵称 dialog. Returns true when saved.
 Future<bool> showMdNicknameDialog(BuildContext context) async {
+  // macOS: a native sheet (the length is checked on 保存).
+  final user = gFFI.userModel;
+  final username = user.userName.value;
+  final current = user.displayName.value.trim();
+  final initial = current == username ? '' : current;
+  var busy = false, done = false;
+  String? error;
+  final native = await MdSheet.show(
+    build: () => {
+      'title': tr('修改昵称'),
+      'width': 400,
+      'message': tr('昵称会显示在你的设备和网页版里，登录仍使用用户名 {0}。', [username]),
+      'groups': [
+        {
+          'footer': tr('留空则显示用户名'),
+          'rows': [
+            {
+              't': 'field',
+              'id': 'name',
+              'label': '',
+              'placeholder': username,
+              'value': initial,
+              'rev': '0',
+            },
+          ],
+        },
+      ],
+      if (error != null) 'error': error,
+      'buttons': [
+        {'id': 'cancel', 'label': tr('取消'), 'cancel': true},
+        {
+          'id': 'save',
+          'label': busy ? tr('正在保存…') : tr('保存'),
+          'primary': true,
+          'enabled': !busy,
+        },
+      ],
+    },
+    onEvent: (sheet, id, value) async {
+      if (id == 'cancel') return sheet.close();
+      if (id != 'save') return;
+      final text = mdSheetField(value, 'name').trim();
+      if (text == initial) return sheet.close();
+      if (text.characters.length > kMdNicknameMax) {
+        error = tr('昵称最多 {0} 个字', [kMdNicknameMax]);
+        return sheet.refresh();
+      }
+      busy = true;
+      error = null;
+      sheet.refresh();
+      try {
+        await MdProfile.setNickname(text);
+        done = true;
+        sheet.close();
+        showToast(text.isEmpty ? tr('已恢复为用户名') : tr('昵称已更新'));
+      } catch (e) {
+        busy = false;
+        error = e is MdProfileError && e.kind == MdProfileErrorKind.invalid
+            ? tr('昵称不能包含换行或特殊控制字符')
+            : mdProfileErrorText(e);
+        sheet.refresh();
+      }
+    },
+  );
+  if (native) return done;
+  if (!context.mounted) return false;
   final saved = await showMdDialog<bool>(
     context,
     builder: (_) => const _NicknameDialog(),

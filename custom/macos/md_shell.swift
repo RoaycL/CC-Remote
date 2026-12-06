@@ -2892,10 +2892,14 @@ final class MdForm: NSObject {
 
     private func fieldRow(_ row: [String: Any], width: CGFloat) -> NSView {
         let view = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 38))
-        let label = MdShellStyle.label(row["label"] as? String ?? "", .systemFont(ofSize: 13, weight: .medium),
-                                       MdShellStyle.text)
-        label.frame = NSRect(x: 14, y: 10, width: fieldLabelWidth, height: 18)
-        view.addSubview(label)
+        // Without a label the field fills the row.
+        let text = row["label"] as? String ?? ""
+        let fieldX: CGFloat = text.isEmpty ? 10 : 14 + fieldLabelWidth
+        if !text.isEmpty {
+            let label = MdShellStyle.label(text, .systemFont(ofSize: 13, weight: .medium), MdShellStyle.text)
+            label.frame = NSRect(x: 14, y: 10, width: fieldLabelWidth, height: 18)
+            view.addSubview(label)
+        }
         let id = row["id"] as? String ?? ""
         let rev = row["rev"] as? String ?? ""
         let secure = row["secure"] as? Bool == true
@@ -2913,7 +2917,7 @@ final class MdForm: NSObject {
         let field = entry!.field
         fields[id] = entry
         field.placeholderString = row["placeholder"] as? String
-        field.frame = NSRect(x: 14 + fieldLabelWidth, y: 8, width: width - 14 - fieldLabelWidth - 14, height: 22)
+        field.frame = NSRect(x: fieldX, y: 8, width: width - fieldX - (text.isEmpty ? 10 : 14), height: 22)
         view.addSubview(field)
         return view
     }
