@@ -217,10 +217,8 @@ public enum MdBridgeEvent: Equatable {
 /// Swift wrapper over the macOS C-ABI bridge (`custom/macos/md_swift_bridge.h`).
 ///
 /// Exposed as a single shared instance (`MdBridge.shared`) matching Rust's
-/// single global callback slot. Unregistering (`onEvent = nil`) calls
-/// `md_bridge_set_callback(nil, nil)`, which waits for any in-flight C event
-/// deliveries to finish before returning (unless called re-entrantly from the
-/// callback thread).
+/// single global callback slot. The stage 2 handler and per-window observers
+/// share that slot, which is unregistered when the last listener leaves.
 ///
 /// Blocking note: `myId()` runs IPC on Rust's dedicated bridge worker with a 5s
 /// timeout; `peers()`, `setLocalOption(_:_:)`, `setAlias(_:_:)`,
@@ -266,6 +264,7 @@ public final class MdBridge {
 
     private let lock = NSLock()
     private var eventHandler: ((MdBridgeEvent) -> Void)?
+    private var eventObservers: [UUID: (MdBridgeEvent) -> Void] = [:]
     private var isCallbackRegistered = false
 
     public var onEvent: ((MdBridgeEvent) -> Void)? {
@@ -275,18 +274,40 @@ public final class MdBridge {
             return eventHandler
         }
         set {
-            guard let symbols = Self.symbols else { return }
             lock.lock()
             eventHandler = newValue
-            if newValue != nil && !isCallbackRegistered {
-                isCallbackRegistered = true
-                let ctx = Unmanaged.passUnretained(self).toOpaque()
-                symbols.setCallback(MdBridge.eventTrampoline, ctx)
-            } else if newValue == nil && isCallbackRegistered {
-                isCallbackRegistered = false
-                symbols.setCallback(nil, nil)
-            }
+            updateCallbackRegistration()
             lock.unlock()
+        }
+    }
+
+    @discardableResult
+    public func addEventObserver(_ observer: @escaping (MdBridgeEvent) -> Void) -> UUID {
+        let id = UUID()
+        lock.lock()
+        eventObservers[id] = observer
+        updateCallbackRegistration()
+        lock.unlock()
+        return id
+    }
+
+    public func removeEventObserver(_ id: UUID) {
+        lock.lock()
+        eventObservers.removeValue(forKey: id)
+        updateCallbackRegistration()
+        lock.unlock()
+    }
+
+    private func updateCallbackRegistration() {
+        guard let symbols = Self.symbols else { return }
+        let needed = eventHandler != nil || !eventObservers.isEmpty
+        guard needed != isCallbackRegistered else { return }
+        isCallbackRegistered = needed
+        if needed {
+            let ctx = Unmanaged.passUnretained(self).toOpaque()
+            symbols.setCallback(MdBridge.eventTrampoline, ctx)
+        } else {
+            symbols.setCallback(nil, nil)
         }
     }
 
@@ -401,15 +422,41 @@ public final class MdBridge {
 
     public static let fileTransferBridgeOption = "md-native-file-transfer-bridge"
 
+    func openFileTransferWindow(_ id: UUID) throws {
+        try setFileTransferWindow(id, open: true)
+    }
+
+    func closeFileTransferWindow(_ id: UUID) throws {
+        try setFileTransferWindow(id, open: false)
+    }
+
+    private func setFileTransferWindow(_ id: UUID, open: Bool) throws {
+        let ok: Bool = try call("file_transfer_window", args: FileTransferWindowArgs(
+            windowID: id, open: open
+        ))
+        if !ok { throw MdBridgeError.decode("file_transfer_window returned ok=false") }
+    }
+
+    private struct FileTransferWindowArgs: Encodable {
+        let windowID: UUID
+        let open: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case windowID = "window_id"
+            case open
+        }
+    }
+
     public func fileTransferSessions() throws -> [MdBridgeFileTransferSession] {
         try call("file_transfer_sessions")
     }
 
     /// Register the request ID with the event consumer before submitting it.
     public func requestFileTransferLocalDirectory(
-        requestID: UUID, path: String, includeHidden: Bool
+        requestID: UUID, path: String, includeHidden: Bool, windowID: UUID? = nil
     ) throws {
-        let args = LocalDirectoryArgs(requestID: requestID, path: path, includeHidden: includeHidden)
+        let args = LocalDirectoryArgs(requestID: requestID, path: path, includeHidden: includeHidden,
+                                      windowID: windowID)
         let ok: Bool = try call("file_transfer_read_local_directory", args: args)
         if !ok {
             throw MdBridgeError.decode("file_transfer_read_local_directory returned ok=false")
@@ -420,11 +467,13 @@ public final class MdBridge {
         let requestID: UUID
         let path: String
         let includeHidden: Bool
+        let windowID: UUID?
 
         private enum CodingKeys: String, CodingKey {
             case requestID = "request_id"
             case path
             case includeHidden = "include_hidden"
+            case windowID = "window_id"
         }
     }
 
@@ -512,10 +561,10 @@ public final class MdBridge {
         return ok
     }
 
-    private func currentEventHandler() -> ((MdBridgeEvent) -> Void)? {
+    private func currentEventHandlers() -> [(MdBridgeEvent) -> Void] {
         lock.lock()
         defer { lock.unlock() }
-        return eventHandler
+        return [eventHandler].compactMap { $0 } + Array(eventObservers.values)
     }
 
     private static let eventTrampoline: @convention(c) (
@@ -531,10 +580,8 @@ public final class MdBridge {
         }
         let bridge = Unmanaged<MdBridge>.fromOpaque(rawCtx).takeUnretainedValue()
         DispatchQueue.main.async { [weak bridge] in
-            guard let bridge = bridge, let handler = bridge.currentEventHandler() else {
-                return
-            }
-            handler(event)
+            guard let bridge = bridge else { return }
+            for handler in bridge.currentEventHandlers() { handler(event) }
         }
     }
 }

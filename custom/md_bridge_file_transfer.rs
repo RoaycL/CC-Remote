@@ -3,12 +3,49 @@ use base::fs;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeSet,
     path::Path,
     sync::{mpsc::TrySendError, Mutex},
 };
 use uuid::Uuid;
 
 pub(super) const OPTION: &str = "md-native-file-transfer-bridge";
+pub(super) const NATIVE_OPTION: &str = "md-native-file-transfer";
+
+// The presentation option applies to new windows. An attached window keeps
+// its local-directory capability until it closes.
+static WINDOWS: Mutex<BTreeSet<Uuid>> = Mutex::new(BTreeSet::new());
+
+pub(super) fn set_window(args: Value, enabled: bool) -> Result<Value, String> {
+    #[derive(Deserialize)]
+    struct WindowArgs {
+        window_id: String,
+        open: bool,
+    }
+    let args: WindowArgs =
+        serde_json::from_value(args).map_err(|err| format!("invalid args: {err}"))?;
+    let id = Uuid::parse_str(&args.window_id).map_err(|err| format!("invalid window_id: {err}"))?;
+    if args.open && !enabled {
+        return Err("native file transfer is disabled".to_owned());
+    }
+    let mut windows = WINDOWS.lock().unwrap();
+    if args.open {
+        windows.insert(id);
+    } else {
+        windows.remove(&id);
+    }
+    Ok(Value::Bool(true))
+}
+
+pub(super) fn has_window(args: &Value) -> bool {
+    let Some(id) = args["window_id"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return false;
+    };
+    WINDOWS.lock().unwrap().contains(&id)
+}
 
 static DIRECTORY_WORKER: Mutex<Option<BridgeWorker>> = Mutex::new(None);
 

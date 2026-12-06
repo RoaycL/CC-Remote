@@ -3,6 +3,7 @@
 // multi-window engine (remote sessions, file transfer).
 enum MdNative {
     static func register(_ registrar: FlutterPluginRegistrar) {
+        if #available(macOS 11, *) { MdFileTransferWindowController.register(registrar) }
         let channel = FlutterMethodChannel(name: "mydesk/native", binaryMessenger: registrar.messenger)
         channel.setMethodCallHandler { call, result in
             switch call.method {
