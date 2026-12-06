@@ -3405,9 +3405,7 @@ def patch_ui(overlay, brand):
     # windows 40 pt, every 20 pt). Same container trick as Tauri's
     # traffic-light positioning; reapplied whenever AppKit lays the bar out.
     MAIN_WINDOW_SWIFT = "flutter/macos/Runner/MainFlutterWindow.swift"
-    overlay.literal(
-        MAIN_WINDOW_SWIFT, "MyDesk UI traffic lights",
-        "class MainFlutterWindow: NSWindow {\n",
+    traffic_lights = (
         "// MYDESK_UI: traffic lights centred in the custom title bars.\n"
         "enum MdTrafficLights {\n"
         "    static let observers: [NSObjectProtocol] = [\n"
@@ -3448,8 +3446,17 @@ def patch_ui(overlay, brand):
         "    }\n"
         "}\n"
         "\n"
-        "class MainFlutterWindow: NSWindow {\n",
+        "class MainFlutterWindow: NSWindow {\n"
     )
+    # A window with a toolbar (the main window's empty unified toolbar,
+    # custom/macos/md_shell.swift) has AppKit place the buttons itself.
+    overlay.literal(MAIN_WINDOW_SWIFT, "MyDesk UI traffic lights",
+                    "class MainFlutterWindow: NSWindow {\n",
+                    traffic_lights.replace(
+                        "        guard window.styleMask.contains(.fullSizeContentView),\n",
+                        "        guard window.toolbar == nil, // MYDESK_UI\n"
+                        "              window.styleMask.contains(.fullSizeContentView),\n"),
+                    previous=traffic_lights)
     overlay.literal(
         MAIN_WINDOW_SWIFT, "MyDesk UI traffic lights observer",
         "        _ = MainFlutterWindow.fullscreenObserver\n",
@@ -3987,6 +3994,18 @@ def patch_windows_tray(overlay):
         '    debugPrint("handled by uni links: $handledByUniLinks");\n'
         "    if (!handledTrayLink &&\n"
         "        (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs))) {\n")
+
+
+def patch_macos_light_only(overlay):
+    """macOS: the native UI has light colours only (a dark palette from UU's
+    asset catalogue comes later), so Flutter stays light too; the native side
+    pins NSApp.appearance to aqua (custom/macos/md_native.swift)."""
+    anchor = ("  static ThemeMode getThemeModePreference() {\n"
+              "    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));\n")
+    overlay.literal("flutter/lib/common.dart", "macOS stays light", anchor,
+                    "  static ThemeMode getThemeModePreference() {\n"
+                    "    if (isMacOS) return ThemeMode.light; // MYDESK_UI: light only for now\n"
+                    "    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));\n")
 
 
 def patch_macos_quit_for_run(overlay):
@@ -8335,6 +8354,7 @@ def main():
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
+        patch_macos_light_only(overlay)
         patch_macos_silent_update(overlay, brand)
         patch_macos_virtual_display(overlay)
         patch_wake(overlay, brand)

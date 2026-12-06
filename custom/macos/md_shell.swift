@@ -50,6 +50,25 @@ private enum MdShellStyle {
     }
 }
 
+/// A rounded text field taller than AppKit's 22 pt (UU's 30 pt inputs) with
+/// its text, placeholder and caret centred vertically.
+private final class MdCenteredTextFieldCell: NSTextFieldCell {
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        let base = super.drawingRect(forBounds: rect)
+        guard let font = font else { return base }
+        let line = ceil(font.ascender - font.descender + font.leading)
+        let inset = max(0, ((base.height - line) / 2).rounded(.down))
+        return base.insetBy(dx: 0, dy: inset)
+    }
+}
+
+private final class MdCenteredTextField: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { MdCenteredTextFieldCell.self }
+        set {}
+    }
+}
+
 /// Views of the shell move the window on a drag over empty space, and a
 /// double click there does what the system title-bar setting says.
 private class MdDragView: NSView {
@@ -203,6 +222,16 @@ final class MdShellController: NSViewController {
         let enable = state["on"] as? Bool == true
         let fullPage = enable ? state["full"] as? [String: Any] : nil
         if enable != on || (fullPage != nil) != full {
+            // 本机被控中 expanding over the window / collapsing back to
+            // the sidebar banner: cross-fade like UU instead of a hard cut.
+            if enable && on && (fullPage != nil) != full {
+                view.wantsLayer = true
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.22
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                view.layer?.add(fade, forKey: "md-full")
+            }
             on = enable
             full = fullPage != nil
             [sidebar, bar, barLine].forEach { $0.isHidden = !enable || full }
@@ -289,6 +318,21 @@ final class MdShellController: NSViewController {
 private final class MdShellRoot: NSView {
     weak var controller: MdShellController?
     override var isFlipped: Bool { true }
+    /// UU Mac's main window has an (empty) unified toolbar: AppKit then
+    /// places and draws the traffic lights itself, 52 pt bar, buttons from
+    /// (19, 19), in the system's current style (Liquid Glass on macOS 26).
+    /// Without items the toolbar takes no clicks; the native bar below it
+    /// keeps them.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard #available(macOS 11.0, *), let window = window, window.toolbar == nil else { return }
+        let toolbar = NSToolbar(identifier: "md-main")
+        toolbar.allowsUserCustomization = false
+        toolbar.showsBaselineSeparator = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
+    }
     override func layout() {
         super.layout()
         controller?.layoutParts()
@@ -711,7 +755,7 @@ private final class MdPillButton: MdHotView {
 private final class MdShellBar: MdDimmable {
     weak var shell: MdShellController?
     private let pill = MdStatusPill()
-    private let title = MdShellStyle.label("", .systemFont(ofSize: 16, weight: .semibold), MdShellStyle.text)
+    private let title = MdShellStyle.label("", .systemFont(ofSize: 15, weight: .semibold), MdShellStyle.text)
     private let more = NSButton()
     private var peerMenu: [[String: Any]]?
     private let cluster = MdToolCluster()
@@ -2364,7 +2408,7 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     override var kind: String { "assist" }
     private var showCode = true
     /// Kept across rebuilds so typing and focus survive state updates.
-    private let partnerField = NSTextField()
+    private let partnerField = MdCenteredTextField()
     private var connectButton: MdFilledButton?
 
     override init(frame: NSRect) {
@@ -3166,6 +3210,7 @@ final class MdForm: NSObject, NSTextFieldDelegate {
         case "info": return infoRow(row, width: width)
         case "step": return stepRow(row, width: width)
         case "capture": return captureRow(row, width: width)
+        case "chips": return chipsRow(row, width: width)
         default: break
         }
         let view = MdFlippedView()
@@ -3390,6 +3435,29 @@ final class MdForm: NSObject, NSTextFieldDelegate {
     }
 
     /// Label / value (selectable) / trailing buttons, e.g. 设备信息.
+    /// UU's rule chips under an input (自定义验证码: 8-16个字符 · 数字 ·
+    /// 字母): small rounded tags, blue once satisfied ("on"), grey before.
+    private func chipsRow(_ row: [String: Any], width: CGFloat) -> NSView {
+        let view = MdFlippedView()
+        var x: CGFloat = 10
+        for chip in row["chips"] as? [[String: Any]] ?? [] {
+            let on = chip["on"] as? Bool == true
+            let label = MdShellStyle.label(chip["text"] as? String ?? "", .systemFont(ofSize: 11),
+                                           on ? MdShellStyle.accent : NSColor(md: 0x9A9DA3))
+            let textWidth = ceil(label.fittingSize.width)
+            let tag = MdFlippedView(frame: NSRect(x: x, y: 2, width: textWidth + 12, height: 18))
+            tag.wantsLayer = true
+            tag.layer?.cornerRadius = 4
+            tag.layer?.backgroundColor = (on ? MdShellStyle.accentSoft : NSColor(md: 0xF0F1F3)).cgColor
+            label.frame = NSRect(x: 6, y: 1, width: textWidth, height: 16)
+            tag.addSubview(label)
+            view.addSubview(tag)
+            x = tag.frame.maxX + 6
+        }
+        view.frame.size = NSSize(width: width, height: 24)
+        return view
+    }
+
     private func infoRow(_ row: [String: Any], width: CGFloat) -> NSView {
         let view = MdFlippedView()
         let trailing = buttons(row["buttons"] as? [[String: Any]] ?? [])

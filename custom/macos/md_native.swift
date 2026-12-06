@@ -3,6 +3,9 @@
 // multi-window engine (remote sessions, file transfer).
 enum MdNative {
     static func register(_ registrar: FlutterPluginRegistrar) {
+        // Light only for now (no dark palette yet): system controls, title
+        // bars and window outlines must not turn dark around light content.
+        if NSApp.appearance?.name != .aqua { NSApp.appearance = NSAppearance(named: .aqua) }
         let channel = FlutterMethodChannel(name: "mydesk/native", binaryMessenger: registrar.messenger)
         channel.setMethodCallHandler { call, result in
             switch call.method {

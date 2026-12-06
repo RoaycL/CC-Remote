@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import '../native/md_shell.dart' show MdShellRouteObserver;
+import '../security/md_custom_code.dart';
 import '../security/md_password_sheets.dart';
 import '../i18n/i18n.dart';
 import 'package:flutter/foundation.dart';
@@ -459,7 +460,8 @@ class MdSettings extends ChangeNotifier {
 
   Future<void> changePermanentPassword(BuildContext context) async {
     _requireUnlocked(permanentPasswordKey);
-    await _runDialog(context, setPasswordDialog, mdNativePermanentPassword);
+    // UU's 设置/修改自定义验证码 form (native sheet on macOS).
+    await _runDialog(context, setPasswordDialog, () => mdEditCustomCode(context));
     await load();
   }
 

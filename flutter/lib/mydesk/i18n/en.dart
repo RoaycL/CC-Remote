@@ -1035,4 +1035,11 @@ const Map<String, String> mdEn = {
   '同步连接信息': 'Syncing connection info',
   '连接成功': 'Connected',
   '正在传输画面': 'Receiving screen',
+  '{0}-{1}个字符': '{0}-{1} characters',
+  '数字': 'Digits',
+  '字母': 'Letters',
+  '请输入自定义验证码': 'Enter a custom code',
+  '只能包含数字和字母': 'Use letters and digits only',
+  '设置自定义验证码': 'Set custom code',
+  '修改自定义验证码': 'Change custom code',
 };
