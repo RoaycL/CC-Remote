@@ -82,10 +82,44 @@ void ForceChildRefresh(HWND child) {
 
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project,
+                             bool enable_native_shell)
+    : project_(project), enable_native_shell_(enable_native_shell) {}
 
-FlutterWindow::~FlutterWindow() {}
+FlutterWindow::~FlutterWindow() {
+  ShutdownNativeShell();
+}
+
+bool FlutterWindow::PreTranslateMessage(MSG* msg) const {
+  return winui_host_ ? winui_host_->PreTranslateMessage(msg) : false;
+}
+
+void FlutterWindow::ShutdownNativeShell() {
+  if (winui_host_) {
+    winui_host_->Shutdown();
+    winui_host_.reset();
+  }
+}
+
+void FlutterWindow::UpdateContentLayout() {
+  if (!winui_host_ || !winui_host_->IsAttached()) {
+    return;
+  }
+  RECT frame = GetClientArea();
+  int client_width = static_cast<int>(frame.right - frame.left);
+  int client_height = static_cast<int>(frame.bottom - frame.top);
+  int sidebar_width = winui_host_->SidebarPixelWidth(GetHandle(), client_width);
+  int flutter_width = client_width - sidebar_width;
+  winui_host_->Layout(static_cast<int>(frame.left), static_cast<int>(frame.top),
+                      sidebar_width, client_height);
+  if (flutter_controller_ && flutter_controller_->view()) {
+    HWND flutter_hwnd = flutter_controller_->view()->GetNativeWindow();
+    if (flutter_hwnd) {
+      MoveWindow(flutter_hwnd, static_cast<int>(frame.left) + sidebar_width,
+                 static_cast<int>(frame.top), flutter_width, client_height, TRUE);
+    }
+  }
+}
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
@@ -93,13 +127,25 @@ bool FlutterWindow::OnCreate() {
   }
 
   RECT frame = GetClientArea();
+  int client_width = static_cast<int>(frame.right - frame.left);
+  int client_height = static_cast<int>(frame.bottom - frame.top);
+  int sidebar_width = 0;
+  if (enable_native_shell_) {
+    auto host = std::make_unique<MdWinuiHost>();
+    if (host->Attach(GetHandle(), L"CC-Remote")) {
+      winui_host_ = std::move(host);
+      sidebar_width = winui_host_->SidebarPixelWidth(GetHandle(), client_width);
+    }
+  }
+  int flutter_width = client_width - sidebar_width;
 
   // The size here must match the window dimensions to avoid unnecessary surface
   // creation / destruction in the startup path.
   flutter_controller_ = std::make_unique<flutter::FlutterViewController>(
-      frame.right - frame.left, frame.bottom - frame.top, project_);
+      flutter_width, client_height, project_);
   // Ensure that basic setup of the controller was successful.
   if (!flutter_controller_->engine() || !flutter_controller_->view()) {
+    ShutdownNativeShell();
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
@@ -154,7 +200,32 @@ bool FlutterWindow::OnCreate() {
     FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(
         registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));
   });
+  native_channel_ = std::make_unique<flutter::MethodChannel<>>(
+      flutter_controller_->engine()->messenger(),
+      "mydesk/native",
+      &flutter::StandardMethodCodec::GetInstance());
+  native_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<>& call,
+             std::unique_ptr<flutter::MethodResult<>> result) {
+        if (call.method_name() == "shellAvailable") {
+          bool available = winui_host_ && winui_host_->IsAttached();
+          result->Success(flutter::EncodableValue(available));
+          return;
+        }
+        result->NotImplemented();
+      });
+  if (winui_host_) {
+    winui_host_->SetTakeFocusHandler([this]() {
+      if (flutter_controller_ && flutter_controller_->view()) {
+        HWND flutter_hwnd = flutter_controller_->view()->GetNativeWindow();
+        if (flutter_hwnd) {
+          SetFocus(flutter_hwnd);
+        }
+      }
+    });
+  }
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  UpdateContentLayout();
 
   // See the comment on kForceRedrawTimerId above.
   flutter_controller_->engine()->SetNextFrameCallback(
@@ -166,6 +237,11 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   KillTimer(GetHandle(), kForceRedrawTimerId);
+  if (native_channel_) {
+    native_channel_->SetMethodCallHandler(nullptr);
+    native_channel_.reset();
+  }
+  ShutdownNativeShell();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -188,6 +264,36 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_SIZE:
+      if (winui_host_ && winui_host_->IsAttached()) {
+        UpdateContentLayout();
+        return 0;
+      }
+      break;
+    case WM_DPICHANGED:
+      if (winui_host_ && winui_host_->IsAttached()) {
+        LRESULT dpi_result =
+            Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+        UpdateContentLayout();
+        return dpi_result;
+      }
+      break;
+    case WM_ACTIVATE:
+      if (winui_host_ && winui_host_->IsAttached()) {
+        WORD state = LOWORD(wparam);
+        if (state == WA_INACTIVE || winui_host_->IsFocusInIsland()) {
+          return 0;
+        }
+        if (state == WA_CLICKACTIVE) {
+          DWORD pos = GetMessagePos();
+          POINT pt{static_cast<SHORT>(LOWORD(pos)),
+                   static_cast<SHORT>(HIWORD(pos))};
+          if (winui_host_->IsScreenPointInIsland(pt)) {
+            return 0;
+          }
+        }
+      }
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

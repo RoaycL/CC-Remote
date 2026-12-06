@@ -192,7 +192,7 @@ fn copy_and_verify_update_artifact<R: Read>(
     verify_update_file_sha256(file, temp_path, expected_sha256)
 }
 
-fn verify_file_sha256(path: &Path, expected_sha256: &str) -> ResultType<()> {
+pub(super) fn verify_file_sha256(path: &Path, expected_sha256: &str) -> ResultType<()> {
     let mut file = std::fs::File::open(path)?;
     verify_update_file_sha256(&mut file, path, expected_sha256)
 }

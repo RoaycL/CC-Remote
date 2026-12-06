@@ -1,5 +1,5 @@
 use super::TOKEN_BYTES;
-use base::message_proto::{login_response, message, LoginResponse, Message};
+use base::message_proto::{login_response, message, LoginRequest, LoginResponse, Message};
 use hbb_common::{
     anyhow::anyhow,
     bail,
@@ -13,6 +13,8 @@ use std::convert::TryInto;
 #[derive(Default)]
 pub struct Session {
     credentials: Option<Credentials>,
+    pub(crate) same_account_grant: crate::md_same_account::https::Grants,
+    unsecured_address: bool,
     supported: bool,
     requested: bool,
     legacy: bool,
@@ -52,9 +54,9 @@ impl Session {
         secured: bool,
         key: Option<&[u8]>,
     ) -> ResultType<Self> {
-        if crate::common::is_direct_ip_access(login.get_id()) {
+        if !secured && crate::common::is_direct_ip_access(login.get_id()) {
             return Ok(Self {
-                credentials: Some(Credentials::direct_ip(login.get_id())),
+                unsecured_address: true,
                 ..Default::default()
             });
         }
@@ -75,7 +77,16 @@ impl Session {
         })
     }
 
+    pub(crate) fn clear_direct_hwid(&self, request: &mut LoginRequest) {
+        if self.unsecured_address {
+            request.hwid.clear();
+        }
+    }
+
     pub async fn login(&mut self, mut message: Message) -> ResultType<Message> {
+        if let Some(message::Union::LoginRequest(request)) = message.union.as_mut() {
+            self.clear_direct_hwid(request);
+        }
         self.supported = false;
         self.requested = false;
         self.legacy = false;
@@ -159,16 +170,6 @@ pub(super) struct Credentials {
 }
 
 impl Credentials {
-    fn direct_ip(peer_id: &str) -> Self {
-        Self {
-            peer_id: peer_id.to_owned(),
-            issuer: Issuer {
-                namespace: format!("direct-ip:{peer_id}"),
-                public_key: None,
-            },
-        }
-    }
-
     pub fn new(peer_id: String, namespace: String, public_key: &[u8]) -> ResultType<Self> {
         Ok(Self {
             peer_id,

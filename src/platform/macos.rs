@@ -2,7 +2,32 @@
 // https://github.com/servo/core-foundation-rs
 // https://github.com/rust-windowing/winit
 
+pub(crate) mod service_recovery {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/macos_service_recovery.rs"));
+}
+
 mod update_temp;
+
+pub(crate) mod silent_update {
+    const APP_NAME: &str = "CC-Remote";
+    const FULL_NAME: &str = "com.mydesk.CC-Remote";
+    const BUNDLE_ID: &str = "com.mydesk.mydesk";
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/macos_silent_update.rs"));
+}
+
+pub fn dispatch_cc_update_worker(args: &[String]) {
+    if args.get(1).map(String::as_str) == Some(silent_update::WORKER_ARG) {
+        if let Err(err) = silent_update::worker(&args[2..]) {
+            eprintln!("CC macOS update worker failed: {err:#}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+}
+pub(crate) mod virtual_display {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/macos_virtual_display.rs"));
+}
+
 mod verified_dmg;
 
 #[cfg(test)]
@@ -59,7 +84,7 @@ const UPDATE_DMG_FALLBACK: &str = "UPDATE_DMG_FALLBACK";
 // App-only update transaction used when launchd jobs are absent or intentionally stopped.
 // Keep its verification, staging, bundle rollback, and cleanup aligned with update.scpt.
 const PRIVILEGED_UPDATE_BODY: &str = r#"
-	on run {app_name, cur_pid, source_path, user_name, restore_owner, expected_sha256, expected_bundle_id}
+	on run {app_name, cur_pid, source_path, user_name, restore_owner, expected_sha256, expected_bundle_id, require_idle, signer_check, running_executable}
 	    set app_bundle to "/Applications/" & app_name & ".app"
 	    set app_bundle_q to quoted form of app_bundle
 	    set installed_info_q to quoted form of (app_bundle & "/Contents/Info.plist")
@@ -85,7 +110,7 @@ const PRIVILEGED_UPDATE_BODY: &str = r#"
 	    set check_source to "if [ -n " & expected_sha256_q & " ]; then test -f " & source_path_q & "; else test -d " & source_path_q & "; fi;"
 	    set kill_others to "pids=$(pgrep -x '" & app_name & "' | grep -vx " & cur_pid & " || true); if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -9 || true; fi;"
 	    -- Rehash the root-owned copy in a clean environment before staging bytes.
-	    set prepare_verified to "verified_dir=$(/usr/bin/mktemp -d /tmp/.rustdeskupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/" & app_name & ".app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; " & attach_dmg & "; /usr/bin/ditto \"$dmg_mount/" & app_name & ".app\" \"$verified_app\"; " & detach_dmg & "; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else /usr/bin/ditto " & source_path_q & " \"$verified_app\"; fi; /usr/sbin/chown -R root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
+	    set prepare_verified to "verified_dir=$(/usr/bin/mktemp -d /tmp/.cc-remoteupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/" & app_name & ".app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; " & attach_dmg & "; /usr/bin/ditto \"$dmg_mount/" & app_name & ".app\" \"$verified_app\"; " & detach_dmg & "; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else /usr/bin/ditto " & source_path_q & " \"$verified_app\"; fi; /usr/sbin/chown -R root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
 	    set validate_verified_app to "candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$verified_app/Contents/Info.plist\"); if [ -z " & expected_bundle_id_q & " ] || [ \"$candidate_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Update app bundle identifier mismatch' >&2; exit 1; fi; if [ -e " & app_bundle_q & " ]; then installed_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' " & installed_info_q & "); if [ \"$installed_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Installed app bundle identifier mismatch' >&2; exit 1; fi; fi;"
 	    set prepare_swap_paths to "temp_bundle=" & app_bundle_q & ".new.$$; old_bundle=" & app_bundle_q & ".old.$$;"
 	    set cleanup_swap_paths to "rm -rf \"$temp_bundle\" \"$old_bundle\";"
@@ -99,7 +124,13 @@ const PRIVILEGED_UPDATE_BODY: &str = r#"
 	    set rollback_update to "status=$?; trap - EXIT; set +e; cleanup_status=0; if [ \"${transaction_started:-0}\" -eq 1 ] && [ \"${transaction_committed:-0}\" -ne 1 ]; then rollback_status=0;" & rollback_bundle & "if [ \"$rollback_status\" -ne 0 ]; then status=1; fi; fi; if [ \"${rollback_status:-0}\" -eq 0 ]; then " & cleanup_verified & "fi; if [ \"$cleanup_status\" -ne 0 ] && [ \"${transaction_committed:-0}\" -ne 1 ]; then status=1; elif [ \"$cleanup_status\" -ne 0 ]; then echo 'UPDATE_CLEANUP_FAILED_AFTER_COMMIT'; fi; exit \"$status\";"
 	    set commit_update to "transaction_committed=1; if ! rm -rf \"$old_bundle\"; then echo 'UPDATE_CLEANUP_FAILED_AFTER_COMMIT'; fi;"
 	    set copy_files to prepare_swap_paths & cleanup_swap_paths & stage_bundle & protect_staged_bundle & "transaction_started=1;" & move_current_bundle & install_staged_bundle & restore_installed_owner & commit_update
-	    set sh to "set -e; transaction_started=0; transaction_committed=0; bundle_backed_up=0; bundle_swapped=0; trap " & quoted form of rollback_update & " EXIT;" & check_source & prepare_verified & validate_verified_app & kill_others & copy_files
+	    set check_idle to ""
+	    if require_idle is "1" then set check_idle to quoted form of (app_bundle & "/Contents/MacOS/service") & " --cc-update-idle;"
+	    set check_gui_users to ""
+	    if require_idle is not "legacy" then set check_gui_users to quoted form of (app_bundle & "/Contents/MacOS/service") & " --cc-update-single-user $(/usr/bin/id -u " & user_name_q & ");"
+	    set check_signer to ""
+	    if signer_check is not "" then set check_signer to "/bin/sh -ec " & quoted form of signer_check & " update-signer " & quoted form of app_bundle & " \"$verified_app\" \"$verified_dir\"" & " " & quoted form of running_executable & ";"
+	    set sh to "set -e; transaction_started=0; transaction_committed=0; bundle_backed_up=0; bundle_swapped=0; trap " & quoted form of rollback_update & " EXIT;" & check_source & prepare_verified & validate_verified_app & check_signer & check_idle & check_gui_users & kill_others & copy_files
 
 	    do shell script sh with prompt app_name & " wants to update itself" with administrator privileges
 	end run
@@ -339,7 +370,9 @@ impl UpdateSource {
     }
 }
 
-fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) -> ResultType<()> {
+fn update_daemon_agent(
+    agent_plist_file: String, update_source: UpdateSource, cc_confirmed: Option<bool>,
+) -> ResultType<()> {
     let update_script_file = "update.scpt";
     let Some(update_script) = PRIVILEGES_SCRIPTS_DIR.get_file(update_script_file) else {
         bail!("Failed to find {}", update_script_file);
@@ -358,7 +391,9 @@ fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) ->
             .arg(&get_active_username())
             .arg(&current_pid)
             .arg(update_source_path)
-            .arg(expected_sha256);
+            .arg(expected_sha256)
+            .arg(match cc_confirmed { Some(false) => "1", Some(true) => "0", None => "legacy" })
+            .arg(cc_update_signer_check(cc_confirmed));
         match cmd.output() {
             Err(e) => {
                 log::error!("run osascript failed: {}", e);
@@ -389,12 +424,16 @@ fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) ->
 }
 
 fn correct_app_name(s: &str) -> String {
-    let mut s = s.to_owned();
-    if let Some(bundleid) = get_bundle_id() {
-        s = s.replace("com.carriez.rustdesk", &bundleid);
+    let app_name = crate::get_app_name();
+    let scheme = app_name.to_lowercase();
+    let org = hbb_common::config::ORG.read().unwrap();
+    let mut s = s.replace("CC-Remote", &app_name);
+    s = s.replace("/Library/Preferences/com.mydesk.cc-remote/", &format!("/Library/Preferences/{org}.{scheme}/"));
+    s = s.replace("/var/log/cc-remote_service.", &format!("/var/log/{scheme}_service."));
+    s = s.replace("/tmp/.cc-remoteupdate-", &format!("/tmp/.{scheme}update-"));
+    if let Some(bundle_id) = get_bundle_id() {
+        s = s.replace("<string>com.mydesk.mydesk</string>", &format!("<string>{bundle_id}</string>"));
     }
-    s = s.replace("rustdesk", &crate::get_app_name().to_lowercase());
-    s = s.replace("RustDesk", &crate::get_app_name());
     s
 }
 
@@ -422,12 +461,12 @@ fn write_plist_atomically(path: &str, body: &str) -> ResultType<()> {
 
 pub fn write_plists() -> ResultType<()> {
     let daemon_plist_path = format!(
-        "/Library/LaunchDaemons/com.carriez.{}_service.plist",
-        crate::get_app_name()
+        "/Library/LaunchDaemons/{}_service.plist",
+        crate::get_full_name()
     );
     let agent_plist_path = format!(
-        "/Library/LaunchAgents/com.carriez.{}_server.plist",
-        crate::get_app_name()
+        "/Library/LaunchAgents/{}_server.plist",
+        crate::get_full_name()
     );
     let Some(daemon_plist) = PRIVILEGES_SCRIPTS_DIR.get_file("daemon.plist") else {
         bail!("daemon.plist not found in embedded resources");
@@ -833,7 +872,11 @@ pub fn is_prelogin() -> bool {
 // ...
 // ```
 pub fn is_locked() -> bool {
-    match std::process::Command::new("ioreg")
+    screen_lock_status() == Some(true)
+}
+
+pub(crate) fn screen_lock_status() -> Option<bool> {
+    match std::process::Command::new("/usr/sbin/ioreg")
         .arg("-n")
         .arg("Root")
         .arg("-d1")
@@ -843,15 +886,27 @@ pub fn is_locked() -> bool {
             let output_str = String::from_utf8_lossy(&output.stdout);
             // Although `"CGSSessionScreenIsLocked"=Yes` was printed on my macOS,
             // I also check `"CGSSessionScreenIsLocked"=true` for better compability.
-            output_str.contains("\"CGSSessionScreenIsLocked\"=Yes")
-                || output_str.contains("\"CGSSessionScreenIsLocked\"=true")
+            output.status.success().then(|| {
+                output_str.contains("\"CGSSessionScreenIsLocked\"=Yes")
+                    || output_str.contains("\"CGSSessionScreenIsLocked\"=true")
+            })
         }
         Err(e) => {
-            log::error!("Failed to query ioreg for the lock state: {}", e);
-            false
+            hbb_common::throttled_log!(
+                std::time::Duration::from_secs(60),
+                error,
+                "Failed to query ioreg for the lock state: {}",
+                e
+            );
+            None
         }
     }
 }
+
+mod md_auto_unlock {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/auto_unlock_macos.rs"));
+}
+pub(crate) use md_auto_unlock::type_lock_screen_password;
 
 pub fn is_logon_screen() -> bool {
     is_prelogin() || is_locked()
@@ -966,6 +1021,19 @@ pub fn is_installed() -> bool {
     false
 }
 
+pub fn cc_update_idle() -> bool {
+    crate::updater::has_no_active_conns_ipc()
+}
+
+pub fn cc_update_single_user(uid: u32) -> bool {
+    let uids = get_logged_in_uids();
+    if uids.as_slice() != [uid] {
+        eprintln!("CC update requires a single logged-in GUI user");
+        return false;
+    }
+    true
+}
+
 pub fn quit_gui() {
     unsafe {
         let () = msg_send!(NSApp(), terminate: nil);
@@ -983,6 +1051,10 @@ pub fn update_me() -> ResultType<()> {
     let Some(app_dir) = app_dir else {
         bail!("Unknown app directory of current exe file: {:?}", cmd);
     };
+    if silent_update::try_app(Path::new(&app_dir))? {
+        silent_update::reopen_after_cli_update();
+        return Ok(());
+    }
     update_me_from_app_dir(app_dir)
 }
 
@@ -991,6 +1063,12 @@ fn update_me_from_app_dir(app_dir: String) -> ResultType<()> {
 }
 
 fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {
+    update_me_from_source_with_policy(update_source, None)
+}
+
+fn update_me_from_source_with_policy(
+    update_source: UpdateSource, cc_confirmed: Option<bool>,
+) -> ResultType<()> {
     let app_name = crate::get_app_name();
     validate_install_app_name(&app_name)?;
     let is_installed_daemon = is_installed_daemon(false);
@@ -1001,10 +1079,10 @@ fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {
     );
 
     // Include launchd jobs in the transaction only while the installed service is enabled.
-    if is_installed_daemon && !is_service_stopped {
+    if is_installed_daemon && (cc_confirmed.is_some() || !is_service_stopped) {
         let agent = format!("{}_server.plist", crate::get_full_name());
         let agent_plist_file = format!("/Library/LaunchAgents/{}", agent);
-        update_daemon_agent(agent_plist_file, update_source)?;
+        update_daemon_agent(agent_plist_file, update_source, cc_confirmed)?;
     } else {
         let (update_source_path, expected_sha256) = update_source.into_script_args();
         let expected_bundle_id = get_bundle_id()
@@ -1020,6 +1098,13 @@ fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {
             .arg(if is_installed_daemon { "0" } else { "1" })
             .arg(expected_sha256)
             .arg(expected_bundle_id)
+            .arg(match cc_confirmed { Some(false) => "1", Some(true) => "0", None => "legacy" })
+            .arg(cc_update_signer_check(cc_confirmed))
+            .arg(if cc_confirmed.is_some() {
+                std::env::current_exe()?
+            } else {
+                PathBuf::new()
+            })
             .output();
         match output {
             Ok(output) if !output.status.success() => {
@@ -1134,6 +1219,31 @@ pub fn update_to_verified_dmg(
     Ok(())
 }
 
+fn cc_update_signer_check(cc_confirmed: Option<bool>) -> &'static str {
+    if cc_confirmed.is_some() {
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/verify-macos-update-signer.sh"))
+    } else {
+        ""
+    }
+}
+
+pub(crate) fn install_cc_update(
+    path: &str, sha256: &str, size: u64, confirmed: bool,
+) -> ResultType<()> {
+    let verified = copy_and_verify_dmg_file(path, sha256, Some(size))?;
+    let source = verified_dmg_update_source(&verified)?;
+    if silent_update::try_dmg(verified_dmg_path(&verified)?, confirmed)? {
+        silent_update::open_updated_app();
+    } else {
+        update_me_from_source_with_policy(source, Some(confirmed))?;
+    }
+    drop(verified);
+    crate::updater::cc::cleanup_installed_download(Path::new(path));
+    extern "C" { fn QuitCcUpdateGuiOnMainThread(); }
+    unsafe { QuitCcUpdateGuiOnMainThread() };
+    Ok(())
+}
+
 fn update_from_verified_dmg(verified_dmg: &VerifiedDmg) -> ResultType<()> {
     println!("Starting update from verified DMG");
     update_me_from_source(verified_dmg_update_source(verified_dmg)?)?;
@@ -1239,7 +1349,7 @@ pub fn update_from_dmg_as_root(dmg_path: &str, expected_version: &str) -> Result
     validate_install_app_name(&app_name)?;
     let app_bundle = format!("/Applications/{}.app", app_name);
     let tmp_dir_output = std::process::Command::new("/usr/bin/mktemp")
-        .args(&["-d", "/tmp/.rustdeskupdate-root-XXXXXX"])
+        .args(&["-d", "/tmp/.cc-remoteupdate-root-XXXXXX"])
         .output()?;
     let tmp_dir = String::from_utf8(tmp_dir_output.stdout)
         .map_err(|e| anyhow!("[root-update] mktemp output error: {}", e))?
@@ -1252,8 +1362,8 @@ pub fn update_from_dmg_as_root(dmg_path: &str, expected_version: &str) -> Result
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    let agent_plist = format!("/Library/LaunchAgents/com.carriez.{}_server.plist", app_name);
-    let daemon_plist = format!("/Library/LaunchDaemons/com.carriez.{}_service.plist", app_name);
+    let agent_plist = format!("/Library/LaunchAgents/{}_server.plist", crate::get_full_name());
+    let daemon_plist = format!("/Library/LaunchDaemons/{}_service.plist", crate::get_full_name());
 
     log::info!("[root-update] Starting silent root update from {}", dmg_path);
     // Check sessions before extracting to avoid unnecessary work
@@ -1385,9 +1495,9 @@ pub fn update_from_dmg_as_root(dmg_path: &str, expected_version: &str) -> Result
     // Write a shell script that runs detached after this function returns.
     // We cannot directly replace /Applications/RustDesk.app while it is running,
     // so we spawn a script that waits, kills processes, copies, and restarts.
-    let daemon_label = format!("com.carriez.{}_service", app_name);
-    let agent_label = format!("com.carriez.{}_server", app_name);
-    let script_path = format!("{}/rustdesk_update.sh", tmp_dir);
+    let daemon_label = format!("{}_service", crate::get_full_name());
+    let agent_label = format!("{}_server", crate::get_full_name());
+    let script_path = format!("{}/cc-remote_update.sh", tmp_dir);
     let script = format!(
         r#"#!/bin/sh
 rollback_done=0
@@ -1685,18 +1795,18 @@ write_new_plists() {{
 restore_old_bundle() {{
     [ "$bundle_swapped" -eq 1 ] || return 0
     if [ ! -d "{app_bundle}.bak" ] || [ -L "{app_bundle}.bak" ]; then
-        echo "[root-update] CRITICAL: valid application backup is unavailable" >> {tmp_dir}/rustdesk_root_update.log
+        echo "[root-update] CRITICAL: valid application backup is unavailable" >> {tmp_dir}/cc-remote_root_update.log
         return 1
     fi
     if [ -e "{app_bundle}" ] || [ -L "{app_bundle}" ]; then
         if [ -e "{app_bundle}.failed-update" ] || [ -L "{app_bundle}.failed-update" ] || \
            ! mv "{app_bundle}" "{app_bundle}.failed-update"; then
-            echo "[root-update] CRITICAL: could not vacate failed bundle safely" >> {tmp_dir}/rustdesk_root_update.log
+            echo "[root-update] CRITICAL: could not vacate failed bundle safely" >> {tmp_dir}/cc-remote_root_update.log
             return 1
         fi
     fi
     if ! mv "{app_bundle}.bak" "{app_bundle}"; then
-        echo "[root-update] CRITICAL: failed to restore application bundle" >> {tmp_dir}/rustdesk_root_update.log
+        echo "[root-update] CRITICAL: failed to restore application bundle" >> {tmp_dir}/cc-remote_root_update.log
         if [ ! -e "{app_bundle}" ] && [ ! -L "{app_bundle}" ]; then
             mv "{app_bundle}.failed-update" "{app_bundle}" 2>/dev/null || true
         fi
@@ -1718,7 +1828,7 @@ rollback_transaction() {{
     restore_old_bundle || restore_failed=1
     cp "{daemon_plist_bak}" "{daemon_plist}" || restore_failed=1
     cp "{agent_plist_bak}" "{agent_plist}" || restore_failed=1
-    touch /var/root/.rustdeskupdate_failed || restore_failed=1
+    touch /var/root/.cc-remoteupdate_failed || restore_failed=1
     if ! launchctl load -w "{daemon_plist}" 2>/dev/null && \
        ! launchctl bootstrap system "{daemon_plist}" 2>/dev/null; then
         restore_failed=1
@@ -1731,9 +1841,9 @@ rollback_transaction() {{
         restore_failed=1
     fi
     if [ "$restore_failed" -ne 0 ]; then
-        echo "[root-update] CRITICAL: rollback restoration failed" >> {tmp_dir}/rustdesk_root_update.log
+        echo "[root-update] CRITICAL: rollback restoration failed" >> {tmp_dir}/cc-remote_root_update.log
     else
-        echo "[root-update] Rollback daemon and agents verified healthy" >> {tmp_dir}/rustdesk_root_update.log
+        echo "[root-update] Rollback daemon and agents verified healthy" >> {tmp_dir}/cc-remote_root_update.log
     fi
 }}
 trap rollback_transaction EXIT
@@ -1749,31 +1859,31 @@ for agent_uid in {uid_list}; do
     done
 done
 if ! capture_agent_snapshot; then
-    echo "[root-update] old LaunchAgent readiness check failed before shutdown" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] old LaunchAgent readiness check failed before shutdown" >> {tmp_dir}/cc-remote_root_update.log
     exit 1
 fi
 capture_stopping_agent_pids
 if ! stop_daemon; then
-    echo "[root-update] daemon did not stop before bundle swap" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] daemon did not stop before bundle swap" >> {tmp_dir}/cc-remote_root_update.log
     exit 1
 fi
 if ! stop_agents; then
-    echo "[root-update] old LaunchAgent did not stop before bundle swap" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] old LaunchAgent did not stop before bundle swap" >> {tmp_dir}/cc-remote_root_update.log
     exit 1
 fi
 # Agents have already been verified absent. Stop and verify any remaining GUI
 # processes as well so no process keeps the old bundle mapped across the swap.
 if ! stop_user_bundle_processes; then
-    echo "[root-update] RustDesk GUI process did not stop before bundle swap" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] RustDesk GUI process did not stop before bundle swap" >> {tmp_dir}/cc-remote_root_update.log
     exit 1
 fi
 staged_bundle="{tmp_dir}/staged.app"
 if [ -e "$staged_bundle" ] || [ -L "$staged_bundle" ]; then
-    echo "[root-update] staged bundle path already exists, aborting" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] staged bundle path already exists, aborting" >> {tmp_dir}/cc-remote_root_update.log
     exit 1
 fi
 if ! ditto {src_app} "$staged_bundle" 2>/dev/null; then
-    echo "[root-update] ditto failed, aborting update" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] ditto failed, aborting update" >> {tmp_dir}/cc-remote_root_update.log
     rm -rf "$staged_bundle"
     exit 1
 fi
@@ -1782,25 +1892,25 @@ if [ ! -d "$staged_bundle/Contents/MacOS" ] || \
    [ ! -f "$staged_bundle/Contents/MacOS/{app_name}" ] || \
    [ ! -f "$staged_bundle/Contents/MacOS/service" ] || \
    [ ! -f "$staged_bundle/Contents/Info.plist" ]; then
-    echo "[root-update] staged bundle validation failed, aborting" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] staged bundle validation failed, aborting" >> {tmp_dir}/cc-remote_root_update.log
     rm -rf "$staged_bundle"
     exit 1
 fi
 if ! mv {app_bundle} {app_bundle}.bak; then
-    echo "[root-update] backup mv failed, aborting" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] backup mv failed, aborting" >> {tmp_dir}/cc-remote_root_update.log
     rm -rf "$staged_bundle"
     exit 1
 fi
 bundle_swapped=1
 if ! mv "$staged_bundle" {app_bundle}; then
-    echo "[root-update] replacement mv failed, restoring backup" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] replacement mv failed, restoring backup" >> {tmp_dir}/cc-remote_root_update.log
     exit 1
 fi
 # Install the entire bundle as root-owned.  The LaunchDaemon executes code
 # from this bundle, so no nested framework, helper, or resource may remain
 # user-writable.
 if ! chown -R root:wheel {app_bundle} || ! chmod -R go-w {app_bundle}; then
-    echo "[root-update] chown failed, restoring backup" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] chown failed, restoring backup" >> {tmp_dir}/cc-remote_root_update.log
     exit 1
 fi
 xattr -r -d com.apple.quarantine {app_bundle} || true
@@ -1815,51 +1925,51 @@ if ! chown root:wheel {app_bundle} || \
    ! chmod 755 {app_bundle}/Contents/MacOS/service || \
    ! chown root:wheel {app_bundle}/Contents/MacOS/{app_name} || \
    ! chmod 755 {app_bundle}/Contents/MacOS/{app_name}; then
-    echo "[root-update] hardening failed, restoring backup" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] hardening failed, restoring backup" >> {tmp_dir}/cc-remote_root_update.log
     exit 1
 fi
 # Generate launchd definitions from the new, final-location binary.  The
 # subprocess is bounded and its output is retained for diagnosis; failure
 # causes the existing bundle/plists to be restored by the EXIT trap.
 if ! write_new_plists; then
-    echo "[root-update] CRITICAL: new binary failed to write plists" >> {tmp_dir}/rustdesk_root_update.log
-    cat "{tmp_dir}/write-plists.log" >> {tmp_dir}/rustdesk_root_update.log 2>/dev/null || true
+    echo "[root-update] CRITICAL: new binary failed to write plists" >> {tmp_dir}/cc-remote_root_update.log
+    cat "{tmp_dir}/write-plists.log" >> {tmp_dir}/cc-remote_root_update.log 2>/dev/null || true
     exit 1
 fi
-echo "[root-update] Plist definitions written by new binary" >> {tmp_dir}/rustdesk_root_update.log
+echo "[root-update] Plist definitions written by new binary" >> {tmp_dir}/cc-remote_root_update.log
 # Check daemon registration and readiness BEFORE removing backup.  launchctl
 # load/bootstrap only registers the job; the service can still exit immediately.
 if ! launchctl load -w {daemon_plist} 2>/dev/null && \
    ! launchctl bootstrap system {daemon_plist} 2>/dev/null; then
-    echo "[root-update] CRITICAL: daemon reload failed, restoring backup" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] CRITICAL: daemon reload failed, restoring backup" >> {tmp_dir}/cc-remote_root_update.log
     exit 1
 fi
 if ! daemon_ready; then
-    echo "[root-update] CRITICAL: daemon failed readiness check, restoring" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] CRITICAL: daemon failed readiness check, restoring" >> {tmp_dir}/cc-remote_root_update.log
     exit 1
 fi
 # Bootstrap agent BEFORE removing backup — needed for rollback on failure.
 # This also uses launchctl load for the login-window/no-console-user case.
 if ! bootstrap_agents || ! agent_ready; then
-    echo "[root-update] CRITICAL: agent bootstrap failed, rolling back" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] CRITICAL: agent bootstrap failed, rolling back" >> {tmp_dir}/cc-remote_root_update.log
     exit 1
 fi
 # Recheck daemon liveness after the agent is restored and immediately before
 # deleting the only rollback bundle.
 if ! daemon_snapshot_stable || ! agent_snapshot_stable; then
-    echo "[root-update] CRITICAL: daemon or agent stopped before commit, restoring" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] CRITICAL: daemon or agent stopped before commit, restoring" >> {tmp_dir}/cc-remote_root_update.log
     exit 1
 fi
 # Only remove backup after BOTH daemon AND agent confirmed running
 rollback_done=1
 bundle_swapped=0
 if ! rm -rf "{app_bundle}.bak"; then
-    echo "[root-update] WARNING: committed update but could not remove backup" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] WARNING: committed update but could not remove backup" >> {tmp_dir}/cc-remote_root_update.log
 fi
 for gui_uid in $gui_uids; do
     launchctl asuser "$gui_uid" open -a "{app_bundle}" || true
 done
-echo "[root-update] Done!" >> {tmp_dir}/rustdesk_root_update.log
+echo "[root-update] Done!" >> {tmp_dir}/cc-remote_root_update.log
 rm -rf {tmp_dir}
 "#,
         app_name = app_name,

@@ -404,6 +404,12 @@ pub fn session_get_flutter_option(session_id: SessionID, k: String) -> Option<St
 
 pub fn session_set_flutter_option(session_id: SessionID, k: String, v: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        if k == crate::md_auto_unlock::EVENT {
+            if v == "unlock" {
+                session.input_os_password(String::new(), true);
+            }
+            return;
+        }
         session.save_flutter_option(k, v);
     }
 }
@@ -1024,6 +1030,10 @@ pub fn main_get_error() -> String {
 }
 
 pub fn main_set_option(key: String, value: String) -> hbb_common::anyhow::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if key == keys::OPTION_VERIFICATION_METHOD {
+        return crate::ui_interface::set_verification_method(value);
+    }
     if key == "2fa"
         || key == keys::OPTION_ENABLE_TRUSTED_DEVICES
         || key == keys::OPTION_TRUSTED_DEVICE_EXPIRATION
@@ -1160,7 +1170,43 @@ pub fn main_get_license() -> String {
     get_license()
 }
 
+
+pub fn main_md_setup_info() -> SyncReturn<String> {
+    #[cfg(windows)]
+    return SyncReturn(crate::platform::md_setup::info());
+    #[cfg(not(windows))]
+    SyncReturn(r#"{"version":"","defaultPath":"","installedVersion":"","installedPath":"","msiFound":false}"#.to_owned())
+}
+
+pub fn main_md_setup_start(path: String, desktop_shortcut: bool, start_menu: bool) -> String {
+    #[cfg(windows)]
+    return crate::platform::md_setup::start(path, desktop_shortcut, start_menu);
+    #[cfg(not(windows))]
+    {
+        let _ = (path, desktop_shortcut, start_menu);
+        "unsupported".to_owned()
+    }
+}
+
+pub fn main_md_setup_progress() -> SyncReturn<String> {
+    #[cfg(windows)]
+    return SyncReturn(crate::platform::md_setup::progress());
+    #[cfg(not(windows))]
+    SyncReturn(r#"{"state":"idle","percent":0,"error":""}"#.to_owned())
+}
+
+pub fn main_md_setup_launch() -> bool {
+    #[cfg(windows)]
+    return crate::platform::md_setup::launch();
+    #[cfg(not(windows))]
+    false
+}
+
 pub fn main_get_version() -> String {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    if crate::updater::cc::enabled() {
+        return crate::updater::cc::current_version().to_owned();
+    }
     get_version()
 }
 
@@ -1428,6 +1474,11 @@ pub fn main_get_peer_option(id: String, key: String) -> String {
 }
 
 pub fn main_get_peer_option_sync(id: String, key: String) -> SyncReturn<String> {
+    if key == crate::md_auto_unlock::SAVED {
+        let has_password = hbb_common::config::PeerConfig::mydesk_os_password(&crate::md_auto_unlock::peer_config_id(&id))
+            .is_ok_and(|password| !password.is_empty());
+        return SyncReturn(if has_password { "Y" } else { "" }.to_owned());
+    }
     SyncReturn(get_peer_option(id, key))
 }
 
@@ -1447,6 +1498,10 @@ pub fn main_set_peer_option(id: String, key: String, value: String) {
 }
 
 pub fn main_set_peer_option_sync(id: String, key: String, value: String) -> SyncReturn<bool> {
+    if key == crate::md_auto_unlock::PASSWORD {
+        let id = crate::md_auto_unlock::peer_config_id(&id);
+        return SyncReturn(hbb_common::config::PeerConfig::set_mydesk_os_password(&id, &value).is_ok());
+    }
     set_peer_option(id, key, value);
     SyncReturn(true)
 }
@@ -2324,6 +2379,10 @@ pub fn cm_switch_back(conn_id: i32) {
 }
 
 pub fn cm_get_config(name: String) -> String {
+    #[cfg(target_os = "android")]
+    if name == crate::md_lan::IP_DIRECT_INFO {
+        return crate::md_lan::ip_direct_info();
+    }
     #[cfg(not(target_os = "ios"))]
     {
         if let Ok(Some(v)) = crate::ipc::get_config(&name) {
@@ -2754,6 +2813,39 @@ pub fn main_get_printer_names() -> SyncReturn<String> {
 }
 
 pub fn main_get_common(key: String) -> String {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    if let Some(command) = key.strip_prefix("cc-update:") {
+        return crate::updater::cc::command(command);
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    match key.as_str() {
+        "md-wake:background" => return crate::md_wake::background_status(),
+        "md-wake:foreground-allowed" => return crate::md_wake::foreground_allowed().to_string(),
+        "md-wake:acquire" => return crate::md_wake::acquire_foreground().to_string(),
+        "md-wake:release" => {
+            crate::md_wake::release_foreground();
+            return String::new();
+        }
+        "md-wake:interfaces" => return crate::md_wake::interfaces(),
+        _ => {}
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    if let Some(id) = key.strip_prefix("md-wake:has-mac:") {
+        return crate::md_wake::has_lan_mac(id).to_string();
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    if let Some(id) = key.strip_prefix("md-wake:local:") {
+        return crate::md_wake::send_local(id);
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    if let Some(payload) = key.strip_prefix("md-wake:send:") {
+        return crate::md_wake::send_agent_round(payload);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(enabled) = key.strip_prefix("md-wake:activity:") {
+        crate::md_wake::set_activity(enabled == "true");
+        return String::new();
+    }
     if key == "is-printer-installed" {
         #[cfg(target_os = "windows")]
         {
@@ -2764,6 +2856,11 @@ pub fn main_get_common(key: String) -> String {
         }
         #[cfg(not(target_os = "windows"))]
         return false.to_string();
+    } else if key == "md-wallpaper:local" {
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        return crate::md_wallpaper::local_thumbnail();
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        return String::new();
     } else if key == "is-support-printer-driver" {
         #[cfg(target_os = "windows")]
         return crate::platform::is_win_10_or_greater().to_string();
@@ -2829,6 +2926,13 @@ pub fn main_get_common(key: String) -> String {
 }
 
 pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
+    if key == "md-account-gate" {
+        return SyncReturn(crate::md_account_gate::state());
+    }
+    if key == "md-public-server-default" {
+        let enabled = !crate::md_account_gate::built_in_server().is_empty();
+        return SyncReturn(if enabled { "Y" } else { "" }.to_owned());
+    }
     if let Some(args) = key.strip_prefix("resolve-api-server:") {
         let response = match serde_json::from_str::<(String, String)>(args) {
             Ok((api, custom)) => serde_json::json!({"url": crate::get_api_server(api, custom)}),
@@ -2869,6 +2973,19 @@ fn verified_update_artifact_for_release_page_url(
 }
 
 pub fn main_set_common(_key: String, _value: String) {
+    #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
+    if _key == "mydesk-disconnect-incoming" {
+        match serde_json::from_str::<(String, Option<i32>)>(&_value) {
+            Ok(target) => {
+                let sender = ui_interface::SENDER.lock().unwrap();
+                if let Err(err) = sender.send(crate::ipc::Data::MyDeskIncomingRequest(Some(target))) {
+                    log::trace!("Could not queue MyDesk incoming disconnect: {err}");
+                }
+            }
+            Err(err) => log::trace!("Invalid MyDesk incoming disconnect target: {err}"),
+        }
+        return;
+    }
     #[cfg(target_os = "windows")]
     if _key == "install-printer" && crate::platform::is_win_10_or_greater() {
         std::thread::spawn(move || {
@@ -3028,6 +3145,10 @@ pub fn main_set_common(_key: String, _value: String) {
 
 pub fn session_set_common(session_id: SessionID, key: String, value: String) {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
+        if key == crate::md_lan::UNVERIFIED_EVENT {
+            s.mydesk_lan_decision(&value);
+            return;
+        }
         if key == "continue-insecure-connection"
         {
             s.continue_insecure_connection(value == "Y");

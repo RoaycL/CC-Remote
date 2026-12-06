@@ -25,7 +25,9 @@ impl Capturer {
                 }
             },
         )
-        .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+        .map_err(|err| {
+            quartz::helper::cg_error_to_io_error("CGDisplayStream", &format!("{:?}", err), err as i32)
+        })?;
 
         Ok(Capturer {
             inner,
@@ -45,6 +47,12 @@ impl Capturer {
 
 impl crate::TraitCapturer for Capturer {
     fn frame<'a>(&'a mut self, _timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
+        if let Some(err) =
+            quartz::helper::stopped_stream_error(self.inner.is_stopped(), self.inner.display().id())
+        {
+            return Err(err);
+        }
+
         match self.frame.try_lock() {
             Ok(mut handle) => {
                 let mut frame = None;
@@ -143,7 +151,13 @@ impl Display {
 
     pub fn all() -> io::Result<Vec<Display>> {
         Ok(quartz::Display::online()
-            .map_err(|_| io::Error::from(io::ErrorKind::Other))?
+            .map_err(|err| {
+                quartz::helper::cg_error_to_io_error(
+                    "CGGetOnlineDisplayList",
+                    &format!("{:?}", err),
+                    err as i32,
+                )
+            })?
             .into_iter()
             .map(Display)
             .collect())

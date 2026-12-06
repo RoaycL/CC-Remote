@@ -884,6 +884,22 @@ class RustdeskImpl {
     return Future(() => '');
   }
 
+
+  String mainMdSetupInfo({dynamic hint}) =>
+      '{"version":"","defaultPath":"","installedVersion":"","installedPath":"","msiFound":false}';
+
+  Future<String> mainMdSetupStart({
+    required String path,
+    required bool desktopShortcut,
+    required bool startMenu,
+    dynamic hint,
+  }) async => 'unsupported';
+
+  String mainMdSetupProgress({dynamic hint}) =>
+      '{"state":"idle","percent":0,"error":""}';
+
+  Future<bool> mainMdSetupLaunch({dynamic hint}) async => false;
+
   Future<String> mainGetVersion({dynamic hint}) {
     return Future(() => js.context.callMethod('getByName', ['version']));
   }
@@ -1926,10 +1942,21 @@ class RustdeskImpl {
   }
 
   Future<String> mainGetCommon({required String key, dynamic hint}) {
+    if (key == 'md-wake:interfaces') return Future.value('[]');
+    if (key == 'md-wake:acquire') return Future.value('false');
+    if (key == 'md-wake:foreground-allowed') return Future.value('false');
+    if (key == 'md-wake:release' || key == 'md-wake:background') return Future.value('');
+    if (key.startsWith('md-wake:has-mac:')) return Future.value('false');
+    if (key.startsWith('md-wake:send:') || key.startsWith('md-wake:local:')) {
+      return Future.value('udp_send_failed');
+    }
+    if (key.startsWith('md-wake:activity:')) return Future.value('');
     throw UnimplementedError("mainGetCommon");
   }
 
   String mainGetCommonSync({required String key, dynamic hint}) {
+    if (key == 'md-account-gate') return '{"required":false,"logged_in":false}';
+    if (key == 'md-public-server-default') return '';
     const prefix = 'resolve-api-server:';
     if (key.startsWith(prefix)) {
       return js.context
@@ -1950,6 +1977,7 @@ class RustdeskImpl {
 
   Future<void> sessionSetCommon(
       {required UuidValue sessionId, required String key, required String value, dynamic hint}) {
+      if (key == 'mydesk-lan-unverified') return Future.value();
       js.context.callMethod('setByName', [
         'common',
         jsonEncode({'name': key, 'value': value})

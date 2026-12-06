@@ -56,6 +56,7 @@ pub const OPTION_ALLOW_SCOPE_VIOLATION_ALARM: &str = "allow-scope-violation-alar
 pub const OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION: &str = "allow-remote-config-modification";
 pub const OPTION_ENABLE_LAN_DISCOVERY: &str = "enable-lan-discovery";
 pub const OPTION_DIRECT_ACCESS_PORT: &str = "direct-access-port";
+pub const OPTION_MD_IP_DIRECT: &str = "md-ip-direct";
 pub const OPTION_WHITELIST: &str = "whitelist";
 pub const OPTION_ID_WHITELIST: &str = "id-whitelist";
 pub const OPTION_ALLOW_AUTO_DISCONNECT: &str = "allow-auto-disconnect";
@@ -78,6 +79,7 @@ pub const OPTION_CUSTOM_RENDEZVOUS_SERVER: &str = "custom-rendezvous-server";
 pub const OPTION_API_SERVER: &str = "api-server";
 pub const OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS: &str = "api-idle-heartbeat-interval-seconds";
 pub const OPTION_KEY: &str = "key";
+pub const OPTION_MD_RELAY_KEY: &str = "md-relay-key";
 pub const OPTION_PRESET_ADDRESS_BOOK_NAME: &str = "preset-address-book-name";
 pub const OPTION_PRESET_ADDRESS_BOOK_TAG: &str = "preset-address-book-tag";
 pub const OPTION_PRESET_ADDRESS_BOOK_ALIAS: &str = "preset-address-book-alias";
@@ -347,6 +349,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ENABLE_TRUSTED_DEVICES,
     OPTION_TRUSTED_DEVICE_EXPIRATION,
     OPTION_RELAY_SERVER,
+    OPTION_MD_RELAY_KEY,
     OPTION_ICE_SERVERS,
     OPTION_DISABLE_UDP,
     OPTION_ALLOW_INSECURE_TLS_FALLBACK,

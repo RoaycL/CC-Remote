@@ -47,7 +47,9 @@ void main() {
         requests.add(action);
         switch (action) {
           case 'check':
-            return ++checks == 2 ? '{"failed":true}' : jsonEncode(release);
+            return ++checks == 2
+                ? '{"failed":true}'
+                : jsonEncode({...release, 'silent': true});
           case 'download:1':
             return response.future;
           case 'download:2':
@@ -62,6 +64,7 @@ void main() {
       addTearDown(model.dispose);
 
       await model.check();
+      expect(model.silentInstall, isTrue);
       await model.check();
       expect(model.phase, MdUpdatePhase.failed);
       await model
@@ -107,6 +110,7 @@ void main() {
       await checked.future;
       await model.download();
       expect(model.manualOnly, isTrue);
+      expect(model.silentInstall, isFalse);
       expect(model.releasePageUrl, release['releasePageUrl']);
       expect(requests, ['check']);
     },

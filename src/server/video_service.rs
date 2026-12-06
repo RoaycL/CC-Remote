@@ -66,6 +66,40 @@ pub const OPTION_REFRESH: &'static str = "refresh";
 
 mod static_refresh;
 
+const OPTION_FAST_REFRESH: &str = "md_fast_refresh";
+
+pub(super) fn request_fast_refresh(
+    server: &Server,
+    source: VideoSource,
+    display: usize,
+    conn_id: i32,
+) {
+    let name = get_service_name(source, display);
+    if let Some(service) = server.services.get(&name).filter(|s| s.is_subed(conn_id)) {
+        service.set_option(OPTION_FAST_REFRESH, service::SERVICE_OPTION_VALUE_TRUE);
+    }
+}
+
+fn take_fast_refresh(
+    sp: &GenericService,
+    limit: &mut crate::md_video_recovery::RefreshLimit,
+    unfed: bool,
+    warmed_up: bool,
+    latency_free: bool,
+) -> bool {
+    // A request that arrives too soon stays pending until the limit allows it:
+    // the controller discards deltas until the next keyframe, so it must come.
+    if !sp.is_option_true(OPTION_FAST_REFRESH)
+        || !refresh_allowed(unfed, warmed_up, latency_free)
+        || !limit.try_acquire(Instant::now(), crate::md_video_recovery::HOST_INTERVAL)
+    {
+        return false;
+    }
+    sp.set_option_bool(OPTION_FAST_REFRESH, false);
+    log::trace!("Restarting video service for decoder recovery: {}", sp.name());
+    true
+}
+
 #[cfg(windows)]
 const DXGI_RECOVERY_LIMIT: usize = 3;
 #[cfg(windows)]
@@ -315,7 +349,8 @@ pub fn new(source: VideoSource, idx: usize) -> GenericService {
         #[cfg(windows)]
         dxgi_recovery_state: Arc::new(Mutex::new(DxgiRecoveryState::new())),
     };
-    GenericService::run(&vs, run);
+    let mut fast_refresh = crate::md_video_recovery::RefreshLimit::default();
+    GenericService::run(&vs, move |vs| run(vs, &mut fast_refresh));
     vs.sp
 }
 
@@ -460,6 +495,9 @@ fn get_capturer_monitor(
         }
     }
 
+    #[cfg(target_os = "macos")]
+    let mut displays = super::display_service::try_get_displays()?;
+    #[cfg(not(target_os = "macos"))]
     let mut displays = Display::all()?;
     let ndisplay = displays.len();
     if ndisplay <= current {
@@ -594,7 +632,10 @@ fn get_capturer(
     }
 }
 
-fn run(vs: VideoService) -> ResultType<()> {
+fn run(
+    vs: VideoService,
+    fast_refresh: &mut crate::md_video_recovery::RefreshLimit,
+) -> ResultType<()> {
     let mut _raii = Raii::new(vs.idx, vs.sp.name());
     // Wayland only support one video capturer for now. It is ok to call ensure_inited() here.
     //
@@ -768,6 +809,15 @@ fn run(vs: VideoService) -> ResultType<()> {
             }
             log::info!("switch to refresh");
             bail!("SWITCH");
+        }
+        if take_fast_refresh(
+            &sp,
+            fast_refresh,
+            first_frame,
+            encoder_warmed_up,
+            encoder.latency_free(),
+        ) {
+            return Ok(());
         }
         if codec_format != Encoder::negotiated_codec() {
             log::info!(
@@ -1014,6 +1064,15 @@ fn run(vs: VideoService) -> ResultType<()> {
                 check_privacy_mode_changed(&sp, display_idx, &c)?;
             }
             frame_controller.try_wait_next(&mut fetched_conn_ids, 300);
+            if take_fast_refresh(
+                &sp,
+                fast_refresh,
+                first_frame,
+                encoder_warmed_up,
+                encoder.latency_free(),
+            ) {
+                return Ok(());
+            }
             // break if all connections have received current frame
             if fetched_conn_ids.len() >= frame_controller.send_conn_ids.len() {
                 break;

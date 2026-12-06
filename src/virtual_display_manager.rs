@@ -649,8 +649,7 @@ pub mod amyuni_idd {
 
         let mut is_async = false;
         if let Err(e) = check_install_driver(&mut is_async) {
-            log::error!("Failed to install driver: {}", e);
-            bail!("Failed to install driver.");
+            bail!("Failed to install driver: {e}");
         }
 
         plug_in_monitor_(true, is_async, Some(Duration::from_millis(3_000)))

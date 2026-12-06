@@ -67,7 +67,7 @@ extern "C" fn breakdown_signal_handler(sig: i32) {
             callback()
         }
     }
-    exit(0);
+    exit(1);
 }
 
 #[cfg(not(debug_assertions))]

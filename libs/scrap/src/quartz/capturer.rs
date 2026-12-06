@@ -1,8 +1,12 @@
-use std::ptr;
-
 use block::{Block, ConcreteBlock};
-use hbb_common::libc::c_void;
-use std::sync::{Arc, Mutex};
+use hbb_common::{libc::c_void, log};
+use std::{
+    ptr,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 use super::config::Config;
 use super::display::Display;
@@ -17,7 +21,7 @@ pub struct Capturer {
     height: usize,
     format: PixelFormat,
     display: Display,
-    stopped: Arc<Mutex<bool>>,
+    stopped: Arc<AtomicBool>,
 }
 
 impl Capturer {
@@ -29,16 +33,16 @@ impl Capturer {
         config: Config,
         handler: F,
     ) -> Result<Capturer, CGError> {
-        let stopped = Arc::new(Mutex::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
         let cloned_stopped = stopped.clone();
-        let handler: FrameAvailableHandler = ConcreteBlock::new(move |status, _, surface, _| {
+        let handler: FrameAvailableHandler =
+            ConcreteBlock::new(move |status, _, surface: IOSurfaceRef, _| {
             use self::CGDisplayStreamFrameStatus::*;
             if status == Stopped {
-                let mut lock = cloned_stopped.lock().unwrap();
-                *lock = true;
+                cloned_stopped.store(true, Ordering::Release);
                 return;
             }
-            if status == FrameComplete {
+            if status == FrameComplete && !surface.is_null() {
                 handler(unsafe { Frame::new(surface) });
             }
         })
@@ -50,6 +54,9 @@ impl Capturer {
                 ptr::null_mut(),
             )
         };
+        if queue.is_null() {
+            return Err(CGError::Failure);
+        }
 
         let stream = unsafe {
             let config = config.build();
@@ -65,6 +72,12 @@ impl Capturer {
             CFRelease(config);
             stream
         };
+        if stream.is_null() {
+            unsafe {
+                dispatch_release(queue);
+            }
+            return Err(CGError::Failure);
+        }
 
         match unsafe { CGDisplayStreamStart(stream) } {
             CGError::Success => Ok(Capturer {
@@ -76,7 +89,13 @@ impl Capturer {
                 display,
                 stopped,
             }),
-            x => Err(x),
+            x => {
+                unsafe {
+                    CFRelease(stream);
+                    dispatch_release(queue);
+                }
+                Err(x)
+            }
         }
     }
 
@@ -92,17 +111,26 @@ impl Capturer {
     pub fn display(&self) -> Display {
         self.display
     }
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for Capturer {
     fn drop(&mut self) {
         unsafe {
-            let _ = CGDisplayStreamStop(self.stream);
-            loop {
-                if *self.stopped.lock().unwrap() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(30));
+            let stop_err = CGDisplayStreamStop(self.stream);
+            if !super::helper::wait_until_stopped(
+                super::helper::DROP_STOP_TIMEOUT,
+                super::helper::DROP_STOP_POLL_INTERVAL,
+                || self.is_stopped(),
+            ) {
+                log::warn!(
+                    "Timed out waiting for CGDisplayStream Stopped callback on display {} (CGDisplayStreamStop: {:?}, CGError {}); releasing anyway",
+                    self.display.id(),
+                    stop_err,
+                    stop_err as i32
+                );
             }
             CFRelease(self.stream);
             dispatch_release(self.queue);

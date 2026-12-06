@@ -97,7 +97,11 @@ pub struct Remote<T: InvokeUiSession> {
     video_format: CodecFormat,
     elevation_requested: bool,
     peer_info: ParsedPeerInfo,
+    md_unlock_verified_peer: bool,
     video_threads: HashMap<usize, VideoThread>,
+    md_network_stats: client::md_quality_stats::NetworkStats,
+    md_video_stats: Arc<RwLock<client::md_quality_stats::VideoStats>>,
+    md_timeline: Arc<std::sync::Mutex<client::md_quality_stats::Timeline>>,
     last_auto_fps: Option<usize>,
     chroma: Arc<RwLock<Option<Chroma>>>,
     last_record_state: bool,
@@ -113,6 +117,7 @@ struct ParsedPeerInfo {
     idd_impl: String,
     support_view_camera: bool,
     support_terminal: bool,
+    md_fast_video_refresh: bool,
 }
 
 impl ParsedPeerInfo {
@@ -121,6 +126,10 @@ impl ParsedPeerInfo {
             && self.platform == "Windows"
             && (self.idd_impl == "rustdesk_idd" || self.idd_impl == "amyuni_idd")
     }
+}
+
+mod md_auto_unlock_client {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/auto_unlock_client.rs"));
 }
 
 impl<T: InvokeUiSession> Remote<T> {
@@ -151,7 +160,11 @@ impl<T: InvokeUiSession> Remote<T> {
             voice_call_request_timestamp: None,
             elevation_requested: false,
             peer_info: Default::default(),
+            md_unlock_verified_peer: false,
             video_threads: Default::default(),
+            md_network_stats: Default::default(),
+            md_video_stats: Default::default(),
+            md_timeline: Default::default(),
             last_auto_fps: None,
             chroma: Default::default(),
             last_record_state: false,
@@ -195,6 +208,7 @@ impl<T: InvokeUiSession> Remote<T> {
             ConnType::default()
         };
 
+        self.md_timeline = self.handler.md_timeline.start_round(std::time::Instant::now());
         match Client::start(
             &self.handler.get_id(),
             key,
@@ -204,13 +218,15 @@ impl<T: InvokeUiSession> Remote<T> {
         )
         .await
         {
-            Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server))) => {
+            Ok(((mut peer, direct, pk, kcp, stream_type, same_account_grant), (feedback, rendezvous_server))) => {
+                let (pk, unverified_key) = crate::md_lan::split_peer_key(stream_type, pk);
                 self.handler
                     .connection_round_state
                     .lock()
                     .unwrap()
                     .set_connected();
                 let is_secured = peer.is_secured();
+                self.md_unlock_verified_peer = is_secured && pk.is_some();
                 let trust = crate::trusted_devices::client::Session::new(
                     &self.handler.lc.read().unwrap(),
                     is_secured,
@@ -219,6 +235,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 match trust {
                     Ok(trust) => {
                         self.trusted_device = trust;
+                        self.trusted_device.same_account_grant = same_account_grant;
                         self.handler.lc.write().unwrap().enable_trusted_devices = false;
                     }
                     Err(error) => {
@@ -235,12 +252,25 @@ impl<T: InvokeUiSession> Remote<T> {
                 } else {
                     stream_type
                 };
+                self.md_timeline.lock().unwrap().record_connected(
+                    stream_type,
+                    direct,
+                    crate::common::is_direct_ip_access(&self.handler.get_id()),
+                    is_secured,
+                    std::time::Instant::now(),
+                );
                 self.handler
                     .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready
-                if !is_secured
-                    && !crate::common::is_direct_ip_access(&self.handler.get_id())
-                    && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
-                {
+                let rejected = if stream_type == crate::md_lan::UNVERIFIED {
+                    !crate::md_lan::confirm_unverified(
+                        &self.handler, &mut self.receiver, unverified_key, is_secured,
+                    ).await
+                } else {
+                    !is_secured
+                        && !crate::common::is_direct_ip_access(&self.handler.get_id())
+                        && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
+                };
+                if rejected {
                     self.send_close_reason(&mut peer, "").await;
                     if kcp.is_some() {
                         tokio::time::sleep(KCP_CLOSE_REASON_FLUSH_DELAY).await;
@@ -349,6 +379,8 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = status_timer.tick() => {
+                            self.handler.md_auto_unlock.lock().unwrap().expire(Instant::now());
+                            self.md_publish_unlock_state(self.md_can_unlock(&peer));
                             if self.handler.is_restarting_remote_device()
                                 && last_recv_time.elapsed() >= RESTART_REMOTE_DEVICE_NO_DATA_TIMEOUT
                             {
@@ -415,13 +447,30 @@ impl<T: InvokeUiSession> Remote<T> {
                             } else {
                                 Some(self.video_format.clone())
                             };
+                            let now = std::time::Instant::now();
+                            self.md_network_stats.probes.expire(now);
+                            let target_fps = self.md_target_fps();
+                            let timeline = self.md_timeline.lock().unwrap().snapshot();
+                            let connection_stats = {
+                                let mut video_stats = self.md_video_stats.write().unwrap();
+                                video_stats.sample(now);
+                                self.md_network_stats
+                                    .snapshot(&video_stats, target_fps, timeline)
+                            };
                             self.handler.update_quality_status(QualityStatus {
                                 speed: Some(speed),
                                 fps,
                                 chroma,
                                 codec_format,
+                                connection_stats: Some(connection_stats),
                                 ..Default::default()
                             });
+                            if cfg!(feature = "flutter")
+                                && self.is_connected
+                                && (self.handler.is_default() || self.handler.is_view_camera())
+                            {
+                                self.md_send_quality_probe(&mut peer).await;
+                            }
                         }
                     }
                 }
@@ -471,6 +520,11 @@ impl<T: InvokeUiSession> Remote<T> {
             .lock()
             .unwrap()
             .set_disconnected(round);
+
+        if _set_disconnected_ok {
+            self.handler.md_auto_unlock.lock().unwrap().disconnect();
+            self.md_publish_unlock_state(false);
+        }
 
         #[cfg(not(target_os = "ios"))]
         if self.handler.is_default() && _set_disconnected_ok {
@@ -760,6 +814,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.send_close_reason(peer, "").await;
                 return false;
             }
+            Data::MdAutoUnlock(password) => self.md_attempt_unlock(peer, password).await,
             Data::Login((os_username, os_password, password, remember)) => {
                 self.handler
                     .handle_login_from_ui(
@@ -1693,11 +1748,43 @@ impl<T: InvokeUiSession> Remote<T> {
         return false;
     }
 
+    fn md_target_fps(&self) -> Option<u32> {
+        if let Some(auto_fps) = self.last_auto_fps {
+            return u32::try_from(auto_fps).ok();
+        }
+        let configured = *self.handler.lc.read().unwrap().custom_fps.lock().unwrap();
+        let fps = configured.unwrap_or(30);
+        let effective = if !(5..=120).contains(&fps) { 30 } else { fps };
+        u32::try_from(effective).ok()
+    }
+
+    async fn md_send_quality_probe(&mut self, peer: &mut Stream) {
+        let Some(time) = self.md_network_stats.probes.start(std::time::Instant::now()) else {
+            return;
+        };
+        let mut msg = Message::new();
+        msg.set_test_delay(TestDelay {
+            time,
+            from_client: true,
+            ..Default::default()
+        });
+        if let Err(err) = peer.send(&msg).await {
+            self.md_network_stats.probes.send_failed();
+            log::trace!("Connection quality probe send failed: {err}");
+        }
+    }
+
     async fn handle_msg_from_peer(&mut self, data: &[u8], peer: &mut Stream) -> bool {
         if let Ok(msg_in) = Message::parse_from_bytes(&data) {
             match msg_in.union {
                 Some(message::Union::VideoFrame(vf)) => {
+                    let received_at = std::time::Instant::now();
+                    self.md_video_stats.write().unwrap().frame_received(received_at);
                     if !self.first_frame {
+                        self.md_timeline
+                            .lock()
+                            .unwrap()
+                            .mark_once(client::md_quality_stats::Phase::FirstFrameRx, received_at);
                         self.first_frame = true;
                         self.handler.close_success();
                         self.handler.adapt_size();
@@ -1716,11 +1803,11 @@ impl<T: InvokeUiSession> Remote<T> {
                     if Self::contains_key_frame(&vf) {
                         thread
                             .video_sender
-                            .send(MediaData::VideoFrame(Box::new(vf)))
+                            .send(MediaData::VideoFrame(Box::new((vf, received_at))))
                             .ok();
                     } else {
                         let video_queue = thread.video_queue.read().unwrap();
-                        if video_queue.force_push(vf).is_some() {
+                        if video_queue.force_push((vf, received_at)).is_some() {
                             drop(video_queue);
                             self.handler.refresh_video(display as _);
                         } else {
@@ -1769,6 +1856,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                 return false;
                             }
                         }
+                        self.md_timeline
+                            .lock()
+                            .unwrap()
+                            .mark_once(client::md_quality_stats::Phase::Login, std::time::Instant::now());
                         self.handler.handle_peer_info(pi);
                         #[cfg(all(target_os = "windows", not(feature = "flutter")))]
                         self.check_clipboard_file_context();
@@ -2266,6 +2357,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 Some(message::Union::Misc(misc)) => match misc.union {
+                    Some(misc::Union::ScreenLockState(screen)) => {
+                        self.md_handle_screen_lock(peer, screen.enum_value_or_default()).await;
+                    }
                     Some(misc::Union::AudioFormat(f)) => {
                         self.audio_sender.send(MediaData::AudioFormat(f)).ok();
                     }
@@ -2477,7 +2571,12 @@ impl<T: InvokeUiSession> Remote<T> {
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {
-                    self.handler.handle_test_delay(t, peer).await;
+                    if t.from_client {
+                        self.md_network_stats.probes.reply(t.time, std::time::Instant::now());
+                    } else {
+                        self.md_network_stats.record_peer_delay(t.last_delay);
+                        self.handler.handle_test_delay(t, peer).await;
+                    }
                 }
                 Some(message::Union::AudioFrame(frame)) => {
                     if !self.handler.lc.read().unwrap().disable_audio.v {
@@ -2594,6 +2693,11 @@ impl<T: InvokeUiSession> Remote<T> {
     fn set_peer_info(&mut self, pi: &PeerInfo) {
         self.last_auto_fps = None;
         self.peer_info.platform = pi.platform.clone();
+
+        self.peer_info.md_fast_video_refresh = pi
+            .features
+            .as_ref()
+            .is_some_and(|features| features.md_fast_video_refresh);
 
         // Check features field for terminal support
         if let Some(features) = pi.features.as_ref() {
@@ -2900,6 +3004,8 @@ impl<T: InvokeUiSession> Remote<T> {
             fps_control: Default::default(),
             discard_queue: discard_queue.clone(),
         };
+        let video_stats = self.md_video_stats.clone();
+        let timeline = self.md_timeline.clone();
         let handler = self.handler.ui_handler.clone();
         crate::client::start_video_thread(
             self.handler.clone(),
@@ -2909,16 +3015,33 @@ impl<T: InvokeUiSession> Remote<T> {
             decode_fps,
             self.chroma.clone(),
             discard_queue,
+            self.peer_info.md_fast_video_refresh.then(|| self.sender.clone()),
             move |display: usize,
                   data: &mut scrap::ImageRgb,
                   _texture: *mut c_void,
-                  pixelbuffer: bool| {
+                  pixelbuffer: bool,
+                  received_at: std::time::Instant,
+                  decoder: Option<&'static str>,
+                  decoder_backend: Option<&str>| {
                 *frame_count.write().unwrap() += 1;
                 if pixelbuffer {
                     handler.on_rgba(display, data);
                 } else {
                     #[cfg(all(feature = "vram", feature = "flutter"))]
                     handler.on_texture(display, _texture);
+                }
+                let decoded_at = std::time::Instant::now();
+                let elapsed = decoded_at.saturating_duration_since(received_at);
+                video_stats.write().unwrap().frame_ready(
+                    elapsed,
+                    decoder,
+                    decoder_backend,
+                    pixelbuffer,
+                    decoded_at,
+                );
+                if let Some(line) = timeline.lock().unwrap().record_first_frame_decoded(decoded_at)
+                {
+                    log::info!("{line}");
                 }
             },
         );
@@ -3143,7 +3266,7 @@ struct FpsControl {
 }
 
 struct VideoThread {
-    video_queue: Arc<RwLock<ArrayQueue<VideoFrame>>>,
+    video_queue: Arc<RwLock<ArrayQueue<client::ReceivedVideoFrame>>>,
     video_sender: MediaSender,
     decode_fps: Arc<RwLock<Option<usize>>>,
     frame_count: Arc<RwLock<usize>>,

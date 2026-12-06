@@ -9,7 +9,8 @@ export 'common/widgets/keyboard_shortcuts/shortcut_constants.dart';
 const int kMaxVirtualDisplayCount = 4;
 const int kAllVirtualDisplay = -1;
 
-const double kDesktopRemoteTabBarHeight = 28.0;
+final double kDesktopRemoteTabBarHeight = // MYDESK_UI
+    isLinux ? 28.0 : 40.0;
 const int kInvalidWindowId = -1;
 const int kMainWindowId = 0;
 
@@ -298,12 +299,13 @@ const int kDesktopDefaultDisplayHeight = 720;
 const int kMobileMaxDisplaySize = 1280;
 const int kDesktopMaxDisplaySize = 3840;
 
-const double kDesktopFileTransferRowHeight = 30.0;
-const double kDesktopFileTransferHeaderHeight = 25.0;
+// MYDESK_UI: UU Mac file lists use 22 pt rows and a 28 pt header.
+final double kDesktopFileTransferRowHeight = (!isWeb && isMacOS) ? 22.0 : 30.0;
+final double kDesktopFileTransferHeaderHeight = (!isWeb && isMacOS) ? 28.0 : 25.0;
 
 const double kMinFps = 5;
 const double kDefaultFps = 30;
-const double kMaxFps = 120;
+const double kMaxFps = 144; // MYDESK_UI
 
 const double kMinQuality = 10;
 const double kDefaultQuality = 50;

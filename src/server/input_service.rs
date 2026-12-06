@@ -2546,7 +2546,7 @@ async fn lock_screen_2() {
 
 #[cfg(windows)]
 #[tokio::main(flavor = "current_thread")]
-async fn send_sas() -> ResultType<()> {
+pub(crate) async fn send_sas() -> ResultType<()> {
     if crate::platform::is_physical_console_session().unwrap_or(true) {
         let mut stream = crate::ipc::connect(1000, crate::POSTFIX_SERVICE).await?;
         timeout(1000, stream.send(&crate::ipc::Data::SAS)).await??;

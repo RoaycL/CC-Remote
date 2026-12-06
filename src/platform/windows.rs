@@ -105,7 +105,14 @@ mod installer_handoff;
 mod installer_shell;
 pub(crate) mod keyboard;
 mod verified_update;
+pub(crate) mod silent_update {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/windows_silent_update.rs"));
+}
 mod msi_registry;
+#[cfg(feature = "flutter")]
+pub(crate) mod md_setup {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/windows_setup.rs"));
+}
 pub(crate) use acl::current_process_user_sid_string;
 pub use acl::{
     set_path_permission, set_path_permission_for_portable_service_shmem_dir,
@@ -122,7 +129,7 @@ pub use verified_update::{
     update_to_verified, VerifiedUpdateFile,
 };
 
-pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW"; // main window, install window
+pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "CC_REMOTE_FLUTTER_RUNNER_WIN32_WINDOW"; // main window, install window
 pub const EXPLORER_EXE: &'static str = "explorer.exe";
 pub const SET_FOREGROUND_WINDOW: &'static str = "SET_FOREGROUND_WINDOW";
 
@@ -700,6 +707,7 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     let mut h_process = launch_server(session_id, true).await.unwrap_or(NULL);
     let mut incoming = ipc::new_listener(crate::POSTFIX_SERVICE).await?;
     let mut stored_usid = None;
+    let mut port_forward_probe = super::windows_session_recovery::PortForwardProbe::default();
     loop {
         let sids: Vec<_> = get_available_sessions(false)
             .iter()
@@ -707,13 +715,24 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
             .collect();
         if !sids.contains(&session_id) || !is_share_rdp() {
             let current_active_session = unsafe { get_current_session(share_rdp()) };
-            if session_id != current_active_session {
-                session_id = current_active_session;
-                // https://github.com/rustdesk/rustdesk/discussions/10039
-                let count = ipc::get_port_forward_session_count(1000).await.unwrap_or(0);
-                if count == 0 {
-                    h_process = launch_server(session_id, true).await.unwrap_or(NULL);
+            // https://github.com/rustdesk/rustdesk/discussions/10039
+            if let Some(next) = super::windows_session_recovery::automatic_server_target(
+                session_id,
+                current_active_session,
+                false,
+                port_forward_probe.has_active(session_id),
+            )
+            .await
+            {
+                let new_process = launch_server(next, true).await.unwrap_or(NULL);
+                if !h_process.is_null() && unsafe { CloseHandle(h_process) } == FALSE {
+                    log::warn!(
+                        "Failed to close previous server handle: {}",
+                        io::Error::last_os_error()
+                    );
                 }
+                h_process = new_process;
+                session_id = next;
             }
         }
         let res = timeout(super::SERVICE_INTERVAL, incoming.next()).await;
@@ -721,6 +740,7 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
             Ok(res) => match res {
                 Some(Ok(stream)) => {
                     let mut stream = ipc::Connection::new(stream);
+                    stream.limit_service_frame();
                     // Keep IPC authorization consistent with the session we are currently serving.
                     // Recompute expected session right before authorization to avoid using a stale
                     // session_id after awaiting incoming.next().
@@ -731,6 +751,10 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                         continue;
                     }
                     if let Ok(Some(data)) = stream.next_timeout(1000).await {
+                        if let ipc::Data::CcWindowsUpdateRequest(request) = data {
+                            tokio::spawn(silent_update::handle(stream, request));
+                            continue;
+                        }
                         match data {
                             ipc::Data::Close => {
                                 log::info!("close received");
@@ -764,18 +788,22 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                 // timeout
                 unsafe {
                     let tmp = get_current_session(share_rdp());
-                    if tmp == 0xFFFFFFFF {
+                    if tmp == u32::MAX {
                         continue;
                     }
+                    let next = super::windows_session_recovery::automatic_server_target(
+                        session_id,
+                        tmp,
+                        stored_usid == Some(session_id),
+                        port_forward_probe.has_active(session_id),
+                    )
+                    .await;
                     let mut close_sent = false;
-                    if tmp != session_id && stored_usid != Some(session_id) {
-                        log::info!("session changed from {} to {}", session_id, tmp);
-                        session_id = tmp;
-                        let count = ipc::get_port_forward_session_count(1000).await.unwrap_or(0);
-                        if count == 0 {
-                            send_close_async("").await.ok();
-                            close_sent = true;
-                        }
+                    if let Some(next) = next {
+                        log::info!("session changed from {} to {}", session_id, next);
+                        session_id = next;
+                        send_close_async("").await.ok();
+                        close_sent = true;
                     }
                     let mut exit_code: DWORD = 0;
                     if h_process.is_null()
@@ -783,6 +811,7 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                             && exit_code != STILL_ACTIVE
                             && CloseHandle(h_process) == TRUE)
                     {
+                        h_process = NULL;
                         match launch_server(session_id, !close_sent).await {
                             Ok(ptr) => {
                                 h_process = ptr;
@@ -1076,6 +1105,8 @@ pub fn set_share_rdp(enable: bool) {
     run_cmds(cmd, false, "share_rdp").ok();
 }
 
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/windows_account_gate.rs"));
+
 pub fn get_current_process_session_id() -> Option<u32> {
     get_session_id_of_process(unsafe { GetCurrentProcessId() })
 }
@@ -1251,8 +1282,8 @@ pub fn portable_service_logon_helper_paths() -> Option<(PathBuf, PathBuf)> {
         .home_dir()
         .join("AppData")
         .join("Local")
-        .join("rustdesk-sciter");
-    let dst = dir.join("rustdesk.exe");
+        .join("cc-remote-sciter");
+    let dst = dir.join("CC-Remote.exe");
     Some((dir, dst))
 }
 
@@ -1284,6 +1315,11 @@ pub fn is_logon_ui() -> ResultType<bool> {
 // Auto-login types the OS password on this, so a state that cannot be read counts as unlocked.
 // `is_prelogin()` reads a failed query as no user signed in, and `is_logon_ui()` is left out
 // because a LogonUI.exe can outlive the unlock.
+mod md_auto_unlock {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/auto_unlock_windows.rs"));
+}
+pub(crate) use md_auto_unlock::{screen_lock_status, type_lock_screen_password};
+
 pub fn is_logon_screen() -> bool {
     let Some(session_id) = get_current_process_session_id() else {
         return false;
@@ -1336,8 +1372,6 @@ pub fn lock_screen() {
     }
 }
 
-const IS1: &str = "{54E86BC2-6C85-41F3-A9EB-1A94AC9B1F93}_is1";
-
 fn get_subkey(name: &str, wow: bool) -> String {
     let tmp = format!(
         "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
@@ -1353,14 +1387,6 @@ fn get_subkey(name: &str, wow: bool) -> String {
 fn get_valid_subkey() -> String {
     let app_name = crate::get_app_name();
     let subkey = format!("{HKLM_PREFIX}Software\\{app_name}\\InstallState\\{app_name}");
-    if !get_reg_of(&subkey, "InstallLocation").is_empty() {
-        return subkey;
-    }
-    let subkey = get_subkey(IS1, false);
-    if !get_reg_of(&subkey, "InstallLocation").is_empty() {
-        return subkey;
-    }
-    let subkey = get_subkey(IS1, true);
     if !get_reg_of(&subkey, "InstallLocation").is_empty() {
         return subkey;
     }
@@ -1653,6 +1679,8 @@ fn get_after_install(
     reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open /f
     reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f
     reg add HKEY_CLASSES_ROOT\\{ext}\\shell\\open\\command /f /ve /t REG_SZ /d \"\\\"{nested_exe}\\\" \\\"%%1\\\"\"
+    if \"{ext}\"==\"cc-remote\" reg add HKEY_CLASSES_ROOT\\mydesk /f /v \"URL Protocol\" /t REG_SZ /d \"\"
+    if \"{ext}\"==\"cc-remote\" reg add HKEY_CLASSES_ROOT\\mydesk\\shell\\open\\command /f /ve /t REG_SZ /d \"\\\"{nested_exe}\\\" \\\"%%1\\\"\"
     reg add HKEY_CLASSES_ROOT\\.{ext} /f /v FIREWALLRULES /t REG_SZ /d \"{firewall_rules}\"
     if not \"%errorlevel%\"==\"0\" echo WARNING: Failed to save FIREWALLRULES. Continuing installation; future upgrades may use the default. 1>&2
     if \"{firewall_rules}\"==\"1\" (
@@ -1894,6 +1922,7 @@ fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
     taskkill /F /IM {app_name}.exe{filter}
     reg delete HKEY_CLASSES_ROOT\\.{ext} /f
     reg delete HKEY_CLASSES_ROOT\\{ext} /f
+    if \"{ext}\"==\"cc-remote\" reg delete HKEY_CLASSES_ROOT\\mydesk /f
     netsh advfirewall firewall delete rule name=\"{app_name} Service\"
     ",
         broker_exe = WIN_TOPMOST_INJECTED_PROCESS_EXE,
@@ -4027,6 +4056,10 @@ pub fn handle_custom_client_staging_dir_before_update(
 //    3. Restore the tray app sessions.
 //    `1` and `3` must be done in custom actions.
 //    We need also to handle the command line parsing to find the tray processes.
+pub(crate) fn install_cc_update(msi: &str, sha256: &str, confirmed: bool) -> ResultType<()> {
+    verified_update::cc::install(msi, sha256, confirmed)
+}
+
 pub fn update_me_msi(msi: &str, expected_sha256: &str, quiet: bool) -> ResultType<()> {
     verified_update::install_verified_msi(msi, expected_sha256, quiet)
 }

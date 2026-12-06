@@ -9,6 +9,12 @@ mod config;
 mod display;
 pub mod ffi;
 mod frame;
+pub(crate) mod helper {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../custom/quartz_capturer.rs"
+    ));
+}
 
 use std::sync::{Arc, Mutex};
 

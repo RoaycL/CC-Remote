@@ -12,6 +12,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mydesk/relay/relay_model.dart';
+import 'package:flutter_hbb/mydesk/widgets/relay_guide.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
@@ -39,10 +41,13 @@ import 'package:file_picker/file_picker.dart';
 import 'package:vector_math/vector_math.dart' show Vector2;
 
 import '../common.dart';
+import '../mydesk/lan/session.dart';
+import '../mydesk/widgets/lan_dialog.dart';
 import '../utils/image.dart' as img;
 import '../common/widgets/dialog.dart';
 import 'input_model.dart';
 import 'platform_model.dart';
+import '../mydesk/remote/auto_unlock.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 
 import 'package:flutter_hbb/generated_bridge.dart'
@@ -105,6 +110,7 @@ class CachedPeerData {
 }
 
 class FfiModel with ChangeNotifier {
+  final mydeskLan = MyDeskLanSession();
   CachedPeerData cachedPeerData = CachedPeerData();
   PeerInfo _pi = PeerInfo();
   int? lastUserDisplay;
@@ -248,6 +254,7 @@ class FfiModel with ChangeNotifier {
   bool get keyboard => _permissions['keyboard'] != false;
 
   clear() {
+    mydeskLan.reset();
     _pi = PeerInfo();
     lastUserDisplay = null;
     _cancelPendingMonitorRestore();
@@ -319,6 +326,7 @@ class FfiModel with ChangeNotifier {
       'link': '',
     }, sessionId, peerId);
     updatePrivacyMode(data.updatePrivacyMode, sessionId, peerId);
+    mydeskLan.connectionReady(data.streamType);
     setConnectionType(peerId, data.secure, data.direct, data.streamType);
     await handlePeerInfo(data.peerInfo, peerId, true);
     if (data.lastCursorId.isNotEmpty) {
@@ -337,13 +345,23 @@ class FfiModel with ChangeNotifier {
         handleToast(evt, sessionId, peerId);
       } else if (name == 'set_multiple_windows_session') {
         handleMultipleWindowsSession(evt, sessionId, peerId);
+      } else if (name == mdAutoUnlockEvent) {
+        parent.target?.autoUnlock?.acceptNativeState(evt['state'] as String?);
       } else if (name == 'peer_info') {
         handlePeerInfo(evt, peerId, false);
       } else if (name == 'sync_peer_info') {
         handleSyncPeerInfo(evt, sessionId, peerId);
       } else if (name == 'sync_platform_additions') {
         handlePlatformAdditions(evt, sessionId, peerId);
+      } else if (name == MyDeskLanSession.unverifiedEvent) {
+        mydeskLan.requireConfirmation(evt['request_id'] ?? '', (value) =>
+            bind.sessionSetCommon(sessionId: sessionId,
+                key: MyDeskLanSession.unverifiedEvent, value: value));
+        showMdLanUnverified(
+            parent.target!.dialogManager, mydeskLan, evt['request_id'] ?? '', peerId,
+            encrypted: evt['encrypted'] != 'false', fingerprint: evt['fingerprint'] ?? '');
       } else if (name == 'connection_ready') {
+        mydeskLan.connectionReady(evt['stream_type'] ?? '');
         setConnectionType(peerId, evt['secure'] == 'true',
             evt['direct'] == 'true', evt['stream_type'] ?? '');
         resetRestartReconnectState();
@@ -744,8 +762,7 @@ class FfiModel with ChangeNotifier {
 
   onUrlSchemeReceived(Map<String, dynamic> evt) {
     final url = evt['url'].toString().trim();
-    if (url.startsWith(bind.mainUriPrefixSync()) &&
-        handleUriLink(uriString: url)) {
+    if (isAppUriLink(url) && handleUriLink(uriString: url)) {
       return;
     }
     switch (url) {
@@ -972,7 +989,19 @@ class FfiModel with ChangeNotifier {
       if (!hasRetry) {
         hasRetry = shouldAutoRetryOnOffline(type, title, text);
       }
-      showMsgBox(sessionId, type, title, text, link, hasRetry, dialogManager);
+      if (isDesktop && isRelayFailure(type, text)) { // MYDESK_UI
+        showMdSessionRelayFailure(dialogManager,
+            unreachable: type == relayUnreachable || text == relayUnreachable);
+        return;
+      }
+      if (isDesktop && isAccountGateFailure(type, text)) { // MYDESK_UI
+        showMdSessionAccountGate(sessionId, dialogManager,
+            unavailable: type == accountServiceUnavailable ||
+                text == accountServiceUnavailable);
+        return;
+      }
+      final dialogType = isRelayFailure(type, text) || isAccountGateFailure(type, text) ? "error" : type;
+      showMsgBox(sessionId, dialogType, title, text, link, hasRetry, dialogManager);
     }
   }
 
@@ -1721,7 +1750,7 @@ class FfiModel with ChangeNotifier {
               switchToNewDisplay(newDisplay, sessionId, peerId);
             }
           } else {
-            msgBox(sessionId, 'nocancel-error', 'Prompt', 'No Displays', '',
+            msgBox(sessionId, 'nocancel-error', 'Prompt', 'No displays', '',
                 parent.target!.dialogManager);
           }
         }
@@ -3907,6 +3936,23 @@ class QualityMonitorData {
   String? targetBitrate;
   String? codecFormat;
   String? chroma;
+  String? delayAvg;
+  String? delayMax;
+  String? packetLoss;
+  String? frameDelay;
+  String? decoder;
+  String? encoder;
+  String? decoderBackend;
+  bool? decoderHw;
+  bool? cpuReadback;
+  int? targetFps;
+  double? receivedFps;
+  double? decodedFps;
+  int? freezeCount60s;
+  int? longestFreezeMs60s;
+  String? connPath;
+  int? timelineTotalMs;
+  Map<String, int>? timelinePhases;
 }
 
 class QualityMonitorModel with ChangeNotifier {
@@ -3970,6 +4016,19 @@ class QualityMonitorModel with ChangeNotifier {
       if (evt.containsKey('delay') && (evt['delay'] as String).isNotEmpty) {
         _data.delay = evt['delay'];
       }
+      String? metric(String key, String? current) {
+        if (!evt.containsKey(key)) return current;
+        final value = evt[key];
+        return value is String && value.isNotEmpty ? value : null;
+      }
+
+      _data.delayAvg = metric('delay_avg', _data.delayAvg);
+      _data.delayMax = metric('delay_max', _data.delayMax);
+      _data.packetLoss = metric('packet_loss', _data.packetLoss);
+      _data.frameDelay = metric('frame_delay', _data.frameDelay);
+      _data.decoder = metric('decoder', _data.decoder);
+      _data.encoder = metric('encoder', _data.encoder);
+      _parsePhaseAndFpsStats(evt, metric);
       if (evt.containsKey('target_bitrate') &&
           (evt['target_bitrate'] as String).isNotEmpty) {
         _data.targetBitrate = evt['target_bitrate'];
@@ -3984,6 +4043,60 @@ class QualityMonitorModel with ChangeNotifier {
       notifyListeners();
     } catch (e) {
       //
+    }
+  }
+
+  void _parsePhaseAndFpsStats(
+    Map<String, dynamic> evt,
+    String? Function(String, String?) metric,
+  ) {
+    bool? boolMetric(String key, bool? current) {
+      if (!evt.containsKey(key)) return current;
+      final value = evt[key];
+      if (value is! String || value.isEmpty) return null;
+      if (value == 'true') return true;
+      if (value == 'false') return false;
+      return null;
+    }
+
+    int? intMetric(String key, int? current) {
+      if (!evt.containsKey(key)) return current;
+      final value = evt[key];
+      return value is String && value.isNotEmpty ? int.tryParse(value) : null;
+    }
+
+    double? doubleMetric(String key, double? current) {
+      if (!evt.containsKey(key)) return current;
+      final value = evt[key];
+      return value is String && value.isNotEmpty
+          ? double.tryParse(value)
+          : null;
+    }
+
+    _data.decoderBackend = metric('decoder_backend', _data.decoderBackend);
+    _data.decoderHw = boolMetric('decoder_hw', _data.decoderHw);
+    _data.cpuReadback = boolMetric('cpu_readback', _data.cpuReadback);
+    _data.targetFps = intMetric('target_fps', _data.targetFps);
+    _data.receivedFps = doubleMetric('received_fps', _data.receivedFps);
+    _data.decodedFps = doubleMetric('decoded_fps', _data.decodedFps);
+    _data.freezeCount60s = intMetric('freeze_count_60s', _data.freezeCount60s);
+    _data.longestFreezeMs60s =
+        intMetric('longest_freeze_ms_60s', _data.longestFreezeMs60s);
+    _data.connPath = metric('conn_path', _data.connPath);
+    _data.timelineTotalMs = intMetric('timeline_total_ms', _data.timelineTotalMs);
+    if (evt.containsKey('timeline_phases')) {
+      final raw = evt['timeline_phases'];
+      if (raw is String && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          _data.timelinePhases = {
+            for (final entry in decoded.entries)
+              if (entry.value is num) entry.key: (entry.value as num).toInt(),
+          };
+        }
+      } else {
+        _data.timelinePhases = null;
+      }
     }
   }
 }
@@ -4039,6 +4152,9 @@ enum ConnType {
 
 /// Flutter state manager and data communication with the Rust core.
 class FFI {
+  MdAutoUnlock? _autoUnlock;
+  MdAutoUnlock? get autoUnlock => _autoUnlock;
+
   var id = '';
   var version = '';
   var connType = ConnType.defaultConn;
@@ -4245,6 +4361,10 @@ class FFI {
       return;
     }
 
+    if (connType == ConnType.defaultConn) {
+      _autoUnlock?.dispose();
+      _autoUnlock = MdAutoUnlock(sessionId: sessionId, peerId: id);
+    }
     final cb = ffiModel.startEventListener(sessionId, id);
 
     imageModel.updateUserTextureRender();
@@ -4387,6 +4507,8 @@ class FFI {
   /// Close the remote session.
   Future<void> close({bool closeSession = true}) async {
     closed = true;
+    _autoUnlock?.dispose();
+    _autoUnlock = null;
     if (isWeb) {
       platformFFI.clearVideoFrameCallback();
     }

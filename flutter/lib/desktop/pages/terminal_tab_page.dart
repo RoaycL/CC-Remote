@@ -13,6 +13,7 @@ import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/terminal_copy_shortcut.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
+import 'package:flutter_hbb/mydesk/remote/session_state.dart' show myDeskDeviceName; // MYDESK_UI
 import 'package:get/get.dart';
 
 import '../../models/platform_model.dart';
@@ -97,8 +98,9 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
   }) {
     final tabKey = '${peerId}_$terminalId';
     final alias = bind.mainGetPeerOptionSync(id: peerId, key: 'alias');
-    final tabLabel =
-        alias.isNotEmpty ? '$alias #$terminalId' : '$peerId #$terminalId';
+    // MYDESK_UI: the device name, numbered only from the second shell.
+    final name = alias.isNotEmpty ? alias : myDeskDeviceName(peerId, null);
+    final tabLabel = terminalId > 1 ? '$name #$terminalId' : name;
     final clipboardSource = (
       peerId: peerId,
       terminalId: terminalId,
@@ -742,7 +744,10 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
           onWindowCloseButton: handleWindowCloseButton,
           tail: _buildAddButton(),
           selectedBorderColor: MyTheme.accent,
-          labelGetter: DesktopTab.tablabelGetter,
+          labelGetter: (k) => RxString(tabController.state.value.tabs // MYDESK_UI
+                  .firstWhereOrNull((t) => t.key == k)
+                  ?.label ??
+              k),
           tabMenuBuilder: (key) {
             final parsed = _parseTabKey(key);
             if (parsed == null) return Container();

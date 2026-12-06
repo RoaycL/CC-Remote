@@ -46,6 +46,9 @@ pub struct UiStatus {
     pub id: String,
     #[cfg(feature = "flutter")]
     pub video_conn_count: usize,
+    #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mydesk_incoming: Option<crate::server::mydesk_incoming::Snapshot>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -66,6 +69,8 @@ lazy_static::lazy_static! {
         id: "".to_owned(),
         #[cfg(feature = "flutter")]
         video_conn_count: 0,
+        #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
+        mydesk_incoming: None,
     }));
     static ref ASYNC_JOB_STATUS : Arc<Mutex<String>> = Default::default();
     static ref ASYNC_HTTP_STATUS : Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -339,7 +344,15 @@ pub fn set_peer_flutter_option(id: String, name: String, value: String) {
 #[inline]
 pub fn set_peer_option(id: String, name: String, value: String) {
     let mut c = PeerConfig::load(&id);
-    if value.is_empty() {
+    if name == "view_only" { // MYDESK_UI
+        c.view_only.v = value == "Y";
+    }
+    if name == crate::md_auto_unlock::PASSWORD {
+        if PeerConfig::set_mydesk_os_password(&id, &value).is_err() {
+            log::warn!("Could not update the saved OS password");
+        }
+        return;
+    }    if value.is_empty() {
         c.options.remove(&name);
     } else {
         c.options.insert(name, value);
@@ -458,6 +471,17 @@ pub fn set_auth_option(key: String, value: String) -> hbb_common::ResultType<()>
         options.insert(key, value);
     }
     try_set_options(options)
+}
+
+#[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+pub fn set_verification_method(value: String) -> hbb_common::ResultType<()> {
+    let key = keys::OPTION_VERIFICATION_METHOD;
+    ipc::set_data(&ipc::Data::Config((key.to_owned(), Some(value.clone()))))?;
+    OPTIONS
+        .lock()
+        .unwrap()
+        .insert(key.to_owned(), value);
+    Ok(())
 }
 
 #[inline]
@@ -729,6 +753,8 @@ pub fn get_fav() -> Vec<String> {
 #[inline]
 pub fn store_fav(fav: Vec<String>) {
     LocalConfig::set_fav(fav);
+    #[cfg(target_os = "macos")]
+    crate::md_bridge_events::peers_changed();
 }
 
 #[inline]
@@ -1410,9 +1436,16 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
     #[cfg(not(feature = "flutter"))]
     let mut id = "".to_owned();
     let is_cm = crate::common::is_cm();
+    #[cfg(target_os = "macos")]
+    let mut bridge_status = (!is_cm).then(|| {
+        crate::md_bridge_events::start();
+        UI_STATUS.lock().unwrap().status_num
+    });
 
     loop {
         if let Ok(mut c) = ipc::connect(1000, "").await {
+            #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
+            let mut mydesk_incoming = None;
             let mut timer = crate::rustdesk_interval(time::interval(time::Duration::from_secs(1)));
             loop {
                 tokio::select! {
@@ -1440,6 +1473,9 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                     {
                                         id = value;
                                     }
+                                } else if cfg!(feature = "flutter") && name == "md-account-gate" {
+                                    #[cfg(feature = "flutter")]
+                                    crate::md_account_gate::service_state(value);
                                 } else if name == "temporary-password" {
                                     *TEMPORARY_PASSWD.lock().unwrap() = value;
                                 }
@@ -1447,6 +1483,11 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                             #[cfg(feature = "flutter")]
                             Ok(Some(ipc::Data::VideoConnCount(Some(n)))) => {
                                 video_conn_count = n;
+                            }
+                            #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
+                            Ok(Some(ipc::Data::MyDeskIncomingSessions(snapshot))) => {
+                                mydesk_incoming = Some(snapshot);
+                                UI_STATUS.lock().unwrap().mydesk_incoming = mydesk_incoming.clone();
                             }
                             Ok(Some(ipc::Data::OnlineStatus(Some((mut x, _c))))) => {
                                 if x > 0 {
@@ -1466,7 +1507,11 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                     id: id.clone(),
                                     #[cfg(feature = "flutter")]
                                     video_conn_count,
+                                    #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
+                                    mydesk_incoming: mydesk_incoming.clone(),
                                 };
+                                #[cfg(target_os = "macos")]
+                                crate::md_bridge_events::online_changed(&mut bridge_status, x as i32);
                             }
                             Ok(Some(ipc::Data::ControlPermissionsRemoteModify(v))) => {
                                 *IS_REMOTE_MODIFY_ENABLED_BY_CONTROL_PERMISSIONS.lock().unwrap() = v;
@@ -1489,11 +1534,19 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                     }
                     _ = timer.tick() => {
                         c.send(&ipc::Data::OnlineStatus(None)).await.ok();
+                        #[cfg(feature = "flutter")]
+                        allow_err!(c.send(&ipc::Data::Config(("md-account-gate".into(), None))).await);
                         c.send(&ipc::Data::Options(None)).await.ok();
                         c.send(&ipc::Data::Config(("id".to_owned(), None))).await.ok();
                         c.send(&ipc::Data::Config(("temporary-password".to_owned(), None))).await.ok();
                         #[cfg(feature = "flutter")]
                         c.send(&ipc::Data::VideoConnCount(None)).await.ok();
+                        #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
+                        if !is_cm {
+                            if let Err(err) = c.send(&ipc::Data::MyDeskIncomingRequest(None)).await {
+                                log::trace!("Could not request MyDesk incoming sessions: {err}");
+                            }
+                        }
                         c.send(&ipc::Data::ControlPermissionsRemoteModify(None)).await.ok();
                         #[cfg(target_os = "windows")]
                         c.send(&ipc::Data::FileTransferEnabledState(None)).await.ok();
@@ -1508,6 +1561,10 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                 .insert("ipc-closed".to_owned(), "Y".to_owned());
             break;
         }
+        #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
+        {
+            video_conn_count = 0;
+        }
         *UI_STATUS.lock().unwrap() = UiStatus {
             status_num: -1,
             #[cfg(not(feature = "flutter"))]
@@ -1518,7 +1575,11 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
             id: id.clone(),
             #[cfg(feature = "flutter")]
             video_conn_count,
+            #[cfg(all(feature = "flutter", any(target_os = "linux", target_os = "macos", target_os = "windows")))] // MYDESK_UI
+            mydesk_incoming: None,
         };
+        #[cfg(target_os = "macos")]
+        crate::md_bridge_events::online_changed(&mut bridge_status, -1);
         sleep(1.).await;
     }
 }
@@ -1587,6 +1648,10 @@ pub async fn change_id_shared_(id: String, old_id: String) -> &'static str {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let rendezvous_servers = Config::get_rendezvous_servers();
 
+    if rendezvous_servers.is_empty() { // MYDESK_UI
+        return UNKNOWN_ERROR;
+    }
+
     let mut futs = Vec::new();
     let err: Arc<Mutex<&str>> = Default::default();
     for rendezvous_server in rendezvous_servers {
@@ -1621,8 +1686,9 @@ async fn check_id(
     id: String,
     uuid: Bytes,
 ) -> &'static str {
+    let rendezvous_server = crate::check_port(rendezvous_server, RENDEZVOUS_PORT);
     if let Ok(mut socket) = hbb_common::socket_client::connect_tcp(
-        crate::check_port(rendezvous_server, RENDEZVOUS_PORT),
+        rendezvous_server.as_str(),
         CONNECT_TIMEOUT,
     )
     .await
@@ -1634,11 +1700,32 @@ async fn check_id(
             uuid,
             ..Default::default()
         });
+        if crate::md_account_gate::prepare(&mut msg_out, &rendezvous_server, &[]).is_err() {
+            return UNKNOWN_ERROR;
+        }
         let mut ok = false;
         if socket.send(&msg_out).await.is_ok() {
-            if let Some(msg_in) =
-                crate::common::get_next_nonkeyexchange_msg(&mut socket, None).await
-            {
+            let mut reply = crate::common::get_next_nonkeyexchange_msg(&mut socket, None).await;
+            if let Some(gate) = reply.as_ref().filter(|msg| msg.has_account_gate_response()) {
+                match crate::md_account_gate::respond(
+                    &mut socket, &msg_out, gate.account_gate_response(), &rendezvous_server,
+                ).await {
+                    Ok(true) => {
+                        reply = crate::common::get_next_nonkeyexchange_msg(&mut socket, None).await;
+                    }
+                    Ok(false) => (),
+                    Err(err) if err.to_string() == crate::md_account_gate::LOGIN_REQUIRED => {
+                        return crate::md_account_gate::LOGIN_REQUIRED;
+                    }
+                    Err(_) => return UNKNOWN_ERROR,
+                }
+            }
+            if let Some(msg_in) = reply {
+                if crate::md_account_gate::check_response(
+                    msg_in.account_gate_response(), &rendezvous_server,
+                ).is_err_and(|err| err.to_string() == crate::md_account_gate::LOGIN_REQUIRED) {
+                    return crate::md_account_gate::LOGIN_REQUIRED;
+                }
                 match msg_in.union {
                     Some(rendezvous_message::Union::RegisterPkResponse(rpr)) => {
                         match rpr.result.enum_value() {

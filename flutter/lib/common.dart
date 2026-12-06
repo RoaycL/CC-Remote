@@ -29,6 +29,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
 import '../consts.dart';
+import 'mydesk/brand.dart';
 import 'common/widgets/overlay.dart';
 import 'mobile/pages/file_manager_page.dart';
 import 'mobile/pages/remote_page.dart';
@@ -40,6 +41,9 @@ import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'models/model.dart';
 import 'models/platform_model.dart';
+import 'package:flutter_hbb/mydesk/widgets/md_legacy_dialog.dart'; // MYDESK_UI
+import 'package:flutter_hbb/mydesk/native/md_native.dart'; // MYDESK_UI
+import 'package:flutter_hbb/mydesk/remote/native_msgbox.dart'; // MYDESK_UI
 
 import 'package:flutter_hbb/native/win32.dart'
     if (dart.library.html) 'package:flutter_hbb/web/win32.dart';
@@ -403,9 +407,9 @@ class MyTheme {
     textTheme: const TextTheme(
         titleLarge: TextStyle(fontSize: 19, color: Colors.black87),
         titleSmall: TextStyle(fontSize: 14, color: Colors.black87),
-        bodySmall: TextStyle(fontSize: 12, color: Colors.black87, height: 1.25),
+        bodySmall: TextStyle(fontSize: 12, color: Colors.black87, height: 1.25, leadingDistribution: TextLeadingDistribution.even), // MYDESK_UI
         bodyMedium:
-            TextStyle(fontSize: 14, color: Colors.black87, height: 1.25),
+            TextStyle(fontSize: 14, color: Colors.black87, height: 1.25, leadingDistribution: TextLeadingDistribution.even), // MYDESK_UI
         labelLarge: TextStyle(fontSize: 16.0, color: MyTheme.accent80)),
     cardColor: grayBg,
     hintColor: Color(0xFFAAAAAA),
@@ -501,8 +505,8 @@ class MyTheme {
     textTheme: const TextTheme(
       titleLarge: TextStyle(fontSize: 19),
       titleSmall: TextStyle(fontSize: 14),
-      bodySmall: TextStyle(fontSize: 12, height: 1.25),
-      bodyMedium: TextStyle(fontSize: 14, height: 1.25),
+      bodySmall: TextStyle(fontSize: 12, height: 1.25, leadingDistribution: TextLeadingDistribution.even), // MYDESK_UI
+      bodyMedium: TextStyle(fontSize: 14, height: 1.25, leadingDistribution: TextLeadingDistribution.even), // MYDESK_UI
       labelLarge: TextStyle(
         fontSize: 16.0,
         fontWeight: FontWeight.bold,
@@ -810,6 +814,7 @@ class OverlayDialogManager {
   }
 
   void dismissAll() {
+    mdNativeDismissFor(this); // MYDESK_UI
     _dialogs.forEach((key, value) {
       value.complete(null);
       BackButtonInterceptor.removeByName(key);
@@ -1114,7 +1119,13 @@ class CustomAlertDialog extends StatelessWidget {
         }
         return KeyEventResult.ignored;
       },
-      child: AlertDialog(
+      child: isDesktop
+          ? MdLegacyDialog(
+              title: title,
+              content: content,
+              actions: actions,
+              contentBoxConstraints: contentBoxConstraints)
+          : AlertDialog(
           scrollable: true,
           title: title,
           content: ConstrainedBox(
@@ -1183,6 +1194,11 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     VoidCallback? onSubmit,
     int? submitTimeout}) {
   dialogManager.dismissAll();
+  if (mdNativeMsgBox(sessionId, type, title, text, link, dialogManager, // MYDESK_UI
+      hasCancel: hasCancel, reconnect: reconnect, reconnectTimeout: reconnectTimeout,
+      onSubmit: onSubmit, submitTimeout: submitTimeout)) {
+    return;
+  }
   if (type.contains('insecure-connection')) {
     Future<void> closeSession() async {
       await bind.sessionSetCommon(
@@ -2252,13 +2268,19 @@ setEnvTerminalAdmin() {
   bind.mainSetEnv(key: 'IS_TERMINAL_ADMIN', value: 'Y');
 }
 
+bool isAppUriLink(String url) {
+  final prefix = bind.mainUriPrefixSync();
+  return url.startsWith(prefix) ||
+      (isDesktop && prefix == 'cc-remote://' && url.startsWith('mydesk://'));
+}
+
 // uri link handler
 bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   List<String>? args;
   if (cmdArgs != null && cmdArgs.isNotEmpty) {
     args = cmdArgs;
     // rustdesk <uri link>
-    if (args[0].startsWith(bind.mainUriPrefixSync())) {
+    if (isAppUriLink(args[0])) {
       final uri = Uri.tryParse(args[0]);
       if (uri != null) {
         args = urlLinkToCmdArgs(uri);
@@ -3019,6 +3041,9 @@ Widget dialogButton(String text,
     Widget? icon,
     TextStyle? style,
     ButtonStyle? buttonStyle}) {
+  if (isDesktop) {
+    return mdLegacyButton(translate(text), onPressed, isOutline, buttonStyle);
+  }
   if (isDesktop || isWebDesktop) {
     if (isOutline) {
       return icon == null
@@ -3061,7 +3086,7 @@ int versionCmp(String v1, String v2) {
 }
 
 String getWindowName({WindowType? overrideType}) {
-  final name = bind.mainGetAppNameSync();
+  final name = isWindows ? kMdDisplayName : bind.mainGetAppNameSync();
   switch (overrideType ?? kWindowType) {
     case WindowType.Main:
       return name;

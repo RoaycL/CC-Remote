@@ -8,7 +8,11 @@ import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:get/get.dart';
 
 import '../common.dart';
+import '../mydesk/wake/wake_model.dart';
+import '../mydesk/remote_sessions/remote_sessions.dart';
+import '../mydesk/wallpaper/wallpaper_service.dart';
 import '../utils/http_service.dart' as http;
+import '../mydesk/server_config.dart'; // MYDESK_UI
 import 'model.dart';
 import 'platform_model.dart';
 
@@ -61,6 +65,7 @@ class UserModel {
     }
     _updateLocalUserInfo();
     final url = await bind.mainGetApiServer();
+    unawaited(MdWallpapers.instance.start(token, userName.value, apiServer: url));
     final body = {
       'id': await bind.mainGetMyId(),
       'uuid': await bind.mainGetUuid()
@@ -97,6 +102,10 @@ class UserModel {
       }
 
       final user = UserPayload.fromJson(data);
+      if (token == bind.mainGetLocalOption(key: 'access_token')) {
+        await MdWakeAgent.instance.rememberAccount(url, token, user.name);
+        unawaited(MdWallpapers.instance.start(token, user.name, apiServer: url));
+      }
       _parseAndUpdateUser(user);
     } catch (e) {
       debugPrint('Failed to refreshCurrentUser: $e');
@@ -136,7 +145,9 @@ class UserModel {
   }
 
   Future<void> reset({bool resetOther = false}) async {
+    MdWallpapers.instance.stop();
     await bind.mainSetLocalOption(key: 'access_token', value: '');
+    MdRemoteSessions.instance.resetAccount();
     await bind.mainSetLocalOption(key: 'user_info', value: '');
     if (resetOther) {
       await gFFI.abModel.reset();
@@ -145,6 +156,7 @@ class UserModel {
     userName.value = '';
     displayName.value = '';
     avatar.value = '';
+    MdServerSettings.instance.accountChanged(); // MYDESK_UI
   }
 
   _parseAndUpdateUser(UserPayload user) {
@@ -161,6 +173,7 @@ class UserModel {
 
   // update ab and group status
   static Future<void> updateOtherModels() async {
+    MdServerSettings.instance.accountChanged(); // MYDESK_UI
     await Future.wait([
       gFFI.abModel.pullAb(force: ForcePullAb.listAndCurrent, quiet: false),
       gFFI.groupModel.pull()
@@ -170,6 +183,7 @@ class UserModel {
   Future<void> logOut({String? apiServer}) async {
     final tag = gFFI.dialogManager.showLoading(translate('Waiting'));
     try {
+      await MdWakeAgent.instance.beforeLogout(apiServer: apiServer);
       final url = apiServer ?? await bind.mainGetApiServer();
       final authHeaders = getHttpHeaders();
       authHeaders['Content-Type'] = "application/json";
@@ -184,8 +198,12 @@ class UserModel {
     } catch (e) {
       debugPrint("request /api/logout failed: err=$e");
     } finally {
-      await reset(resetOther: true);
-      gFFI.dialogManager.dismissByTag(tag);
+      try {
+        await reset(resetOther: true);
+      } finally {
+        MdWakeAgent.instance.afterLogout();
+        gFFI.dialogManager.dismissByTag(tag);
+      }
     }
   }
 
@@ -213,10 +231,19 @@ class UserModel {
       throw RequestException(0, body['error']);
     }
 
-    return getLoginResponseFromAuthBody(body);
+    final login = getLoginResponseFromAuthBody(body, bindWake: false);
+    final token = login.access_token;
+    final user = login.user;
+    if (isDesktop && !isWeb && !isTest &&
+        login.type == HttpType.kAuthResTypeToken && token != null && user != null) {
+      await bind.mainSetLocalOption(key: 'access_token', value: token);
+      await MdWakeAgent.instance.rememberAccount(url, token, user.name);
+      unawaited(MdWallpapers.instance.start(token, user.name, apiServer: url));
+    }
+    return login;
   }
 
-  LoginResponse getLoginResponseFromAuthBody(Map<String, dynamic> body) {
+  LoginResponse getLoginResponseFromAuthBody(Map<String, dynamic> body, {bool bindWake = true}) {
     final LoginResponse loginResponse;
     try {
       loginResponse = LoginResponse.fromJson(body);
@@ -229,6 +256,12 @@ class UserModel {
         loginResponse.access_token != null;
     if (isLogInDone && loginResponse.user != null) {
       _parseAndUpdateUser(loginResponse.user!);
+      if (bindWake) {
+        unawaited(MdWakeAgent.instance.rememberLogin(
+            loginResponse.access_token!, loginResponse.user!.name));
+        unawaited(MdWallpapers.instance.start(
+            loginResponse.access_token!, loginResponse.user!.name));
+      }
     }
 
     return loginResponse;

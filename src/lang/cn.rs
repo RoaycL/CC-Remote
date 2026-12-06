@@ -528,7 +528,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remove wallpaper during incoming sessions", "接受会话时移除桌面壁纸"),
         ("Test", "测试"),
         ("display_is_plugged_out_msg", "显示器被拔出，切换到第一个显示器。"),
-        ("No displays", "没有显示器。"),
+        ("No displays", "对方电脑当前没有可用的显示器，无法显示画面。请接上显示器或 HDMI 显示器模拟器（欺骗器）后重新连接。"),
         ("Open in new window", "在新的窗口中打开"),
         ("Show displays as individual windows", "在单个窗口中打开显示器"),
         ("Use all my displays for the remote session", "将我的所有显示器用于远程会话"),

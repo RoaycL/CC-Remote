@@ -12,9 +12,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
 import 'package:flutter_hbb/desktop/widgets/list_search_action_listener.dart';
-import 'package:flutter_hbb/desktop/widgets/menu_button.dart';
+import 'package:flutter_hbb/mydesk/tools/file_path_bar.dart'; // MYDESK_UI: UU path bar buttons and file icons
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/file_model.dart';
+import 'package:flutter_hbb/mydesk/tools/file_transfer_chrome.dart'; // MYDESK_UI
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:flutter_hbb/web/dummy.dart'
@@ -167,7 +168,46 @@ class _FileManagerPageState extends State<FileManagerPage>
       OverlayEntry(builder: (_) {
         return willPopScope(Scaffold(
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          body: Row(
+          body: !isWeb // MYDESK_UI: UU layout (header, two panes, 传输列表)
+              ? ColoredBox(
+                  color: mdTransferPageBg,
+                  child: Padding(
+                    padding: mdTransferPagePadding,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        MdTransferHeader(ffi: _ffi, id: widget.id),
+                        const SizedBox(height: 10),
+                        Expanded(
+                          flex: 3,
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                  child: MdFilePane(
+                                      child: dropArea(FileManagerView(
+                                          model.localController,
+                                          _ffi,
+                                          _mouseFocusScope)))),
+                              SizedBox(width: mdTransferPaneGap),
+                              Expanded(
+                                  child: MdFilePane(
+                                      child: dropArea(FileManagerView(
+                                          model.remoteController,
+                                          _ffi,
+                                          _mouseFocusScope)))),
+                            ],
+                          ),
+                        ),
+                        SizedBox(height: mdTransferPaneGap),
+                        Expanded(
+                            flex: 2,
+                            child: MdTransferList(jobs: jobController)),
+                      ],
+                    ),
+                  ),
+                )
+              : Row(
             children: [
               if (!isWeb)
                 Flexible(
@@ -480,8 +520,8 @@ class _FileManagerViewState extends State<FileManagerView> {
   Widget build(BuildContext context) {
     _handleColumnPorportions();
     return Container(
-      margin: const EdgeInsets.all(16.0),
-      padding: const EdgeInsets.all(8.0),
+      margin: EdgeInsets.all(isWeb ? 16.0 : 0), // MYDESK_UI
+      padding: EdgeInsets.all(isWeb ? 8.0 : 12.0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -556,6 +596,7 @@ class _FileManagerViewState extends State<FileManagerView> {
       child: Column(
         children: [
           // symbols
+          if (isWeb) // MYDESK_UI: UU panes have no platform header
           PreferredSize(
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
@@ -640,14 +681,17 @@ class _FileManagerViewState extends State<FileManagerView> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 3.0),
                   child: Container(
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).cardColor,
-                      borderRadius: BorderRadius.all(
-                        Radius.circular(8.0),
-                      ),
-                    ),
+                    height: isWeb ? null : mdPathBarHeight, // MYDESK_UI: UU path box
+                    decoration: isWeb
+                        ? BoxDecoration(
+                            color: Theme.of(context).cardColor,
+                            borderRadius: BorderRadius.all(
+                              Radius.circular(8.0),
+                            ),
+                          )
+                        : mdPathBoxDecoration(),
                     child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: 2.5),
+                      padding: EdgeInsets.symmetric(vertical: isWeb ? 2.5 : 0),
                       child: GestureDetector(
                         onTap: () {
                           _locationStatus.value =
@@ -934,6 +978,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                         ),
                       ).marginOnly(left: 8),
                     )).marginOnly(left: 16),
+              if (isWeb) // MYDESK_UI: sending lives in the header
               Obx(() => ElevatedButton.icon(
                     style: ButtonStyle(
                       padding: MaterialStateProperty.all<EdgeInsetsGeometry>(
@@ -1196,9 +1241,9 @@ class _FileManagerViewState extends State<FileManagerView> {
                 decoration: BoxDecoration(
                   color: selectedItems.items.contains(entry)
                       ? MyTheme.button
-                      : Theme.of(context).cardColor,
+                      : mdFileRowColor(Theme.of(context).cardColor), // MYDESK_UI
                   borderRadius: BorderRadius.all(
-                    Radius.circular(5.0),
+                    Radius.circular(mdFileRowRadius),
                   ),
                   border: rightClickEntry.value == entry
                       ? Border.all(
@@ -1224,6 +1269,13 @@ class _FileManagerViewState extends State<FileManagerView> {
                                       waitDuration: Duration(milliseconds: 500),
                                       message: entry.name,
                                       child: Row(children: [
+                                        if (!isWeb) // MYDESK_UI: UU file type icons
+                                          MdFileIcon(
+                                                  name: entry.name,
+                                                  isFile: entry.isFile,
+                                                  isDrive: entry.isDrive)
+                                              .marginOnly(left: isWindows ? 4 : 6, right: 8)
+                                        else
                                         entry.isDrive
                                             ? Image(
                                                     image: iconHardDrive,
@@ -1334,7 +1386,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                 controller: scrollController,
                 itemExtent: kDesktopFileTransferRowHeight,
                 itemBuilder: (context, index) {
-                  return rows.elementAt(index);
+                  return mdFileRowStripe(index, rows.elementAt(index)); // MYDESK_UI
                 },
                 itemCount: rows.length,
               ),
@@ -1531,8 +1583,9 @@ class _FileManagerViewState extends State<FileManagerView> {
 
   Widget _buildFileBrowserHeader(BuildContext context) {
     final padding = EdgeInsets.all(1.0);
-    return SizedBox(
+    return Container(
       key: _globalHeaderKey,
+      decoration: mdFileHeaderDecoration(), // MYDESK_UI
       height: kDesktopFileTransferHeaderHeight,
       child: Row(
         children: [
@@ -1585,7 +1638,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                     Expanded(
                       child: Text(
                         name,
-                        style: headerTextStyle,
+                        style: mdFileHeaderTextStyle(headerTextStyle), // MYDESK_UI
                         overflow: TextOverflow.ellipsis,
                       ).marginOnly(left: 4),
                     ),
@@ -1633,16 +1686,23 @@ class _FileManagerViewState extends State<FileManagerView> {
                         sc.jumpTo(sc.offset + e.scrollDelta.dy / scale);
                       }
                     },
-                    child: BreadCrumb(
+                    child: (!isWeb && isMacOS) // MYDESK_UI: UU Mac shows the full path
+                        ? mdMacPathLabel(controller.directory.value.path,
+                            thisPc: controller.options.value.isWindows &&
+                                controller.directory.value.path == '/',
+                            pcLabel: translate('This PC'))
+                        : BreadCrumb(
                       items: items,
-                      divider: const Icon(Icons.keyboard_arrow_right_rounded),
+                      divider: isWeb // MYDESK_UI
+                          ? const Icon(Icons.keyboard_arrow_right_rounded)
+                          : mdPathChevron(),
                       overflow: ScrollableOverflow(
                         controller: _breadCrumbScroller,
                       ),
                     ),
                   ),
                 ),
-                ActionIcon(
+                mdPathDropButton( // MYDESK_UI: UU Mac pop-up stepper
                   message: "",
                   icon: Icons.keyboard_arrow_down_rounded,
                   onTap: () async {
@@ -1853,6 +1913,7 @@ int pageDelta(int lead, int first, int last, bool down) {
 }
 
 Widget buildWindowsThisPC(BuildContext context, [TextStyle? textStyle]) {
+  if (!isWeb) return mdThisPcLabel(translate('This PC'), textStyle); // MYDESK_UI
   final color = Theme.of(context).iconTheme.color?.withOpacity(0.7);
   return Row(children: [
     Icon(Icons.computer, size: 20, color: color),

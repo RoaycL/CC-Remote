@@ -1,4 +1,7 @@
 mod file;
+pub(super) mod cc {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/windows_update.rs"));
+}
 
 use super::{
     get_custom_client_staging_dir, get_reg_of_hkcr, handle_custom_client_staging_dir_before_update,
@@ -94,7 +97,7 @@ fn launch_verified_exe(exe: &str, expected_sha256: &str) -> ResultType<()> {
     )
 }
 
-fn verified_msi_install_commands(msi: &Path, quiet: bool) -> ResultType<String> {
+fn verified_msi_install_commands(msi: &Path, quiet: bool, service_args: &str) -> ResultType<String> {
     use windows::Win32::Foundation::{
         ERROR_SUCCESS, ERROR_SUCCESS_REBOOT_INITIATED, ERROR_SUCCESS_REBOOT_REQUIRED,
     };
@@ -122,7 +125,7 @@ fn verified_msi_install_commands(msi: &Path, quiet: bool) -> ResultType<String> 
         "set \"RUSTDESK_VERIFIED_MSI_SOURCE={source}\"\r\n\
          set \"RUSTDESK_VERIFIED_MSI=%RUSTDESK_OUTPUT_DIR%\\{VERIFIED_MSI_FILENAME}\"\r\n\
          copy /B /Y \"%RUSTDESK_VERIFIED_MSI_SOURCE%\" \"%RUSTDESK_VERIFIED_MSI%\" > nul || exit /b {VERIFIED_UPDATE_COPY_FAILURE_EXIT_CODE}\r\n\
-         msiexec.exe /i \"%RUSTDESK_VERIFIED_MSI%\"{quiet_args}{printer_args} REBOOT=ReallySuppress /norestart\r\n\
+         msiexec.exe /i \"%RUSTDESK_VERIFIED_MSI%\"{quiet_args}{printer_args}{service_args} REBOOT=ReallySuppress /norestart\r\n\
          set \"RUSTDESK_MSI_EXIT_CODE=%ERRORLEVEL%\"\r\n\
          if \"%RUSTDESK_MSI_EXIT_CODE%\"==\"{reboot_initiated}\" exit /b {success}\r\n\
          if \"%RUSTDESK_MSI_EXIT_CODE%\"==\"{reboot_required}\" exit /b {success}\r\n\
@@ -141,7 +144,7 @@ pub(super) fn install_verified_msi(
     let update = ProtectedInstallFile::copy_verified(Path::new(msi), expected_sha256)?;
     run_cmds(
         InstallCommands {
-            script: verified_msi_install_commands(update.path(), quiet)?,
+            script: verified_msi_install_commands(update.path(), quiet, "")?,
             files: vec![update],
         },
         false,
