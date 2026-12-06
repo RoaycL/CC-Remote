@@ -46,6 +46,10 @@ uint32_t md_bridge_version(void);
  *   - "set_alias"        args: {"id": "...", "alias": "..."} -> {"ok": true}
  *   - "set_favorite"     args: {"id": "...", "favorite": bool} -> {"ok": true}
  *   - "remove_peer"      args: {"id": "..."}                -> {"ok": true}
+ *   - "query_onlines"    args: {"ids": ["..."]}             -> {"ok": true}
+ *                        (non-blocking; up to 20 valid distinct ids per batch,
+ *                         merged while a query is pending; the answer arrives
+ *                         as a "peers_online" event)
  *   - "get_option"       args: {"key": "..."}               -> {"ok": "<value>"}
  *   - "get_local_option" args: {"key": "..."}               -> {"ok": "<value>"}
  *   - "set_local_option" args: {"key", "value"}             -> {"ok": true}
@@ -116,7 +120,8 @@ void md_bridge_free(char *ptr);
  * Parameters:
  *   event_json - NUL-terminated UTF-8 JSON object describing the event
  *                (e.g. {"type":"peers_changed"} or
- *                 {"type":"online_state","status_num":1,"online":true}).
+ *                 {"type":"online_state","status_num":1,"online":true} or
+ *                 {"type":"peers_online","onlines":[...],"offlines":[...]}).
  *                Borrowed ONLY for the duration of the callback; copy before
  *                returning or hopping to another thread.
  *   ctx        - Opaque pointer supplied to md_bridge_set_callback().
@@ -147,11 +152,11 @@ typedef void (*md_bridge_event_cb)(const char *event_json, void *ctx);
  *   - Do not synchronously wait inside an event callback on another thread
  *     that calls md_bridge_set_callback(), as that would deadlock the drain.
  *
- * Prototype note:
- *   In this prototype no upstream runtime sites emit events yet (keeping
- *   upstream diffs to a single module line in src/lib.rs). Stage 2 will hook
- *   emit_online_state() into src/ui_interface.rs and emit_peers_changed() into
- *   peer/favorite mutation paths.
+ * Event sources (custom/md_bridge_events.rs, custom/md_bridge_onlines.rs):
+ *   online_state on main-process rendezvous status transitions;
+ *   peers_changed after favorites writes, relay favorites refreshes and peer
+ *   config file changes (coalesced, 250 ms quiet window), and after the
+ *   bridge's own peer write methods; peers_online after query_onlines.
  */
 void md_bridge_set_callback(md_bridge_event_cb cb, void *ctx);
 

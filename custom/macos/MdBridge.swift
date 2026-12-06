@@ -58,6 +58,8 @@ public struct MdBridgePeers: Codable, Equatable {
 public enum MdBridgeEvent: Equatable {
     case peersChanged
     case onlineState(statusNum: Int32, online: Bool)
+    /// Result of `queryOnlines`: ids reported online and offline.
+    case peersOnline(onlines: [String], offlines: [String])
     case unknown(type: String, rawJSON: String)
 
     static func decode(from rawJSON: String) -> MdBridgeEvent? {
@@ -68,11 +70,15 @@ public enum MdBridgeEvent: Equatable {
             let type: String
             let statusNum: Int32?
             let online: Bool?
+            let onlines: [String]?
+            let offlines: [String]?
 
             private enum CodingKeys: String, CodingKey {
                 case type
                 case statusNum = "status_num"
                 case online
+                case onlines
+                case offlines
             }
         }
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
@@ -86,6 +92,11 @@ public enum MdBridgeEvent: Equatable {
                 return nil
             }
             return .onlineState(statusNum: statusNum, online: online)
+        case "peers_online":
+            guard let onlines = envelope.onlines, let offlines = envelope.offlines else {
+                return nil
+            }
+            return .peersOnline(onlines: onlines, offlines: offlines)
         default:
             return .unknown(type: envelope.type, rawJSON: rawJSON)
         }
@@ -185,6 +196,15 @@ public final class MdBridge {
     /// Removes a peer from the local recent list (matching the UI's remove from
     /// recent; does not delete favorites or other records). Emits
     /// `.peersChanged` on success.
+    /// Asks for the online state of up to 20 peers without blocking; the
+    /// answer arrives later as `MdBridgeEvent.peersOnline`.
+    public func queryOnlines(_ ids: [String]) throws {
+        let ok: Bool = try call("query_onlines", args: QueryOnlinesArgs(ids: ids))
+        if !ok {
+            throw MdBridgeError.decode("query_onlines returned ok=false")
+        }
+    }
+
     public func removePeer(_ id: String) throws {
         let ok: Bool = try call("remove_peer", args: PeerIdArgs(id: id))
         if !ok {
@@ -222,6 +242,10 @@ public final class MdBridge {
 
     private struct PeerIdArgs: Encodable {
         let id: String
+    }
+
+    private struct QueryOnlinesArgs: Encodable {
+        let ids: [String]
     }
 
     private struct SetAliasArgs: Encodable {

@@ -341,6 +341,11 @@ struct PeerIdArgs {
 }
 
 #[derive(Deserialize)]
+struct QueryOnlinesArgs {
+    ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct SetAliasArgs {
     id: String,
     alias: String,
@@ -361,6 +366,11 @@ trait BridgeBackend {
     fn set_alias(&self, id: &str, alias: &str) -> Result<(), String>;
     fn set_favorite(&self, id: &str, favorite: bool) -> Result<(), String>;
     fn remove_peer(&self, id: &str) -> Result<(), String>;
+    /// Starts an online-state query; the result arrives as a `peers_online`
+    /// event. Test backends keep the default.
+    fn query_onlines(&self, _ids: Vec<String>) -> Result<(), String> {
+        Err("query_onlines is not supported by this backend".to_owned())
+    }
     fn app_version(&self) -> String;
 }
 
@@ -503,6 +513,10 @@ impl BridgeBackend for RuntimeBackend {
         Ok(())
     }
 
+    fn query_onlines(&self, ids: Vec<String>) -> Result<(), String> {
+        crate::md_bridge_onlines::query(ids)
+    }
+
     fn remove_peer(&self, id: &str) -> Result<(), String> {
         #[cfg(feature = "flutter")]
         {
@@ -625,6 +639,12 @@ fn dispatch(
             }
             backend.set_favorite(&req.id, req.favorite)?;
             emit_peers_changed();
+            Ok(Value::Bool(true))
+        }
+        "query_onlines" => {
+            let req: QueryOnlinesArgs =
+                serde_json::from_value(args).map_err(|err| format!("invalid args: {err}"))?;
+            backend.query_onlines(req.ids)?;
             Ok(Value::Bool(true))
         }
         "remove_peer" => {
