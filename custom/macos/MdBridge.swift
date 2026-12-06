@@ -1,0 +1,249 @@
+import Foundation
+
+public enum MdBridgeError: Error, Equatable, CustomStringConvertible {
+    case bridge(String)
+    case decode(String)
+    case nullResult
+
+    public var description: String {
+        switch self {
+        case .bridge(let message):
+            return "MdBridgeError.bridge(\(message))"
+        case .decode(let message):
+            return "MdBridgeError.decode(\(message))"
+        case .nullResult:
+            return "MdBridgeError.nullResult"
+        }
+    }
+}
+
+public struct MdBridgePeer: Codable, Equatable, Hashable {
+    public let id: String
+    public let alias: String
+    public let platform: String
+    public let online: Bool?
+
+    public init(id: String, alias: String, platform: String, online: Bool? = nil) {
+        self.id = id
+        self.alias = alias
+        self.platform = platform
+        self.online = online
+    }
+}
+
+public struct MdBridgePeers: Codable, Equatable {
+    public let recent: [MdBridgePeer]
+    public let favorites: [MdBridgePeer]
+
+    public init(recent: [MdBridgePeer], favorites: [MdBridgePeer]) {
+        self.recent = recent
+        self.favorites = favorites
+    }
+}
+
+public enum MdBridgeEvent: Equatable {
+    case peersChanged
+    case onlineState(statusNum: Int32, online: Bool)
+    case unknown(type: String, rawJSON: String)
+
+    static func decode(from rawJSON: String) -> MdBridgeEvent? {
+        guard let data = rawJSON.data(using: .utf8) else {
+            return nil
+        }
+        struct Envelope: Decodable {
+            let type: String
+            let statusNum: Int32?
+            let online: Bool?
+
+            private enum CodingKeys: String, CodingKey {
+                case type
+                case statusNum = "status_num"
+                case online
+            }
+        }
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
+            return nil
+        }
+        switch envelope.type {
+        case "peers_changed":
+            return .peersChanged
+        case "online_state":
+            guard let statusNum = envelope.statusNum, let online = envelope.online else {
+                return nil
+            }
+            return .onlineState(statusNum: statusNum, online: online)
+        default:
+            return .unknown(type: envelope.type, rawJSON: rawJSON)
+        }
+    }
+}
+
+/// Swift wrapper over the macOS C-ABI bridge (`custom/macos/md_swift_bridge.h`).
+///
+/// For process-wide event listening prefer `MdBridge.shared`: `emit_event` in
+/// Rust releases its mutex before invoking the C callback, so keeping the
+/// registered `MdBridge` instance alive for the process avoids racing with an
+/// in-flight callback during teardown.
+public final class MdBridge {
+    public static let shared = MdBridge()
+
+    public static var version: UInt32 {
+        md_bridge_version()
+    }
+
+    private let lock = NSLock()
+    private var eventHandler: ((MdBridgeEvent) -> Void)?
+    private var isCallbackRegistered = false
+
+    public var onEvent: ((MdBridgeEvent) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return eventHandler
+        }
+        set {
+            lock.lock()
+            eventHandler = newValue
+            if newValue != nil && !isCallbackRegistered {
+                isCallbackRegistered = true
+                let ctx = Unmanaged.passUnretained(self).toOpaque()
+                md_bridge_set_callback(MdBridge.eventTrampoline, ctx)
+            } else if newValue == nil && isCallbackRegistered {
+                isCallbackRegistered = false
+                md_bridge_set_callback(nil, nil)
+            }
+            lock.unlock()
+        }
+    }
+
+    public init() {}
+
+    deinit {
+        lock.lock()
+        let wasRegistered = isCallbackRegistered
+        isCallbackRegistered = false
+        eventHandler = nil
+        if wasRegistered {
+            md_bridge_set_callback(nil, nil)
+        }
+        lock.unlock()
+    }
+
+    public func myId() throws -> String {
+        try call("my_id")
+    }
+
+    public func appVersion() throws -> String {
+        try call("app_version")
+    }
+
+    public func peers() throws -> MdBridgePeers {
+        try call("peers")
+    }
+
+    public func option(_ key: String) throws -> String {
+        try call("get_option", args: KeyArgs(key: key))
+    }
+
+    public func localOption(_ key: String) throws -> String {
+        try call("get_local_option", args: KeyArgs(key: key))
+    }
+
+    public func setLocalOption(_ key: String, _ value: String) throws {
+        let ok: Bool = try call("set_local_option", args: SetLocalOptionArgs(key: key, value: value))
+        if !ok {
+            throw MdBridgeError.decode("set_local_option returned ok=false")
+        }
+    }
+
+    private struct KeyArgs: Encodable {
+        let key: String
+    }
+
+    private struct SetLocalOptionArgs: Encodable {
+        let key: String
+        let value: String
+    }
+
+    private struct ResponseEnvelope<T: Decodable>: Decodable {
+        let ok: T?
+        let error: String?
+    }
+
+    private func call<T: Decodable>(_ method: String) throws -> T {
+        let data = try invokeRaw(method, argsJSON: nil)
+        return try decodeResponse(data)
+    }
+
+    private func call<T: Decodable, Args: Encodable>(_ method: String, args: Args) throws -> T {
+        let encoded: Data
+        do {
+            encoded = try JSONEncoder().encode(args)
+        } catch {
+            throw MdBridgeError.decode("failed to encode arguments for \(method): \(error)")
+        }
+        guard let argsJSON = String(data: encoded, encoding: .utf8) else {
+            throw MdBridgeError.decode("failed to convert encoded arguments for \(method) to UTF-8")
+        }
+        let data = try invokeRaw(method, argsJSON: argsJSON)
+        return try decodeResponse(data)
+    }
+
+    private func invokeRaw(_ method: String, argsJSON: String?) throws -> Data {
+        let rawPtr: UnsafeMutablePointer<CChar>? = method.withCString { cMethod in
+            if let argsJSON = argsJSON {
+                return argsJSON.withCString { cArgs in
+                    md_bridge_call(cMethod, cArgs)
+                }
+            }
+            return md_bridge_call(cMethod, nil)
+        }
+        guard let rawPtr = rawPtr else {
+            throw MdBridgeError.nullResult
+        }
+        defer { md_bridge_free(rawPtr) }
+        return Data(String(cString: rawPtr).utf8)
+    }
+
+    private func decodeResponse<T: Decodable>(_ data: Data) throws -> T {
+        let envelope: ResponseEnvelope<T>
+        do {
+            envelope = try JSONDecoder().decode(ResponseEnvelope<T>.self, from: data)
+        } catch {
+            throw MdBridgeError.decode("failed to decode bridge response: \(error)")
+        }
+        if let errorMessage = envelope.error {
+            throw MdBridgeError.bridge(errorMessage)
+        }
+        guard let ok = envelope.ok else {
+            throw MdBridgeError.decode("bridge response contained neither 'ok' nor 'error'")
+        }
+        return ok
+    }
+
+    private func currentEventHandler() -> ((MdBridgeEvent) -> Void)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return eventHandler
+    }
+
+    private static let eventTrampoline: @convention(c) (
+        UnsafePointer<CChar>?,
+        UnsafeMutableRawPointer?
+    ) -> Void = { rawJSON, rawCtx in
+        guard let rawJSON = rawJSON, let rawCtx = rawCtx else {
+            return
+        }
+        let text = String(cString: rawJSON)
+        guard let event = MdBridgeEvent.decode(from: text) else {
+            return
+        }
+        let bridge = Unmanaged<MdBridge>.fromOpaque(rawCtx).takeUnretainedValue()
+        DispatchQueue.main.async { [weak bridge] in
+            guard let bridge = bridge, let handler = bridge.currentEventHandler() else {
+                return
+            }
+            handler(event)
+        }
+    }
+}
