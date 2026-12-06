@@ -58,6 +58,8 @@ const BLOCKED_OPTION_SUBSTRINGS: &[&str] = &[
 /// Restricting writes to `md-*` keys plus this UI-only allow-list (after secret
 /// filtering) prevents the bridge from mutating transport, security-policy,
 /// recording-path, or rendering settings in `LocalConfig`.
+const LOCKED_LOCAL_OPTION_KEYS: &[&str] = &["md-virtual-display"];
+
 const ALLOWED_LOCAL_OPTION_KEYS: &[&str] = &[
     "lang",
     "theme",
@@ -215,6 +217,11 @@ fn is_secret_option_key(key: &str) -> bool {
 
 fn is_writable_local_option_key(key: &str) -> bool {
     if !is_valid_option_key(key) || is_secret_option_key(key) {
+        return false;
+    }
+    // Keys behind the settings PIN lock (MdSettings._securityKeys) are never
+    // writable here, so the bridge cannot bypass 客户端锁定.
+    if LOCKED_LOCAL_OPTION_KEYS.contains(&key) {
         return false;
     }
     (key.starts_with("md-") && key.len() > 3) || ALLOWED_LOCAL_OPTION_KEYS.contains(&key)
@@ -428,6 +435,12 @@ pub(crate) fn emit_online_state(status_num: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pin_locked_local_options_are_not_writable() {
+        assert!(!is_writable_local_option_key("md-virtual-display"));
+        assert!(is_writable_local_option_key("md-native-shell"));
+    }
     use std::{ptr, sync::Mutex};
 
     struct MockBackend {
