@@ -38,7 +38,16 @@
     <ClCompile Include="md_dialogs.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="md_file_transfer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="md_pages.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="md_remote_chrome.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="md_remote_panels.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="md_settings.cpp">
@@ -54,7 +63,13 @@
     </ResourceCompile>
   </ItemGroup>
   <ItemGroup>
+    <None Include="FileTransferWindow.xaml">
+      <Filter>Resource Files</Filter>
+    </None>
     <None Include="PageHost.xaml">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="RemoteChrome.xaml">
       <Filter>Resource Files</Filter>
     </None>
     <None Include="SettingsWindow.xaml">

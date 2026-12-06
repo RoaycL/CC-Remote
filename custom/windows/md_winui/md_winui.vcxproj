@@ -77,7 +77,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>ole32.lib;user32.lib;kernel32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>ole32.lib;user32.lib;gdi32.lib;kernel32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 
@@ -98,7 +98,7 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>ole32.lib;user32.lib;kernel32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>ole32.lib;user32.lib;gdi32.lib;kernel32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 
@@ -113,7 +113,10 @@
 
   <ItemGroup>
     <ClCompile Include="md_dialogs.cpp" />
+    <ClCompile Include="md_file_transfer.cpp" />
     <ClCompile Include="md_pages.cpp" />
+    <ClCompile Include="md_remote_chrome.cpp" />
+    <ClCompile Include="md_remote_panels.cpp" />
     <ClCompile Include="md_settings.cpp" />
     <ClCompile Include="md_winui.cpp" />
   </ItemGroup>
@@ -123,7 +126,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="FileTransferWindow.xaml" />
     <None Include="PageHost.xaml" />
+    <None Include="RemoteChrome.xaml" />
     <None Include="SettingsWindow.xaml" />
     <None Include="Sidebar.xaml" />
     <None Include="TopBar.xaml" />

@@ -16,9 +16,21 @@ import 'package:get/get.dart';
 import '../i18n/i18n.dart';
 import '../remote/session_state.dart' show myDeskDeviceName;
 import 'md_coalesced_callback.dart';
+import 'md_native.dart' show mdNativeAvailable;
 
 const _channel = MethodChannel('mydesk/file_transfer');
 const _option = 'md-native-file-transfer';
+const _winOption = 'md-native-file-transfer-win';
+
+bool _mdNativeFileTransferEnabled() {
+  if (bind.mainGetLocalOption(key: _option) == 'N') return false;
+  if (isWindows) {
+    return mdNativeAvailable &&
+        !kUseCompatibleUiMode &&
+        bind.mainGetLocalOption(key: _winOption) == 'Y';
+  }
+  return isMacOS;
+}
 
 class MdFileTransferRoutes {
   static const launchKey = 'mdNativeFileTransfer';
@@ -40,8 +52,9 @@ class MdFileTransferRoutes {
           _peers.remove(peer);
           windows.remove(existing);
         }
-        // On by default; md-native-file-transfer=N opts out.
-        if (bind.mainGetLocalOption(key: _option) == 'N' ||
+        // Shared switch md-native-file-transfer!=N; Windows additionally
+        // requires md-native-file-transfer-win=Y and md-native-shell!=N.
+        if (!_mdNativeFileTransferEnabled() ||
             await _channel.invokeMethod<bool>('available') != true) {
           return null;
         }
@@ -89,7 +102,8 @@ class MdFileTransferScreen extends StatefulWidget {
   final FFI ffi;
 
   static bool requested(Map<String, dynamic> params) =>
-      isMacOS && params[MdFileTransferRoutes.launchKey] == true;
+      params[MdFileTransferRoutes.launchKey] == true &&
+      _mdNativeFileTransferEnabled();
 
   static Future<MdFileTransferScreen?> tryCreate(
       Map<String, dynamic> params) async {
@@ -124,6 +138,22 @@ class MdFileTransferScreen extends StatefulWidget {
           'connecting': translate('Connecting...'),
           'disconnected': translate('Disconnected'),
           'error': translate('Error'),
+          'action': tr('操作'),
+          'resumeAll': tr('全部开始'),
+          'cancelAll': tr('全部取消'),
+          'clearFinished': tr('清除完结任务'),
+          'selected': tr('已选'),
+          'items': tr('项'),
+          'empty': tr('暂无文件'),
+          'emptyJobs': tr('暂无传输任务'),
+          'fileTransfer': tr('文件传输'),
+          'waiting': tr('等待中'),
+          'finished': tr('已完成'),
+          'failed': tr('失败'),
+          'minimize': translate('Minimize'),
+          'maximize': translate('Maximize'),
+          'restore': translate('Restore'),
+          'close': translate('Close'),
         },
       });
       if (attached == true) return MdFileTransferScreen._(params, ffi);
@@ -231,7 +261,8 @@ class _MdFileTransferScreenState extends State<MdFileTransferScreen>
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        backgroundColor: const Color(0xffededed),
+        backgroundColor:
+            isWindows ? const Color(0xfff2f4f8) : const Color(0xffededed),
         body: Overlay(key: _overlay.key),
       );
 }
@@ -312,12 +343,14 @@ class _FileTransferAdapter {
       final remote = await pane(_model.remoteController);
       if (_closed || _ffi.closed || generation != _generation) return;
       final windows = _ffi.ffiModel.pi.platform == kPeerPlatformWindows;
+      _model.localController.options.value.isWindows = isWindows;
       _model.remoteController.options.value.isWindows = windows;
       _ready = true;
       await _publish('ready', {
         'local': local,
         'remote': remote,
         'windows': windows,
+        'localWindows': isWindows,
         'allowed': _allowed,
         'remoteName': myDeskDeviceName(_peer, _ffi),
       });
@@ -341,6 +374,8 @@ class _FileTransferAdapter {
       throw PlatformException(code: 'closed');
     }
     switch (call.method) {
+      case 'readLocalDirectory':
+        return _readLocalDirectory(args);
       case 'readRemoteDirectory':
         return _readRemoteDirectory(args);
       case 'commitDirectory':
@@ -352,6 +387,10 @@ class _FileTransferAdapter {
         return null;
       case 'sendFiles':
         await _sendFiles(args);
+        return null;
+      case 'clearFinished':
+        _model.jobController.jobTable.removeWhere(
+            (j) => j.state == JobState.done || j.state == JobState.error);
         return null;
       case 'cancel':
       case 'resume':
@@ -376,7 +415,7 @@ class _FileTransferAdapter {
     }
   }
 
-  String _remotePath(Map<String, dynamic> args, bool windows) {
+  String _resolvePath(Map<String, dynamic> args, bool windows) {
     final value = args['path'] as String;
     final current = args['current'] as String;
     if (args['navigation'] == 'parent') {
@@ -397,6 +436,42 @@ class _FileTransferAdapter {
     return value;
   }
 
+  Future<Map<String, Object?>> _readLocalDirectory(
+      Map<String, dynamic> args) async {
+    final request = args['requestID'] as String;
+    final local = _model.localController;
+    final windows = local.options.value.isWindows || isWindows;
+    final hidden = args['includeHidden'] as bool;
+    final target = _resolvePath(args, windows);
+    try {
+      if (target.isEmpty || target.contains('\u0000')) {
+        throw StateError(tr('无法读取目录'));
+      }
+      final result =
+          await _model.fileFetcher.fetchDirectory(target, true, hidden);
+      if (_closed) {
+        throw StateError(translate('Disconnected'));
+      }
+      return {
+        'sessionID': _session,
+        'requestID': request,
+        'path': result.path,
+        'entries': [
+          for (final entry in result.entries)
+            {
+              'entry_type': entry.entryType,
+              'name': entry.name,
+              'size': entry.size,
+              'modified_time': entry.modifiedTime,
+            },
+        ],
+      };
+    } catch (error) {
+      final message = error is FormatException ? tr('无法读取目录') : '$error';
+      return {'sessionID': _session, 'requestID': request, 'error': message};
+    }
+  }
+
   Future<Map<String, Object?>> _readRemoteDirectory(
       Map<String, dynamic> args) async {
     final request = args['requestID'] as String;
@@ -407,7 +482,7 @@ class _FileTransferAdapter {
     try {
       if (!_allowed) throw StateError(translate('Disconnected'));
       final result = await _model.fileFetcher
-          .fetchDirectory(_remotePath(args, windows), false, hidden);
+          .fetchDirectory(_resolvePath(args, windows), false, hidden);
       if (!_allowed || generation != _generation) {
         throw StateError(translate('Disconnected'));
       }
@@ -454,7 +529,11 @@ class _FileTransferAdapter {
             source.directory.value.path, name, source.options.value.isWindows));
     }
     if (source.directory.value.path.isNotEmpty &&
-        target.directory.value.path.isNotEmpty) {
+        target.directory.value.path.isNotEmpty &&
+        !(source.options.value.isWindows &&
+            source.directory.value.path == '/') &&
+        !(target.options.value.isWindows &&
+            target.directory.value.path == '/')) {
       await source.sendFiles(items, target.directoryData());
     }
   }
@@ -480,6 +559,8 @@ class _FileTransferAdapter {
                 JobState.error => '${job.display()} ${job.err}',
                 _ => job.display(),
               },
+              'percent': job.percent.clamp(0.0, 1.0),
+              'state': job.state.name,
               'resume': job.state == JobState.paused,
               'cancel': job.state == JobState.none ||
                   job.state == JobState.inProgress,

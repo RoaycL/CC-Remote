@@ -8488,7 +8488,7 @@ def patch_macos_remote_chrome(overlay):
   }
   late Widget widget;
 """
-    overlay.literal(main, "select the remote presenter at window startup", anchor, """  WindowController.fromWindowId(kWindowId!).setPreventClose(true);
+    prev_select = """  WindowController.fromWindowId(kWindowId!).setPreventClose(true);
   if (isMacOS) {
     if (appType == kAppTypeDesktopRemote && MdRemoteChrome.requested) {
       await MdRemoteChrome.attach();
@@ -8496,25 +8496,49 @@ def patch_macos_remote_chrome(overlay):
     if (!stateGlobal.nativeRemoteChrome) disableWindowMovable(kWindowId);
   }
   late Widget widget;
-""")
+"""
+    overlay.literal(main, "select the remote presenter at window startup", anchor, """  WindowController.fromWindowId(kWindowId!).setPreventClose(true);
+  if ((isMacOS || isWindows) &&
+      appType == kAppTypeDesktopRemote &&
+      MdRemoteChrome.requested) {
+    await MdRemoteChrome.attach();
+  }
+  if (isMacOS && !stateGlobal.nativeRemoteChrome) {
+    disableWindowMovable(kWindowId);
+  }
+  late Widget widget;
+""", previous=prev_select)
 
     state = "flutter/lib/models/state_model.dart"
     anchor = "  double get tabBarHeight => fullscreen.isTrue ? 0 : kDesktopRemoteTabBarHeight;\n"
-    overlay.literal(state, "reserve the native toolbar inset in fullscreen", anchor, """  bool nativeRemoteChrome = false;
+    prev_state = """  bool nativeRemoteChrome = false;
   double get tabBarHeight =>
       fullscreen.isTrue && !nativeRemoteChrome ? 0 : kDesktopRemoteTabBarHeight;
-""")
+"""
+    overlay.literal(state, "reserve the native toolbar inset in fullscreen", anchor, """  bool nativeRemoteChrome = false;
+  double get tabBarHeight =>
+      (isWindows && nativeRemoteChrome) ||
+              (fullscreen.isTrue && !nativeRemoteChrome)
+          ? 0
+          : kDesktopRemoteTabBarHeight;
+""", previous=prev_state)
 
     tabs = "flutter/lib/desktop/widgets/tabbar_widget.dart"
     anchor = """    return Column(children: [
       Obx(() {
 """
-    overlay.literal(tabs, "keep the canvas inset under the native toolbar", anchor, """    return Column(children: [
+    prev_tabs = """    return Column(children: [
       if (stateGlobal.nativeRemoteChrome && tabType == DesktopTabType.remoteScreen)
         SizedBox(height: _kTabBarHeight)
       else
       Obx(() {
-""")
+"""
+    overlay.literal(tabs, "keep the canvas inset under the native toolbar", anchor, """    return Column(children: [
+      if (stateGlobal.nativeRemoteChrome && tabType == DesktopTabType.remoteScreen)
+        SizedBox(height: isWindows ? 0 : _kTabBarHeight)
+      else
+      Obx(() {
+""", previous=prev_tabs)
     anchor = """  void onWindowFocus() {
     stateGlobal.isFocused.value = true;
   }
@@ -8546,6 +8570,45 @@ def patch_macos_remote_chrome(overlay):
               : remotePage.ffi.sessionId;
           if (sessionId != null) bind.setCurSessionId(sessionId: sessionId);
 """)
+    anchor = """    final tabWidget = isLinux
+        ? buildVirtualWindowFrame(context, child)
+        : workaroundWindowBorder(
+            context,
+            Obx(() => Container(
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                        color: MyTheme.color(context).border!,
+                        width: stateGlobal.windowBorderWidth.value),
+                  ),
+                  child: child,
+                )));
+    return isMacOS || kUseCompatibleUiMode
+        ? tabWidget
+        : Obx(() => SubWindowDragToResizeArea("""
+    overlay.literal(
+        remote_tab,
+        "let Windows native remote chrome own the top border and resize edge",
+        anchor,
+        """    final tabWidget = isLinux
+        ? buildVirtualWindowFrame(context, child)
+        : isWindows && stateGlobal.nativeRemoteChrome
+            ? child
+            : workaroundWindowBorder(
+                context,
+                Obx(() => Container(
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                            color: MyTheme.color(context).border!,
+                            width: stateGlobal.windowBorderWidth.value),
+                      ),
+                      child: child,
+                    )));
+    return isMacOS ||
+            kUseCompatibleUiMode ||
+            (isWindows && stateGlobal.nativeRemoteChrome)
+        ? tabWidget
+        : Obx(() => SubWindowDragToResizeArea(""",
+    )
 
     remote_page = "flutter/lib/desktop/pages/remote_page.dart"
     anchor = "import '../../models/shortcut_model.dart';\n"
@@ -8568,8 +8631,7 @@ def patch_macos_remote_chrome(overlay):
     overlay.literal(remote_page, "track the native canvas focus transition", anchor,
                     anchor + "  bool _nativeCanvasFocused = false;\n")
     anchor = "    Get.put<FFI>(_ffi, tag: widget.id);\n"
-    overlay.literal(remote_page, "listen for canvas focus and completed tab switches", anchor,
-                    anchor + """    if (stateGlobal.nativeRemoteChrome) {
+    prev_focus_listen = anchor + """    if (stateGlobal.nativeRemoteChrome) {
       MdRemoteChrome.canvasFocused.addListener(_syncNativeCanvasFocus);
       widget.tabController?.state.value.pageController
           .addListener(_syncNativeCanvasFocus);
@@ -8577,7 +8639,19 @@ def patch_macos_remote_chrome(overlay):
         if (mounted) _syncNativeCanvasFocus();
       });
     }
-""")
+"""
+    overlay.literal(remote_page, "listen for canvas focus and completed tab switches", anchor,
+                    anchor + """    if (stateGlobal.nativeRemoteChrome) {
+      MdRemoteChrome.canvasFocused.addListener(_syncNativeCanvasFocus);
+      widget.tabController?.state.value.pageController
+          .addListener(_syncNativeCanvasFocus);
+      _tabStateSubscription ??=
+          widget.tabController?.state.listen((_) => _syncNativeCanvasFocus());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncNativeCanvasFocus();
+      });
+    }
+""", previous=prev_focus_listen)
     anchor = "  void _onMacOSTabStateChanged(DesktopTabState _) {\n"
     overlay.literal(remote_page, "release the outgoing native tab before focusing its replacement",
                     anchor, anchor + """    if (stateGlobal.nativeRemoteChrome) {
@@ -8663,6 +8737,22 @@ def patch_macos_remote_chrome(overlay):
             unawaited(MdRemoteChrome.restoreCanvas());
           }
 """)
+    anchor = """        } else if (!_rawKeyFocusNode.hasFocus) {
+          _rawKeyFocusNode.requestFocus();
+        }"""
+    overlay.literal(
+        remote_page,
+        "restore Windows native Flutter focus on canvas clicks",
+        anchor,
+        """        } else {
+          if (isWindows && stateGlobal.nativeRemoteChrome) {
+            unawaited(MdRemoteChrome.restoreCanvas());
+          }
+          if (!_rawKeyFocusNode.hasFocus) {
+            _rawKeyFocusNode.requestFocus();
+          }
+        }""",
+    )
 
     swift = "flutter/macos/Runner/MainFlutterWindow.swift"
     anchor = '                case "enableNativeRelativeMouseMode":\n'
@@ -8715,8 +8805,7 @@ def patch_macos_file_transfer_window(overlay):
     overlay.literal(windows, "track native file-transfer windows independently of the Flutter tabs",
                     anchor, anchor + "  final _nativeFileTransfer = MdFileTransferRoutes();\n")
     anchor = "    // separate window for file transfer is not supported"
-    overlay.literal(windows, "route opted-in macOS file transfers to per-peer windows",
-                    anchor, """    if (isMacOS && type == WindowType.FileTransfer) {
+    prev_route = """    if (isMacOS && type == WindowType.FileTransfer) {
       final id = await _nativeFileTransfer.open(remoteId, windows, () {
         params[MdFileTransferRoutes.launchKey] = true;
         return newSessionWindow(type, remoteId, jsonEncode(params),
@@ -8725,7 +8814,18 @@ def patch_macos_file_transfer_window(overlay):
       if (id != null) return MultiWindowCallResult(id, null);
     }
 
-""" + anchor)
+""" + anchor
+    overlay.literal(windows, "route opted-in native file transfers to per-peer windows",
+                    anchor, """    if ((isMacOS || isWindows) && type == WindowType.FileTransfer) {
+      final id = await _nativeFileTransfer.open(remoteId, windows, () {
+        params[MdFileTransferRoutes.launchKey] = true;
+        return newSessionWindow(type, remoteId, jsonEncode(params),
+            _nativeFileTransfer.windows, false);
+      });
+      if (id != null) return MultiWindowCallResult(id, null);
+    }
+
+""" + anchor, previous=prev_route)
     anchor = "      windows = _findWindowsByType(type);\n"
     overlay.literal(windows, "include native file transfers when closing all windows",
                     anchor, anchor + """      if (type == WindowType.FileTransfer &&
@@ -8755,9 +8855,11 @@ def patch_macos_file_transfer_window(overlay):
     overlay.literal(common, "import the native file-transfer close hook",
                     anchor, anchor + adapter + " show MdFileTransferScreen;\n")
     anchor = "      final controller = Get.find<DesktopTabController>();\n"
+    prev_close = """      if (isMacOS && MdFileTransferScreen.closeCurrent(id)) return;
+""" + anchor
     overlay.literal(common, "route session-dialog close to the native transfer window",
-                    anchor, """      if (isMacOS && MdFileTransferScreen.closeCurrent(id)) return;
-""" + anchor)
+                    anchor, """      if ((isMacOS || isWindows) && MdFileTransferScreen.closeCurrent(id)) return;
+""" + anchor, previous=prev_close)
     anchor = "class OverlayDialogManager {\n"
     overlay.literal(common, "let the session presenter reveal its Flutter overlays",
                     anchor, anchor + """  VoidCallback? onOverlayChanged;
@@ -9354,6 +9456,50 @@ def patch_windows_native(overlay, brand):
         '    return false;\n'
         '  }'
     )
+    w4_on_create = w2_on_create.replace(
+        '        if (is_visible) {\n'
+        '          HWND focused = GetFocus();\n'
+        '          if (focused &&\n'
+        '              (focused == flutter_hwnd || IsChild(flutter_hwnd, focused))) {\n'
+        '            HWND page_hwnd = winui_host_->PageHwnd();\n'
+        '            SetFocus(page_hwnd ? page_hwnd : GetHandle());\n'
+        '          }\n'
+        '        }\n'
+        '        SetWindowPos(flutter_hwnd, nullptr, x, y, w, h,\n'
+        '                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);\n',
+        '        HWND focused = GetFocus();\n'
+        '        bool transfer_focus = is_visible && focused &&\n'
+        '            (focused == flutter_hwnd || IsChild(flutter_hwnd, focused));\n'
+        '        SetWindowPos(flutter_hwnd, nullptr, x, y, w, h,\n'
+        '                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);\n'
+        '        if (transfer_focus) {\n'
+        '          winui_host_->FocusNativePage();\n'
+        '        }\n',
+    )
+    w5_on_create = (
+        w4_on_create.replace(
+            'bool FlutterWindow::PreTranslateMessage(MSG* msg) const {\n'
+            '  return winui_host_ ? winui_host_->PreTranslateMessage(msg) : false;\n'
+            '}\n',
+            'bool FlutterWindow::PreTranslateMessage(MSG* msg) const {\n'
+            '  return MdWinuiHost::PreTranslateGlobalMessage(msg);\n'
+            '}\n',
+        ).replace(
+            'void FlutterWindow::ShutdownNativeShell() {\n'
+            '  if (winui_host_) {\n'
+            '    winui_host_->Shutdown();\n'
+            '    winui_host_.reset();\n'
+            '  }\n'
+            '}\n',
+            'void FlutterWindow::ShutdownNativeShell() {\n'
+            '  if (winui_host_) {\n'
+            '    winui_host_->Shutdown();\n'
+            '    winui_host_.reset();\n'
+            '  }\n'
+            '  MdWinuiHost::ShutdownGlobalRuntime();\n'
+            '}\n',
+        )
+    )
     overlay.literal(
         cpp, "construct FlutterWindow with native shell opt-in and attach island",
         'FlutterWindow::FlutterWindow(const flutter::DartProject& project)\n'
@@ -9376,27 +9522,30 @@ def patch_windows_native(overlay, brand):
         '  if (!flutter_controller_->engine() || !flutter_controller_->view()) {\n'
         '    return false;\n'
         '  }',
-        w2_on_create.replace(
-            '        if (is_visible) {\n'
-            '          HWND focused = GetFocus();\n'
-            '          if (focused &&\n'
-            '              (focused == flutter_hwnd || IsChild(flutter_hwnd, focused))) {\n'
-            '            HWND page_hwnd = winui_host_->PageHwnd();\n'
-            '            SetFocus(page_hwnd ? page_hwnd : GetHandle());\n'
-            '          }\n'
-            '        }\n'
-            '        SetWindowPos(flutter_hwnd, nullptr, x, y, w, h,\n'
-            '                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);\n',
-            '        HWND focused = GetFocus();\n'
-            '        bool transfer_focus = is_visible && focused &&\n'
-            '            (focused == flutter_hwnd || IsChild(flutter_hwnd, focused));\n'
-            '        SetWindowPos(flutter_hwnd, nullptr, x, y, w, h,\n'
-            '                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);\n'
-            '        if (transfer_focus) {\n'
-            '          winui_host_->FocusNativePage();\n'
-            '        }\n',
-        ),
-        previous=(w1_on_create, w2_on_create),
+        w5_on_create,
+        previous=(w1_on_create, w2_on_create, w4_on_create),
+    )
+    overlay.literal(
+        cpp, "register mydesk/native channel for desktop_multi_window session windows",
+        '  DesktopMultiWindowSetWindowCreatedCallback([](void *controller) {\n'
+        '    auto *flutter_view_controller =\n'
+        '        reinterpret_cast<flutter::FlutterViewController *>(controller);\n'
+        '    auto *registry = flutter_view_controller->engine();\n'
+        '    TextureRgbaRendererPluginCApiRegisterWithRegistrar(\n'
+        '        registry->GetRegistrarForPlugin("TextureRgbaRendererPlugin"));\n'
+        '    FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(\n'
+        '        registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));\n'
+        '  });',
+        '  DesktopMultiWindowSetWindowCreatedCallback([](void *controller) {\n'
+        '    auto *flutter_view_controller =\n'
+        '        reinterpret_cast<flutter::FlutterViewController *>(controller);\n'
+        '    auto *registry = flutter_view_controller->engine();\n'
+        '    TextureRgbaRendererPluginCApiRegisterWithRegistrar(\n'
+        '        registry->GetRegistrarForPlugin("TextureRgbaRendererPlugin"));\n'
+        '    FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(\n'
+        '        registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));\n'
+        f'    MdWinuiHost::AttachSessionWindow(flutter_view_controller, L"{name}");\n'
+        '  });',
     )
     w1_channel = (
         '  native_channel_ = std::make_unique<flutter::MethodChannel<>>(\n'
@@ -9907,11 +10056,18 @@ def patch_windows_native(overlay, brand):
             '    });\n',
         )
     )
+    w7_channel = w4_channel.replace(
+        '  if (winui_host_) {\n',
+        '  if (winui_host_) {\n'
+        '    winui_host_->AttachFileTransferProbe(\n'
+        '        flutter_controller_->engine()->messenger());\n',
+        1,
+    )
     overlay.literal(
         cpp, "register mydesk/native channel and lay out island beside Flutter",
         '  SetChildContent(flutter_controller_->view()->GetNativeWindow());\n',
-        w4_channel,
-        previous=(w1_channel, w2_channel, w3_channel),
+        w7_channel,
+        previous=(w1_channel, w2_channel, w3_channel, w4_channel),
     )
     w0_on_destroy = (
         'void FlutterWindow::OnDestroy() {\n'
@@ -10087,6 +10243,29 @@ def patch_windows_native(overlay, brand):
         '\n'
         '  window.ShutdownNativeShell();\n'
         '  ::CoUninitialize();',
+    )
+
+    main_dart = "flutter/lib/main.dart"
+    session_imp = "import 'package:flutter_hbb/desktop/screen/desktop_terminal_screen.dart';\n"
+    overlay.literal(
+        main_dart, "import Windows session-window native capability probe",
+        session_imp,
+        session_imp +
+        "import 'package:flutter_hbb/mydesk/native/md_native.dart' show mdNativeProbeSessionWindow; // MYDESK_UI\n",
+    )
+    overlay.literal(
+        main_dart, "probe Windows native capabilities once per session window engine",
+        'void runMultiWindow(\n'
+        '  Map<String, dynamic> argument,\n'
+        '  String appType,\n'
+        ') async {\n'
+        '  await initEnv(appType);\n',
+        'void runMultiWindow(\n'
+        '  Map<String, dynamic> argument,\n'
+        '  String appType,\n'
+        ') async {\n'
+        '  await initEnv(appType);\n'
+        '  await mdNativeProbeSessionWindow(); // MYDESK_UI\n',
     )
 
 

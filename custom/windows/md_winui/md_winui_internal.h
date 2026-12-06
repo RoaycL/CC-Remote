@@ -131,14 +131,56 @@ void EmitSettingsEvent(std::string_view id,
 void EmitSheetEvent(std::string_view sheet_token,
                     std::string_view id,
                     std::string_view raw_json_value = {});
-void EmitAlertResult(int64_t request_id,
+void EmitSessionSheetEvent(HWND owner_hwnd,
+                           std::string_view sheet_token,
+                           std::string_view id,
+                           std::string_view raw_json_value = {});
+void EmitAlertResult(HWND owner_hwnd,
+                     int64_t request_id,
                      bool ok,
                      int button = -1,
                      std::string_view text = {},
                      bool checked = false);
-void EmitMenuResult(int64_t request_id,
+void EmitMenuResult(HWND owner_hwnd,
+                    int64_t request_id,
                     bool ok,
                     const int64_t* chosen_id = nullptr);
+void EmitRemoteChromeAction(HWND owner_hwnd,
+                            int64_t seq,
+                            std::string_view session_id,
+                            std::string_view action);
+void EmitRemoteChromeMenuResult(HWND owner_hwnd,
+                                int64_t request_id,
+                                const int64_t* chosen_id = nullptr);
+void EmitRemoteChromePanelResult(HWND owner_hwnd,
+                                 int64_t request_id,
+                                 bool ok,
+                                 const int64_t* chosen_id = nullptr);
+void EmitRemoteChromeCanvasFocus(HWND owner_hwnd, bool focused);
+void EmitFileTransferReadDir(HWND owner_hwnd,
+                             std::string_view session_id,
+                             bool local,
+                             std::string_view request_id,
+                             std::string_view path,
+                             std::string_view current,
+                             bool include_hidden,
+                             std::string_view navigation);
+void EmitFileTransferCommitDir(HWND owner_hwnd,
+                               std::string_view session_id,
+                               bool local,
+                               std::string_view path,
+                               bool include_hidden);
+void EmitFileTransferSendFiles(HWND owner_hwnd,
+                               std::string_view session_id,
+                               bool local,
+                               std::string_view entries_json);
+void EmitFileTransferJobAction(HWND owner_hwnd,
+                               std::string_view session_id,
+                               std::string_view action,
+                               const int64_t* action_id = nullptr);
+void EnsureBrandIconLoaded();
+void EnsureContentPreTranslateResolved();
+bool IsSessionWindowRegistered(HWND owner_hwnd);
 MUX::XamlRoot GetMainPageXamlRoot();
 bool GetVisibleMenuAnchor(MUX::FrameworkElement* out_element, HWND* out_hwnd);
 void NotifyMainModalStateChanged();
@@ -164,14 +206,100 @@ void ShutdownSettingsWindow();
 bool ShowFormSheet(const MdJsonValue& state);
 void UpdateFormSheet(const MdJsonValue& state);
 bool CloseFormSheet(const MdJsonValue& args);
-bool ShowNativeAlert(const MdJsonValue& args);
-void DismissNativeAlerts(const MdJsonValue& args);
-bool ShowNativePopUpMenu(const MdJsonValue& args);
-bool ShowNativeToast(const MdJsonValue& args);
+bool ShowNativeAlert(HWND owner_hwnd, const MdJsonValue& args);
+void DismissNativeAlerts(HWND owner_hwnd, const MdJsonValue& args);
+bool ShowNativePopUpMenu(HWND owner_hwnd, const MdJsonValue& args);
+bool ShowNativeToast(HWND owner_hwnd, const MdJsonValue& args);
 bool IsMainModalDialogOpen();
+bool IsWindowModalAlertOpen(HWND owner_hwnd);
 bool IsAnyDialogWindowOpen();
+void CleanupWindowDialogs(HWND owner_hwnd);
 void OnSettingsWindowClosing();
 void OnMainShellDeactivated();
 void ShutdownDialogs();
+
+// Session-window remote chrome hooks implemented in md_remote_chrome.cpp.
+bool AttachRemoteChrome(HWND owner_hwnd,
+                        HWND view_hwnd,
+                        double logical_height,
+                        HWND* out_chrome_hwnd);
+bool EnableRemoteChromePanels(HWND owner_hwnd);
+bool IsRemoteChromePanelsEnabled(HWND owner_hwnd);
+bool GetRemotePanelAnchor(HWND owner_hwnd,
+                          std::string_view session_id,
+                          MUX::FrameworkElement* out_anchor,
+                          bool* out_align_right);
+bool CanShowRemoteFormSheet(HWND owner_hwnd, std::string_view session_id);
+void LayoutRemoteChrome(HWND owner_hwnd,
+                        int x,
+                        int y,
+                        int w,
+                        int h,
+                        bool maximized);
+void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args);
+bool ShowRemoteChromeMenu(HWND owner_hwnd, const MdJsonValue& args);
+void OnRemoteChromeActionDone(HWND owner_hwnd, int64_t seq);
+void RestoreRemoteChromeCanvas(HWND owner_hwnd);
+void OnRemoteChromeWindowActivate(HWND owner_hwnd,
+                                  bool active,
+                                  bool click_in_chrome,
+                                  HWND next_active);
+void OnRemoteChromeNcState(HWND owner_hwnd, bool max_hover, bool max_pressed);
+void OnRemoteChromeModalChanged(HWND owner_hwnd, bool modal_open);
+void OnRemoteChromeBrandIconUpdated();
+void DetachRemoteChrome(HWND owner_hwnd);
+bool HasAnyRemoteChrome();
+size_t GetRemoteChromeCount();
+bool IsRemoteChromeFlutterViewHwnd(HWND hwnd);
+void ShutdownRemoteChromes();
+
+// Session-window remote panels and session-owned form sheets (md_remote_panels.cpp).
+bool ShowRemotePanel(HWND owner_hwnd, const MdJsonValue& args);
+void UpdateRemotePanel(HWND owner_hwnd, const MdJsonValue& args);
+void DismissRemotePanel(HWND owner_hwnd, const MdJsonValue& args);
+void CloseRemotePanel(HWND owner_hwnd);
+bool HasActiveRemotePanel(HWND owner_hwnd);
+size_t GetActiveRemotePanelCount();
+bool ShowSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state);
+void UpdateSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state);
+bool CloseSessionFormSheet(HWND owner_hwnd, const MdJsonValue& args);
+bool DismissSessionFormSheet(HWND owner_hwnd, bool restore_focus,
+                             bool remote_only = true);
+bool IsWindowSessionSheetOpen(HWND owner_hwnd);
+bool HasAnySessionSheet();
+size_t GetSessionSheetCount();
+void CleanupWindowRemotePanels(HWND owner_hwnd);
+void ShutdownRemotePanels();
+
+// Session-window native file-transfer hooks implemented in md_file_transfer.cpp.
+bool AttachFileTransfer(HWND owner_hwnd,
+                        HWND view_hwnd,
+                        const MdJsonValue& args,
+                        HWND* out_island_hwnd);
+void LayoutFileTransfer(HWND owner_hwnd,
+                        int x,
+                        int y,
+                        int w,
+                        int h,
+                        bool title_only,
+                        bool maximized);
+void FocusFileTransfer(HWND owner_hwnd);
+void OnFileTransferReady(HWND owner_hwnd, const MdJsonValue& args);
+void OnFileTransferState(HWND owner_hwnd, const MdJsonValue& args);
+void OnFileTransferJobs(HWND owner_hwnd, const MdJsonValue& args);
+void OnFileTransferRefresh(HWND owner_hwnd);
+void OnFileTransferDirResult(HWND owner_hwnd, const MdJsonValue& args);
+void OnFileTransferSendDone(HWND owner_hwnd, const MdJsonValue& args);
+void OnFileTransferActionError(HWND owner_hwnd, const MdJsonValue& args);
+bool ShowFileTransferOverwrite(HWND owner_hwnd, const MdJsonValue& args);
+void OnFileTransferConflictDone(HWND owner_hwnd);
+void OnFileTransferWindowActivate(HWND owner_hwnd, bool active);
+void OnFileTransferNcState(HWND owner_hwnd, bool max_hover, bool max_pressed);
+void OnFileTransferBrandIconUpdated();
+void DetachFileTransfer(HWND owner_hwnd);
+bool HasAnyFileTransfer();
+size_t GetFileTransferCount();
+bool IsFileTransferFlutterViewHwnd(HWND hwnd);
+void ShutdownFileTransfers();
 
 }  // namespace md_winui_internal

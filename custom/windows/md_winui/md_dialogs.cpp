@@ -12,6 +12,8 @@ namespace WSS = winrt::Windows::Storage::Streams;
 namespace WSys = winrt::Windows::System;
 
 constexpr wchar_t kAlertWindowClass[] = L"MyDeskWinuiStackedAlert";
+constexpr wchar_t kMenuHostWindowClass[] = L"MyDeskWinuiMenuHost";
+constexpr wchar_t kToastWindowClass[] = L"MyDeskWinuiSessionToast";
 
 // UU Windows 4.50 dialog / toast specific palette (shared tokens in
 // md_winui_internal.h).
@@ -82,6 +84,139 @@ void TryLightTitleBar(HWND hwnd) {
   DWORD caption_fg = 0x00262626;
   set_attr(hwnd, 35, &caption_bg, sizeof(caption_bg));
   set_attr(hwnd, 36, &caption_fg, sizeof(caption_fg));
+}
+
+void CopyOwnerIcons(HWND dst_hwnd, HWND owner_hwnd) {
+  if (!dst_hwnd || !owner_hwnd || !IsWindow(owner_hwnd)) {
+    return;
+  }
+  HICON small_icon = reinterpret_cast<HICON>(
+      SendMessageW(owner_hwnd, WM_GETICON, ICON_SMALL, 0));
+  if (!small_icon) {
+    small_icon = reinterpret_cast<HICON>(
+        GetClassLongPtrW(owner_hwnd, GCLP_HICONSM));
+  }
+  HICON big_icon = reinterpret_cast<HICON>(
+      SendMessageW(owner_hwnd, WM_GETICON, ICON_BIG, 0));
+  if (!big_icon) {
+    big_icon = reinterpret_cast<HICON>(
+        GetClassLongPtrW(owner_hwnd, GCLP_HICON));
+  }
+  if (small_icon) {
+    SendMessageW(dst_hwnd, WM_SETICON, ICON_SMALL,
+                 reinterpret_cast<LPARAM>(small_icon));
+  }
+  if (big_icon) {
+    SendMessageW(dst_hwnd, WM_SETICON, ICON_BIG,
+                 reinterpret_cast<LPARAM>(big_icon));
+  }
+}
+
+bool IsHwndOrChildLocal(HWND ancestor, HWND target) {
+  if (!ancestor || !target) {
+    return false;
+  }
+  return target == ancestor || IsChild(ancestor, target) != FALSE;
+}
+
+RECT GetMonitorBoundsForWindow(HWND owner, bool full_monitor) {
+  HMONITOR mon =
+      (owner && IsWindow(owner))
+          ? MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST)
+          : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (mon && GetMonitorInfoW(mon, &mi)) {
+    return full_monitor ? mi.rcMonitor : mi.rcWork;
+  }
+  return RECT{0, 0, 1920, 1080};
+}
+
+void ComputeCenteredAlertRect(HWND owner,
+                              int logical_w,
+                              int logical_h,
+                              DWORD style,
+                              DWORD ex_style,
+                              UINT dpi,
+                              RECT* out_rect) {
+  int client_w = MulDiv(logical_w, static_cast<int>(dpi), 96);
+  int client_h = MulDiv(logical_h, static_cast<int>(dpi), 96);
+  RECT adj{0, 0, client_w, client_h};
+  AdjustRectDpi(&adj, style, ex_style, dpi);
+  int win_w = adj.right - adj.left;
+  int win_h = adj.bottom - adj.top;
+
+  RECT work = GetMonitorBoundsForWindow(owner, /*full_monitor=*/false);
+  int work_w = std::max(320, static_cast<int>(work.right - work.left));
+  int work_h = std::max(240, static_cast<int>(work.bottom - work.top));
+  win_w = std::min(win_w, std::max(320, work_w - 24));
+  win_h = std::min(win_h, std::max(220, work_h - 24));
+
+  RECT anchor = work;
+  if (owner && IsWindow(owner) && IsWindowVisible(owner) && !IsIconic(owner)) {
+    RECT owner_rc{};
+    if (GetWindowRect(owner, &owner_rc) && owner_rc.right > owner_rc.left &&
+        owner_rc.bottom > owner_rc.top) {
+      anchor = owner_rc;
+    }
+  }
+
+  int x = anchor.left + ((anchor.right - anchor.left) - win_w) / 2;
+  int y = anchor.top + ((anchor.bottom - anchor.top) - win_h) / 2;
+  int min_x = static_cast<int>(work.left);
+  int min_y = static_cast<int>(work.top);
+  int max_x = std::max(min_x, static_cast<int>(work.right) - win_w);
+  int max_y = std::max(min_y, static_cast<int>(work.bottom) - win_h);
+  x = std::clamp(x, min_x, max_x);
+  y = std::clamp(y, min_y, max_y);
+
+  out_rect->left = x;
+  out_rect->top = y;
+  out_rect->right = x + win_w;
+  out_rect->bottom = y + win_h;
+}
+
+int EstimateMessageHeightDip(std::string_view msg, double inner_w) {
+  if (msg.empty()) {
+    return 0;
+  }
+  double max_line_w = std::max(160.0, inner_w);
+  double cur_w = 0.0;
+  int lines = 1;
+  size_t i = 0;
+  while (i < msg.size()) {
+    unsigned char c = static_cast<unsigned char>(msg[i]);
+    if (c == '\n') {
+      ++lines;
+      cur_w = 0.0;
+      ++i;
+      continue;
+    }
+    if (c == '\r') {
+      ++i;
+      continue;
+    }
+    double glyph_w = 7.5;
+    size_t step = 1;
+    if (c >= 0xF0) {
+      glyph_w = 14.0;
+      step = 4;
+    } else if (c >= 0xE0) {
+      glyph_w = 13.5;
+      step = 3;
+    } else if (c >= 0xC0) {
+      glyph_w = 9.0;
+      step = 2;
+    }
+    if (cur_w + glyph_w > max_line_w) {
+      ++lines;
+      cur_w = glyph_w;
+    } else {
+      cur_w += glyph_w;
+    }
+    i += step;
+  }
+  return std::min(260, lines * 20 + 8);
 }
 
 MUXC::TextBlock MakeText(std::string_view text,
@@ -1812,10 +1947,12 @@ bool CreateAndShowSheetDialog(SheetTarget target,
 }
 
 // ---------------------------------------------------------------------------
-// 2. Native Alerts (ContentDialog + Stacked WinUI Window when Sheet is open)
+// 2. Native Alerts (Per-HWND lanes: ContentDialog on main + Owned WinUI Window
+//    for session windows and alerts stacked above a main-window Form Sheet)
 // ---------------------------------------------------------------------------
 
 struct AlertRequest {
+  HWND owner_hwnd = nullptr;
   int64_t request_id = 0;
   std::string alert_id;
   std::string title;
@@ -1839,6 +1976,7 @@ struct AlertRequest {
 
 struct ActiveAlert {
   AlertRequest req;
+  HWND owner_hwnd = nullptr;
   bool answered = false;
   bool dismissed = false;
   bool programmatic_close = false;
@@ -1850,8 +1988,10 @@ struct ActiveAlert {
 
   MUXC::ContentDialog dialog{nullptr};
   HWND stacked_hwnd = nullptr;
+  HWND stacked_island_hwnd = nullptr;
   MUXH::DesktopWindowXamlSource stacked_source{nullptr};
   MUXH::DesktopWindowXamlSource::TakeFocusRequested_revoker stacked_focus_revoker;
+  MUX::FrameworkElement::Loaded_revoker stacked_loaded_revoker;
 
   MUXC::TextBox input_tb{nullptr};
   MUXC::PasswordBox input_pb{nullptr};
@@ -1866,20 +2006,65 @@ struct ActiveAlert {
 };
 
 struct AlertLane {
+  HWND owner_hwnd = nullptr;
   bool closing = false;
-  bool stacked_class_registered = false;
-  uint64_t next_gen = 0;
   std::unique_ptr<ActiveAlert> current;
   std::deque<AlertRequest> waiting;
 };
 
-AlertLane g_alert_lane;
+std::unordered_map<HWND, std::unique_ptr<AlertLane>> g_alert_lanes;
+bool g_stacked_alert_class_registered = false;
+uint64_t g_next_alert_gen = 0;
 
-bool IsAlertContentDialogShowingOnMain() {
-  return g_alert_lane.current && !g_alert_lane.current->using_stacked_window;
+AlertLane* FindAlertLane(HWND owner_hwnd) {
+  auto it = g_alert_lanes.find(owner_hwnd);
+  return it == g_alert_lanes.end() ? nullptr : it->second.get();
 }
 
-void PresentNextWaitingAlert();
+AlertLane& GetOrCreateAlertLane(HWND owner_hwnd) {
+  auto& ptr = g_alert_lanes[owner_hwnd];
+  if (!ptr) {
+    ptr = std::make_unique<AlertLane>();
+    ptr->owner_hwnd = owner_hwnd;
+  }
+  return *ptr;
+}
+
+AlertLane* FindLaneByAlertGen(uint64_t gen) {
+  for (auto& kv : g_alert_lanes) {
+    if (kv.second && kv.second->current &&
+        kv.second->current->generation == gen) {
+      return kv.second.get();
+    }
+  }
+  return nullptr;
+}
+
+AlertLane* FindLaneByStackedHwnd(HWND stacked_hwnd) {
+  for (auto& kv : g_alert_lanes) {
+    if (kv.second && kv.second->current &&
+        kv.second->current->using_stacked_window &&
+        kv.second->current->stacked_hwnd == stacked_hwnd) {
+      return kv.second.get();
+    }
+  }
+  return nullptr;
+}
+
+void PruneEmptyLane(HWND owner_hwnd) {
+  auto it = g_alert_lanes.find(owner_hwnd);
+  if (it != g_alert_lanes.end() && it->second && !it->second->current &&
+      it->second->waiting.empty()) {
+    g_alert_lanes.erase(it);
+  }
+}
+
+bool IsAlertContentDialogShowingOnMain() {
+  AlertLane* lane = FindAlertLane(GetHostHwnd());
+  return lane && lane->current && !lane->current->using_stacked_window;
+}
+
+void PresentNextWaitingAlert(HWND owner_hwnd);
 
 void StopAlertCountdown(ActiveAlert& alert) {
   alert.countdown_revoker.revoke();
@@ -1921,7 +2106,7 @@ void FinishActiveAlert(ActiveAlert* alert, bool ok) {
   if (!alert->answered) {
     alert->answered = true;
     if (!ok) {
-      EmitAlertResult(alert->req.request_id, false);
+      EmitAlertResult(alert->owner_hwnd, alert->req.request_id, false);
     } else {
       std::string text;
       bool checked = false;
@@ -1930,15 +2115,48 @@ void FinishActiveAlert(ActiveAlert* alert, bool ok) {
       if (btn < 0 || btn >= static_cast<int>(alert->req.buttons.size())) {
         btn = -1;
       }
-      EmitAlertResult(alert->req.request_id, true, btn, text, checked);
+      EmitAlertResult(alert->owner_hwnd, alert->req.request_id, true, btn, text,
+                      checked);
     }
   }
 }
 
-void CloseActiveAlertVisual(ActiveAlert& alert) {
+void FocusAlertInitialControl(ActiveAlert& cur) {
+  try {
+    if (cur.using_stacked_window && cur.stacked_island_hwnd &&
+        IsWindow(cur.stacked_island_hwnd)) {
+      auto gen = cur.generation;
+      SetFocus(cur.stacked_island_hwnd);
+      if (!FindLaneByAlertGen(gen)) {
+        return;
+      }
+    }
+    if (cur.req.has_input) {
+      if (cur.req.input_secure && cur.input_pb) {
+        auto input = cur.input_pb;
+        input.Focus(MUX::FocusState::Programmatic);
+        input.SelectAll();
+      } else if (!cur.req.input_secure && cur.input_tb) {
+        auto input = cur.input_tb;
+        input.Focus(MUX::FocusState::Programmatic);
+        input.SelectAll();
+      }
+    } else if (cur.primary_btn) {
+      cur.primary_btn.Focus(MUX::FocusState::Programmatic);
+    } else if (cur.using_stacked_window && cur.stacked_source) {
+      MUXH::XamlSourceFocusNavigationRequest req(
+          MUXH::XamlSourceFocusNavigationReason::First);
+      cur.stacked_source.NavigateFocus(req);
+    }
+  } catch (...) {
+  }
+}
+
+void CloseActiveAlertVisual(ActiveAlert& alert, bool restore_foreground = true) {
   alert.programmatic_close = true;
   StopAlertCountdown(alert);
   if (alert.using_stacked_window) {
+    alert.stacked_loaded_revoker.revoke();
     alert.stacked_focus_revoker.revoke();
     if (alert.stacked_source) {
       try {
@@ -1950,12 +2168,15 @@ void CloseActiveAlertVisual(ActiveAlert& alert) {
     }
     HWND hwnd = alert.stacked_hwnd;
     alert.stacked_hwnd = nullptr;
+    alert.stacked_island_hwnd = nullptr;
     if (alert.host_disabled) {
       alert.host_disabled = false;
-      HWND host = GetHostHwnd();
-      if (host && IsWindow(host)) {
-        EnableWindow(host, TRUE);
-        SetForegroundWindow(host);
+      HWND owner = alert.owner_hwnd;
+      if (owner && IsWindow(owner) && !IsWindowSessionSheetOpen(owner)) {
+        EnableWindow(owner, TRUE);
+        if (restore_foreground && IsWindowVisible(owner) && !IsIconic(owner)) {
+          SetForegroundWindow(owner);
+        }
       }
     }
     if (hwnd && IsWindow(hwnd)) {
@@ -1969,32 +2190,48 @@ void CloseActiveAlertVisual(ActiveAlert& alert) {
   }
 }
 
-void ScheduleNextAlert() {
+void ScheduleNextAlert(HWND owner_hwnd) {
   auto alive = GetLifetime();
   auto dq = GetDispatcherQueue();
-  if (!alive || !alive->load() || !dq) {
-    return;
-  }
-  dq.TryEnqueue([alive]() {
-    if (!alive->load()) {
+  if (!alive || !alive->load() || !owner_hwnd) return;
+  try {
+    if (dq && dq.TryEnqueue([alive, owner_hwnd]() {
+          if (alive->load()) PresentNextWaitingAlert(owner_hwnd);
+        })) {
       return;
     }
-    PresentNextWaitingAlert();
-  });
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("Queue next alert failed", e.code());
+  }
+  if (IsRemoteChromePanelsEnabled(owner_hwnd)) {
+    PresentNextWaitingAlert(owner_hwnd);
+    if (!IsWindowModalAlertOpen(owner_hwnd)) {
+      OnRemoteChromeModalChanged(owner_hwnd, /*modal_open=*/false);
+    }
+  }
 }
 
 void TriggerAlertButton(uint64_t gen, int button_index) {
-  if (!g_alert_lane.current || g_alert_lane.current->generation != gen) {
+  AlertLane* lane = FindLaneByAlertGen(gen);
+  if (!lane || !lane->current) {
     return;
   }
-  auto& active = *g_alert_lane.current;
+  HWND owner = lane->owner_hwnd;
+  auto& active = *lane->current;
   active.chosen_button = button_index;
   if (active.using_stacked_window) {
-    FinishActiveAlert(&active, /*ok=*/true);
-    CloseActiveAlertVisual(active);
-    g_alert_lane.current.reset();
-    NotifyMainModalStateChanged();
-    ScheduleNextAlert();
+    auto finished = std::move(lane->current);
+    FinishActiveAlert(finished.get(), /*ok=*/true);
+    CloseActiveAlertVisual(*finished, /*restore_foreground=*/true);
+    if (owner == GetHostHwnd()) {
+      NotifyMainModalStateChanged();
+    } else if (auto* next = FindAlertLane(owner);
+               next && !next->current && next->waiting.empty() &&
+               !IsWindowSessionSheetOpen(owner)) {
+      OnRemoteChromeModalChanged(owner, /*modal_open=*/false);
+    }
+    PruneEmptyLane(owner);
+    ScheduleNextAlert(owner);
   } else {
     active.programmatic_close = true;
     try {
@@ -2027,11 +2264,14 @@ void StartAlertCountdown(ActiveAlert& active) {
         winrt::auto_revoke,
         [gen, alive](MUD::DispatcherQueueTimer const&,
                      winrt::Windows::Foundation::IInspectable const&) {
-          if (!alive->load() || !g_alert_lane.current ||
-              g_alert_lane.current->generation != gen) {
+          if (!alive->load()) {
             return;
           }
-          auto& cur = *g_alert_lane.current;
+          AlertLane* lane = FindLaneByAlertGen(gen);
+          if (!lane || !lane->current) {
+            return;
+          }
+          auto& cur = *lane->current;
           if (cur.dismissed || cur.answered) {
             StopAlertCountdown(cur);
             return;
@@ -2245,13 +2485,40 @@ LRESULT CALLBACK StackedAlertWndProc(HWND hwnd,
                                      LPARAM lparam) {
   switch (msg) {
     case WM_SIZE:
-      if (g_alert_lane.current && g_alert_lane.current->using_stacked_window &&
-          g_alert_lane.current->stacked_hwnd == hwnd &&
-          g_alert_lane.current->stacked_source) {
+      if (wparam != SIZE_MINIMIZED) {
+        if (AlertLane* lane = FindLaneByStackedHwnd(hwnd);
+            lane && lane->current && lane->current->stacked_source) {
+          RECT rc{};
+          if (GetClientRect(hwnd, &rc)) {
+            try {
+              if (auto b = lane->current->stacked_source.SiteBridge()) {
+                b.MoveAndResize(winrt::Windows::Graphics::RectInt32{
+                    0, 0, std::max(0, static_cast<int>(rc.right - rc.left)),
+                    std::max(0, static_cast<int>(rc.bottom - rc.top))});
+                b.Show();
+              }
+            } catch (...) {
+            }
+          }
+          return 0;
+        }
+      }
+      break;
+
+    case WM_DPICHANGED:
+      if (AlertLane* lane = FindLaneByStackedHwnd(hwnd);
+          lane && lane->current && lane->current->stacked_source) {
+        const RECT* suggested = reinterpret_cast<const RECT*>(lparam);
+        if (suggested) {
+          SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                       suggested->right - suggested->left,
+                       suggested->bottom - suggested->top,
+                       SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         RECT rc{};
         if (GetClientRect(hwnd, &rc)) {
           try {
-            if (auto b = g_alert_lane.current->stacked_source.SiteBridge()) {
+            if (auto b = lane->current->stacked_source.SiteBridge()) {
               b.MoveAndResize(winrt::Windows::Graphics::RectInt32{
                   0, 0, std::max(0, static_cast<int>(rc.right - rc.left)),
                   std::max(0, static_cast<int>(rc.bottom - rc.top))});
@@ -2264,30 +2531,52 @@ LRESULT CALLBACK StackedAlertWndProc(HWND hwnd,
       }
       break;
 
+    case WM_ACTIVATE:
+      if (LOWORD(wparam) == WA_ACTIVE) {
+        if (AlertLane* lane = FindLaneByStackedHwnd(hwnd);
+            lane && lane->current) {
+          HWND focused = GetFocus();
+          if (!IsHwndOrChildLocal(lane->current->stacked_island_hwnd, focused)) {
+            FocusAlertInitialControl(*lane->current);
+          }
+          return 0;
+        }
+      }
+      break;
+
     case WM_CLOSE:
-      if (g_alert_lane.current && g_alert_lane.current->using_stacked_window &&
-          g_alert_lane.current->stacked_hwnd == hwnd) {
-        auto& cur = *g_alert_lane.current;
+      if (AlertLane* lane = FindLaneByStackedHwnd(hwnd);
+          lane && lane->current) {
+        auto& cur = *lane->current;
         if (cur.req.cancel_index >= 0) {
           TriggerAlertButton(cur.generation, cur.req.cancel_index);
         } else if (cur.req.buttons.size() == 1) {
           TriggerAlertButton(cur.generation, 0);
         } else {
-          cur.dismissed = true;
-          FinishActiveAlert(&cur, /*ok=*/true);
-          CloseActiveAlertVisual(cur);
-          g_alert_lane.current.reset();
-          NotifyMainModalStateChanged();
-          ScheduleNextAlert();
+          HWND owner = lane->owner_hwnd;
+          auto finished = std::move(lane->current);
+          finished->dismissed = true;
+          FinishActiveAlert(finished.get(), /*ok=*/true);
+          CloseActiveAlertVisual(*finished, /*restore_foreground=*/true);
+          if (owner == GetHostHwnd()) {
+            NotifyMainModalStateChanged();
+          } else if (auto* next = FindAlertLane(owner);
+                     next && !next->current && next->waiting.empty() &&
+                     !IsWindowSessionSheetOpen(owner)) {
+            OnRemoteChromeModalChanged(owner, /*modal_open=*/false);
+          }
+          PruneEmptyLane(owner);
+          ScheduleNextAlert(owner);
         }
         return 0;
       }
       break;
 
     case WM_DESTROY:
-      if (g_alert_lane.current && g_alert_lane.current->using_stacked_window &&
-          g_alert_lane.current->stacked_hwnd == hwnd) {
-        g_alert_lane.current->stacked_hwnd = nullptr;
+      if (AlertLane* lane = FindLaneByStackedHwnd(hwnd);
+          lane && lane->current) {
+        lane->current->stacked_hwnd = nullptr;
+        lane->current->stacked_island_hwnd = nullptr;
       }
       break;
 
@@ -2298,7 +2587,7 @@ LRESULT CALLBACK StackedAlertWndProc(HWND hwnd,
 }
 
 bool EnsureAlertWindowClass() {
-  if (g_alert_lane.stacked_class_registered) {
+  if (g_stacked_alert_class_registered) {
     return true;
   }
   HMODULE mod = GetDllModule();
@@ -2316,58 +2605,75 @@ bool EnsureAlertWindowClass() {
   if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
     return false;
   }
-  g_alert_lane.stacked_class_registered = true;
+  g_stacked_alert_class_registered = true;
   return true;
 }
 
-bool PresentStackedAlertWindow(std::unique_ptr<ActiveAlert> active) {
-  if (!EnsureAlertWindowClass()) {
-    return false;
-  }
-  HWND owner = GetHostHwnd();
-  if (!owner || !IsWindow(owner)) {
+bool PresentOwnedAlertWindow(HWND owner, std::unique_ptr<ActiveAlert> active) {
+  if (!EnsureAlertWindowClass() || !owner || !IsWindow(owner)) {
     return false;
   }
 
+  active->owner_hwnd = owner;
   active->using_stacked_window = true;
   uint64_t gen = active->generation;
 
   int logical_w = (active->req.buttons.size() >= 3) ? 440 : 400;
-  int logical_h = 180;
-  if (!active->req.message.empty()) {
-    logical_h += std::min(160, static_cast<int>(active->req.message.size() / 22) * 20 + 28);
+  if (active->req.message.size() > 140 && logical_w < 420) {
+    logical_w = 420;
   }
-  if (active->req.has_input) logical_h += 48;
-  if (active->req.has_checkbox) logical_h += 34;
+  double inner_w = static_cast<double>(logical_w - 44);
+  int logical_h = 114;
+  if (!active->req.title.empty()) {
+    logical_h += 32;
+  }
+  if (!active->req.message.empty()) {
+    logical_h += EstimateMessageHeightDip(active->req.message, inner_w) + 12;
+  }
+  if (active->req.has_input) {
+    logical_h += 48;
+  }
+  if (active->req.has_checkbox) {
+    logical_h += 36;
+  }
+  logical_h = std::clamp(logical_h, 152, 520);
 
   DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
   DWORD ex_style = WS_EX_DLGMODALFRAME;
   UINT dpi = QueryDpi(owner);
-  int client_w = MulDiv(logical_w, static_cast<int>(dpi), 96);
-  int client_h = MulDiv(logical_h, static_cast<int>(dpi), 96);
-  RECT adj{0, 0, client_w, client_h};
-  AdjustRectDpi(&adj, style, ex_style, dpi);
-  int win_w = adj.right - adj.left;
-  int win_h = adj.bottom - adj.top;
-
-  RECT owner_rc{0, 0, 800, 600};
-  GetWindowRect(owner, &owner_rc);
-  int x = owner_rc.left + ((owner_rc.right - owner_rc.left) - win_w) / 2;
-  int y = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - win_h) / 2;
+  RECT win_rc{};
+  ComputeCenteredAlertRect(owner, logical_w, logical_h, style, ex_style, dpi,
+                           &win_rc);
 
   std::wstring caption = Utf8ToWide(active->req.title);
   HWND hwnd = CreateWindowExW(ex_style, kAlertWindowClass, caption.c_str(),
-                              style, x, y, win_w, win_h, owner, nullptr,
+                              style, win_rc.left, win_rc.top,
+                              win_rc.right - win_rc.left,
+                              win_rc.bottom - win_rc.top, owner, nullptr,
                               GetDllModule(), nullptr);
   if (!hwnd) {
     return false;
   }
-  TryLightTitleBar(hwnd);
 
+  UINT actual_dpi = QueryDpi(hwnd);
+  if (actual_dpi != dpi) {
+    dpi = actual_dpi;
+    ComputeCenteredAlertRect(owner, logical_w, logical_h, style, ex_style, dpi,
+                             &win_rc);
+    SetWindowPos(hwnd, nullptr, win_rc.left, win_rc.top,
+                 win_rc.right - win_rc.left, win_rc.bottom - win_rc.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+  }
+
+  TryLightTitleBar(hwnd);
+  CopyOwnerIcons(hwnd, owner);
+
+  active->stacked_hwnd = hwnd;
   try {
     winrt::Microsoft::UI::WindowId win_id =
         winrt::Microsoft::UI::GetWindowIdFromWindow(hwnd);
-    MUXH::DesktopWindowXamlSource source;
+    active->stacked_source = MUXH::DesktopWindowXamlSource();
+    auto source = active->stacked_source;
     source.Initialize(win_id);
 
     MUXC::Grid wrapper;
@@ -2375,17 +2681,18 @@ bool PresentStackedAlertWindow(std::unique_ptr<ActiveAlert> active) {
     wrapper.Background(Brush(kColorWhite));
     wrapper.Padding(MUX::Thickness{22, 18, 22, 18});
 
-    auto body = BuildAlertContent(*active, static_cast<double>(logical_w - 44));
+    auto body = BuildAlertContent(*active, inner_w);
     wrapper.Children().Append(body);
 
     wrapper.PreviewKeyDown([gen](winrt::Windows::Foundation::IInspectable const&,
                                  MUXI::KeyRoutedEventArgs const& args) {
-      if (!g_alert_lane.current || g_alert_lane.current->generation != gen) {
+      AlertLane* lane = FindLaneByAlertGen(gen);
+      if (!lane || !lane->current) {
         return;
       }
       if (args.Key() == WSys::VirtualKey::Escape) {
         args.Handled(true);
-        auto& cur = *g_alert_lane.current;
+        auto& cur = *lane->current;
         if (cur.req.cancel_index >= 0) {
           TriggerAlertButton(gen, cur.req.cancel_index);
         } else if (cur.req.buttons.size() == 1) {
@@ -2393,6 +2700,30 @@ bool PresentStackedAlertWindow(std::unique_ptr<ActiveAlert> active) {
         }
       }
     });
+
+    wrapper.KeyDown([gen](winrt::Windows::Foundation::IInspectable const&,
+                          MUXI::KeyRoutedEventArgs const& args) {
+      if (args.Handled() || args.Key() != WSys::VirtualKey::Enter) {
+        return;
+      }
+      AlertLane* lane = FindLaneByAlertGen(gen);
+      if (!lane || !lane->current || lane->current->req.buttons.empty()) {
+        return;
+      }
+      args.Handled(true);
+      TriggerAlertButton(gen, 0);
+    });
+
+    active->stacked_loaded_revoker = wrapper.Loaded(
+        winrt::auto_revoke,
+        [gen](winrt::Windows::Foundation::IInspectable const&,
+              MUX::RoutedEventArgs const&) {
+          AlertLane* lane = FindLaneByAlertGen(gen);
+          if (!lane || !lane->current) {
+            return;
+          }
+          FocusAlertInitialControl(*lane->current);
+        });
 
     active->stacked_focus_revoker = source.TakeFocusRequested(
         winrt::auto_revoke,
@@ -2415,11 +2746,35 @@ bool PresentStackedAlertWindow(std::unique_ptr<ActiveAlert> active) {
 
     source.Content(wrapper);
     auto bridge = source.SiteBridge();
-    if (!bridge) {
-      source.Close();
-      DestroyWindow(hwnd);
+    HWND island_hwnd =
+        bridge ? winrt::Microsoft::UI::GetWindowFromWindowId(bridge.WindowId())
+               : nullptr;
+    if (!IsWindow(island_hwnd) || !IsWindow(owner)) {
+      CloseActiveAlertVisual(*active, /*restore_foreground=*/false);
       return false;
     }
+
+    // Refine height using XAML Measure when available so long messages or
+    // wrapped buttons are never clipped.
+    try {
+      wrapper.Measure(winrt::Windows::Foundation::Size{
+          static_cast<float>(logical_w), 560.0f});
+      auto desired = wrapper.DesiredSize();
+      if (desired.Height > 60.0f && desired.Height < 1000.0f) {
+        int measured_h =
+            std::clamp(static_cast<int>(std::ceil(desired.Height)) + 8, 140, 540);
+        if (measured_h != logical_h) {
+          logical_h = measured_h;
+          ComputeCenteredAlertRect(owner, logical_w, logical_h, style, ex_style,
+                                   dpi, &win_rc);
+          SetWindowPos(hwnd, nullptr, win_rc.left, win_rc.top,
+                       win_rc.right - win_rc.left, win_rc.bottom - win_rc.top,
+                       SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+      }
+    } catch (...) {
+    }
+
     RECT crc{};
     GetClientRect(hwnd, &crc);
     bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{
@@ -2427,53 +2782,73 @@ bool PresentStackedAlertWindow(std::unique_ptr<ActiveAlert> active) {
         std::max(0, static_cast<int>(crc.bottom - crc.top))});
     bridge.Show();
 
-    active->stacked_hwnd = hwnd;
-    active->stacked_source = std::move(source);
+    active->stacked_island_hwnd = island_hwnd;
+    if (owner != GetHostHwnd()) {
+      DismissSessionFormSheet(owner, /*restore_focus=*/false,
+                              /*remote_only=*/false);
+      if (!IsWindow(owner) || !IsWindow(hwnd) || IsWindowModalAlertOpen(owner)) {
+        CloseActiveAlertVisual(*active, /*restore_foreground=*/false);
+        return false;
+      }
+    }
+    auto& lane = GetOrCreateAlertLane(owner);
+    lane.current = std::move(active);
+    lane.current->host_disabled = true;
     EnableWindow(owner, FALSE);
-    active->host_disabled = true;
-
-    g_alert_lane.current = std::move(active);
+    if (owner == GetHostHwnd()) {
+      NotifyMainModalStateChanged();
+    } else {
+      OnRemoteChromeModalChanged(owner, /*modal_open=*/true);
+    }
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
 
-    auto& cur = *g_alert_lane.current;
-    if (cur.req.has_input) {
-      if (cur.req.input_secure && cur.input_pb) {
-        cur.input_pb.Focus(MUX::FocusState::Programmatic);
-        cur.input_pb.SelectAll();
-      } else if (!cur.req.input_secure && cur.input_tb) {
-        cur.input_tb.Focus(MUX::FocusState::Programmatic);
-        cur.input_tb.SelectAll();
-      }
-    } else if (cur.primary_btn) {
-      cur.primary_btn.Focus(MUX::FocusState::Programmatic);
+    if (auto* current = FindLaneByAlertGen(gen)) {
+      FocusAlertInitialControl(*current->current);
     }
-    StartAlertCountdown(cur);
+    if (auto* current = FindLaneByAlertGen(gen)) {
+      StartAlertCountdown(*current->current);
+    }
     return true;
   } catch (const winrt::hresult_error& e) {
-    LogHresult("PresentStackedAlertWindow failed", e.code());
+    LogHresult("PresentOwnedAlertWindow failed", e.code());
   } catch (...) {
   }
 
-  DestroyWindow(hwnd);
+  if (auto* current = FindLaneByAlertGen(gen)) {
+    active = std::move(current->current);
+  }
+  if (active) {
+    CloseActiveAlertVisual(*active);
+    if (owner != GetHostHwnd()) {
+      OnRemoteChromeModalChanged(owner, /*modal_open=*/false);
+    }
+  }
+  PruneEmptyLane(owner);
   return false;
 }
 
-bool PresentAlert(AlertRequest req) {
+bool PresentAlert(HWND owner_hwnd, AlertRequest req) {
+  auto active = std::make_unique<ActiveAlert>();
+  active->req = std::move(req);
+  active->owner_hwnd = owner_hwnd;
+  active->generation = ++g_next_alert_gen;
+
+  bool is_main = (owner_hwnd != nullptr && owner_hwnd == GetHostHwnd());
+  if (!is_main) {
+    return PresentOwnedAlertWindow(owner_hwnd, std::move(active));
+  }
+
   MUX::XamlRoot xaml_root = GetMainPageXamlRoot();
   if (!xaml_root) {
     return false;
   }
 
-  auto active = std::make_unique<ActiveAlert>();
-  active->req = std::move(req);
-  active->generation = ++g_alert_lane.next_gen;
-
   // WinUI allows at most one ContentDialog per XamlRoot. If a form sheet
   // ContentDialog is open on the main window (e.g. Device Info -> Rename),
   // present the alert in an owned WinUI modal dialog window above the sheet.
   if (g_sheets[static_cast<int>(SheetTarget::Main)].dialog_showing) {
-    return PresentStackedAlertWindow(std::move(active));
+    return PresentOwnedAlertWindow(owner_hwnd, std::move(active));
   }
 
   uint64_t gen = active->generation;
@@ -2506,25 +2881,11 @@ bool PresentAlert(AlertRequest req) {
         winrt::auto_revoke,
         [gen](MUXC::ContentDialog const&,
               MUXC::ContentDialogOpenedEventArgs const&) {
-          try {
-            if (!g_alert_lane.current ||
-                g_alert_lane.current->generation != gen) {
-              return;
-            }
-            auto& cur = *g_alert_lane.current;
-            if (cur.req.has_input) {
-              if (cur.req.input_secure && cur.input_pb) {
-                cur.input_pb.Focus(MUX::FocusState::Programmatic);
-                cur.input_pb.SelectAll();
-              } else if (!cur.req.input_secure && cur.input_tb) {
-                cur.input_tb.Focus(MUX::FocusState::Programmatic);
-                cur.input_tb.SelectAll();
-              }
-            } else if (cur.primary_btn) {
-              cur.primary_btn.Focus(MUX::FocusState::Programmatic);
-            }
-          } catch (...) {
+          AlertLane* lane = FindLaneByAlertGen(gen);
+          if (!lane || !lane->current) {
+            return;
           }
+          FocusAlertInitialControl(*lane->current);
         });
 
     active->closing_revoker = dialog.Closing(
@@ -2532,11 +2893,11 @@ bool PresentAlert(AlertRequest req) {
         [gen](MUXC::ContentDialog const&,
               MUXC::ContentDialogClosingEventArgs const& args) {
           try {
-            if (!g_alert_lane.current ||
-                g_alert_lane.current->generation != gen) {
+            AlertLane* lane = FindLaneByAlertGen(gen);
+            if (!lane || !lane->current) {
               return;
             }
-            auto& cur = *g_alert_lane.current;
+            auto& cur = *lane->current;
             if (cur.programmatic_close || cur.dismissed) {
               return;
             }
@@ -2560,25 +2921,27 @@ bool PresentAlert(AlertRequest req) {
     auto dq = GetDispatcherQueue();
     auto op = dialog.ShowAsync();
 
-    g_alert_lane.current = std::move(active);
+    AlertLane& lane = GetOrCreateAlertLane(owner_hwnd);
+    lane.current = std::move(active);
     NotifyMainModalStateChanged();
-    StartAlertCountdown(*g_alert_lane.current);
+    StartAlertCountdown(*lane.current);
 
-    op.Completed([gen, alive, dq](
+    op.Completed([gen, owner_hwnd, alive, dq](
                      winrt::Windows::Foundation::IAsyncOperation<
                          MUXC::ContentDialogResult> const&,
                      winrt::Windows::Foundation::AsyncStatus status) {
       if (!alive || !alive->load() || !dq) {
         return;
       }
-      dq.TryEnqueue([gen, alive, status]() {
+      dq.TryEnqueue([gen, owner_hwnd, alive, status]() {
         if (!alive->load()) {
           return;
         }
-        if (!g_alert_lane.current || g_alert_lane.current->generation != gen) {
+        AlertLane* lane = FindLaneByAlertGen(gen);
+        if (!lane || !lane->current) {
           return;
         }
-        auto finished = std::move(g_alert_lane.current);
+        auto finished = std::move(lane->current);
         bool ok = (status == winrt::Windows::Foundation::AsyncStatus::Completed) ||
                   finished->dismissed || finished->chosen_button >= 0;
         FinishActiveAlert(finished.get(), ok);
@@ -2587,7 +2950,8 @@ bool PresentAlert(AlertRequest req) {
         finished->dialog = nullptr;
         finished.reset();
         NotifyMainModalStateChanged();
-        PresentNextWaitingAlert();
+        PresentNextWaitingAlert(owner_hwnd);
+        PruneEmptyLane(owner_hwnd);
       });
     });
     return true;
@@ -2599,34 +2963,44 @@ bool PresentAlert(AlertRequest req) {
   return false;
 }
 
-void PresentNextWaitingAlert() {
-  if (g_alert_lane.current) {
-    return;
-  }
-  while (!g_alert_lane.waiting.empty()) {
-    AlertRequest next = std::move(g_alert_lane.waiting.front());
-    g_alert_lane.waiting.pop_front();
-    if (g_alert_lane.closing) {
-      EmitAlertResult(next.request_id, true, -1);
+void PresentNextWaitingAlert(HWND owner_hwnd) {
+  while (auto* lane = FindAlertLane(owner_hwnd)) {
+    if (lane->current || lane->waiting.empty()) {
+      break;
+    }
+    AlertRequest next = std::move(lane->waiting.front());
+    lane->waiting.pop_front();
+    if (lane->closing) {
+      EmitAlertResult(owner_hwnd, next.request_id, true, -1);
       continue;
     }
     int64_t req_id = next.request_id;
-    if (PresentAlert(std::move(next))) {
+    if (PresentAlert(owner_hwnd, std::move(next))) {
       return;
     }
-    // Presentation failed (e.g. XamlRoot went away): let Dart fall back.
-    EmitAlertResult(req_id, false);
+    // Presentation failed (e.g. XamlRoot or owner went away): let Dart fall back.
+    EmitAlertResult(owner_hwnd, req_id, false);
   }
+  PruneEmptyLane(owner_hwnd);
 }
 
 // ---------------------------------------------------------------------------
-// 3. Popup Menu (MenuFlyout with async menuResult)
+// 3. Popup Menu (MenuFlyout with async menuResult; transient owned host window
+//    for session windows that do not host a permanent XAML Island)
 // ---------------------------------------------------------------------------
 
 struct ActiveMenu {
+  HWND owner_hwnd = nullptr;
   int64_t request_id = 0;
   bool replied = false;
+  bool using_host_window = false;
+  bool shown = false;
   uint64_t generation = 0;
+
+  HWND host_hwnd = nullptr;
+  MUXH::DesktopWindowXamlSource host_source{nullptr};
+  MUX::FrameworkElement::Loaded_revoker host_loaded_revoker;
+
   MUXC::MenuFlyout flyout{nullptr};
   MUXC::MenuFlyout::Closed_revoker closed_revoker;
   MUD::DispatcherQueueTimer grace_timer{nullptr};
@@ -2634,11 +3008,34 @@ struct ActiveMenu {
 };
 
 std::shared_ptr<ActiveMenu> g_active_menu;
+bool g_menu_host_class_registered = false;
 uint64_t g_menu_gen = 0;
+
+void DestroyMenuHostVisual(const std::shared_ptr<ActiveMenu>& menu) {
+  if (!menu) {
+    return;
+  }
+  menu->host_loaded_revoker.revoke();
+  if (menu->host_source) {
+    try {
+      menu->host_source.Content(nullptr);
+      menu->host_source.Close();
+    } catch (...) {
+    }
+    menu->host_source = nullptr;
+  }
+  HWND hwnd = menu->host_hwnd;
+  menu->host_hwnd = nullptr;
+  if (hwnd && GetWindowLongPtrW(hwnd, GWLP_USERDATA) ==
+                  reinterpret_cast<LONG_PTR>(menu.get())) {
+    DestroyWindow(hwnd);
+  }
+}
 
 void ResolveActiveMenu(const std::shared_ptr<ActiveMenu>& menu,
                        bool ok,
-                       const int64_t* chosen_id) {
+                       const int64_t* chosen_id,
+                       bool immediate_destroy = false) {
   if (!menu || menu->replied) {
     return;
   }
@@ -2652,14 +3049,288 @@ void ResolveActiveMenu(const std::shared_ptr<ActiveMenu>& menu,
     menu->grace_timer = nullptr;
   }
   menu->closed_revoker.revoke();
-  EmitMenuResult(menu->request_id, ok, chosen_id);
+  menu->host_loaded_revoker.revoke();
+  EmitMenuResult(menu->owner_hwnd, menu->request_id, ok, chosen_id);
   if (g_active_menu == menu) {
     g_active_menu.reset();
   }
+  if (menu->using_host_window) {
+    if (menu->owner_hwnd && IsWindow(menu->owner_hwnd) &&
+        IsWindowVisible(menu->owner_hwnd) && !IsIconic(menu->owner_hwnd) &&
+        GetForegroundWindow() == menu->host_hwnd) {
+      SetForegroundWindow(menu->owner_hwnd);
+    }
+    if (menu->host_hwnd && IsWindow(menu->host_hwnd)) {
+      ShowWindow(menu->host_hwnd, SW_HIDE);
+    }
+    if (immediate_destroy) {
+      DestroyMenuHostVisual(menu);
+    } else {
+      auto alive = GetLifetime();
+      auto dq = GetDispatcherQueue();
+      if (!alive || !alive->load() || !dq || !dq.TryEnqueue([menu, alive]() {
+            if (alive->load()) {
+              DestroyMenuHostVisual(menu);
+            }
+          })) {
+        DestroyMenuHostVisual(menu);
+      }
+    }
+  }
+}
+
+LRESULT CALLBACK MenuHostWndProc(HWND hwnd,
+                                 UINT msg,
+                                 WPARAM wparam,
+                                 LPARAM lparam) {
+  switch (msg) {
+    case WM_NCCREATE: {
+      auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                        reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+      return TRUE;
+    }
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_NCDESTROY:
+      if (g_active_menu && g_active_menu->host_hwnd == hwnd) {
+        g_active_menu->host_hwnd = nullptr;
+      }
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+      break;
+    default:
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+bool EnsureMenuHostWindowClass() {
+  if (g_menu_host_class_registered) {
+    return true;
+  }
+  HMODULE mod = GetDllModule();
+  if (!mod) {
+    return false;
+  }
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = MenuHostWndProc;
+  wc.hInstance = mod;
+  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.hbrBackground = nullptr;
+  wc.lpszClassName = kMenuHostWindowClass;
+  if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+    return false;
+  }
+  g_menu_host_class_registered = true;
+  return true;
+}
+
+bool ShowSessionPopUpMenu(HWND owner_hwnd,
+                          int64_t request_id,
+                          const MdJsonValue& items,
+                          double screen_x,
+                          double screen_y,
+                          bool align_right) {
+  if (!owner_hwnd || !IsWindow(owner_hwnd) || !EnsureMenuHostWindowClass()) {
+    return false;
+  }
+
+  POINT anchor_pt{static_cast<LONG>(std::lround(screen_x)),
+                  static_cast<LONG>(std::lround(screen_y))};
+  RECT mon = GetMonitorBoundsForWindow(owner_hwnd, /*full_monitor=*/true);
+  if (HMONITOR pt_mon = MonitorFromPoint(anchor_pt, MONITOR_DEFAULTTONEAREST)) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(pt_mon, &mi)) {
+      mon = mi.rcMonitor;
+    }
+  }
+  int host_x = std::clamp(static_cast<int>(anchor_pt.x),
+                          static_cast<int>(mon.left),
+                          std::max(static_cast<int>(mon.left),
+                                   static_cast<int>(mon.right) - 1));
+  int host_y = std::clamp(static_cast<int>(anchor_pt.y),
+                          static_cast<int>(mon.top),
+                          std::max(static_cast<int>(mon.top),
+                                   static_cast<int>(mon.bottom) - 1));
+
+  auto session = std::make_shared<ActiveMenu>();
+  session->owner_hwnd = owner_hwnd;
+  session->request_id = request_id;
+  session->using_host_window = true;
+  session->generation = ++g_menu_gen;
+
+  HWND host_hwnd = CreateWindowExW(
+      WS_EX_TOOLWINDOW, kMenuHostWindowClass, L"", WS_POPUP | WS_CLIPCHILDREN,
+      host_x, host_y, 1, 1, owner_hwnd, nullptr, GetDllModule(), session.get());
+  if (!host_hwnd) {
+    return false;
+  }
+  session->host_hwnd = host_hwnd;
+
+  try {
+    winrt::Microsoft::UI::WindowId win_id =
+        winrt::Microsoft::UI::GetWindowIdFromWindow(host_hwnd);
+    MUXH::DesktopWindowXamlSource source;
+    source.Initialize(win_id);
+
+    MUXC::Grid anchor_grid;
+    anchor_grid.RequestedTheme(MUX::ElementTheme::Light);
+    anchor_grid.Width(1.0);
+    anchor_grid.Height(1.0);
+    anchor_grid.Background(Brush(kColorTransparent));
+
+    source.Content(anchor_grid);
+    auto bridge = source.SiteBridge();
+    if (!bridge) {
+      source.Close();
+      DestroyWindow(host_hwnd);
+      return false;
+    }
+    bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 1, 1});
+    bridge.Show();
+
+    MUXC::MenuFlyout flyout;
+    auto placement = align_right
+                         ? MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight
+                         : MUXCP::FlyoutPlacementMode::BottomEdgeAlignedLeft;
+    flyout.Placement(placement);
+    flyout.ShouldConstrainToRootBounds(false);
+
+    std::weak_ptr<ActiveMenu> weak_session = session;
+    PopulateMenuItems(flyout.Items(), items,
+                      [weak_session](int64_t chosen_id) {
+                        if (auto s = weak_session.lock()) {
+                          ResolveActiveMenu(s, /*ok=*/true, &chosen_id);
+                        }
+                      });
+
+    auto alive = GetLifetime();
+    auto dq = GetDispatcherQueue();
+    session->closed_revoker = flyout.Closed(
+        winrt::auto_revoke,
+        [weak_session, alive, dq](
+            winrt::Windows::Foundation::IInspectable const&,
+            winrt::Windows::Foundation::IInspectable const&) {
+          auto s = weak_session.lock();
+          if (!s || s->replied) {
+            return;
+          }
+          if (!alive || !alive->load() || !dq) {
+            ResolveActiveMenu(s, /*ok=*/true, nullptr);
+            return;
+          }
+          try {
+            auto timer = dq.CreateTimer();
+            timer.Interval(std::chrono::milliseconds(40));
+            timer.IsRepeating(false);
+            s->grace_revoker = timer.Tick(
+                winrt::auto_revoke,
+                [weak_session, alive](
+                    MUD::DispatcherQueueTimer const&,
+                    winrt::Windows::Foundation::IInspectable const&) {
+                  if (!alive->load()) return;
+                  if (auto locked = weak_session.lock()) {
+                    ResolveActiveMenu(locked, /*ok=*/true, nullptr);
+                  }
+                });
+            s->grace_timer = timer;
+            timer.Start();
+          } catch (...) {
+            ResolveActiveMenu(s, /*ok=*/true, nullptr);
+          }
+        });
+
+    session->host_source = std::move(source);
+    session->flyout = flyout;
+    g_active_menu = session;
+
+    ShowWindow(host_hwnd, SW_SHOW);
+    SetForegroundWindow(host_hwnd);
+
+    auto present_flyout = [weak_session, anchor_grid, placement]() {
+      auto s = weak_session.lock();
+      if (!s || s->replied || s->shown || g_active_menu != s) {
+        return;
+      }
+      s->shown = true;
+      s->host_loaded_revoker.revoke();
+      s->grace_revoker.revoke();
+      if (s->grace_timer) {
+        try {
+          s->grace_timer.Stop();
+        } catch (...) {
+        }
+        s->grace_timer = nullptr;
+      }
+      try {
+        MUXCP::FlyoutShowOptions opts;
+        opts.Placement(placement);
+        opts.Position(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+        s->flyout.ShowAt(anchor_grid, opts);
+      } catch (const winrt::hresult_error& e) {
+        LogHresult("ShowSessionPopUpMenu ShowAt failed", e.code());
+        ResolveActiveMenu(s, /*ok=*/false, nullptr);
+      } catch (...) {
+        ResolveActiveMenu(s, /*ok=*/false, nullptr);
+      }
+    };
+
+    if (anchor_grid.IsLoaded()) {
+      present_flyout();
+      return !session->replied || g_active_menu == session;
+    }
+
+    session->host_loaded_revoker = anchor_grid.Loaded(
+        winrt::auto_revoke,
+        [present_flyout](winrt::Windows::Foundation::IInspectable const&,
+                         MUX::RoutedEventArgs const&) { present_flyout(); });
+    if (dq && alive) {
+      try {
+        auto fallback_timer = dq.CreateTimer();
+        fallback_timer.Interval(std::chrono::milliseconds(60));
+        fallback_timer.IsRepeating(false);
+        session->grace_revoker = fallback_timer.Tick(
+            winrt::auto_revoke,
+            [present_flyout, alive](
+                MUD::DispatcherQueueTimer const&,
+                winrt::Windows::Foundation::IInspectable const&) {
+              if (!alive->load()) {
+                return;
+              }
+              present_flyout();
+            });
+        session->grace_timer = fallback_timer;
+        fallback_timer.Start();
+      } catch (...) {
+        if (!dq.TryEnqueue([alive, present_flyout]() {
+              if (alive->load()) {
+                present_flyout();
+              }
+            })) {
+          ResolveActiveMenu(session, /*ok=*/false, nullptr,
+                            /*immediate_destroy=*/true);
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("ShowSessionPopUpMenu failed", e.code());
+  } catch (...) {
+    LogDebug("ShowSessionPopUpMenu failed with unknown exception.");
+  }
+
+  if (g_active_menu == session) {
+    g_active_menu.reset();
+  }
+  DestroyMenuHostVisual(session);
+  return false;
 }
 
 // ---------------------------------------------------------------------------
-// 4. Toast HUD (Click-through WinUI Popup overlay)
+// 4. Toast HUD (Main/Settings WinUI Popup + Session click-through layered HUD)
 // ---------------------------------------------------------------------------
 
 struct ToastState {
@@ -2671,6 +3342,302 @@ struct ToastState {
 };
 
 ToastState g_toast;
+
+struct SessionToast {
+  HWND owner_hwnd = nullptr;
+  HWND hwnd = nullptr;
+  HFONT font = nullptr;
+  std::wstring text;
+  int pad_x = 16;
+  int pad_y = 10;
+  int radius = 6;
+  uint64_t generation = 0;
+  MUD::DispatcherQueueTimer timer{nullptr};
+  MUD::DispatcherQueueTimer::Tick_revoker timer_revoker;
+};
+
+std::unordered_map<HWND, std::unique_ptr<SessionToast>> g_session_toasts;
+bool g_toast_class_registered = false;
+uint64_t g_next_session_toast_gen = 0;
+
+void DestroySessionToastEntry(SessionToast* toast) {
+  if (!toast) {
+    return;
+  }
+  toast->timer_revoker.revoke();
+  if (toast->timer) {
+    try {
+      toast->timer.Stop();
+    } catch (...) {
+    }
+    toast->timer = nullptr;
+  }
+  HWND hwnd = toast->hwnd;
+  toast->hwnd = nullptr;
+  if (hwnd && IsWindow(hwnd)) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    DestroyWindow(hwnd);
+  }
+  if (toast->font) {
+    DeleteObject(toast->font);
+    toast->font = nullptr;
+  }
+}
+
+void HideSessionToast(HWND owner_hwnd) {
+  auto it = g_session_toasts.find(owner_hwnd);
+  if (it == g_session_toasts.end()) {
+    return;
+  }
+  auto toast = std::move(it->second);
+  g_session_toasts.erase(it);
+  DestroySessionToastEntry(toast.get());
+}
+
+void HideAllSessionToasts() {
+  auto all = std::move(g_session_toasts);
+  g_session_toasts.clear();
+  for (auto& kv : all) {
+    DestroySessionToastEntry(kv.second.get());
+  }
+}
+
+LRESULT CALLBACK SessionToastWndProc(HWND hwnd,
+                                     UINT msg,
+                                     WPARAM wparam,
+                                     LPARAM lparam) {
+  switch (msg) {
+    case WM_NCCREATE: {
+      auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                        reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+      return TRUE;
+    }
+    case WM_NCHITTEST:
+      return HTTRANSPARENT;
+    case WM_MOUSEACTIVATE:
+      return MA_NOACTIVATE;
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC hdc = BeginPaint(hwnd, &ps);
+      auto* toast = reinterpret_cast<SessionToast*>(
+          GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+      if (hdc && toast) {
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        HBRUSH bg_brush = CreateSolidBrush(RGB(0x22, 0x25, 0x2A));
+        HPEN border_pen = CreatePen(PS_SOLID, 1, RGB(0x3B, 0x3E, 0x44));
+        HGDIOBJ old_brush = SelectObject(hdc, bg_brush);
+        HGDIOBJ old_pen = SelectObject(hdc, border_pen);
+        FillRect(hdc, &rc, bg_brush);
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom,
+                  toast->radius * 2, toast->radius * 2);
+        SelectObject(hdc, old_pen);
+        SelectObject(hdc, old_brush);
+        DeleteObject(border_pen);
+        DeleteObject(bg_brush);
+
+        RECT text_rc = rc;
+        InflateRect(&text_rc, -toast->pad_x, -toast->pad_y);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(0xFF, 0xFF, 0xFF));
+        HGDIOBJ old_font =
+            toast->font ? SelectObject(hdc, toast->font) : nullptr;
+        RECT measure_rc = text_rc;
+        int measured_h = DrawTextW(
+            hdc, toast->text.c_str(), static_cast<int>(toast->text.size()),
+            &measure_rc, DT_CALCRECT | DT_WORDBREAK | DT_CENTER | DT_NOPREFIX);
+        int avail_h = static_cast<int>(text_rc.bottom - text_rc.top);
+        if (measured_h > 0 && measured_h < avail_h) {
+          text_rc.top += (avail_h - measured_h) / 2;
+        }
+        DrawTextW(hdc, toast->text.c_str(),
+                  static_cast<int>(toast->text.size()), &text_rc,
+                  DT_WORDBREAK | DT_CENTER | DT_NOPREFIX);
+        if (old_font) {
+          SelectObject(hdc, old_font);
+        }
+      }
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_DESTROY: {
+      auto* toast = reinterpret_cast<SessionToast*>(
+          GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+      if (toast && toast->hwnd == hwnd) {
+        toast->hwnd = nullptr;
+      }
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+      return 0;
+    }
+    default:
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+bool EnsureToastWindowClass() {
+  if (g_toast_class_registered) {
+    return true;
+  }
+  HMODULE mod = GetDllModule();
+  if (!mod) {
+    return false;
+  }
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.style = CS_HREDRAW | CS_VREDRAW;
+  wc.lpfnWndProc = SessionToastWndProc;
+  wc.hInstance = mod;
+  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.hbrBackground = nullptr;
+  wc.lpszClassName = kToastWindowClass;
+  if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+    return false;
+  }
+  g_toast_class_registered = true;
+  return true;
+}
+
+bool ShowSessionToast(HWND owner_hwnd, std::string_view text, double seconds) {
+  if (!owner_hwnd || !IsWindow(owner_hwnd) || !IsWindowVisible(owner_hwnd) ||
+      IsIconic(owner_hwnd)) {
+    return false;
+  }
+  if (!EnsureToastWindowClass()) {
+    return false;
+  }
+  auto alive = GetLifetime();
+  auto dq = GetDispatcherQueue();
+  if (!alive || !dq) {
+    return false;
+  }
+
+  RECT owner_rc{};
+  if (!GetWindowRect(owner_hwnd, &owner_rc) || owner_rc.right <= owner_rc.left ||
+      owner_rc.bottom <= owner_rc.top) {
+    return false;
+  }
+
+  HideSessionToast(owner_hwnd);
+
+  UINT dpi = QueryDpi(owner_hwnd);
+  int pad_x = MulDiv(16, static_cast<int>(dpi), 96);
+  int pad_y = MulDiv(10, static_cast<int>(dpi), 96);
+  int radius = MulDiv(6, static_cast<int>(dpi), 96);
+  int font_h = -MulDiv(13, static_cast<int>(dpi), 96);
+
+  HFONT font = CreateFontW(font_h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                           DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+  if (!font) {
+    return false;
+  }
+
+  std::wstring wide_text = Utf8ToWide(text);
+  int owner_w = static_cast<int>(owner_rc.right - owner_rc.left);
+  int owner_h = static_cast<int>(owner_rc.bottom - owner_rc.top);
+  int max_box_w = std::min(
+      MulDiv(360, static_cast<int>(dpi), 96),
+      std::max(MulDiv(120, static_cast<int>(dpi), 96),
+               owner_w - MulDiv(32, static_cast<int>(dpi), 96)));
+  int max_text_w = std::max(40, max_box_w - pad_x * 2);
+
+  RECT calc_rc{0, 0, max_text_w, 0};
+  HDC screen_dc = GetDC(nullptr);
+  if (screen_dc) {
+    HGDIOBJ old_font = SelectObject(screen_dc, font);
+    DrawTextW(screen_dc, wide_text.c_str(),
+              static_cast<int>(wide_text.size()), &calc_rc,
+              DT_CALCRECT | DT_WORDBREAK | DT_CENTER | DT_NOPREFIX);
+    SelectObject(screen_dc, old_font);
+    ReleaseDC(nullptr, screen_dc);
+  } else {
+    calc_rc.right = max_text_w;
+    calc_rc.bottom = MulDiv(20, static_cast<int>(dpi), 96);
+  }
+
+  int min_w = MulDiv(64, static_cast<int>(dpi), 96);
+  int min_h = MulDiv(36, static_cast<int>(dpi), 96);
+  int max_h = MulDiv(220, static_cast<int>(dpi), 96);
+  int win_w = std::clamp(static_cast<int>(calc_rc.right - calc_rc.left) + pad_x * 2,
+                         min_w, max_box_w);
+  int win_h = std::clamp(static_cast<int>(calc_rc.bottom - calc_rc.top) + pad_y * 2,
+                         min_h, max_h);
+
+  RECT mon = GetMonitorBoundsForWindow(owner_hwnd, /*full_monitor=*/true);
+  int x = owner_rc.left + (owner_w - win_w) / 2;
+  int y = owner_rc.top + static_cast<int>(owner_h * 0.88) - win_h / 2;
+  int min_x = static_cast<int>(mon.left) + MulDiv(12, static_cast<int>(dpi), 96);
+  int min_y = static_cast<int>(mon.top) + MulDiv(12, static_cast<int>(dpi), 96);
+  int max_x = std::max(min_x, static_cast<int>(mon.right) - win_w -
+                                  MulDiv(12, static_cast<int>(dpi), 96));
+  int max_y = std::max(min_y, static_cast<int>(mon.bottom) - win_h -
+                                  MulDiv(16, static_cast<int>(dpi), 96));
+  x = std::clamp(x, min_x, max_x);
+  y = std::clamp(y, min_y, max_y);
+
+  auto toast = std::make_unique<SessionToast>();
+  toast->owner_hwnd = owner_hwnd;
+  toast->font = font;
+  toast->text = std::move(wide_text);
+  toast->pad_x = pad_x;
+  toast->pad_y = pad_y;
+  toast->radius = radius;
+  toast->generation = ++g_next_session_toast_gen;
+
+  DWORD ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
+                   WS_EX_TOOLWINDOW;
+  HWND hwnd = CreateWindowExW(ex_style, kToastWindowClass, L"", WS_POPUP, x, y,
+                              win_w, win_h, owner_hwnd, nullptr, GetDllModule(),
+                              toast.get());
+  if (!hwnd) {
+    DestroySessionToastEntry(toast.get());
+    return false;
+  }
+  toast->hwnd = hwnd;
+
+  SetLayeredWindowAttributes(hwnd, 0, 230, LWA_ALPHA);
+  HRGN rgn = CreateRoundRectRgn(0, 0, win_w + 1, win_h + 1, radius * 2,
+                                radius * 2);
+  if (rgn && !SetWindowRgn(hwnd, rgn, TRUE)) {
+    DeleteObject(rgn);
+  }
+  ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+  UpdateWindow(hwnd);
+
+  uint64_t gen = toast->generation;
+  try {
+    auto timer = dq.CreateTimer();
+    timer.Interval(std::chrono::milliseconds(
+        static_cast<int64_t>(seconds * 1000.0)));
+    timer.IsRepeating(false);
+    toast->timer_revoker = timer.Tick(
+        winrt::auto_revoke,
+        [owner_hwnd, gen, alive](MUD::DispatcherQueueTimer const&,
+                                 winrt::Windows::Foundation::IInspectable const&) {
+          if (!alive->load()) {
+            return;
+          }
+          auto it = g_session_toasts.find(owner_hwnd);
+          if (it != g_session_toasts.end() && it->second &&
+              it->second->generation == gen) {
+            HideSessionToast(owner_hwnd);
+          }
+        });
+    toast->timer = timer;
+    timer.Start();
+  } catch (...) {
+    DestroySessionToastEntry(toast.get());
+    return false;
+  }
+
+  g_session_toasts[owner_hwnd] = std::move(toast);
+  return true;
+}
 
 void HideActiveToast() {
   g_toast.generation++;
@@ -2808,15 +3775,21 @@ bool CloseFormSheet(const MdJsonValue& args) {
   return true;
 }
 
-bool ShowNativeAlert(const MdJsonValue& args) {
-  if (!args.IsObject() || g_alert_lane.closing) {
+bool ShowNativeAlert(HWND owner_hwnd, const MdJsonValue& args) {
+  if (!owner_hwnd || !IsWindow(owner_hwnd) || !args.IsObject()) {
     return false;
   }
-  if (!GetMainPageXamlRoot()) {
+  bool is_main = (owner_hwnd == GetHostHwnd());
+  if (is_main && !GetMainPageXamlRoot()) {
+    return false;
+  }
+  AlertLane& lane = GetOrCreateAlertLane(owner_hwnd);
+  if (lane.closing) {
     return false;
   }
 
   AlertRequest req;
+  req.owner_hwnd = owner_hwnd;
   req.request_id = args.GetInt("requestId", 0);
   if (req.request_id <= 0) {
     return false;
@@ -2875,14 +3848,23 @@ bool ShowNativeAlert(const MdJsonValue& args) {
     }
   }
 
-  if (!g_alert_lane.current) {
-    return PresentAlert(std::move(req));
+  if (!lane.current) {
+    bool shown = PresentAlert(owner_hwnd, std::move(req));
+    if (!shown) {
+      PruneEmptyLane(owner_hwnd);
+    }
+    return shown;
   }
-  g_alert_lane.waiting.push_back(std::move(req));
+  lane.waiting.push_back(std::move(req));
   return true;
 }
 
-void DismissNativeAlerts(const MdJsonValue& args) {
+void DismissNativeAlerts(HWND owner_hwnd, const MdJsonValue& args) {
+  AlertLane* lane = FindAlertLane(owner_hwnd);
+  if (!lane) {
+    return;
+  }
+
   bool filter = false;
   std::vector<std::string> ids;
   if (args.IsObject()) {
@@ -2904,36 +3886,45 @@ void DismissNativeAlerts(const MdJsonValue& args) {
     return false;
   };
 
-  // Drop matching queued alerts.
-  for (auto it = g_alert_lane.waiting.begin();
-       it != g_alert_lane.waiting.end();) {
+  // Drop matching queued alerts in this window's lane only.
+  for (auto it = lane->waiting.begin(); it != lane->waiting.end();) {
     if (matches(it->alert_id)) {
-      EmitAlertResult(it->request_id, true, -1);
-      it = g_alert_lane.waiting.erase(it);
+      EmitAlertResult(owner_hwnd, it->request_id, true, -1);
+      it = lane->waiting.erase(it);
     } else {
       ++it;
     }
   }
 
   // Dismiss current alert if it matches.
-  if (g_alert_lane.current && matches(g_alert_lane.current->req.alert_id) &&
-      !g_alert_lane.current->dismissed) {
-    auto& cur = *g_alert_lane.current;
+  if (lane->current && matches(lane->current->req.alert_id) &&
+      !lane->current->dismissed) {
+    auto& cur = *lane->current;
     cur.dismissed = true;
     if (cur.using_stacked_window) {
-      FinishActiveAlert(&cur, /*ok=*/true);
-      CloseActiveAlertVisual(cur);
-      g_alert_lane.current.reset();
-      NotifyMainModalStateChanged();
-      ScheduleNextAlert();
+      auto finished = std::move(lane->current);
+      bool restore = !lane->closing;
+      FinishActiveAlert(finished.get(), /*ok=*/true);
+      CloseActiveAlertVisual(*finished, /*restore_foreground=*/restore);
+      if (owner_hwnd == GetHostHwnd()) {
+        NotifyMainModalStateChanged();
+      } else if (auto* next = FindAlertLane(owner_hwnd);
+                 restore && next && !next->current && next->waiting.empty() &&
+                 !IsWindowSessionSheetOpen(owner_hwnd)) {
+        OnRemoteChromeModalChanged(owner_hwnd, /*modal_open=*/false);
+      }
+      if (restore) {
+        ScheduleNextAlert(owner_hwnd);
+      }
     } else {
-      CloseActiveAlertVisual(cur);
+      CloseActiveAlertVisual(cur, /*restore_foreground=*/!lane->closing);
     }
   }
+  PruneEmptyLane(owner_hwnd);
 }
 
-bool ShowNativePopUpMenu(const MdJsonValue& args) {
-  if (!args.IsObject()) {
+bool ShowNativePopUpMenu(HWND owner_hwnd, const MdJsonValue& args) {
+  if (!owner_hwnd || !IsWindow(owner_hwnd) || !args.IsObject()) {
     return false;
   }
   int64_t request_id = args.GetInt("requestId", 0);
@@ -2947,13 +3938,6 @@ bool ShowNativePopUpMenu(const MdJsonValue& args) {
     return false;
   }
 
-  MUX::FrameworkElement target_el{nullptr};
-  HWND target_hwnd = nullptr;
-  if (!GetVisibleMenuAnchor(&target_el, &target_hwnd) || !target_el ||
-      !target_hwnd) {
-    return false;
-  }
-
   // Close any previous popup menu cleanly first.
   if (g_active_menu) {
     auto old = g_active_menu;
@@ -2961,10 +3945,10 @@ bool ShowNativePopUpMenu(const MdJsonValue& args) {
       if (old->flyout) old->flyout.Hide();
     } catch (...) {
     }
-    ResolveActiveMenu(old, /*ok=*/true, nullptr);
+    ResolveActiveMenu(old, /*ok=*/true, nullptr, /*immediate_destroy=*/true);
   }
 
-  double dpi = args.GetDouble("dpi", static_cast<double>(QueryDpi(target_hwnd)));
+  double dpi = args.GetDouble("dpi", static_cast<double>(QueryDpi(owner_hwnd)));
   if (dpi < 96.0) dpi = 96.0;
   double scale = dpi / 96.0;
 
@@ -2975,13 +3959,10 @@ bool ShowNativePopUpMenu(const MdJsonValue& args) {
     view_origin_x = origin->array_val[0].AsDouble(0.0);
     view_origin_y = origin->array_val[1].AsDouble(0.0);
   } else {
-    POINT host_origin{0, 0};
-    HWND host = GetHostHwnd();
-    if (host) {
-      ClientToScreen(host, &host_origin);
-      view_origin_x = static_cast<double>(host_origin.x);
-      view_origin_y = static_cast<double>(host_origin.y);
-    }
+    POINT owner_origin{0, 0};
+    ClientToScreen(owner_hwnd, &owner_origin);
+    view_origin_x = static_cast<double>(owner_origin.x);
+    view_origin_y = static_cast<double>(owner_origin.y);
   }
 
   double left = anchor->array_val[0].AsDouble(0.0);
@@ -2993,12 +3974,26 @@ bool ShowNativePopUpMenu(const MdJsonValue& args) {
   double screen_x = view_origin_x + (align_right ? right : left) * scale;
   double screen_y = view_origin_y + (bottom + gap) * scale;
 
+  bool is_main = (owner_hwnd == GetHostHwnd());
+  if (!is_main) {
+    return ShowSessionPopUpMenu(owner_hwnd, request_id, *items, screen_x,
+                                screen_y, align_right);
+  }
+
+  MUX::FrameworkElement target_el{nullptr};
+  HWND target_hwnd = nullptr;
+  if (!GetVisibleMenuAnchor(&target_el, &target_hwnd) || !target_el ||
+      !target_hwnd) {
+    return false;
+  }
+
   POINT target_origin{0, 0};
   ClientToScreen(target_hwnd, &target_origin);
   float rel_x = static_cast<float>((screen_x - target_origin.x) / scale);
   float rel_y = static_cast<float>((screen_y - target_origin.y) / scale);
 
   auto session = std::make_shared<ActiveMenu>();
+  session->owner_hwnd = owner_hwnd;
   session->request_id = request_id;
   session->generation = ++g_menu_gen;
 
@@ -3076,8 +4071,8 @@ bool ShowNativePopUpMenu(const MdJsonValue& args) {
   return false;
 }
 
-bool ShowNativeToast(const MdJsonValue& args) {
-  if (!args.IsObject()) {
+bool ShowNativeToast(HWND owner_hwnd, const MdJsonValue& args) {
+  if (!owner_hwnd || !IsWindow(owner_hwnd) || !args.IsObject()) {
     return false;
   }
   std::string text = args.GetString("text");
@@ -3085,6 +4080,10 @@ bool ShowNativeToast(const MdJsonValue& args) {
     return true;
   }
   double seconds = std::clamp(args.GetDouble("seconds", 3.0), 1.0, 15.0);
+
+  if (owner_hwnd != GetHostHwnd()) {
+    return ShowSessionToast(owner_hwnd, text, seconds);
+  }
 
   // Show on Settings window when Settings is the active foreground window,
   // otherwise on the main window native PageHost island.
@@ -3187,13 +4186,64 @@ bool ShowNativeToast(const MdJsonValue& args) {
 }
 
 bool IsMainModalDialogOpen() {
+  AlertLane* main_lane = FindAlertLane(GetHostHwnd());
   return g_sheets[static_cast<int>(SheetTarget::Main)].dialog_showing ||
-         (g_alert_lane.current != nullptr);
+         (main_lane && main_lane->current != nullptr);
+}
+
+bool IsWindowModalAlertOpen(HWND owner_hwnd) {
+  AlertLane* lane = FindAlertLane(owner_hwnd);
+  return lane && lane->current != nullptr;
 }
 
 bool IsAnyDialogWindowOpen() {
-  return g_alert_lane.current && g_alert_lane.current->using_stacked_window &&
-         g_alert_lane.current->stacked_hwnd != nullptr;
+  for (const auto& kv : g_alert_lanes) {
+    if (kv.second && kv.second->current &&
+        kv.second->current->using_stacked_window &&
+        kv.second->current->stacked_hwnd != nullptr) {
+      return true;
+    }
+  }
+  if (g_active_menu && g_active_menu->using_host_window &&
+      g_active_menu->host_hwnd != nullptr) {
+    return true;
+  }
+  return false;
+}
+
+void CleanupWindowDialogs(HWND owner_hwnd) {
+  if (!owner_hwnd) {
+    return;
+  }
+  HideSessionToast(owner_hwnd);
+
+  if (g_active_menu && g_active_menu->owner_hwnd == owner_hwnd) {
+    auto old = g_active_menu;
+    try {
+      if (old->flyout) old->flyout.Hide();
+    } catch (...) {
+    }
+    ResolveActiveMenu(old, /*ok=*/true, nullptr, /*immediate_destroy=*/true);
+  }
+
+  auto it = g_alert_lanes.find(owner_hwnd);
+  if (it != g_alert_lanes.end() && it->second) {
+    auto lane = std::move(it->second);
+    g_alert_lanes.erase(it);
+    lane->closing = true;
+    while (!lane->waiting.empty()) {
+      auto req = std::move(lane->waiting.front());
+      lane->waiting.pop_front();
+      EmitAlertResult(owner_hwnd, req.request_id, true, -1);
+    }
+    if (lane->current) {
+      auto cur = std::move(lane->current);
+      cur->dismissed = true;
+      FinishActiveAlert(cur.get(), /*ok=*/true);
+      CloseActiveAlertVisual(*cur, /*restore_foreground=*/false);
+      cur.reset();
+    }
+  }
 }
 
 void OnSettingsWindowClosing() {
@@ -3230,16 +4280,17 @@ void OnSettingsWindowClosing() {
 }
 
 void OnMainShellDeactivated() {
+  HWND main_hwnd = GetHostHwnd();
   if (!g_toast.on_settings) {
     HideActiveToast();
   }
-  if (g_active_menu) {
+  if (g_active_menu && g_active_menu->owner_hwnd == main_hwnd) {
     auto old = g_active_menu;
     try {
       if (old->flyout) old->flyout.Hide();
     } catch (...) {
     }
-    ResolveActiveMenu(old, /*ok=*/true, nullptr);
+    ResolveActiveMenu(old, /*ok=*/true, nullptr, /*immediate_destroy=*/true);
   }
   auto& slot = SlotFor(SheetTarget::Main);
   if (slot.has_pending) {
@@ -3268,12 +4319,14 @@ void OnMainShellDeactivated() {
       EmitSheetEvent(old_token, "_closed");
     }
   }
-  DismissNativeAlerts(MdJsonValue{});
+  if (main_hwnd) {
+    DismissNativeAlerts(main_hwnd, MdJsonValue{});
+  }
 }
 
 void ShutdownDialogs() {
-  g_alert_lane.closing = true;
   HideActiveToast();
+  HideAllSessionToasts();
   g_captcha_cache.clear();
 
   if (g_active_menu) {
@@ -3282,7 +4335,7 @@ void ShutdownDialogs() {
       if (old->flyout) old->flyout.Hide();
     } catch (...) {
     }
-    ResolveActiveMenu(old, /*ok=*/true, nullptr);
+    ResolveActiveMenu(old, /*ok=*/true, nullptr, /*immediate_destroy=*/true);
   }
 
   for (int i = 0; i < 2; ++i) {
@@ -3303,19 +4356,27 @@ void ShutdownDialogs() {
     ClearSheetControls(slot);
   }
 
-  while (!g_alert_lane.waiting.empty()) {
-    auto req = std::move(g_alert_lane.waiting.front());
-    g_alert_lane.waiting.pop_front();
-    EmitAlertResult(req.request_id, true, -1);
+  auto lanes = std::move(g_alert_lanes);
+  g_alert_lanes.clear();
+  for (auto& kv : lanes) {
+    if (!kv.second) {
+      continue;
+    }
+    auto& lane = *kv.second;
+    lane.closing = true;
+    while (!lane.waiting.empty()) {
+      auto req = std::move(lane.waiting.front());
+      lane.waiting.pop_front();
+      EmitAlertResult(lane.owner_hwnd, req.request_id, true, -1);
+    }
+    if (lane.current) {
+      auto cur = std::move(lane.current);
+      cur->dismissed = true;
+      FinishActiveAlert(cur.get(), /*ok=*/true);
+      CloseActiveAlertVisual(*cur, /*restore_foreground=*/false);
+      cur.reset();
+    }
   }
-  if (g_alert_lane.current) {
-    auto cur = std::move(g_alert_lane.current);
-    cur->dismissed = true;
-    FinishActiveAlert(cur.get(), /*ok=*/true);
-    CloseActiveAlertVisual(*cur);
-    cur.reset();
-  }
-  g_alert_lane.closing = false;
 }
 
 }  // namespace md_winui_internal
