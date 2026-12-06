@@ -1,9 +1,21 @@
 //! C-ABI prototype bridge for a future native macOS (SwiftUI) main window.
 //!
 //! This module is compiled on macOS only (`#[cfg(target_os = "macos")]`) and is
-//! intentionally not wired into any UI yet. It exposes a small, panic-safe JSON
-//! RPC surface (`md_bridge_version`, `md_bridge_call`, `md_bridge_free`) and an
+//! intentionally not wired into any UI yet. It exposes a small JSON RPC surface
+//! (`md_bridge_version`, `md_bridge_call`, `md_bridge_free`) and a quiescent
 //! event callback registration hook (`md_bridge_set_callback`).
+//!
+//! Blocking & panic behavior:
+//! - Release builds use `panic = 'abort'`, so `catch_unwind` only protects
+//!   unwind profiles (debug/test). Calls that may enter `#[tokio::main]` IPC
+//!   wrappers (`my_id`) execute on a dedicated non-Tokio worker thread with a
+//!   5s timeout so calling from inside an existing Tokio runtime never panics.
+//! - `app_version` is non-blocking; `get_option` / `get_local_option` are
+//!   in-memory reads (first call loads local config from disk); `peers` and
+//!   `set_local_option` perform synchronous local config disk I/O.
+//! - `set_local_option` persists via `LocalConfig::refresh_from_file` and reads
+//!   back the stored value, returning `{"error": ...}` if the key is fixed /
+//!   overridden, persistence fails, or the stored value differs.
 //!
 //! Security boundary:
 //! - Read/write option methods block any key containing sensitive substrings
@@ -28,18 +40,25 @@
 //!   writes in `src/flutter_ffi.rs`, or polling/observing
 //!   `hbb_common::config::NEW_STORED_PEER_CONFIG`).
 
-use hbb_common::config::{LanPeers, PeerConfig};
+use hbb_common::config::{LanPeers, LocalConfig, PeerConfig, OVERWRITE_LOCAL_SETTINGS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     ffi::{CStr, CString},
     os::raw::{c_char, c_void},
     panic::{catch_unwind, AssertUnwindSafe},
-    sync::{Mutex, OnceLock},
+    sync::{mpsc, Condvar, Mutex, OnceLock},
+    time::Duration,
 };
 
 pub const MD_BRIDGE_ABI_VERSION: u32 = 1;
+
+/// Upper bound for IPC-backed bridge calls (e.g. `my_id`, which runs up to two
+/// 2s internal IPC requests before falling back to local config).
+const BRIDGE_IPC_TIMEOUT: Duration = Duration::from_secs(5);
+const BRIDGE_WORKER_QUEUE_CAPACITY: usize = 16;
 
 const BLOCKED_OPTION_SUBSTRINGS: &[&str] = &[
     "password",
@@ -81,10 +100,198 @@ struct EventSlot {
     ctx: usize,
 }
 
-static EVENT_CALLBACK: OnceLock<Mutex<Option<EventSlot>>> = OnceLock::new();
+struct CallbackState {
+    slot: Option<EventSlot>,
+    generation: u64,
+    in_flight: Vec<(u64, usize)>,
+}
 
-fn event_callback_lock() -> &'static Mutex<Option<EventSlot>> {
-    EVENT_CALLBACK.get_or_init(|| Mutex::new(None))
+struct CallbackRegistry {
+    state: Mutex<CallbackState>,
+    drained: Condvar,
+}
+
+thread_local! {
+    static IN_EVENT_CALLBACK_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+impl CallbackRegistry {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(CallbackState {
+                slot: None,
+                generation: 0,
+                in_flight: Vec::new(),
+            }),
+            drained: Condvar::new(),
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, CallbackState> {
+        match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn set_callback(&self, slot: Option<EventSlot>) {
+        let mut guard = self.lock_state();
+        guard.generation = guard.generation.saturating_add(1);
+        let new_generation = guard.generation;
+        guard.slot = slot;
+
+        // Avoid self-deadlock when called re-entrantly from an event callback thread.
+        if IN_EVENT_CALLBACK_DEPTH.with(|depth| depth.get() > 0) {
+            return;
+        }
+
+        while guard
+            .in_flight
+            .iter()
+            .any(|&(gen, count)| gen < new_generation && count > 0)
+        {
+            guard = match self.drained.wait(guard) {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+    }
+
+    fn begin_delivery(&self) -> Option<(EventSlot, InFlightGuard<'_>)> {
+        let mut guard = self.lock_state();
+        let slot = guard.slot?;
+        let generation = guard.generation;
+        if let Some((_, count)) = guard.in_flight.iter_mut().find(|(g, _)| *g == generation) {
+            *count += 1;
+        } else {
+            guard.in_flight.push((generation, 1));
+        }
+        drop(guard);
+        Some((slot, InFlightGuard::new(self, generation)))
+    }
+}
+
+struct InFlightGuard<'a> {
+    registry: &'a CallbackRegistry,
+    generation: u64,
+}
+
+impl<'a> InFlightGuard<'a> {
+    fn new(registry: &'a CallbackRegistry, generation: u64) -> Self {
+        IN_EVENT_CALLBACK_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        Self {
+            registry,
+            generation,
+        }
+    }
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        IN_EVENT_CALLBACK_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        let mut guard = self.registry.lock_state();
+        let mut drained_generation = false;
+        if let Some(pos) = guard
+            .in_flight
+            .iter()
+            .position(|&(g, _)| g == self.generation)
+        {
+            if guard.in_flight[pos].1 <= 1 {
+                guard.in_flight.swap_remove(pos);
+                drained_generation = true;
+            } else {
+                guard.in_flight[pos].1 -= 1;
+            }
+        }
+        drop(guard);
+        if drained_generation {
+            self.registry.drained.notify_all();
+        }
+    }
+}
+
+static EVENT_CALLBACK: OnceLock<CallbackRegistry> = OnceLock::new();
+
+fn event_callback_registry() -> &'static CallbackRegistry {
+    EVENT_CALLBACK.get_or_init(CallbackRegistry::new)
+}
+
+type WorkerJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// Dedicated non-Tokio worker thread for bridge calls that may enter
+/// `#[tokio::main]` IPC helpers (e.g. `ipc::get_id()`). Running them off the
+/// caller's thread prevents nested-runtime panics, which cannot be caught when
+/// the release profile compiles with `panic = 'abort'`.
+#[derive(Clone)]
+struct BridgeWorker {
+    tx: mpsc::SyncSender<WorkerJob>,
+}
+
+impl BridgeWorker {
+    fn spawn(name: &str) -> Result<Self, String> {
+        let (tx, rx) = mpsc::sync_channel::<WorkerJob>(BRIDGE_WORKER_QUEUE_CAPACITY);
+        std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    let _ = catch_unwind(AssertUnwindSafe(job));
+                }
+            })
+            .map_err(|err| format!("failed to start bridge worker: {err}"))?;
+        Ok(Self { tx })
+    }
+
+    fn run<T, F>(&self, timeout: Duration, work: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let (reply_tx, reply_rx) = mpsc::sync_channel::<Result<T, String>>(1);
+        let job: WorkerJob = Box::new(move || {
+            let outcome = match catch_unwind(AssertUnwindSafe(work)) {
+                Ok(value) => Ok(value),
+                Err(_) => Err("internal panic".to_owned()),
+            };
+            let _ = reply_tx.send(outcome);
+        });
+        self.tx.try_send(job).map_err(|err| match err {
+            mpsc::TrySendError::Full(_) => "bridge worker queue is full".to_owned(),
+            mpsc::TrySendError::Disconnected(_) => "bridge worker is unavailable".to_owned(),
+        })?;
+        match reply_rx.recv_timeout(timeout) {
+            Ok(outcome) => outcome,
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
+                "bridge call timed out after {}ms",
+                timeout.as_millis()
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("bridge worker terminated unexpectedly".to_owned())
+            }
+        }
+    }
+}
+
+static BRIDGE_WORKER: Mutex<Option<BridgeWorker>> = Mutex::new(None);
+
+fn run_on_bridge_worker<T, F>(timeout: Duration, work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let worker = {
+        let mut guard = match BRIDGE_WORKER.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(worker) = guard.as_ref() {
+            worker.clone()
+        } else {
+            let spawned = BridgeWorker::spawn("md-bridge-worker")?;
+            *guard = Some(spawned.clone());
+            spawned
+        }
+    };
+    worker.run(timeout, work)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -114,26 +321,44 @@ struct SetLocalOptionArgs {
 }
 
 trait BridgeBackend {
-    fn my_id(&self) -> String;
+    fn my_id(&self) -> Result<String, String>;
     fn get_option(&self, key: &str) -> String;
     fn get_local_option(&self, key: &str) -> String;
-    fn set_local_option(&self, key: &str, value: &str);
+    fn set_local_option(&self, key: &str, value: &str) -> Result<(), String>;
     fn peers(&self) -> PeersSnapshot;
     fn app_version(&self) -> String;
+}
+
+fn is_fixed_local_option_key(key: &str) -> bool {
+    match OVERWRITE_LOCAL_SETTINGS.read() {
+        Ok(map) => map.contains_key(key),
+        Err(poisoned) => poisoned.into_inner().contains_key(key),
+    }
+}
+
+fn expected_local_option_readback<'a>(key: &str, value: &'a str) -> &'a str {
+    // `crate::get_local_option` normalizes legacy Portuguese codes to "pt-br".
+    if key == "lang" && (value == "pt" || value == "br") {
+        "pt-br"
+    } else {
+        value
+    }
 }
 
 struct RuntimeBackend;
 
 impl BridgeBackend for RuntimeBackend {
-    fn my_id(&self) -> String {
-        #[cfg(feature = "flutter")]
-        {
-            crate::ui_interface::get_id()
-        }
-        #[cfg(not(feature = "flutter"))]
-        {
-            crate::ipc::get_id()
-        }
+    fn my_id(&self) -> Result<String, String> {
+        run_on_bridge_worker(BRIDGE_IPC_TIMEOUT, || {
+            #[cfg(feature = "flutter")]
+            {
+                crate::ui_interface::get_id()
+            }
+            #[cfg(not(feature = "flutter"))]
+            {
+                crate::ipc::get_id()
+            }
+        })
     }
 
     fn get_option(&self, key: &str) -> String {
@@ -144,8 +369,12 @@ impl BridgeBackend for RuntimeBackend {
         crate::ui_interface::get_local_option(key.to_owned())
     }
 
-    fn set_local_option(&self, key: &str, value: &str) {
-        crate::ui_interface::set_local_option(key.to_owned(), value.to_owned());
+    fn set_local_option(&self, key: &str, value: &str) -> Result<(), String> {
+        if is_fixed_local_option_key(key) {
+            return Err(format!("local option '{key}' is fixed and cannot be modified"));
+        }
+        LocalConfig::refresh_from_file(Some((key, value)))
+            .map_err(|err| format!("failed to persist local option '{key}': {err}"))
     }
 
     fn peers(&self) -> PeersSnapshot {
@@ -250,7 +479,7 @@ fn dispatch(
 ) -> Result<Value, String> {
     let args = parse_args_object(args_json)?;
     match method {
-        "my_id" => Ok(Value::String(backend.my_id())),
+        "my_id" => Ok(Value::String(backend.my_id()?)),
         "app_version" => Ok(Value::String(backend.app_version())),
         "peers" => serde_json::to_value(backend.peers())
             .map_err(|err| format!("failed to serialize peers: {err}")),
@@ -288,7 +517,15 @@ fn dispatch(
             if !is_writable_local_option_key(&req.key) {
                 return Err("local option key is not writable".to_owned());
             }
-            backend.set_local_option(&req.key, &req.value);
+            backend.set_local_option(&req.key, &req.value)?;
+            let stored = backend.get_local_option(&req.key);
+            let expected = expected_local_option_readback(&req.key, &req.value);
+            if stored != expected {
+                return Err(format!(
+                    "local option '{}' was not updated (stored value differs)",
+                    req.key
+                ));
+            }
             Ok(Value::Bool(true))
         }
         _ => Err(format!("unknown method: {method}")),
@@ -382,29 +619,21 @@ pub extern "C" fn md_bridge_set_callback(
             cb,
             ctx: ctx as usize,
         });
-        let mut guard = match event_callback_lock().lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        *guard = slot;
+        event_callback_registry().set_callback(slot);
     }));
 }
 
 /// Emit a JSON event to the registered Swift callback, if any.
 ///
-/// The mutex is released before invoking the C callback so a re-entrant call to
-/// `md_bridge_set_callback` does not deadlock. The C string pointer passed to
-/// the callback is valid only for the duration of the callback invocation.
+/// The registry tracks in-flight deliveries per slot generation so calling
+/// `md_bridge_set_callback` from any non-callback thread waits until prior
+/// deliveries finish before returning (making unregister quiescent). Re-entrant
+/// calls to `md_bridge_set_callback` from the callback thread update the slot
+/// immediately without waiting so they cannot deadlock. The C string pointer
+/// passed to the callback is valid only for the duration of the invocation.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn emit_event(event: &Value) {
-    let slot = {
-        let guard = match event_callback_lock().lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        *guard
-    };
-    let Some(slot) = slot else {
+    let Some((slot, _in_flight)) = event_callback_registry().begin_delivery() else {
         return;
     };
     let Ok(serialized) = serde_json::to_string(event) else {
@@ -435,19 +664,30 @@ pub(crate) fn emit_online_state(status_num: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        ptr,
+        sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        },
+        thread,
+    };
+
+    static EVENT_TEST_GUARD: Mutex<()> = Mutex::new(());
 
     #[test]
     fn pin_locked_local_options_are_not_writable() {
         assert!(!is_writable_local_option_key("md-virtual-display"));
         assert!(is_writable_local_option_key("md-native-shell"));
     }
-    use std::{ptr, sync::Mutex};
 
     struct MockBackend {
         my_id: String,
         app_version: String,
         options: HashMap<String, String>,
         local_options: Mutex<HashMap<String, String>>,
+        fixed_local_options: HashMap<String, String>,
+        persist_error: Mutex<Option<String>>,
         peers: PeersSnapshot,
     }
 
@@ -469,6 +709,8 @@ mod tests {
                     ("md-native-shell".to_owned(), "Y".to_owned()),
                     ("auth-secret".to_owned(), "TOP_SECRET".to_owned()),
                 ])),
+                fixed_local_options: HashMap::new(),
+                persist_error: Mutex::new(None),
                 peers: PeersSnapshot {
                     recent: vec![
                         PeerSummary {
@@ -496,8 +738,8 @@ mod tests {
     }
 
     impl BridgeBackend for MockBackend {
-        fn my_id(&self) -> String {
-            self.my_id.clone()
+        fn my_id(&self) -> Result<String, String> {
+            Ok(self.my_id.clone())
         }
 
         fn get_option(&self, key: &str) -> String {
@@ -505,21 +747,37 @@ mod tests {
         }
 
         fn get_local_option(&self, key: &str) -> String {
-            self.local_options
+            if let Some(fixed) = self.fixed_local_options.get(key) {
+                return fixed.clone();
+            }
+            let v = self
+                .local_options
                 .lock()
                 .unwrap()
                 .get(key)
                 .cloned()
-                .unwrap_or_default()
+                .unwrap_or_default();
+            if key == "lang" && (v == "pt" || v == "br") {
+                return "pt-br".to_owned();
+            }
+            v
         }
 
-        fn set_local_option(&self, key: &str, value: &str) {
+        fn set_local_option(&self, key: &str, value: &str) -> Result<(), String> {
+            if let Some(err) = self.persist_error.lock().unwrap().as_ref() {
+                return Err(err.clone());
+            }
+            // Simulates a fixed/overridden option silently ignored by the config layer.
+            if self.fixed_local_options.contains_key(key) {
+                return Ok(());
+            }
             let mut map = self.local_options.lock().unwrap();
             if value.is_empty() {
                 map.remove(key);
             } else {
                 map.insert(key.to_owned(), value.to_owned());
             }
+            Ok(())
         }
 
         fn peers(&self) -> PeersSnapshot {
@@ -534,7 +792,7 @@ mod tests {
     struct PanickingBackend;
 
     impl BridgeBackend for PanickingBackend {
-        fn my_id(&self) -> String {
+        fn my_id(&self) -> Result<String, String> {
             panic!("simulated backend panic");
         }
         fn get_option(&self, _key: &str) -> String {
@@ -543,7 +801,9 @@ mod tests {
         fn get_local_option(&self, _key: &str) -> String {
             String::new()
         }
-        fn set_local_option(&self, _key: &str, _value: &str) {}
+        fn set_local_option(&self, _key: &str, _value: &str) -> Result<(), String> {
+            Ok(())
+        }
         fn peers(&self) -> PeersSnapshot {
             PeersSnapshot {
                 recent: vec![],
@@ -802,8 +1062,7 @@ mod tests {
 
     #[test]
     fn event_callback_delivers_json_and_can_be_cleared() {
-        static TEST_GUARD: OnceLock<Mutex<()>> = OnceLock::new();
-        let _serial = TEST_GUARD.get_or_init(|| Mutex::new(())).lock().unwrap();
+        let _serial = EVENT_TEST_GUARD.lock().unwrap();
 
         extern "C" fn record_event(event_json: *const c_char, ctx: *mut c_void) {
             if event_json.is_null() || ctx.is_null() {
@@ -837,6 +1096,224 @@ mod tests {
                 json!({ "type": "online_state", "status_num": 1, "online": true }),
                 json!({ "type": "online_state", "status_num": -1, "online": false }),
             ]
+        );
+    }
+
+    #[test]
+    fn unregister_waits_for_in_flight_callback_before_returning() {
+        let _serial = EVENT_TEST_GUARD.lock().unwrap();
+
+        struct BlockingCtx {
+            entered_tx: Mutex<Option<mpsc::Sender<()>>>,
+            release_rx: Mutex<Option<mpsc::Receiver<()>>>,
+            completed: AtomicUsize,
+        }
+
+        extern "C" fn blocking_cb(_event_json: *const c_char, raw_ctx: *mut c_void) {
+            let ctx = unsafe { &*(raw_ctx as *const BlockingCtx) };
+            if let Some(tx) = ctx.entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = ctx.release_rx.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+            ctx.completed.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let boxed = Box::new(BlockingCtx {
+            entered_tx: Mutex::new(Some(entered_tx)),
+            release_rx: Mutex::new(Some(release_rx)),
+            completed: AtomicUsize::new(0),
+        });
+        let raw_ctx = Box::into_raw(boxed);
+
+        md_bridge_set_callback(Some(blocking_cb), raw_ctx as *mut c_void);
+
+        let emitter = thread::spawn(|| {
+            emit_peers_changed();
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("callback did not enter");
+
+        let unregister_finished = Arc::new(AtomicBool::new(false));
+        let unregister_flag = Arc::clone(&unregister_finished);
+        let (unreg_done_tx, unreg_done_rx) = mpsc::channel();
+        let unregistrator = thread::spawn(move || {
+            md_bridge_set_callback(None, ptr::null_mut());
+            unregister_flag.store(true, Ordering::SeqCst);
+            let _ = unreg_done_tx.send(());
+        });
+
+        // Unregister must remain blocked while the in-flight callback has not returned.
+        assert!(
+            unreg_done_rx
+                .recv_timeout(Duration::from_millis(50))
+                .is_err(),
+            "md_bridge_set_callback returned before in-flight delivery finished"
+        );
+        assert!(!unregister_finished.load(Ordering::SeqCst));
+
+        // Release the in-flight callback; unregister must now complete cleanly.
+        release_tx.send(()).unwrap();
+        unreg_done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("md_bridge_set_callback did not unblock after delivery finished");
+        emitter.join().unwrap();
+        unregistrator.join().unwrap();
+
+        // Safe to reclaim ctx now that unregister returned quiescently.
+        let owned = unsafe { Box::from_raw(raw_ctx) };
+        assert_eq!(owned.completed.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn reentrant_set_callback_from_inside_callback_does_not_deadlock() {
+        let _serial = EVENT_TEST_GUARD.lock().unwrap();
+
+        extern "C" fn self_clearing_cb(_event_json: *const c_char, raw_ctx: *mut c_void) {
+            let calls = unsafe { &*(raw_ctx as *const AtomicUsize) };
+            calls.fetch_add(1, Ordering::SeqCst);
+            md_bridge_set_callback(None, ptr::null_mut());
+        }
+
+        let calls = Box::new(AtomicUsize::new(0));
+        let raw_ctx = (&*calls as *const AtomicUsize) as *mut c_void;
+
+        md_bridge_set_callback(Some(self_clearing_cb), raw_ctx);
+        emit_peers_changed();
+        emit_peers_changed();
+        // Follow-up quiescent clear outside callback ensures clean state.
+        md_bridge_set_callback(None, ptr::null_mut());
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn bridge_worker_handles_nested_tokio_runtime_and_timeout() {
+        struct WorkerTestBackend {
+            worker: BridgeWorker,
+            timeout: Duration,
+            block_rx: Mutex<Option<mpsc::Receiver<()>>>,
+        }
+
+        impl BridgeBackend for WorkerTestBackend {
+            fn my_id(&self) -> Result<String, String> {
+                let maybe_rx = self.block_rx.lock().unwrap().take();
+                self.worker.run(self.timeout, move || {
+                    if let Some(rx) = maybe_rx {
+                        let _ = rx.recv();
+                        return "late".to_owned();
+                    }
+                    // Mirrors `ipc::get_config`'s `#[tokio::main(flavor = "current_thread")]`.
+                    let inner_rt = hbb_common::tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    inner_rt.block_on(async { "123456789".to_owned() })
+                })
+            }
+
+            fn get_option(&self, _key: &str) -> String {
+                String::new()
+            }
+            fn get_local_option(&self, _key: &str) -> String {
+                String::new()
+            }
+            fn set_local_option(&self, _key: &str, _value: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn peers(&self) -> PeersSnapshot {
+                PeersSnapshot {
+                    recent: vec![],
+                    favorites: vec![],
+                }
+            }
+            fn app_version(&self) -> String {
+                String::new()
+            }
+        }
+
+        let worker = BridgeWorker::spawn("md-bridge-test-worker").unwrap();
+        let backend = WorkerTestBackend {
+            worker,
+            timeout: Duration::from_secs(2),
+            block_rx: Mutex::new(None),
+        };
+
+        // Call from inside an active Tokio runtime: without the dedicated worker
+        // thread, building the inner runtime would panic (and abort in release).
+        let outer_rt = hbb_common::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let res = outer_rt.block_on(async { call_ffi(&backend, "my_id", None) });
+        assert_eq!(res, json!({ "ok": "123456789" }));
+
+        // Verify timeout returns {"error": ...} promptly and worker recovers.
+        let (release_tx, release_rx) = mpsc::channel();
+        let timeout_backend = WorkerTestBackend {
+            worker: backend.worker.clone(),
+            timeout: Duration::from_millis(50),
+            block_rx: Mutex::new(Some(release_rx)),
+        };
+        let timeout_res = call_ffi(&timeout_backend, "my_id", None);
+        let err_msg = timeout_res
+            .get("error")
+            .and_then(Value::as_str)
+            .expect("expected timeout error");
+        assert!(err_msg.contains("timed out"), "unexpected error: {err_msg}");
+
+        release_tx.send(()).unwrap();
+        assert_eq!(call_ffi(&backend, "my_id", None), json!({ "ok": "123456789" }));
+    }
+
+    #[test]
+    fn set_local_option_errors_when_ignored_or_persist_fails() {
+        let mut backend = MockBackend::default();
+        backend
+            .fixed_local_options
+            .insert("theme".to_owned(), "dark".to_owned());
+
+        // Ignored write (fixed/overridden option): stored value stays "dark".
+        let fixed_res = call_ffi(
+            &backend,
+            "set_local_option",
+            Some(r#"{"key":"theme","value":"light"}"#),
+        );
+        assert!(
+            fixed_res.get("error").is_some(),
+            "expected error when fixed option ignores write, got {fixed_res}"
+        );
+        assert!(fixed_res.get("ok").is_none());
+
+        // Persistence failure from backend is surfaced as {"error": ...}.
+        *backend.persist_error.lock().unwrap() = Some("failed to persist: permission denied".to_owned());
+        let persist_res = call_ffi(
+            &backend,
+            "set_local_option",
+            Some(r#"{"key":"md-sidebar-width","value":"240"}"#),
+        );
+        assert_eq!(
+            persist_res,
+            json!({ "error": "failed to persist: permission denied" })
+        );
+        *backend.persist_error.lock().unwrap() = None;
+
+        // Legacy Portuguese lang code normalizes to "pt-br" on read-back and succeeds.
+        assert_eq!(
+            call_ffi(
+                &backend,
+                "set_local_option",
+                Some(r#"{"key":"lang","value":"pt"}"#)
+            ),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            call_ffi(&backend, "get_local_option", Some(r#"{"key":"lang"}"#)),
+            json!({ "ok": "pt-br" })
         );
     }
 }

@@ -80,10 +80,16 @@ public enum MdBridgeEvent: Equatable {
 
 /// Swift wrapper over the macOS C-ABI bridge (`custom/macos/md_swift_bridge.h`).
 ///
-/// For process-wide event listening prefer `MdBridge.shared`: `emit_event` in
-/// Rust releases its mutex before invoking the C callback, so keeping the
-/// registered `MdBridge` instance alive for the process avoids racing with an
-/// in-flight callback during teardown.
+/// Exposed as a single shared instance (`MdBridge.shared`) matching Rust's
+/// single global callback slot. Unregistering (`onEvent = nil`) calls
+/// `md_bridge_set_callback(nil, nil)`, which waits for any in-flight C event
+/// deliveries to finish before returning (unless called re-entrantly from the
+/// callback thread).
+///
+/// Blocking note: `myId()` runs IPC on Rust's dedicated bridge worker with a 5s
+/// timeout; `peers()` and `setLocalOption(_:_:)` perform synchronous local disk
+/// I/O; first-call `option(_:)` / `localOption(_:)` may load local config from
+/// disk. Dispatch these off the main thread in UI code.
 public final class MdBridge {
     public static let shared = MdBridge()
 
@@ -151,6 +157,10 @@ public final class MdBridge {
         try call("get_local_option", args: KeyArgs(key: key))
     }
 
+    /// Writes an allow-listed local option, persists it to disk, and verifies
+    /// the stored value on read-back. Throws `MdBridgeError.bridge` if the key
+    /// is forbidden/locked/not writable, fixed/overridden, failed to persist,
+    /// or did not update to the requested value.
     public func setLocalOption(_ key: String, _ value: String) throws {
         let ok: Bool = try call("set_local_option", args: SetLocalOptionArgs(key: key, value: value))
         if !ok {

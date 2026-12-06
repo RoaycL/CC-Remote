@@ -40,12 +40,35 @@ uint32_t md_bridge_version(void);
  *   - "get_local_option" args: {"key": "..."}    -> {"ok": "<value>"}
  *   - "set_local_option" args: {"key", "value"}  -> {"ok": true}
  *
- * Security notes:
+ * Security & persistence notes:
  *   - Option keys containing password/passwd/token/key/secret/pk/salt/2fa/totp
  *     (case-insensitive) are rejected for both reads and writes.
- *   - set_local_option only allows non-secret "md-*" keys and an explicit
- *     UI-only allow-list (lang, theme, peer-*, tab/update UI flags).
+ *   - set_local_option only allows non-secret "md-*" keys (excluding PIN-locked
+ *     keys such as "md-virtual-display") and an explicit UI-only allow-list
+ *     (lang, theme, peer-*, tab/update UI flags).
+ *   - set_local_option uses fallible persistence and reads back the stored
+ *     value after writing; it returns {"error": "..."} if the option is fixed /
+ *     overridden, disk persistence fails, or the read-back value differs.
  *   - No connection-starting methods are exposed in this prototype.
+ *
+ * Blocking, timeouts & panic behavior:
+ *   - app_version: non-blocking in-memory read.
+ *   - get_option / get_local_option: in-memory lock read (first call in a
+ *     process may perform a synchronous local config file load, typically
+ *     <10ms).
+ *   - peers / set_local_option: synchronous local config disk I/O (typically
+ *     milliseconds; bounded by filesystem I/O).
+ *   - my_id: runs on a dedicated non-Tokio bridge worker thread so calling it
+ *     from inside an active Tokio runtime never triggers a nested-runtime
+ *     panic. It performs up to two local IPC requests (~2s internal timeout
+ *     each) with local config fallback, bounded by a 5-second worker timeout
+ *     (returns {"error": "...timed out..."} on timeout).
+ *   - Callers on the macOS main thread should dispatch blocking methods
+ *     (my_id, peers, set_local_option, and first-call option reads) onto a
+ *     background queue.
+ *   - Release builds compile with panic = 'abort', so panics cannot be caught
+ *     across FFI in release; unwind profiles (debug/test) catch panics and
+ *     return {"error": "internal panic"}.
  *
  * Return value & ownership:
  *   Returns a newly allocated NUL-terminated UTF-8 JSON string containing
@@ -80,6 +103,22 @@ typedef void (*md_bridge_event_cb)(const char *event_json, void *ctx);
 /**
  * Registers (or replaces) the single global event callback.
  * Pass cb = NULL (and ctx = NULL) to unregister.
+ *
+ * Quiescence & re-entrancy contract:
+ *   - The global slot is updated immediately so no new event delivery will
+ *     observe the previous (cb, ctx).
+ *   - When called from any thread NOT currently executing an event callback,
+ *     this function blocks until all previously started deliveries of earlier
+ *     registrations have returned. Once it returns, the old (cb, ctx) will
+ *     never be invoked again and ctx may be safely freed.
+ *   - When called re-entrantly from inside an event callback on the callback
+ *     thread, the slot is updated immediately without waiting for in-flight
+ *     deliveries so it never deadlocks. Callers that need to free ctx must do
+ *     so only after returning from the callback (and, if concurrent emitters
+ *     may have been active, after a subsequent non-re-entrant
+ *     md_bridge_set_callback(NULL, NULL)).
+ *   - Do not synchronously wait inside an event callback on another thread
+ *     that calls md_bridge_set_callback(), as that would deadlock the drain.
  *
  * Prototype note:
  *   In this prototype no upstream runtime sites emit events yet (keeping

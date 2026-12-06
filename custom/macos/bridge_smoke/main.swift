@@ -80,4 +80,14 @@ do {
     fail("option(\"password\") threw unexpected error kind: \(error)")
 }
 
+// Verify write-error propagation without writing anything to the real config.
+do {
+    try bridge.setLocalOption("md-virtual-display", "Y")
+    fail("setLocalOption(\"md-virtual-display\", \"Y\") unexpectedly succeeded")
+} catch MdBridgeError.bridge(let message) {
+    print("locked_local_option(md-virtual-display): refused (\(message))")
+} catch {
+    fail("setLocalOption(\"md-virtual-display\", \"Y\") threw unexpected error kind: \(error)")
+}
+
 print("bridge_smoke: PASS")
