@@ -12,7 +12,6 @@ import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../i18n/i18n.dart';
-import '../native/md_remote_panels.dart';
 import '../theme.dart';
 import '../widgets/popover.dart';
 import 'network_status.dart' show mdBitrate, mdClock;
@@ -48,8 +47,10 @@ Future<void> showMdConnectionInfoDialog(
 Future<void> showMdNativeConnectionInfo(
   FFI ffi,
   MyDeskSessionState session, {
-  required MdRemotePanelPresenter present,
+  required Future<({bool available, int? value})> Function(Map<String, Object?>)
+      present,
   required Future<void> Function(Map<String, Object?>) update,
+  required Future<void> Function() fallback,
   required bool Function() current,
 }) async {
   final (version, quality) = await (
@@ -81,19 +82,23 @@ Future<void> showMdNativeConnectionInfo(
   }
 
   final answer = present(snapshot());
-  final tick = Timer.periodic(const Duration(seconds: 1), (_) {
-    if (current()) unawaited(update(snapshot()));
-  });
-  try {
-    if (await answer == 0 && current()) {
-      final data = ffi.qualityMonitorModel.data;
-      final rows = _ConnectionInfoState._rows(ffi, session, quality ?? '', version);
-      await Clipboard.setData(
-          ClipboardData(text: _ConnectionInfoState._copyText(data, rows)));
-      if (current()) showToast(tr('已复制'));
+  final tick = Timer.periodic(const Duration(seconds: 1), (timer) {
+    if (!current()) {
+      timer.cancel();
+      return;
     }
-  } finally {
-    tick.cancel();
+    unawaited(update(snapshot()));
+  });
+  final result = await answer.whenComplete(tick.cancel);
+  if (!current()) return;
+  if (!result.available) {
+    await fallback();
+  } else if (result.value == 0) {
+    final data = ffi.qualityMonitorModel.data;
+    final rows = _ConnectionInfoState._rows(ffi, session, quality ?? '', version);
+    await Clipboard.setData(
+        ClipboardData(text: _ConnectionInfoState._copyText(data, rows)));
+    if (current()) showToast(tr('已复制'));
   }
 }
 

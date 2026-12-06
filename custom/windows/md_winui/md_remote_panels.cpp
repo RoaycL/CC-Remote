@@ -440,10 +440,9 @@ struct ActiveRemotePanel {
   int64_t request_id = 0;
   std::string session_id;
   std::string close_label;
-  bool replied = false;
+  std::string token;
+  bool presented = false;
   bool info_layout = false;
-  bool has_choice = false;
-  int64_t chosen_id = -1;
 
   MUXC::Flyout flyout{nullptr};
   MUXCP::FlyoutBase::Closed_revoker closed_revoker;
@@ -467,11 +466,12 @@ struct ActiveRemotePanel {
   MUXC::StackPanel rows_host{nullptr};
 };
 
-std::unordered_map<HWND, std::unique_ptr<ActiveRemotePanel>> g_remote_panels;
+std::unordered_map<HWND, std::shared_ptr<ActiveRemotePanel>> g_remote_panels;
 
 void ResolveRemotePanel(HWND owner_hwnd,
                         bool ok,
-                        const int64_t* chosen_id) {
+                        const int64_t* chosen_id,
+                        bool hide = true) {
   auto it = g_remote_panels.find(owner_hwnd);
   if (it == g_remote_panels.end() || !it->second) {
     return;
@@ -480,32 +480,25 @@ void ResolveRemotePanel(HWND owner_hwnd,
   g_remote_panels.erase(it);
 
   panel->closed_revoker.revoke();
-  bool should_reply = !panel->replied && panel->request_id > 0;
-  panel->replied = true;
-  int64_t req_id = panel->request_id;
   auto flyout = std::move(panel->flyout);
-  panel->flyout = nullptr;
-
-  if (flyout) {
+  if (hide && flyout) {
     try {
       flyout.Hide();
+    } catch (const winrt::hresult_error& e) {
+      LogHresult("Hide remote panel failed", e.code());
     } catch (...) {
+      LogDebug("Hide remote panel failed.");
     }
   }
-
-  if (should_reply) {
-    EmitRemoteChromePanelResult(owner_hwnd, req_id, ok, chosen_id);
-  }
+  EmitRemoteChromePanelResult(owner_hwnd, panel->request_id, ok, chosen_id);
 }
 
 void ChoosePanelItem(HWND owner_hwnd, int64_t request_id, int64_t item_id) {
   auto it = g_remote_panels.find(owner_hwnd);
   if (it == g_remote_panels.end() || !it->second ||
-      it->second->request_id != request_id || it->second->replied) {
+      it->second->request_id != request_id) {
     return;
   }
-  it->second->has_choice = true;
-  it->second->chosen_id = item_id;
   ResolveRemotePanel(owner_hwnd, /*ok=*/true, &item_id);
 }
 
@@ -1105,7 +1098,7 @@ struct SessionSheetField {
   MUXC::PasswordBox pass_box{nullptr};
 };
 
-struct SessionSheetInstance {
+struct SessionSheetInstance : std::enable_shared_from_this<SessionSheetInstance> {
   HWND owner_hwnd = nullptr;
   HWND sheet_hwnd = nullptr;
   HWND island_hwnd = nullptr;
@@ -1114,7 +1107,6 @@ struct SessionSheetInstance {
   std::string remote_session_id;
   std::string token;
   bool building = false;
-  bool closed_emitted = false;
   bool has_buttons = false;
   bool cancel_btn_enabled = false;
   bool primary_btn_enabled = false;
@@ -1122,7 +1114,6 @@ struct SessionSheetInstance {
   std::string primary_btn_id;
   int logical_w = 420;
   int logical_h = 240;
-  uint64_t generation = 0;
 
   MUXH::DesktopWindowXamlSource source{nullptr};
   MUXH::DesktopWindowXamlSource::TakeFocusRequested_revoker focus_revoker;
@@ -1150,22 +1141,21 @@ struct SessionSheetBuildingScope {
   ~SessionSheetBuildingScope() { s.building = prev; }
 };
 
-std::unordered_map<HWND, std::unique_ptr<SessionSheetInstance>> g_session_sheets;
+std::unordered_map<HWND, std::shared_ptr<SessionSheetInstance>> g_session_sheets;
 bool g_session_sheet_class_registered = false;
-uint64_t g_next_session_sheet_gen = 0;
 
-SessionSheetInstance* FindSessionSheetByHwnd(HWND sheet_hwnd) {
+std::shared_ptr<SessionSheetInstance> FindSessionSheetByHwnd(HWND sheet_hwnd) {
   for (auto& kv : g_session_sheets) {
     if (kv.second && kv.second->sheet_hwnd == sheet_hwnd) {
-      return kv.second.get();
+      return kv.second;
     }
   }
   return nullptr;
 }
 
-SessionSheetInstance* FindSessionSheetByOwner(HWND owner_hwnd) {
+std::shared_ptr<SessionSheetInstance> FindSessionSheetByOwner(HWND owner_hwnd) {
   auto it = g_session_sheets.find(owner_hwnd);
-  return it == g_session_sheets.end() ? nullptr : it->second.get();
+  return it == g_session_sheets.end() ? nullptr : it->second;
 }
 
 std::string BuildSessionSheetFieldsJson(const SessionSheetInstance& s,
@@ -1207,6 +1197,7 @@ void FocusSessionSheetInitialControl(SessionSheetInstance& s) {
     if (s.island_hwnd && IsWindow(s.island_hwnd)) {
       SetFocus(s.island_hwnd);
     }
+    if (s.token.empty()) return;
     for (const auto& fid : s.field_order) {
       auto it = s.fields.find(fid);
       if (it == s.fields.end()) {
@@ -1219,8 +1210,9 @@ void FocusSessionSheetInitialControl(SessionSheetInstance& s) {
       }
       if (!it->second.secure && it->second.text_box &&
           it->second.text_box.IsEnabled()) {
-        it->second.text_box.Focus(MUX::FocusState::Programmatic);
-        it->second.text_box.SelectAll();
+        auto box = it->second.text_box;
+        box.Focus(MUX::FocusState::Programmatic);
+        if (!s.token.empty()) box.SelectAll();
         return;
       }
     }
@@ -1230,6 +1222,28 @@ void FocusSessionSheetInitialControl(SessionSheetInstance& s) {
       s.source.NavigateFocus(req);
     }
   } catch (...) {
+  }
+}
+
+void CloseSessionSheetVisual(SessionSheetInstance& sheet) {
+  sheet.loaded_revoker.revoke();
+  sheet.focus_revoker.revoke();
+  if (auto source = std::exchange(sheet.source, nullptr)) {
+    try {
+      source.Close();
+    } catch (const winrt::hresult_error& e) {
+      LogHresult("Close session sheet island failed", e.code());
+    } catch (...) {
+      LogDebug("Close session sheet island failed.");
+    }
+  }
+
+  HWND sheet_hwnd = sheet.sheet_hwnd;
+  sheet.sheet_hwnd = nullptr;
+  sheet.island_hwnd = nullptr;
+
+  if (sheet_hwnd && IsWindow(sheet_hwnd)) {
+    DestroyWindow(sheet_hwnd);
   }
 }
 
@@ -1244,46 +1258,28 @@ void CloseAndDestroySessionSheet(HWND owner_hwnd,
   auto sheet = std::move(it->second);
   g_session_sheets.erase(it);
 
-  std::string token = sheet->token;
-  bool should_emit = emit_closed && !sheet->closed_emitted && !token.empty();
-  sheet->closed_emitted = true;
-  sheet->token.clear();
-
-  sheet->loaded_revoker.revoke();
-  sheet->focus_revoker.revoke();
-  sheet->fields.clear();
-  sheet->field_order.clear();
-
-  if (sheet->source) {
-    try {
-      sheet->source.Content(nullptr);
-      sheet->source.Close();
-    } catch (...) {
-    }
-    sheet->source = nullptr;
-  }
-
-  HWND sheet_hwnd = sheet->sheet_hwnd;
-  sheet->sheet_hwnd = nullptr;
-  sheet->island_hwnd = nullptr;
+  std::string token;
+  token.swap(sheet->token);
+  const HWND foreground = GetForegroundWindow();
+  const bool restore = restore_foreground &&
+                       (foreground == owner_hwnd || foreground == sheet->sheet_hwnd);
 
   if (sheet->host_disabled) {
     sheet->host_disabled = false;
     if (owner_hwnd && IsWindow(owner_hwnd) &&
         !IsWindowModalAlertOpen(owner_hwnd)) {
       EnableWindow(owner_hwnd, TRUE);
-      if (restore_foreground && IsWindowVisible(owner_hwnd) &&
+      if (restore && GetForegroundWindow() == foreground &&
+          IsWindowEnabled(owner_hwnd) && IsWindowVisible(owner_hwnd) &&
           !IsIconic(owner_hwnd)) {
         SetForegroundWindow(owner_hwnd);
       }
     }
   }
 
-  if (sheet_hwnd && IsWindow(sheet_hwnd)) {
-    DestroyWindow(sheet_hwnd);
-  }
+  CloseSessionSheetVisual(*sheet);
 
-  if (should_emit) {
+  if (emit_closed && !token.empty()) {
     EmitSessionSheetEvent(owner_hwnd, token, "_closed");
   }
 
@@ -1292,9 +1288,10 @@ void CloseAndDestroySessionSheet(HWND owner_hwnd,
   }
 }
 
-MUXC::Button MakeSessionRowButton(HWND owner_hwnd,
+MUXC::Button MakeSessionRowButton(SessionSheetInstance& sheet,
                                   const MdJsonValue& spec,
                                   bool locked) {
+  HWND owner_hwnd = sheet.owner_hwnd;
   std::string id = spec.GetString("id");
   std::string label = spec.GetString("label");
   std::string symbol = spec.GetString("symbol");
@@ -1327,9 +1324,10 @@ MUXC::Button MakeSessionRowButton(HWND owner_hwnd,
     }
   }
 
-  btn.Click([owner_hwnd, id](winrt::Windows::Foundation::IInspectable const&,
-                             MUX::RoutedEventArgs const&) {
-    auto* s = FindSessionSheetByOwner(owner_hwnd);
+  btn.Click([owner_hwnd, weak = sheet.weak_from_this(), id](
+                winrt::Windows::Foundation::IInspectable const&,
+                MUX::RoutedEventArgs const&) {
+    auto s = weak.lock();
     if (!s || s->building || s->token.empty() || id.empty()) {
       return;
     }
@@ -1343,6 +1341,7 @@ MUX::UIElement BuildSessionSheetFieldRow(SessionSheetInstance& s,
                                          const MdJsonValue& row,
                                          bool locked) {
   HWND owner = s.owner_hwnd;
+  auto weak = s.weak_from_this();
   std::string id = row.GetString("id");
   std::string label = row.GetString("label");
   std::string placeholder = row.GetString("placeholder");
@@ -1404,9 +1403,9 @@ MUX::UIElement BuildSessionSheetFieldRow(SessionSheetInstance& s,
       pb.PasswordRevealMode(MUXC::PasswordRevealMode::Peek);
       pb.Password(Utf8ToWide(value));
       pb.PasswordChanged(
-          [owner, id](winrt::Windows::Foundation::IInspectable const&,
+          [owner, weak, id](winrt::Windows::Foundation::IInspectable const&,
                       MUX::RoutedEventArgs const&) {
-            auto* cur = FindSessionSheetByOwner(owner);
+            auto cur = weak.lock();
             if (!cur || cur->building || cur->token.empty()) {
               return;
             }
@@ -1417,14 +1416,14 @@ MUX::UIElement BuildSessionSheetFieldRow(SessionSheetInstance& s,
             EmitSessionSheetEvent(owner, cur->token, "_field",
                                   BuildSessionSheetFieldsJson(*cur, id));
           });
-      pb.KeyDown([owner](winrt::Windows::Foundation::IInspectable const&,
+      pb.KeyDown([owner, weak](winrt::Windows::Foundation::IInspectable const&,
                          MUXI::KeyRoutedEventArgs const& args) {
         if (args.Key() != WSys::VirtualKey::Enter) {
           return;
         }
-        auto* cur = FindSessionSheetByOwner(owner);
-        if (!cur || cur->token.empty() || !cur->primary_btn_enabled ||
-            cur->primary_btn_id.empty()) {
+        auto cur = weak.lock();
+        if (!cur || cur->building || cur->token.empty() ||
+            !cur->primary_btn_enabled || cur->primary_btn_id.empty()) {
           return;
         }
         args.Handled(true);
@@ -1446,10 +1445,10 @@ MUX::UIElement BuildSessionSheetFieldRow(SessionSheetInstance& s,
       tb.VerticalContentAlignment(MUX::VerticalAlignment::Center);
       tb.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
       tb.Text(Utf8ToWide(value));
-      tb.TextChanged([owner, id](
+      tb.TextChanged([owner, weak, id](
                          winrt::Windows::Foundation::IInspectable const&,
                          MUXC::TextChangedEventArgs const&) {
-        auto* cur = FindSessionSheetByOwner(owner);
+        auto cur = weak.lock();
         if (!cur || cur->building || cur->token.empty()) {
           return;
         }
@@ -1460,14 +1459,14 @@ MUX::UIElement BuildSessionSheetFieldRow(SessionSheetInstance& s,
         EmitSessionSheetEvent(owner, cur->token, "_field",
                               BuildSessionSheetFieldsJson(*cur, id));
       });
-      tb.KeyDown([owner](winrt::Windows::Foundation::IInspectable const&,
+      tb.KeyDown([owner, weak](winrt::Windows::Foundation::IInspectable const&,
                          MUXI::KeyRoutedEventArgs const& args) {
         if (args.Key() != WSys::VirtualKey::Enter) {
           return;
         }
-        auto* cur = FindSessionSheetByOwner(owner);
-        if (!cur || cur->token.empty() || !cur->primary_btn_enabled ||
-            cur->primary_btn_id.empty()) {
+        auto cur = weak.lock();
+        if (!cur || cur->building || cur->token.empty() ||
+            !cur->primary_btn_enabled || cur->primary_btn_id.empty()) {
           return;
         }
         args.Handled(true);
@@ -1515,6 +1514,7 @@ MUX::UIElement BuildSessionSheetRow(SessionSheetInstance& s,
                                     const MdJsonValue& row,
                                     bool locked) {
   HWND owner = s.owner_hwnd;
+  auto weak = s.weak_from_this();
   std::string type = row.GetString("t");
 
   if (type == "field") {
@@ -1577,9 +1577,9 @@ MUX::UIElement BuildSessionSheetRow(SessionSheetInstance& s,
     res.Insert(winrt::box_value(L"ToggleSwitchFillOnPressed"),
                Brush(kColorAccentPressed));
     std::string id = row.GetString("id");
-    sw.Toggled([owner, id](winrt::Windows::Foundation::IInspectable const& snd,
+    sw.Toggled([owner, weak, id](winrt::Windows::Foundation::IInspectable const& snd,
                            MUX::RoutedEventArgs const&) {
-      auto* cur = FindSessionSheetByOwner(owner);
+      auto cur = weak.lock();
       if (!cur || cur->building || cur->token.empty() || id.empty()) {
         return;
       }
@@ -1643,10 +1643,10 @@ MUX::UIElement BuildSessionSheetRow(SessionSheetInstance& s,
     }
     std::string id = row.GetString("id");
     combo.SelectionChanged(
-        [owner, id, opt_vals](
+        [owner, weak, id, opt_vals](
             winrt::Windows::Foundation::IInspectable const& snd,
             MUXC::SelectionChangedEventArgs const&) {
-          auto* cur = FindSessionSheetByOwner(owner);
+          auto cur = weak.lock();
           if (!cur || cur->building || cur->token.empty() || id.empty()) {
             return;
           }
@@ -1675,11 +1675,11 @@ MUX::UIElement BuildSessionSheetRow(SessionSheetInstance& s,
         btns && btns->IsArray()) {
       for (const auto& spec : btns->array_val) {
         if (spec.IsObject()) {
-          sp.Children().Append(MakeSessionRowButton(owner, spec, locked));
+          sp.Children().Append(MakeSessionRowButton(s, spec, locked));
         }
       }
     } else if (!row.GetString("id").empty()) {
-      sp.Children().Append(MakeSessionRowButton(owner, row, locked));
+      sp.Children().Append(MakeSessionRowButton(s, row, locked));
     }
     return sp;
   }
@@ -1736,6 +1736,7 @@ void RebuildSessionSheetContent(SessionSheetInstance& s,
                                 const MdJsonValue& state) {
   SessionSheetBuildingScope guard(s);
   HWND owner = s.owner_hwnd;
+  auto weak = s.weak_from_this();
   bool locked = state.GetBool("locked", false);
 
   std::string title = state.GetString("title");
@@ -1883,9 +1884,9 @@ void RebuildSessionSheetContent(SessionSheetInstance& s,
           StyleSecondarySheetButton(btn);
         }
 
-        btn.Click([owner, id](winrt::Windows::Foundation::IInspectable const&,
+        btn.Click([owner, weak, id](winrt::Windows::Foundation::IInspectable const&,
                               MUX::RoutedEventArgs const&) {
-          auto* cur = FindSessionSheetByOwner(owner);
+          auto cur = weak.lock();
           if (!cur || cur->building || cur->token.empty() || id.empty()) {
             return;
           }
@@ -1915,7 +1916,7 @@ LRESULT CALLBACK SessionSheetWndProc(HWND hwnd,
   switch (msg) {
     case WM_SIZE:
       if (wparam != SIZE_MINIMIZED) {
-        if (SessionSheetInstance* s = FindSessionSheetByHwnd(hwnd);
+        if (auto s = FindSessionSheetByHwnd(hwnd);
             s && s->source) {
           RECT rc{};
           if (GetClientRect(hwnd, &rc)) {
@@ -1935,7 +1936,7 @@ LRESULT CALLBACK SessionSheetWndProc(HWND hwnd,
       break;
 
     case WM_DPICHANGED:
-      if (SessionSheetInstance* s = FindSessionSheetByHwnd(hwnd);
+      if (auto s = FindSessionSheetByHwnd(hwnd);
           s && s->source) {
         const RECT* suggested = reinterpret_cast<const RECT*>(lparam);
         if (suggested) {
@@ -1962,7 +1963,7 @@ LRESULT CALLBACK SessionSheetWndProc(HWND hwnd,
 
     case WM_ACTIVATE:
       if (LOWORD(wparam) == WA_ACTIVE) {
-        if (SessionSheetInstance* s = FindSessionSheetByHwnd(hwnd)) {
+        if (auto s = FindSessionSheetByHwnd(hwnd)) {
           HWND focused = GetFocus();
           if (!IsHwndOrChild(s->island_hwnd, focused)) {
             FocusSessionSheetInitialControl(*s);
@@ -1973,7 +1974,7 @@ LRESULT CALLBACK SessionSheetWndProc(HWND hwnd,
       break;
 
     case WM_CLOSE:
-      if (SessionSheetInstance* s = FindSessionSheetByHwnd(hwnd)) {
+      if (auto s = FindSessionSheetByHwnd(hwnd)) {
         if (!s->cancel_btn_id.empty()) {
           if (s->cancel_btn_enabled && !s->token.empty()) {
             EmitSessionSheetEvent(s->owner_hwnd, s->token, s->cancel_btn_id,
@@ -1992,9 +1993,12 @@ LRESULT CALLBACK SessionSheetWndProc(HWND hwnd,
       break;
 
     case WM_DESTROY:
-      if (SessionSheetInstance* s = FindSessionSheetByHwnd(hwnd)) {
+      if (auto s = FindSessionSheetByHwnd(hwnd)) {
         s->sheet_hwnd = nullptr;
         s->island_hwnd = nullptr;
+        CloseAndDestroySessionSheet(s->owner_hwnd, /*emit_closed=*/true,
+                                    /*restore_foreground=*/false,
+                                    /*notify_chrome_modal_end=*/true);
       }
       break;
 
@@ -2039,7 +2043,8 @@ bool ShowRemotePanel(HWND owner_hwnd, const MdJsonValue& args) {
   }
   int64_t request_id = args.GetInt("requestId", 0);
   std::string session_id = args.GetString("sessionID");
-  if (request_id <= 0 || session_id.empty()) {
+  std::string token = args.GetString("panelToken");
+  if (request_id <= 0 || session_id.empty() || token.empty()) {
     return false;
   }
   if (HasActiveRemotePanel(owner_hwnd)) {
@@ -2053,11 +2058,13 @@ bool ShowRemotePanel(HWND owner_hwnd, const MdJsonValue& args) {
     return false;
   }
 
-  auto panel = std::make_unique<ActiveRemotePanel>();
+  auto panel = std::make_shared<ActiveRemotePanel>();
   panel->owner_hwnd = owner_hwnd;
   panel->request_id = request_id;
   panel->session_id = session_id;
+  panel->token = std::move(token);
   panel->close_label = args.GetString("close");
+  bool registered = false;
 
   try {
     auto content = BuildRemotePanelContent(*panel, args);
@@ -2102,28 +2109,26 @@ bool ShowRemotePanel(HWND owner_hwnd, const MdJsonValue& args) {
 
     panel->closed_revoker = flyout.Closed(
         winrt::auto_revoke,
-        [owner_hwnd, request_id](
+        [weak = std::weak_ptr<ActiveRemotePanel>(panel)](
             winrt::Windows::Foundation::IInspectable const&,
             winrt::Windows::Foundation::IInspectable const&) {
-          auto it = g_remote_panels.find(owner_hwnd);
-          if (it != g_remote_panels.end() && it->second &&
-              it->second->request_id == request_id && !it->second->replied) {
-            if (it->second->has_choice) {
-              int64_t chosen = it->second->chosen_id;
-              ResolveRemotePanel(owner_hwnd, /*ok=*/true, &chosen);
-            } else {
-              ResolveRemotePanel(owner_hwnd, /*ok=*/true, nullptr);
-            }
+          if (auto closing = weak.lock(); closing && closing->flyout) {
+            ResolveRemotePanel(closing->owner_hwnd, closing->presented, nullptr,
+                               /*hide=*/false);
           }
         });
 
-    panel->flyout = flyout;
-    g_remote_panels[owner_hwnd] = std::move(panel);
-
     MUXCP::FlyoutShowOptions opts;
     opts.Placement(placement);
+    if (!g_remote_panels.emplace(owner_hwnd, panel).second) return false;
+    registered = true;
+    panel->flyout = flyout;
     flyout.ShowAt(anchor, opts);
-    return true;
+    if (!panel->flyout) return true;  // A reentrant close already settled it.
+    if (flyout.IsOpen()) {
+      panel->presented = true;
+      return true;
+    }
   } catch (const winrt::hresult_error& e) {
     LogHresult("ShowRemotePanel failed", e.code());
   } catch (...) {
@@ -2131,13 +2136,10 @@ bool ShowRemotePanel(HWND owner_hwnd, const MdJsonValue& args) {
   }
 
   auto it = g_remote_panels.find(owner_hwnd);
-  if (it != g_remote_panels.end() && it->second &&
-      it->second->request_id == request_id) {
-    it->second->replied = true;
-    it->second->closed_revoker.revoke();
-    g_remote_panels.erase(it);
+  if (it != g_remote_panels.end() && it->second == panel) {
+    ResolveRemotePanel(owner_hwnd, /*ok=*/false, nullptr);
   }
-  return false;
+  return registered;  // Once registered, the result event owns the reply.
 }
 
 void UpdateRemotePanel(HWND owner_hwnd, const MdJsonValue& args) {
@@ -2146,21 +2148,24 @@ void UpdateRemotePanel(HWND owner_hwnd, const MdJsonValue& args) {
     return;
   }
   std::string session_id = args.GetString("sessionID");
-  if (session_id.empty() || it->second->session_id != session_id) {
+  const auto panel = it->second;
+  if (panel->session_id != session_id ||
+      panel->token != args.GetString("panelToken")) {
     return;
   }
   try {
-    ApplyPanelState(*it->second, args);
+    ApplyPanelState(*panel, args);
   } catch (...) {
   }
 }
 
-void DismissRemotePanel(HWND owner_hwnd, std::string_view session_id) {
+void DismissRemotePanel(HWND owner_hwnd, const MdJsonValue& args) {
   auto it = g_remote_panels.find(owner_hwnd);
   if (it == g_remote_panels.end() || !it->second) {
     return;
   }
-  if (!session_id.empty() && it->second->session_id != session_id) {
+  if (it->second->session_id != args.GetString("sessionID") ||
+      it->second->token != args.GetString("panelToken")) {
     return;
   }
   ResolveRemotePanel(owner_hwnd, /*ok=*/true, nullptr);
@@ -2208,13 +2213,13 @@ bool ShowSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state) {
                                 /*notify_chrome_modal_end=*/false);
   }
   CloseRemotePanel(owner_hwnd);
+  if (!IsWindowEnabled(owner_hwnd)) return false;
 
-  auto inst = std::make_unique<SessionSheetInstance>();
+  auto inst = std::make_shared<SessionSheetInstance>();
   inst->owner_hwnd = owner_hwnd;
   inst->token = token;
   inst->has_remote_session_id = !remote_sid.empty();
   inst->remote_session_id = remote_sid;
-  inst->generation = ++g_next_session_sheet_gen;
   inst->logical_w =
       std::clamp(static_cast<int>(state.GetInt("width", 420)), 340, 560);
   inst->logical_h = 240;
@@ -2236,6 +2241,7 @@ bool ShowSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state) {
     return false;
   }
 
+  inst->sheet_hwnd = hwnd;
   UINT actual_dpi = QueryPanelDpi(hwnd);
   if (actual_dpi != dpi) {
     dpi = actual_dpi;
@@ -2252,7 +2258,8 @@ bool ShowSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state) {
   try {
     winrt::Microsoft::UI::WindowId win_id =
         winrt::Microsoft::UI::GetWindowIdFromWindow(hwnd);
-    MUXH::DesktopWindowXamlSource source;
+    inst->source = MUXH::DesktopWindowXamlSource();
+    auto source = inst->source;
     source.Initialize(win_id);
 
     MUXC::Grid wrapper;
@@ -2319,12 +2326,13 @@ bool ShowSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state) {
     wrapper.Children().Append(buttons_row);
 
     wrapper.PreviewKeyDown(
-        [owner_hwnd](winrt::Windows::Foundation::IInspectable const&,
-                     MUXI::KeyRoutedEventArgs const& args) {
+        [owner_hwnd, weak = inst->weak_from_this()](
+            winrt::Windows::Foundation::IInspectable const&,
+            MUXI::KeyRoutedEventArgs const& args) {
           if (args.Key() != WSys::VirtualKey::Escape) {
             return;
           }
-          auto* s = FindSessionSheetByOwner(owner_hwnd);
+          auto s = weak.lock();
           if (!s || s->token.empty()) {
             return;
           }
@@ -2337,7 +2345,6 @@ bool ShowSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state) {
           }
         });
 
-    inst->sheet_hwnd = hwnd;
     inst->wrapper = wrapper;
     inst->title_text = title_tb;
     inst->message_text = msg_tb;
@@ -2346,22 +2353,24 @@ bool ShowSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state) {
     inst->error_text = err_tb;
     inst->buttons_row = buttons_row;
 
-    uint64_t gen = inst->generation;
     inst->loaded_revoker = wrapper.Loaded(
         winrt::auto_revoke,
-        [owner_hwnd, gen](winrt::Windows::Foundation::IInspectable const&,
-                          MUX::RoutedEventArgs const&) {
-          auto* s = FindSessionSheetByOwner(owner_hwnd);
-          if (s && s->generation == gen) {
-            FocusSessionSheetInitialControl(*s);
+        [weak = inst->weak_from_this()](
+            winrt::Windows::Foundation::IInspectable const&,
+            MUX::RoutedEventArgs const&) {
+          if (auto sheet = weak.lock(); sheet && !sheet->token.empty() &&
+              sheet->host_disabled) {
+            FocusSessionSheetInitialControl(*sheet);
           }
         });
 
     inst->focus_revoker = source.TakeFocusRequested(
         winrt::auto_revoke,
-        [](MUXH::DesktopWindowXamlSource const& src,
+        [weak = inst->weak_from_this()](MUXH::DesktopWindowXamlSource const& src,
            MUXH::DesktopWindowXamlSourceTakeFocusRequestedEventArgs const&
                args) {
+          auto sheet = weak.lock();
+          if (!sheet || sheet->token.empty()) return;
           try {
             auto reason = args.Request().Reason();
             auto next =
@@ -2380,15 +2389,14 @@ bool ShowSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state) {
 
     source.Content(wrapper);
     auto bridge = source.SiteBridge();
-    if (!bridge) {
-      source.Close();
-      DestroyWindow(hwnd);
+    if (bridge) {
+      inst->island_hwnd =
+          winrt::Microsoft::UI::GetWindowFromWindowId(bridge.WindowId());
+    }
+    if (!IsWindow(inst->island_hwnd)) {
+      CloseSessionSheetVisual(*inst);
       return false;
     }
-
-    inst->source = std::move(source);
-    inst->island_hwnd =
-        winrt::Microsoft::UI::GetWindowFromWindowId(bridge.WindowId());
     ResizeSessionSheetToContent(*inst);
 
     RECT crc{};
@@ -2398,16 +2406,22 @@ bool ShowSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state) {
         std::max(0, static_cast<int>(crc.bottom - crc.top))});
     bridge.Show();
 
-    EnableWindow(owner_hwnd, FALSE);
+    if (!IsWindow(hwnd) || !IsWindowEnabled(owner_hwnd) ||
+        !IsRemoteChromePanelsEnabled(owner_hwnd) ||
+        (!remote_sid.empty() && !CanShowRemoteFormSheet(owner_hwnd, remote_sid)) ||
+        IsWindowModalAlertOpen(owner_hwnd) ||
+        !g_session_sheets.emplace(owner_hwnd, inst).second) {
+      CloseSessionSheetVisual(*inst);
+      return false;
+    }
     inst->host_disabled = true;
-
-    SessionSheetInstance* raw = inst.get();
-    g_session_sheets[owner_hwnd] = std::move(inst);
+    EnableWindow(owner_hwnd, FALSE);
+    if (inst->token.empty()) return true;
     OnRemoteChromeModalChanged(owner_hwnd, /*modal_open=*/true);
 
-    ShowWindow(hwnd, SW_SHOW);
-    SetForegroundWindow(hwnd);
-    FocusSessionSheetInitialControl(*raw);
+    if (!inst->token.empty()) ShowWindow(hwnd, SW_SHOW);
+    if (!inst->token.empty()) SetForegroundWindow(hwnd);
+    if (!inst->token.empty()) FocusSessionSheetInitialControl(*inst);
     return true;
   } catch (const winrt::hresult_error& e) {
     LogHresult("ShowSessionFormSheet failed", e.code());
@@ -2415,13 +2429,20 @@ bool ShowSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state) {
     LogDebug("ShowSessionFormSheet failed with unknown exception.");
   }
 
-  DestroyWindow(hwnd);
+  if (inst->token.empty()) return true;
+  if (FindSessionSheetByOwner(owner_hwnd) == inst) {
+    CloseAndDestroySessionSheet(owner_hwnd, /*emit_closed=*/false,
+                                /*restore_foreground=*/true,
+                                /*notify_chrome_modal_end=*/true);
+  } else {
+    CloseSessionSheetVisual(*inst);
+  }
   return false;
 }
 
 void UpdateSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state) {
-  auto* s = FindSessionSheetByOwner(owner_hwnd);
-  if (!s || !state.IsObject()) {
+  auto s = FindSessionSheetByOwner(owner_hwnd);
+  if (!s || s->building || !state.IsObject()) {
     return;
   }
   std::string token = state.GetString("sheet");
@@ -2436,23 +2457,22 @@ void UpdateSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state) {
 }
 
 bool CloseSessionFormSheet(HWND owner_hwnd, const MdJsonValue& args) {
-  auto* s = FindSessionSheetByOwner(owner_hwnd);
+  auto s = FindSessionSheetByOwner(owner_hwnd);
   if (!s) {
     return true;
   }
   std::string token = args.IsObject() ? args.GetString("sheet") : std::string{};
-  if (!token.empty() && s->token != token) {
-    return true;
-  }
+  if (token.empty()) return false;
+  if (s->token != token) return true;
   CloseAndDestroySessionSheet(owner_hwnd, /*emit_closed=*/false,
                               /*restore_foreground=*/true,
                               /*notify_chrome_modal_end=*/true);
   return true;
 }
 
-bool DismissRemoteFormSheet(HWND owner_hwnd, bool restore_focus) {
-  auto* s = FindSessionSheetByOwner(owner_hwnd);
-  if (!s || !s->has_remote_session_id) {
+bool DismissSessionFormSheet(HWND owner_hwnd, bool restore_focus, bool remote_only) {
+  auto s = FindSessionSheetByOwner(owner_hwnd);
+  if (!s || (remote_only && !s->has_remote_session_id)) {
     return false;
   }
   CloseAndDestroySessionSheet(owner_hwnd, /*emit_closed=*/true,

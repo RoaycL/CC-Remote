@@ -2193,15 +2193,22 @@ void CloseActiveAlertVisual(ActiveAlert& alert, bool restore_foreground = true) 
 void ScheduleNextAlert(HWND owner_hwnd) {
   auto alive = GetLifetime();
   auto dq = GetDispatcherQueue();
-  if (!alive || !alive->load() || !dq || !owner_hwnd) {
-    return;
-  }
-  dq.TryEnqueue([alive, owner_hwnd]() {
-    if (!alive->load()) {
+  if (!alive || !alive->load() || !owner_hwnd) return;
+  try {
+    if (dq && dq.TryEnqueue([alive, owner_hwnd]() {
+          if (alive->load()) PresentNextWaitingAlert(owner_hwnd);
+        })) {
       return;
     }
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("Queue next alert failed", e.code());
+  }
+  if (IsRemoteChromePanelsEnabled(owner_hwnd)) {
     PresentNextWaitingAlert(owner_hwnd);
-  });
+    if (!IsWindowModalAlertOpen(owner_hwnd)) {
+      OnRemoteChromeModalChanged(owner_hwnd, /*modal_open=*/false);
+    }
+  }
 }
 
 void TriggerAlertButton(uint64_t gen, int button_index) {
@@ -2607,11 +2614,6 @@ bool PresentOwnedAlertWindow(HWND owner, std::unique_ptr<ActiveAlert> active) {
     return false;
   }
 
-  // Matches macOS MdFormSheet.dismissRemoteForm before beginning an alert.
-  if (owner != GetHostHwnd()) {
-    DismissRemoteFormSheet(owner, /*restore_focus=*/false);
-  }
-
   active->owner_hwnd = owner;
   active->using_stacked_window = true;
   uint64_t gen = active->generation;
@@ -2781,6 +2783,14 @@ bool PresentOwnedAlertWindow(HWND owner, std::unique_ptr<ActiveAlert> active) {
     bridge.Show();
 
     active->stacked_island_hwnd = island_hwnd;
+    if (owner != GetHostHwnd()) {
+      DismissSessionFormSheet(owner, /*restore_focus=*/false,
+                              /*remote_only=*/false);
+      if (!IsWindow(owner) || !IsWindow(hwnd) || IsWindowModalAlertOpen(owner)) {
+        CloseActiveAlertVisual(*active, /*restore_foreground=*/false);
+        return false;
+      }
+    }
     auto& lane = GetOrCreateAlertLane(owner);
     lane.current = std::move(active);
     lane.current->host_disabled = true;

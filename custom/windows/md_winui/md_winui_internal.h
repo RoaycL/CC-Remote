@@ -242,7 +242,8 @@ void OnRemoteChromeActionDone(HWND owner_hwnd, int64_t seq);
 void RestoreRemoteChromeCanvas(HWND owner_hwnd);
 void OnRemoteChromeWindowActivate(HWND owner_hwnd,
                                   bool active,
-                                  bool click_in_chrome);
+                                  bool click_in_chrome,
+                                  HWND next_active);
 void OnRemoteChromeNcState(HWND owner_hwnd, bool max_hover, bool max_pressed);
 void OnRemoteChromeModalChanged(HWND owner_hwnd, bool modal_open);
 void OnRemoteChromeBrandIconUpdated();
@@ -255,14 +256,15 @@ void ShutdownRemoteChromes();
 // Session-window remote panels and session-owned form sheets (md_remote_panels.cpp).
 bool ShowRemotePanel(HWND owner_hwnd, const MdJsonValue& args);
 void UpdateRemotePanel(HWND owner_hwnd, const MdJsonValue& args);
-void DismissRemotePanel(HWND owner_hwnd, std::string_view session_id);
+void DismissRemotePanel(HWND owner_hwnd, const MdJsonValue& args);
 void CloseRemotePanel(HWND owner_hwnd);
 bool HasActiveRemotePanel(HWND owner_hwnd);
 size_t GetActiveRemotePanelCount();
 bool ShowSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state);
 void UpdateSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state);
 bool CloseSessionFormSheet(HWND owner_hwnd, const MdJsonValue& args);
-bool DismissRemoteFormSheet(HWND owner_hwnd, bool restore_focus = false);
+bool DismissSessionFormSheet(HWND owner_hwnd, bool restore_focus,
+                             bool remote_only = true);
 bool IsWindowSessionSheetOpen(HWND owner_hwnd);
 bool HasAnySessionSheet();
 size_t GetSessionSheetCount();

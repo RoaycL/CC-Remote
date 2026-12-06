@@ -37,6 +37,7 @@ class MdRemoteChrome {
 
   static Future<void> attach() async {
     MdRemotePanels.enabled = false;
+    mdNativeSessionSheets = false;
     if (isWindows && (!mdNativeAvailable || kUseCompatibleUiMode)) {
       return;
     }
@@ -65,20 +66,22 @@ class MdRemoteChrome {
       _channel.setMethodCallHandler(null);
     } else if (MdRemotePanels.requested) {
       MdRemotePanels.enabled = await _send<bool>('enablePanels') == true;
+      mdNativeSessionSheets = isWindows && MdRemotePanels.enabled;
     }
   }
 
   static Future<void> restoreCanvas() => _send<void>('canvas');
 
   static Future<({bool available, int? value})> _sendPanel(
-      Map<String, Object?> args) async {
+      Map<String, Object?> args, {String method = 'panel'}) async {
     try {
       return (
         available: true,
-        value: await _channel.invokeMethod<int>('panel', args),
+        value: await _channel.invokeMethod<int>(method, args),
       );
     } on PlatformException catch (error) {
-      debugPrint('Native remote chrome panel: $error');
+      if (error.code == 'blocked') return (available: true, value: null);
+      debugPrint('Native remote chrome $method: $error');
       return (available: false, value: null);
     } on MissingPluginException {
       return (available: false, value: null);
@@ -258,46 +261,61 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         unblocked() && ffi?.ffiModel.waitForFirstImage.isFalse == true;
     if (!current()) return;
 
-    Future<int?> present(List<Map<String, Object?>> items) => current()
-        ? MdRemoteChrome._send<int>(
-            'menu', {'sessionID': sessionID, 'items': items})
-        : Future.value();
+    Future<int?> present(List<Map<String, Object?>> items,
+        {String? title}) async {
+      if (!current() || items.isEmpty) return null;
+      final args = {'sessionID': sessionID, 'items': items};
+      if (!panels || !isWindows) {
+        return MdRemoteChrome._send<int>('menu', args);
+      }
+      final res = await MdRemoteChrome._sendPanel(
+          {...args, 'reportUnavailable': true}, method: 'menu');
+      if (res.available || !unblocked()) return res.value;
+      return _flutterMenu(items, title: title);
+    }
 
     final ready = ffi != null && ffi.ffiModel.waitForFirstImage.isFalse;
-    Future<int?> presentPanel(Map<String, Object?> state,
-        {bool isInfo = false}) async {
-      if (!panelCurrent() || ffi == null) return null;
-      final res = await mdWhileRemoteUnblocked(
+    Future<({bool available, int? value})> tryPanel(
+        Map<String, Object?> state, String token) async {
+      if (!panelCurrent() || ffi == null) return (available: true, value: null);
+      final identity = {'sessionID': sessionID, 'panelToken': token};
+      return mdWhileRemoteUnblocked(
         ffi,
         panelCurrent,
         () => MdRemoteChrome._sendPanel({
           ...state,
-          'sessionID': sessionID,
+          ...identity,
           'close': translate('Close'),
         }),
-        () => unawaited(MdRemoteChrome._send<void>(
-            'panelDismiss', {'sessionID': sessionID})),
+        () => unawaited(MdRemoteChrome._send<void>('panelDismiss', identity)),
       );
-      if (res.available) return res.value;
-      if (!isWindows || !panelCurrent() || !mounted) return null;
-      if (isInfo) {
-        await showMdConnectionInfoDialog(context, ffi, session);
-        return null;
-      }
+    }
+
+    Future<int?> presentPanel(Map<String, Object?> state) async {
+      final res = await tryPanel(state, const Uuid().v4());
+      if (res.available || !isWindows || !panelCurrent()) return res.value;
       final items = state['items'];
-      return present(items is List
-          ? items.whereType<Map<String, Object?>>().toList()
-          : const []);
+      return present(
+        items is List ? items.whereType<Map<String, Object?>>().toList() : const [],
+        title: state['title'] as String?,
+      );
     }
 
     if (panels && !unblocked()) return;
     if (panels && action == 'info' && ready) {
+      final token = const Uuid().v4();
       await showMdNativeConnectionInfo(
         ffi,
         session,
-        present: (state) => presentPanel(state, isInfo: true),
-        update: (state) => MdRemoteChrome._send<void>(
-            'panelUpdate', {...state, 'sessionID': sessionID}),
+        present: (state) => tryPanel(state, token),
+        update: (state) => MdRemoteChrome._send<void>('panelUpdate', {
+          ...state,
+          'sessionID': sessionID,
+          'panelToken': token,
+        }),
+        fallback: () async {
+          if (isWindows) await showMdConnectionInfoDialog(context, ffi, session);
+        },
         current: panelCurrent,
       );
       return;
@@ -474,6 +492,47 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
     if (valid && chosen != null && chosen >= 0 && chosen < options.length) {
       await options[chosen].$2?.call();
     }
+  }
+
+  Future<int?> _flutterMenu(List<Map<String, Object?>> items, {String? title}) {
+    List<Widget> rows(List<Map<String, Object?>> entries, BuildContext dialog) =>
+        entries.map((item) {
+          final label = Text(item['label'] as String? ?? '');
+          final id = item['id'];
+          final hint = item['subtitle'] ?? item['hint'];
+          return switch (item['t']) {
+            'sep' => const Divider(),
+            'sub' => ExpansionTile(
+                title: label,
+                children: rows(
+                    (item['children'] as List).cast<Map<String, Object?>>(),
+                    dialog),
+              ),
+            _ => ListTile(
+                title: label,
+                subtitle: hint is String ? Text(hint) : null,
+                trailing: item['checked'] == true ? const Icon(Icons.check) : null,
+                onTap: id is int && id >= 0 && item['enabled'] != false
+                    ? () => Navigator.of(dialog).pop(id)
+                    : null,
+              ),
+          };
+        }).toList();
+
+    return showDialog<int>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: title == null ? null : Text(title),
+        scrollable: true,
+        content: SizedBox(width: 320, child: Column(children: rows(items, dialog))),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialog).pop(),
+            child: Text(translate('Close')),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _closeTab(TabInfo tab) async {

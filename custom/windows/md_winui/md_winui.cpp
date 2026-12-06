@@ -1960,7 +1960,7 @@ void EmitSessionSheetEvent(HWND owner_hwnd,
     json += raw_json_value;
   }
   json.push_back('}');
-  EmitEvent("sheetEvent", json);
+  EmitEvent("sessionSheetEvent", json);
 }
 
 void EmitAlertResult(HWND owner_hwnd,
@@ -2827,7 +2827,16 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       return nullptr;
     };
 
-    if (name == "sheetShow") {
+    auto resolve_sheet_owner = [&](const MdJsonValue& args) -> HWND {
+      HWND owner = parse_owner_hwnd(args);
+      return owner && IsWindow(owner) &&
+                     g_state.session_windows.count(owner) &&
+                     IsRemoteChromePanelsEnabled(owner)
+                 ? owner
+                 : nullptr;
+    };
+
+    if (name == "sheetShow" || name == "sessionSheetShow") {
       if (!g_state.initialized) {
         return AllocUtf8("false");
       }
@@ -2835,15 +2844,10 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       if (!json_args || !MdJsonParse(json_args, &state) || !state.IsObject()) {
         return AllocUtf8("false");
       }
-      bool specified = false;
-      HWND owner = parse_owner_hwnd(state, &specified);
-      if (specified && owner != g_state.host_hwnd) {
-        if (!owner || !IsWindow(owner) ||
-            g_state.session_windows.find(owner) ==
-                g_state.session_windows.end()) {
-          return AllocUtf8("false");
-        }
-        return AllocUtf8(ShowSessionFormSheet(owner, state) ? "true" : "false");
+      if (name == "sessionSheetShow" ||
+          (state.Find("ownerHwnd") && (!g_state.host_hwnd || parse_owner_hwnd(state) != g_state.host_hwnd))) {
+        HWND owner = resolve_sheet_owner(state);
+        return AllocUtf8(owner && ShowSessionFormSheet(owner, state) ? "true" : "false");
       }
       if (!g_state.host_hwnd) {
         return AllocUtf8("false");
@@ -2851,7 +2855,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       return AllocUtf8(ShowFormSheet(state) ? "true" : "false");
     }
 
-    if (name == "sheetUpdate") {
+    if (name == "sheetUpdate" || name == "sessionSheetUpdate") {
       if (!g_state.initialized) {
         return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
       }
@@ -2859,28 +2863,26 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       if (!json_args || !MdJsonParse(json_args, &state) || !state.IsObject()) {
         return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
       }
-      bool specified = false;
-      HWND owner = parse_owner_hwnd(state, &specified);
-      if (specified && owner != g_state.host_hwnd) {
-        if (owner) {
-          UpdateSessionFormSheet(owner, state);
-        }
+      if (name == "sessionSheetUpdate" ||
+          (state.Find("ownerHwnd") && (!g_state.host_hwnd || parse_owner_hwnd(state) != g_state.host_hwnd))) {
+        HWND owner = resolve_sheet_owner(state);
+        if (!owner) return AllocUtf8("{\"ok\":false}");
+        UpdateSessionFormSheet(owner, state);
         return AllocUtf8("{\"ok\":true}");
       }
       UpdateFormSheet(state);
       return AllocUtf8("{\"ok\":true}");
     }
 
-    if (name == "sheetClose") {
+    if (name == "sheetClose" || name == "sessionSheetClose") {
       MdJsonValue args;
       if (json_args) {
         MdJsonParse(json_args, &args);
       }
-      bool specified = false;
-      HWND owner = parse_owner_hwnd(args, &specified);
-      if (specified && owner != g_state.host_hwnd) {
-        return AllocUtf8(
-            (owner && CloseSessionFormSheet(owner, args)) ? "true" : "false");
+      if (name == "sessionSheetClose" ||
+          (args.Find("ownerHwnd") && (!g_state.host_hwnd || parse_owner_hwnd(args) != g_state.host_hwnd))) {
+        HWND owner = resolve_sheet_owner(args);
+        return AllocUtf8(owner && CloseSessionFormSheet(owner, args) ? "true" : "false");
       }
       return AllocUtf8(CloseFormSheet(args) ? "true" : "false");
     }
@@ -2907,7 +2909,6 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
         HWND owner = parse_owner_hwnd(args);
         if (owner) {
           g_state.session_windows.erase(owner);
-          CleanupWindowRemotePanels(owner);
           DetachFileTransfer(owner);
           DetachRemoteChrome(owner);
           CleanupWindowDialogs(owner);
@@ -3046,7 +3047,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
         HWND owner = parse_owner_hwnd(args);
         if (owner) {
-          DismissRemotePanel(owner, args.GetString("sessionID"));
+          DismissRemotePanel(owner, args);
         }
       }
       return AllocUtf8("{\"ok\":true}");
@@ -3081,7 +3082,9 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
         if (owner) {
           OnRemoteChromeWindowActivate(
               owner, args.GetBool("active", false),
-              args.GetBool("clickInChrome", false));
+              args.GetBool("clickInChrome", false),
+              reinterpret_cast<HWND>(
+                  static_cast<uintptr_t>(args.GetInt("nextActiveHwnd", 0))));
         }
       }
       return AllocUtf8("{\"ok\":true}");
@@ -3330,7 +3333,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
         return AllocUtf8("{}");
       }
       return AllocUtf8(
-          "{\"sheet\":true,\"alert\":true,\"menu\":true,\"toast\":true}");
+          "{\"alert\":true,\"menu\":true,\"toast\":true}");
     }
 
     if (name == "alert") {

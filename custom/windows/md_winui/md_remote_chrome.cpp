@@ -219,26 +219,31 @@ bool IsOwnerForeground(HWND owner_hwnd) {
   return fg == owner_hwnd || (fg != nullptr && IsChild(owner_hwnd, fg));
 }
 
-bool IsOwnerOrOwnedForeground(HWND owner_hwnd) {
-  if (IsOwnerForeground(owner_hwnd)) {
+bool IsOwnerOrOwnedWindow(HWND owner_hwnd, HWND window) {
+  if (window == owner_hwnd || (window && IsChild(owner_hwnd, window))) {
     return true;
   }
   if (!owner_hwnd || !IsWindow(owner_hwnd) || !IsWindowVisible(owner_hwnd) ||
       IsIconic(owner_hwnd)) {
     return false;
   }
-  HWND fg = GetForegroundWindow();
-  for (int depth = 0; fg != nullptr && depth < 6; ++depth) {
-    HWND owner = GetWindow(fg, GW_OWNER);
+  for (int depth = 0; window != nullptr && depth < 6; ++depth) {
+    HWND owner = GetWindow(window, GW_OWNER);
     if (!owner) {
       break;
     }
     if (owner == owner_hwnd || IsChild(owner_hwnd, owner)) {
       return true;
     }
-    fg = owner;
+    window = owner;
   }
   return false;
+}
+
+bool IsOwnerOrOwnedForeground(HWND owner_hwnd) {
+  return owner_hwnd && IsWindow(owner_hwnd) && IsWindowVisible(owner_hwnd) &&
+         !IsIconic(owner_hwnd) &&
+         IsOwnerOrOwnedWindow(owner_hwnd, GetForegroundWindow());
 }
 
 bool CanUseCanvas(const RemoteChromeInstance& c) {
@@ -290,9 +295,12 @@ void ScheduleRestoreCanvas(HWND owner_hwnd) {
       RestoreCanvasNow(*chrome);
     }
   };
-  if (!dq || !dq.TryEnqueue([restore]() { restore(); })) {
-    restore();
+  try {
+    if (dq && dq.TryEnqueue([restore]() { restore(); })) return;
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("Queue canvas focus restore failed", e.code());
   }
+  restore();
 }
 
 void CancelMenuGraceTimer(RemoteChromeInstance& c) {
@@ -884,6 +892,8 @@ LRESULT CALLBACK ChromeIslandSubclassProc(HWND hwnd,
   if (msg == WM_NCDESTROY) {
     RemoveWindowSubclass(hwnd, &ChromeIslandSubclassProc, id);
     c->chrome_hwnd = nullptr;
+    if (c->panels_enabled) CleanupWindowRemotePanels(c->owner_hwnd);
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
   }
 
   if (msg == WM_NCHITTEST && c->owner_hwnd && IsWindow(c->owner_hwnd)) {
@@ -1067,20 +1077,22 @@ bool AttachRemoteChrome(HWND owner_hwnd,
     ApplyBrandIconToChrome(*inst);
     BuildSessionToolButtons(*inst);
 
-    if (inst->signal_btn) {
-      // Static non-hoverable styling until enablePanels succeeds.
-      StyleNonFocusableButton(inst->signal_btn, kColorTransparent,
-                              kColorTransparent, kColorTransparent, kToolFg,
-                              kToolFg, kToolFg, kToolDisabledFg);
+    if (inst->signal_btn && inst->signal_panel) {
+      // Retain the passive indicator and title-bar hit testing until opt-in.
+      auto children = inst->signal_btn.Parent().as<MUXC::StackPanel>().Children();
+      uint32_t index = 0;
+      if (!children.IndexOf(inst->signal_btn, index)) return false;
+      inst->signal_btn.Content(nullptr);
+      inst->signal_panel.Margin(MUX::Thickness{4, 0, 6, 0});
+      children.SetAt(index, inst->signal_panel);
       inst->signal_click_revoker = inst->signal_btn.Click(
           winrt::auto_revoke,
-          [owner_hwnd](winrt::Windows::Foundation::IInspectable const&,
-                       MUX::RoutedEventArgs const&) {
-            auto it = g_chromes.find(owner_hwnd);
-            if (it == g_chromes.end() || !it->second) {
-              return;
-            }
-            RemoteChromeInstance& c = *it->second;
+          [weak = std::weak_ptr<RemoteChromeInstance>(inst)](
+              winrt::Windows::Foundation::IInspectable const&,
+              MUX::RoutedEventArgs const&) {
+            auto chrome = weak.lock();
+            if (!chrome || !chrome->chrome_hwnd) return;
+            RemoteChromeInstance& c = *chrome;
             if (!c.panels_enabled || !c.last_ready || c.selected.empty() ||
                 !c.signal_btn) {
               return;
@@ -1377,7 +1389,7 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
          }))) {
       CloseActiveChromeMenu(c);
       CloseRemotePanel(owner_hwnd);
-      DismissRemoteFormSheet(owner_hwnd, /*restore_focus=*/true);
+      DismissSessionFormSheet(owner_hwnd, /*restore_focus=*/true);
     }
     RebuildTabs(c);
     if (switched) {
@@ -1400,7 +1412,7 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
   if (c.panels_enabled) {
     if (!ready || (c.pending_active && c.pending_session_id != c.selected)) {
       CloseRemotePanel(owner_hwnd);
-      DismissRemoteFormSheet(owner_hwnd, /*restore_focus=*/true);
+      DismissSessionFormSheet(owner_hwnd, /*restore_focus=*/true);
     }
     if (c.signal_btn) {
       c.signal_btn.IsEnabled(has_selection && ready);
@@ -1454,7 +1466,7 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
         Brush(has_delay ? sig_color : kSignalMutedText));
   }
   std::string status = args.GetString("status");
-  if (c.signal_btn) {
+  if (c.panels_enabled && c.signal_btn) {
     SetTooltipIfNonEmpty(c.signal_btn, status);
     std::string info_label = get_label("info");
     SetAccessibilityName(c.signal_btn,
@@ -1470,23 +1482,40 @@ bool EnableRemoteChromePanels(HWND owner_hwnd) {
   if (it == g_chromes.end() || !it->second) {
     return false;
   }
-  RemoteChromeInstance& c = *it->second;
+  auto chrome = it->second;
+  RemoteChromeInstance& c = *chrome;
   if (!c.chrome_hwnd || !IsWindow(c.chrome_hwnd) || !c.source || !c.root_grid ||
       !c.signal_btn) {
     return false;
   }
   try {
-    if (!c.root_grid.XamlRoot()) {
-      return false;
+    if (c.panels_enabled) return true;
+    auto panel = c.signal_panel;
+    auto button = c.signal_btn;
+    auto parent = panel ? panel.Parent().try_as<MUXC::StackPanel>() : nullptr;
+    if (!parent) return false;
+    auto children = parent.Children();
+    uint32_t index = 0;
+    if (!children.IndexOf(panel, index)) return false;
+
+    StyleNonFocusableButton(button, kColorTransparent, kToolHoverBg,
+                            kToolPressedBg, kToolFg, kToolFg, kToolFg,
+                            kToolDisabledFg);
+    button.IsEnabled(!c.selected.empty() && c.last_ready);
+    auto margin = panel.Margin();
+    children.RemoveAt(index);
+    try {
+      panel.Margin(MUX::Thickness{0, 0, 0, 0});
+      button.Content(panel);
+      children.InsertAt(index, button);
+    } catch (...) {
+      button.Content(nullptr);
+      panel.Margin(margin);
+      children.InsertAt(index, panel);
+      throw;
     }
-    if (!c.panels_enabled) {
-      c.panels_enabled = true;
-      StyleNonFocusableButton(c.signal_btn, kColorTransparent, kToolHoverBg,
-                              kToolPressedBg, kToolFg, kToolFg, kToolFg,
-                              kToolDisabledFg);
-    }
-    c.signal_btn.IsEnabled(!c.selected.empty() && c.last_ready);
-    return true;
+    c.panels_enabled = c.chrome_hwnd != nullptr;
+    return c.panels_enabled;
   } catch (...) {
     return false;
   }
@@ -1494,7 +1523,8 @@ bool EnableRemoteChromePanels(HWND owner_hwnd) {
 
 bool IsRemoteChromePanelsEnabled(HWND owner_hwnd) {
   auto it = g_chromes.find(owner_hwnd);
-  return it != g_chromes.end() && it->second && it->second->panels_enabled;
+  return it != g_chromes.end() && it->second && it->second->chrome_hwnd &&
+         it->second->panels_enabled;
 }
 
 bool GetRemotePanelAnchor(HWND owner_hwnd,
@@ -1509,7 +1539,7 @@ bool GetRemotePanelAnchor(HWND owner_hwnd,
     return false;
   }
   RemoteChromeInstance& c = *it->second;
-  if (!c.panels_enabled || !c.pending_active ||
+  if (!c.chrome_hwnd || !c.panels_enabled || !c.last_ready || !c.pending_active ||
       c.pending_session_id != session_id || c.selected != session_id ||
       !c.pending_anchor || !c.pending_anchor.IsLoaded() || !c.root_grid ||
       !c.root_grid.XamlRoot() || !IsOwnerOrOwnedForeground(owner_hwnd) ||
@@ -1532,7 +1562,7 @@ bool CanShowRemoteFormSheet(HWND owner_hwnd, std::string_view session_id) {
     return false;
   }
   RemoteChromeInstance& c = *it->second;
-  if (!c.panels_enabled || !c.pending_active ||
+  if (!c.chrome_hwnd || !c.panels_enabled || !c.last_ready || !c.pending_active ||
       c.pending_session_id != session_id || c.selected != session_id ||
       !c.root_grid || !c.root_grid.XamlRoot() ||
       !IsOwnerOrOwnedForeground(owner_hwnd) ||
@@ -1668,6 +1698,12 @@ bool ShowRemoteChromeMenu(HWND owner_hwnd, const MdJsonValue& args) {
         });
 
     flyout.ShowAt(c.pending_anchor);
+    if (c.panels_enabled && args.GetBool("reportUnavailable", false) &&
+        c.active_flyout && !flyout.IsOpen()) {
+      c.active_menu_replied = true;
+      ResolveActiveChromeMenu(c, nullptr);
+      return false;
+    }
     return true;
   } catch (const winrt::hresult_error& e) {
     LogHresult("ShowRemoteChromeMenu failed", e.code());
@@ -1707,7 +1743,8 @@ void RestoreRemoteChromeCanvas(HWND owner_hwnd) {
 
 void OnRemoteChromeWindowActivate(HWND owner_hwnd,
                                   bool active,
-                                  bool click_in_chrome) {
+                                  bool click_in_chrome,
+                                  HWND next_active) {
   auto it = g_chromes.find(owner_hwnd);
   if (it == g_chromes.end() || !it->second) {
     return;
@@ -1721,7 +1758,9 @@ void OnRemoteChromeWindowActivate(HWND owner_hwnd,
     c.max_nc_hover = false;
     c.max_nc_pressed = false;
     UpdateMaximizeVisual(c);
-    CloseRemotePanel(owner_hwnd);
+    if (!IsOwnerOrOwnedWindow(owner_hwnd, next_active)) {
+      CloseRemotePanel(owner_hwnd);
+    }
     CloseActiveChromeMenu(c);
     PublishCanvasFocus(c, false);
   } else if (!click_in_chrome || GetFocus() == c.view_hwnd) {
@@ -1768,15 +1807,23 @@ void OnRemoteChromeBrandIconUpdated() {
 }
 
 void DetachRemoteChrome(HWND owner_hwnd) {
-  CleanupWindowRemotePanels(owner_hwnd);
   auto it = g_chromes.find(owner_hwnd);
   if (it == g_chromes.end()) {
+    CleanupWindowRemotePanels(owner_hwnd);
     return;
   }
   auto inst = std::move(it->second);
   g_chromes.erase(it);
+  CleanupWindowRemotePanels(owner_hwnd);
   if (inst) {
     TeardownChromeInstance(*inst);
+    if (inst->panels_enabled && g_chromes.find(owner_hwnd) == g_chromes.end() &&
+        !IsWindowModalAlertOpen(owner_hwnd) && !IsWindowSessionSheetOpen(owner_hwnd) &&
+        IsOwnerForeground(owner_hwnd) && IsWindowEnabled(owner_hwnd) &&
+        IsChild(owner_hwnd, inst->view_hwnd)) {
+      SetFocus(inst->view_hwnd);
+      if (GetFocus() == inst->view_hwnd) PublishCanvasFocus(*inst, true);
+    }
   }
 }
 

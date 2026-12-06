@@ -70,7 +70,9 @@ bool _mdCap(String name) {
   return _capabilities?[name] == true;
 }
 
-bool get mdNativeSheetsAvailable => _mdCap('sheet');
+bool mdNativeSessionSheets = false;
+bool get mdNativeSheetsAvailable =>
+    _mdCap('sheet') || (isWindows && mdNativeAvailable && mdNativeSessionSheets);
 bool get mdNativeAlertsAvailable => _mdCap('alert');
 bool get mdNativeMenusAvailable => _mdCap('menu');
 bool get mdNativeToastsAvailable => _mdCap('toast');
