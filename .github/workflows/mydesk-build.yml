@@ -512,6 +512,7 @@ jobs:
       - name: Stage md_winui.dll and the Windows App SDK payload
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $dist = Resolve-Path $env:WINDOWS_DIST
           $winui = Resolve-Path $env:WINUI_OUT
           $excludeExt = @('.pdb', '.lib', '.exp', '.ilk', '.iobj', '.ipdb', '.recipe', '.lastbuildstate', '.log', '.tlog')
@@ -526,8 +527,18 @@ jobs:
             }
             Copy-Item -Path $_.FullName -Destination $target -Force
           }
-          if (-not (Test-Path (Join-Path $dist.Path 'md_winui.dll'))) {
-            throw 'md_winui.dll missing from staged output'
+          $required = @('md_winui.dll', 'Microsoft.UI.Xaml.dll',
+                        'Microsoft.UI.Windowing.Core.dll', 'Microsoft.WindowsAppRuntime.dll')
+          $required += @(Get-ChildItem -LiteralPath $winui.Path -Recurse -File |
+            Where-Object { $_.Extension -in '.pri', '.xbf' } |
+            ForEach-Object { $_.FullName.Substring($winui.Path.Length).TrimStart('\', '/') })
+          foreach ($name in $required) {
+            $source = Get-Item -LiteralPath (Join-Path $winui.Path $name)
+            $staged = Get-Item -LiteralPath (Join-Path $dist.Path $name)
+            if ($source.PSIsContainer -or $source.Length -eq 0 -or
+                $staged.PSIsContainer -or $staged.Length -ne $source.Length) {
+              throw "Invalid WinUI payload file: $name"
+            }
           }
 
       - name: Package the MyDesk MSI

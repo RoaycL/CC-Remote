@@ -1341,8 +1341,8 @@ LRESULT CALLBACK FileTransferIslandSubclassProc(HWND hwnd,
       }
       int max_left = client_w - 2 * cap_w;
       int max_right = client_w - cap_w;
-      if (client_pt.x >= max_left && client_pt.x < max_right &&
-          client_pt.y >= 0 && client_pt.y < title_h) {
+      if (MdWindowsBuild() >= 22000 && client_pt.x >= max_left &&
+          client_pt.x < max_right && client_pt.y >= 0 && client_pt.y < title_h) {
         return HTTRANSPARENT;
       }
     }
@@ -2378,12 +2378,10 @@ bool AttachFileTransfer(HWND owner_hwnd,
     std::wstring xaml = LoadXamlResource(IDR_FILE_TRANSFER_XAML);
     if (!xaml.empty()) {
       try {
-        root = MUXM::XamlReader::Load(xaml).try_as<MUXC::Grid>();
+        root = LoadEmbeddedXaml(xaml).try_as<MUXC::Grid>();
       } catch (const winrt::hresult_error& e) {
         LogHresult("FileTransferWindow.xaml parse failed; using fallback",
                    e.code());
-      } catch (...) {
-        LogDebug("FileTransferWindow.xaml parse failed; using fallback.");
       }
     }
     if (!root) {
@@ -2403,6 +2401,12 @@ bool AttachFileTransfer(HWND owner_hwnd,
     inst->source = source;
     inst->island_hwnd = island_hwnd;
     BindControls(*inst, root);
+    if (!inst->body_grid || !inst->min_btn || !inst->max_btn ||
+        !inst->close_btn || !inst->queue_rows_host ||
+        !inst->panes[0].ui.rows_host || !inst->panes[1].ui.rows_host) {
+      source.Close();
+      return false;
+    }
     ApplyTitleBarColors(*inst);
     RefreshAllChrome(*inst);
 
@@ -2443,7 +2447,7 @@ bool AttachFileTransfer(HWND owner_hwnd,
   return false;
 }
 
-void LayoutFileTransfer(HWND owner_hwnd,
+bool LayoutFileTransfer(HWND owner_hwnd,
                         int x,
                         int y,
                         int w,
@@ -2452,7 +2456,7 @@ void LayoutFileTransfer(HWND owner_hwnd,
                         bool maximized) {
   auto it = g_transfers.find(owner_hwnd);
   if (it == g_transfers.end() || !it->second || !it->second->source) {
-    return;
+    return false;
   }
   auto transfer = it->second;
   auto& inst = *transfer;
@@ -2464,10 +2468,11 @@ void LayoutFileTransfer(HWND owner_hwnd,
   }
   ApplyTitleBarColors(inst);
   if (!inst.island_hwnd) {
-    return;
+    return false;
   }
   try {
     auto bridge = inst.source.SiteBridge();
+    if (!bridge) return false;
     if (w > 0 && h > 0) {
       bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{x, y, w, h});
       if (inst.island_hwnd) {
@@ -2476,8 +2481,10 @@ void LayoutFileTransfer(HWND owner_hwnd,
     } else {
       bridge.Hide();
     }
+    return true;
   } catch (...) {
   }
+  return false;
 }
 
 void FocusFileTransfer(HWND owner_hwnd) {

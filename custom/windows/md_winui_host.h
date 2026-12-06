@@ -91,7 +91,7 @@ class MdWinuiHost {
   // Positions the sidebar and top bar islands (or collapses them to 0x0 when
   // !IsShellActive()) and writes the non-overlapping Flutter client rect to
   // |flutter_rect_out|.
-  void LayoutShell(HWND host_hwnd,
+  bool LayoutShell(HWND host_hwnd,
                    const RECT& client_rect,
                    RECT* flutter_rect_out);
 

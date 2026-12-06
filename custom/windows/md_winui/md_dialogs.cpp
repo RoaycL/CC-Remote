@@ -80,6 +80,7 @@ void TryLightTitleBar(HWND hwnd) {
   }
   BOOL dark = FALSE;
   set_attr(hwnd, 20, &dark, sizeof(dark));
+  if (MdWindowsBuild() < 22000) return;
   DWORD caption_bg = 0x00FFFFFF;
   DWORD caption_fg = 0x00262626;
   set_attr(hwnd, 35, &caption_bg, sizeof(caption_bg));

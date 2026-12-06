@@ -1,5 +1,7 @@
 #include "md_winui_host.h"
 
+#include "md_windows_version.h"
+
 #include <flutter/flutter_view_controller.h>
 #include <flutter/method_channel.h>
 #include <flutter/method_result_functions.h>
@@ -750,6 +752,35 @@ void ResetRuntimeFunctions(WinuiRuntime& rt) {
   rt.shutdown_fn = nullptr;
 }
 
+constexpr ULONGLONG kNativeAttachBudgetMs = 3000;
+
+bool CanUseWinuiDesktop() {
+  DWORD session = 0;
+  USEROBJECTFLAGS flags{};
+  DWORD needed = 0;
+  return MdWindowsBuild() >= 17763 &&
+         ProcessIdToSessionId(GetCurrentProcessId(), &session) && session != 0 &&
+         GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS,
+                                   &flags, sizeof(flags), &needed) &&
+         (flags.dwFlags & WSF_VISIBLE) != 0;
+}
+
+bool IsCompatibleWinui(const WinuiRuntime& rt) {
+  auto raw = std::unique_ptr<char, md_winui_free_fn>(
+      rt.call_fn("ping", "{}"), rt.free_fn);
+  flutter::EncodableValue parsed;
+  const auto* map = raw && MdWinuiHost::JsonToEncodable(raw.get(), &parsed)
+                        ? std::get_if<flutter::EncodableMap>(&parsed)
+                        : nullptr;
+  if (!map) return false;
+  auto abi = map->find(flutter::EncodableValue("abi"));
+  auto ok = map->find(flutter::EncodableValue("ok"));
+  const auto* version =
+      abi == map->end() ? nullptr : std::get_if<std::string>(&abi->second);
+  const auto* ready = ok == map->end() ? nullptr : std::get_if<bool>(&ok->second);
+  return ready && *ready && version && *version == MD_WINUI_ABI;
+}
+
 bool EnsureRuntimeLoaded(const wchar_t* app_name, md_winui_event_cb event_cb) {
   auto& rt = Runtime();
   if (rt.shutting_down) {
@@ -768,14 +799,31 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name, md_winui_event_cb event_cb) {
     return false;
   }
 
+  if (!CanUseWinuiDesktop()) return false;
+
   std::wstring dir = GetExecutableDirectory();
   if (dir.empty()) {
     return false;
   }
   std::wstring dll_path = dir + L"md_winui.dll";
 
+  for (const wchar_t* name : {L"Microsoft.UI.Xaml.dll",
+                              L"Microsoft.UI.Windowing.Core.dll",
+                              L"Microsoft.WindowsAppRuntime.dll"}) {
+    WIN32_FILE_ATTRIBUTE_DATA file{};
+    if (!GetFileAttributesExW((dir + name).c_str(), GetFileExInfoStandard,
+                              &file) ||
+        (file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (!file.nFileSizeHigh && !file.nFileSizeLow)) {
+      OutputDebugStringA("mydesk: incomplete WinUI payload; using Flutter UI.\n");
+      return false;
+    }
+  }
+
+  ULONGLONG started = GetTickCount64();
   rt.module = LoadLibraryExW(dll_path.c_str(), nullptr,
-                             LOAD_WITH_ALTERED_SEARCH_PATH);
+                             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                                 LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (!rt.module) {
     OutputDebugStringA("mydesk: md_winui.dll not loaded; using Flutter UI.\n");
     return false;
@@ -809,16 +857,19 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name, md_winui_event_cb event_cb) {
   if (!rt.init_fn || !rt.attach_fn || !rt.topbar_hwnd_fn || !rt.page_hwnd_fn ||
       !rt.layout_fn || !rt.layout_shell_fn || !rt.layout_page_fn ||
       !rt.set_event_callback_fn || !rt.call_fn || !rt.free_fn ||
-      !rt.pretranslate_fn || !rt.shutdown_fn) {
-    OutputDebugStringA("mydesk: md_winui.dll missing required W2 exports.\n");
+      !rt.pretranslate_fn || !rt.shutdown_fn || !IsCompatibleWinui(rt) ||
+      GetTickCount64() - started >= kNativeAttachBudgetMs) {
+    OutputDebugStringA("mydesk: md_winui.dll handshake failed; using Flutter UI.\n");
     FreeLibrary(rt.module);
     rt.module = nullptr;
     ResetRuntimeFunctions(rt);
     return false;
   }
 
-  if (rt.init_fn() == 0) {
-    OutputDebugStringA("mydesk: md_winui_init() failed; using Flutter UI.\n");
+  const bool initialized = rt.init_fn() != 0;
+  if (!initialized || GetTickCount64() - started >= kNativeAttachBudgetMs) {
+    OutputDebugStringA("mydesk: md_winui_init failed or returned late; using Flutter UI.\n");
+    if (initialized) rt.shutdown_fn();
     FreeLibrary(rt.module);
     rt.module = nullptr;
     ResetRuntimeFunctions(rt);
@@ -996,9 +1047,10 @@ bool LayoutSessionFileTransfer(SessionWindowState* session) {
   json.push_back('}');
   if (transfer->last_layout != json) {
     std::string reply;
-    if (RuntimeCall("fileTransferLayout", json, &reply) && IsOkReply(reply)) {
-      transfer->last_layout = std::move(json);
+    if (!RuntimeCall("fileTransferLayout", json, &reply) || !IsOkReply(reply)) {
+      return false;
     }
+    transfer->last_layout = std::move(json);
   }
 
   if (!HasSessionFileTransfer(*session) ||
@@ -1069,12 +1121,14 @@ bool LayoutSessionRemoteChrome(SessionWindowState* session) {
   json.push_back('}');
   if (session->last_chrome_layout != json) {
     std::string reply;
-    if (RuntimeCall("remoteChromeLayout", json, &reply) && IsOkReply(reply)) {
-      session->last_chrome_layout = std::move(json);
+    if (!RuntimeCall("remoteChromeLayout", json, &reply) || !IsOkReply(reply)) {
+      return false;
     }
+    session->last_chrome_layout = std::move(json);
   }
 
-  if (!HasSessionRemoteChrome(*session) || !IsWindow(session->view_hwnd)) {
+  if (!HasSessionRemoteChrome(*session) || !IsWindow(session->view_hwnd) ||
+      !IsWindow(session->chrome_hwnd)) {
     return false;
   }
   session->in_chrome_layout = true;
@@ -1194,8 +1248,8 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
             }
             int max_left = client_w - 2 * cap_w;
             int max_right = client_w - cap_w;
-            if (pt.x >= max_left && pt.x < max_right && pt.y >= 0 &&
-                pt.y < bar_h) {
+            if (MdWindowsBuild() >= 22000 && pt.x >= max_left &&
+                pt.x < max_right && pt.y >= 0 && pt.y < bar_h) {
               return HTMAXBUTTON;
             }
           }
@@ -1324,8 +1378,8 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
           }
           int max_left = client_w - 2 * cap_w;
           int max_right = client_w - cap_w;
-          if (pt.x >= max_left && pt.x < max_right && pt.y >= 0 &&
-              pt.y < title_h) {
+          if (MdWindowsBuild() >= 22000 && pt.x >= max_left &&
+              pt.x < max_right && pt.y >= 0 && pt.y < title_h) {
             return HTMAXBUTTON;
           }
         }
@@ -2137,11 +2191,13 @@ void HandleFileTransferMethodCall(
 
     std::string reply;
     flutter::EncodableValue parsed;
+    const ULONGLONG started = GetTickCount64();
     if (!RuntimeCall("fileTransferAttach",
                      MdWinuiHost::EncodableToJson(
                          flutter::EncodableValue(std::move(req))),
                      &reply) ||
         !IsOkReply(reply)) {
+      RuntimeCall("fileTransferDetach", MakeOwnerHwndJson(owner_hwnd));
       result->Success(flutter::EncodableValue(false));
       return;
     }
@@ -2176,7 +2232,9 @@ void HandleFileTransferMethodCall(
     session->ft_showing_flutter = false;
     session->ft_conflict_open = false;
 
-    if (!LayoutSessionFileTransfer(session.get())) {
+    if (GetTickCount64() - started >= kNativeAttachBudgetMs ||
+        !LayoutSessionFileTransfer(session.get()) ||
+        GetTickCount64() - started >= kNativeAttachBudgetMs) {
       if (session->file_transfer == transfer) {
         DetachSessionFileTransfer(session.get(), /*reply_pending=*/true,
                                   /*restore_view=*/true);
@@ -2420,12 +2478,14 @@ void HandleRemoteChromeMethodCall(
     std::string json =
         MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
     std::string reply;
+    const ULONGLONG started = GetTickCount64();
     bool ok = RuntimeCall("remoteChromePanel", json, &reply) && IsOkReply(reply);
-    if (!ok) {
+    if (!ok || GetTickCount64() - started >= kNativeAttachBudgetMs) {
       auto it = session->pending_chrome_panel_results.find(req_id);
       if (it != session->pending_chrome_panel_results.end()) {
         auto res = std::move(it->second);
         session->pending_chrome_panel_results.erase(it);
+        RuntimeCall("remoteChromePanelDismiss", json);
         if (res) {
           ReplyRemotePresentationUnavailable(owner_hwnd, *res);
         }
@@ -2717,11 +2777,13 @@ void HandleSessionMethodCall(
     req[flutter::EncodableValue("height")] = flutter::EncodableValue(height);
     std::string reply;
     flutter::EncodableValue parsed;
+    const ULONGLONG started = GetTickCount64();
     if (!RuntimeCall("remoteChromeAttach",
                      MdWinuiHost::EncodableToJson(
                          flutter::EncodableValue(std::move(req))),
                      &reply) ||
         !IsOkReply(reply)) {
+      RuntimeCall("remoteChromeDetach", MakeOwnerHwndJson(owner_hwnd));
       result->Success(flutter::EncodableValue(false));
       return;
     }
@@ -2752,7 +2814,9 @@ void HandleSessionMethodCall(
     session->chrome_hwnd = chrome_hwnd;
     session->chrome_logical_height = height;
     session->remote_chrome_attached = true;
-    if (!LayoutSessionRemoteChrome(session.get())) {
+    if (GetTickCount64() - started >= kNativeAttachBudgetMs ||
+        !LayoutSessionRemoteChrome(session.get()) ||
+        GetTickCount64() - started >= kNativeAttachBudgetMs) {
       if (!session->destroyed) {
         UnsubclassSessionRemoteChrome(session.get());
         RuntimeCall("remoteChromeDetach", MakeOwnerHwndJson(owner_hwnd));
@@ -2842,7 +2906,6 @@ void ShutdownProcessRuntime() {
   }
   ResetRuntimeFunctions(rt);
   rt.initialized = false;
-  rt.load_attempted = false;
   rt.shutting_down = false;
 }
 
@@ -3129,10 +3192,13 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
     rt.main_hwnd = host_hwnd;
   }
 
+  ULONGLONG started = GetTickCount64();
   sidebar_hwnd_ = rt.attach_fn(host_hwnd);
   topbar_hwnd_ = rt.topbar_hwnd_fn();
   page_hwnd_ = rt.page_hwnd_fn();
-  if (!sidebar_hwnd_ || !topbar_hwnd_ || !page_hwnd_) {
+  if (!IsWindow(sidebar_hwnd_) || !IsWindow(topbar_hwnd_) ||
+      !IsWindow(page_hwnd_) ||
+      GetTickCount64() - started >= kNativeAttachBudgetMs) {
     OutputDebugStringA("mydesk: md_winui_attach() failed; using Flutter UI.\n");
     Shutdown();
     return false;
@@ -3176,7 +3242,7 @@ void MdWinuiHost::AttachFileTransferProbe(flutter::BinaryMessenger* messenger) {
       });
 }
 
-void MdWinuiHost::LayoutShell(HWND host_hwnd,
+bool MdWinuiHost::LayoutShell(HWND host_hwnd,
                               const RECT& client_rect,
                               RECT* flutter_rect_out) {
   int left = static_cast<int>(client_rect.left);
@@ -3187,22 +3253,28 @@ void MdWinuiHost::LayoutShell(HWND host_hwnd,
   if (client_h < 0) client_h = 0;
 
   auto& rt = Runtime();
-  if (!IsAttached() || !rt.layout_shell_fn) {
-    if (flutter_rect_out) {
-      *flutter_rect_out = client_rect;
-    }
-    return;
-  }
+  if (flutter_rect_out) *flutter_rect_out = client_rect;
+  if (!IsAttached()) return false;
 
+  const auto fail_layout = [this] {
+    shell_active_ = false;
+    page_active_ = false;
+    HWND sidebar = std::exchange(sidebar_hwnd_, nullptr);
+    ShowWindow(sidebar, SW_HIDE);
+    ShowWindow(topbar_hwnd_, SW_HIDE);
+    ShowWindow(page_hwnd_, SW_HIDE);
+    return false;
+  };
+  if (!IsWindow(sidebar_hwnd_) || !IsWindow(topbar_hwnd_) ||
+      !IsWindow(page_hwnd_)) {
+    return fail_layout();
+  }
   if (!shell_active_) {
-    rt.layout_shell_fn(0, 0, 0, 0, 0, 0, 0, 0);
-    if (rt.layout_page_fn) {
-      rt.layout_page_fn(0, 0, 0, 0, 0);
+    if (!rt.layout_shell_fn(0, 0, 0, 0, 0, 0, 0, 0) ||
+        !rt.layout_page_fn(0, 0, 0, 0, 0)) {
+      return fail_layout();
     }
-    if (flutter_rect_out) {
-      *flutter_rect_out = client_rect;
-    }
-    return;
+    return true;
   }
 
   UINT dpi = QueryWindowDpi(host_hwnd ? host_hwnd : host_hwnd_);
@@ -3221,11 +3293,13 @@ void MdWinuiHost::LayoutShell(HWND host_hwnd,
   int right_w = client_w - sidebar_w;
   int body_h = client_h - topbar_h;
 
-  rt.layout_shell_fn(left, top, sidebar_w, client_h, left + sidebar_w, top,
-                     right_w, topbar_h);
-  if (rt.layout_page_fn) {
-    rt.layout_page_fn(left + sidebar_w, top + topbar_h, right_w, body_h,
-                      page_active_ ? 1 : 0);
+  const ULONGLONG started = GetTickCount64();
+  if (!rt.layout_shell_fn(left, top, sidebar_w, client_h, left + sidebar_w,
+                          top, right_w, topbar_h) ||
+      !rt.layout_page_fn(left + sidebar_w, top + topbar_h, right_w, body_h,
+                         page_active_ ? 1 : 0) ||
+      GetTickCount64() - started >= kNativeAttachBudgetMs) {
+    return fail_layout();
   }
 
   if (flutter_rect_out) {
@@ -3234,6 +3308,7 @@ void MdWinuiHost::LayoutShell(HWND host_hwnd,
     flutter_rect_out->right = left + sidebar_w + right_w;
     flutter_rect_out->bottom = top + topbar_h + body_h;
   }
+  return true;
 }
 
 bool MdWinuiHost::Call(const char* method,

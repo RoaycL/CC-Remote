@@ -9507,6 +9507,32 @@ def patch_windows_native(overlay, brand):
             '}\n',
         )
     )
+    startup_attach = (
+        '  if (enable_native_shell_) {\n'
+        '    auto host = std::make_unique<MdWinuiHost>();\n'
+        f'    if (host->Attach(GetHandle(), L"{name}", "{display_utf8}")) {{\n'
+        '      winui_host_ = std::move(host);\n'
+        '    }\n'
+        '  }\n'
+    )
+    w5_flutter_first = w5_on_create.replace(
+        startup_attach + '\n', '',
+    ).replace(
+        '  winui_host_->LayoutShell(GetHandle(), frame, &flutter_rect);\n',
+        '  bool laid_out = winui_host_->LayoutShell(GetHandle(), frame, &flutter_rect);\n',
+    ).replace(
+        '          flutter_controller_->ForceRedraw();\n',
+        '          ForceChildRefresh(flutter_hwnd);\n'
+        '          flutter_controller_->ForceRedraw();\n',
+    ).replace(
+        '}\n\n'
+        'bool FlutterWindow::OnCreate() {',
+        '  if (!laid_out && native_channel_) {\n'
+        '    native_channel_->InvokeMethod("shellFallback", nullptr);\n'
+        '  }\n'
+        '}\n\n'
+        'bool FlutterWindow::OnCreate() {',
+    )
     overlay.literal(
         cpp, "construct FlutterWindow with native shell opt-in and attach island",
         'FlutterWindow::FlutterWindow(const flutter::DartProject& project)\n'
@@ -9529,8 +9555,8 @@ def patch_windows_native(overlay, brand):
         '  if (!flutter_controller_->engine() || !flutter_controller_->view()) {\n'
         '    return false;\n'
         '  }',
-        w5_on_create,
-        previous=(w1_on_create, w2_on_create, w4_on_create),
+        w5_flutter_first,
+        previous=(w1_on_create, w2_on_create, w4_on_create, w5_on_create),
     )
     overlay.literal(
         cpp, "register mydesk/native channel for desktop_multi_window session windows",
@@ -10070,11 +10096,23 @@ def patch_windows_native(overlay, brand):
         '        flutter_controller_->engine()->messenger());\n',
         1,
     )
+    child_content = '  SetChildContent(flutter_controller_->view()->GetNativeWindow());\n'
+    flutter_first_channel = (
+        child_content + startup_attach +
+        w7_channel.replace(child_content, '').replace(
+            '            UpdateContentLayout();\n'
+            '          }\n'
+            '          result->Success(flutter::EncodableValue(ok));\n',
+            '            UpdateContentLayout();\n'
+            '          }\n'
+            '          result->Success(flutter::EncodableValue(ok && winui_host_->IsAttached()));\n',
+        )
+    )
     overlay.literal(
         cpp, "register mydesk/native channel and lay out island beside Flutter",
-        '  SetChildContent(flutter_controller_->view()->GetNativeWindow());\n',
-        w7_channel,
-        previous=(w1_channel, w2_channel, w3_channel, w4_channel),
+        child_content,
+        flutter_first_channel,
+        previous=(w1_channel, w2_channel, w3_channel, w4_channel, w7_channel),
     )
     w0_on_destroy = (
         'void FlutterWindow::OnDestroy() {\n'

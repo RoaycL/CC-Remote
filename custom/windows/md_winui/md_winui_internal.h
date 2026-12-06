@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../md_windows_version.h"
+
 #include "pch.h"
 #include "md_json.h"
 #include "md_symbols.h"
@@ -131,6 +133,8 @@ bool IsShellBlocked();
 HMODULE GetDllModule();
 HWND GetHostHwnd();
 std::wstring LoadXamlResource(int resource_id);
+winrt::Windows::Foundation::IInspectable LoadEmbeddedXaml(
+    const std::wstring& xaml);
 void EmitSettingsEvent(std::string_view id,
                        std::string_view raw_json_value = {});
 void EmitSheetEvent(std::string_view sheet_token,
@@ -235,7 +239,7 @@ bool GetRemotePanelAnchor(HWND owner_hwnd,
                           MUX::FrameworkElement* out_anchor,
                           bool* out_align_right);
 bool CanShowRemoteFormSheet(HWND owner_hwnd, std::string_view session_id);
-void LayoutRemoteChrome(HWND owner_hwnd,
+bool LayoutRemoteChrome(HWND owner_hwnd,
                         int x,
                         int y,
                         int w,
@@ -281,7 +285,7 @@ bool AttachFileTransfer(HWND owner_hwnd,
                         HWND view_hwnd,
                         const MdJsonValue& args,
                         HWND* out_island_hwnd);
-void LayoutFileTransfer(HWND owner_hwnd,
+bool LayoutFileTransfer(HWND owner_hwnd,
                         int x,
                         int y,
                         int w,

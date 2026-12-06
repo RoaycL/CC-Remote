@@ -1,5 +1,8 @@
 #include "pch.h"
 
+#include <cwchar>
+#include <delayimp.h>
+
 #define MD_WINUI_EXPORTS
 #include "md_json.h"
 #include "md_symbols.h"
@@ -317,7 +320,9 @@ void ResolveContentPreTranslate() {
   }
   HMODULE mod = GetModuleHandleW(L"Microsoft.UI.Windowing.Core.dll");
   if (!mod) {
-    mod = LoadLibraryW(L"Microsoft.UI.Windowing.Core.dll");
+    mod = LoadLibraryExW(L"Microsoft.UI.Windowing.Core.dll", nullptr,
+                         LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                             LOAD_LIBRARY_SEARCH_SYSTEM32);
     g_state.windowing_core_owned = mod;
   }
   if (mod) {
@@ -327,6 +332,28 @@ void ResolveContentPreTranslate() {
   if (!g_state.content_pretranslate) {
     LogDebug("ContentPreTranslateMessage could not be resolved.");
   }
+}
+
+int CALLBACK FoundFont(const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM found) {
+  *reinterpret_cast<bool*>(found) = true;
+  return 0;
+}
+
+const wchar_t* IconFontName() {
+  static const wchar_t* name = [] {
+    bool found = false;
+    HDC dc = GetDC(nullptr);
+    if (dc) {
+      LOGFONTW font{};
+      font.lfCharSet = DEFAULT_CHARSET;
+      wcscpy_s(font.lfFaceName, L"Segoe Fluent Icons");
+      EnumFontFamiliesExW(dc, &font, FoundFont,
+                          reinterpret_cast<LPARAM>(&found), 0);
+      ReleaseDC(nullptr, dc);
+    }
+    return found ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
+  }();
+  return name;
 }
 
 std::wstring LoadXamlResourceImpl(int resource_id) {
@@ -365,7 +392,14 @@ std::wstring LoadXamlResourceImpl(int resource_id) {
       utf8.remove_prefix(close + 2);
     }
   }
-  return Utf8ToWide(utf8);
+  auto xaml = Utf8ToWide(utf8);
+  constexpr std::wstring_view fonts = L"Segoe Fluent Icons, Segoe MDL2 Assets";
+  size_t pos = 0;
+  while ((pos = xaml.find(fonts, pos)) != std::wstring::npos) {
+    xaml.replace(pos, fonts.size(), IconFontName());
+    pos += std::wcslen(IconFontName());
+  }
+  return xaml;
 }
 
 // Forward declarations for image refresh callbacks.
@@ -1505,15 +1539,15 @@ void UpdateDimOverlays() {
 bool TryApplyBackdrop(MUXH::DesktopWindowXamlSource const& source,
                       MUXC::Grid const& root_grid) {
   bool mica_active = false;
-  if (MUCSB::MicaController::IsSupported()) {
-    try {
+  try {
+    if (MdWindowsBuild() >= 22000 && MUCSB::MicaController::IsSupported()) {
       MUXMedia::MicaBackdrop mica;
       mica.Kind(MUCSB::MicaKind::Base);
       source.SystemBackdrop(mica);
       mica_active = true;
-    } catch (const winrt::hresult_error& e) {
-      LogHresult("MicaBackdrop unavailable; falling back to solid", e.code());
     }
+  } catch (...) {
+    LogDebug("MicaBackdrop unavailable; using solid chrome.");
   }
   if (root_grid) {
     root_grid.Background(Brush(mica_active ? kColorTransparent : kColorChrome));
@@ -1524,9 +1558,9 @@ bool TryApplyBackdrop(MUXH::DesktopWindowXamlSource const& source,
 void LayoutOneSource(MUXH::DesktopWindowXamlSource const& source,
                      IslandLayout& layout,
                      int x, int y, int w, int h, bool visible = true) {
-  if (!source) return;
+  if (!source) winrt::throw_hresult(E_FAIL);
   auto bridge = source.SiteBridge();
-  if (!bridge) return;
+  if (!bridge) winrt::throw_hresult(E_FAIL);
 
   const bool has_area = w > 0 && h > 0;
   const auto rect = has_area ? winrt::Windows::Graphics::RectInt32{x, y, w, h}
@@ -1687,7 +1721,7 @@ MUXMedia::FontFamily UiFont() {
 }
 
 MUXMedia::FontFamily IconFont() {
-  return MUXMedia::FontFamily(L"Segoe Fluent Icons, Segoe MDL2 Assets");
+  return MUXMedia::FontFamily(IconFontName());
 }
 
 MUXMedia::SolidColorBrush Brush(WUI::Color c) {
@@ -2001,6 +2035,38 @@ HWND GetHostHwnd() {
 
 std::wstring LoadXamlResource(int resource_id) {
   return LoadXamlResourceImpl(resource_id);
+}
+
+__declspec(noinline) static void LoadXamlObject(
+    const winrt::hstring* xaml, winrt::Windows::Foundation::IInspectable* out) {
+  *out = MUXM::XamlReader::Load(*xaml);
+}
+
+static bool TryLoadXamlObject(
+    const winrt::hstring* xaml, winrt::Windows::Foundation::IInspectable* out) {
+  __try {
+    LoadXamlObject(xaml, out);
+    return true;
+  } __except (GetExceptionCode() == VcppException(ERROR_SEVERITY_ERROR,
+                                                 ERROR_MOD_NOT_FOUND) ||
+                       GetExceptionCode() == VcppException(ERROR_SEVERITY_ERROR,
+                                                          ERROR_PROC_NOT_FOUND)
+                   ? EXCEPTION_EXECUTE_HANDLER
+                   : EXCEPTION_CONTINUE_SEARCH) {
+    return false;
+  }
+}
+
+winrt::Windows::Foundation::IInspectable LoadEmbeddedXaml(
+    const std::wstring& xaml) {
+  const winrt::hstring text{xaml};
+  winrt::Windows::Foundation::IInspectable result{nullptr};
+  if (!TryLoadXamlObject(&text, &result)) {
+    LogDebug("Embedded XAML could not load a WinUI dependency.");
+    struct MissingXamlDependency {};
+    throw MissingXamlDependency{};
+  }
+  return result;
 }
 
 void EmitSettingsEvent(std::string_view id, std::string_view raw_json_value) {
@@ -2354,20 +2420,11 @@ MD_WINUI_API int md_winui_init(void) {
     return 1;
   }
 
-  TryActivateDllManifest();
-
-  HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-  if (hr == S_OK) {
-    g_state.com_initialized = true;
-  } else if (hr == S_FALSE) {
-    g_state.com_initialized = false;
-  } else {
-    LogHresult("CoInitializeEx(STA) failed", hr);
-    DeactivateDllManifest();
-    return 0;
-  }
-
   try {
+    TryActivateDllManifest();
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    winrt::check_hresult(hr);
+    g_state.com_initialized = true;
     // Dispatcher and XAML callbacks can outlive asynchronous queue shutdown.
     HMODULE pinned_module = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -2384,25 +2441,14 @@ MD_WINUI_API int md_winui_init(void) {
     g_state.dispatcher_controller =
         MUD::DispatcherQueueController::CreateOnCurrentThread();
 
-    try {
+    if (!MUX::Application::Current()) {
       g_state.app = winrt::make_self<MdXamlApplication>();
       g_state.app->RequestedTheme(MUX::ApplicationTheme::Light);
-    } catch (const winrt::hresult_error& e) {
-      LogHresult("MdXamlApplication creation skipped", e.code());
-      g_state.app = nullptr;
     }
-
     g_state.xaml_manager = MUXH::WindowsXamlManager::InitializeForCurrentThread();
-
-    try {
-      auto app = MUX::Application::Current();
-      if (app) {
-        app.Resources().MergedDictionaries().Append(
-            MUXC::XamlControlsResources());
-      }
-    } catch (const winrt::hresult_error& e) {
-      LogHresult("Merging XamlControlsResources failed", e.code());
-    }
+    auto app = MUX::Application::Current();
+    if (!app || !g_state.xaml_manager) winrt::throw_hresult(E_FAIL);
+    app.Resources().MergedDictionaries().Append(MUXC::XamlControlsResources());
 
     ResolveContentPreTranslate();
     g_state.initialized = true;
@@ -2423,15 +2469,15 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     return nullptr;
   }
 
-  DetachIslands();
-  g_state.session_windows.clear();
-
   try {
+    DetachIslands();
+    g_state.session_windows.clear();
     winrt::Microsoft::UI::WindowId host_id =
         winrt::Microsoft::UI::GetWindowIdFromWindow(host);
 
     // 1. Create and populate Sidebar island.
-    MUXH::DesktopWindowXamlSource sidebar_source;
+    auto& sidebar_source = g_state.sidebar_source;
+    sidebar_source = MUXH::DesktopWindowXamlSource();
     sidebar_source.Initialize(host_id);
 
     MUX::FrameworkElement sidebar_fe{nullptr};
@@ -2439,7 +2485,7 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     if (!sidebar_xaml.empty()) {
       try {
         sidebar_fe =
-            MUXM::XamlReader::Load(sidebar_xaml).try_as<MUX::FrameworkElement>();
+            LoadEmbeddedXaml(sidebar_xaml).try_as<MUX::FrameworkElement>();
       } catch (const winrt::hresult_error& e) {
         LogHresult("XamlReader::Load(Sidebar.xaml) failed; using fallback",
                    e.code());
@@ -2466,6 +2512,9 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     g_state.sidebar_dim_overlay =
         sidebar_fe.FindName(L"SidebarDimOverlay").try_as<MUXC::Border>();
 
+    if (!g_state.sidebar_root || !g_state.sections_host || !g_state.brand_drag_area) {
+      return nullptr;
+    }
     if (g_state.brand_title_text) {
       g_state.brand_title_text.Text(Utf8ToWide(g_state.brand_name));
     }
@@ -2488,21 +2537,20 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     auto sidebar_bridge = sidebar_source.SiteBridge();
     if (!sidebar_bridge) {
       LogDebug("Sidebar SiteBridge() returned null.");
-      sidebar_source.Close();
       return nullptr;
     }
     HWND sidebar_hwnd =
         winrt::Microsoft::UI::GetWindowFromWindowId(sidebar_bridge.WindowId());
     if (!sidebar_hwnd) {
       LogDebug("GetWindowFromWindowId(sidebar) returned null.");
-      sidebar_source.Close();
       return nullptr;
     }
     sidebar_bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
     sidebar_bridge.Hide();
 
     // 2. Create and populate TopBar island.
-    MUXH::DesktopWindowXamlSource topbar_source;
+    auto& topbar_source = g_state.topbar_source;
+    topbar_source = MUXH::DesktopWindowXamlSource();
     topbar_source.Initialize(host_id);
 
     MUX::FrameworkElement topbar_fe{nullptr};
@@ -2510,7 +2558,7 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     if (!topbar_xaml.empty()) {
       try {
         topbar_fe =
-            MUXM::XamlReader::Load(topbar_xaml).try_as<MUX::FrameworkElement>();
+            LoadEmbeddedXaml(topbar_xaml).try_as<MUX::FrameworkElement>();
       } catch (const winrt::hresult_error& e) {
         LogHresult("XamlReader::Load(TopBar.xaml) failed; using fallback",
                    e.code());
@@ -2546,6 +2594,10 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     g_state.topbar_dim_overlay =
         topbar_fe.FindName(L"TopBarDimOverlay").try_as<MUXC::Border>();
 
+    if (!g_state.topbar_root || !g_state.topbar_drag_area ||
+        !g_state.tools_host || !g_state.min_button || !g_state.close_button) {
+      return nullptr;
+    }
     if (g_state.topbar_drag_area) {
       g_state.topbar_drag_revoker = g_state.topbar_drag_area.PointerPressed(
           winrt::auto_revoke,
@@ -2620,23 +2672,20 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     auto topbar_bridge = topbar_source.SiteBridge();
     if (!topbar_bridge) {
       LogDebug("TopBar SiteBridge() returned null.");
-      topbar_source.Close();
-      sidebar_source.Close();
       return nullptr;
     }
     HWND topbar_hwnd =
         winrt::Microsoft::UI::GetWindowFromWindowId(topbar_bridge.WindowId());
     if (!topbar_hwnd) {
       LogDebug("GetWindowFromWindowId(topbar) returned null.");
-      topbar_source.Close();
-      sidebar_source.Close();
       return nullptr;
     }
     topbar_bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
     topbar_bridge.Hide();
 
     // 3. Create and populate PageHost island (W2 native pages).
-    MUXH::DesktopWindowXamlSource page_source;
+    auto& page_source = g_state.page_source;
+    page_source = MUXH::DesktopWindowXamlSource();
     page_source.Initialize(host_id);
 
     MUX::FrameworkElement page_fe{nullptr};
@@ -2644,7 +2693,7 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     if (!page_xaml.empty()) {
       try {
         page_fe =
-            MUXM::XamlReader::Load(page_xaml).try_as<MUX::FrameworkElement>();
+            LoadEmbeddedXaml(page_xaml).try_as<MUX::FrameworkElement>();
       } catch (const winrt::hresult_error& e) {
         LogHresult("XamlReader::Load(PageHost.xaml) failed; using fallback",
                    e.code());
@@ -2658,10 +2707,6 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
       InitPageHost(page_fe);
     } catch (const winrt::hresult_error& e) {
       LogHresult("PageHost initialization failed", e.code());
-      DetachPageHost();
-      page_source.Close();
-      topbar_source.Close();
-      sidebar_source.Close();
       return nullptr;
     }
 
@@ -2676,9 +2721,6 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     if (!page_bridge) {
       LogDebug("PageHost SiteBridge() returned null.");
       DetachPageHost();
-      page_source.Close();
-      topbar_source.Close();
-      sidebar_source.Close();
       return nullptr;
     }
     HWND page_hwnd =
@@ -2686,17 +2728,11 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     if (!page_hwnd) {
       LogDebug("GetWindowFromWindowId(page) returned null.");
       DetachPageHost();
-      page_source.Close();
-      topbar_source.Close();
-      sidebar_source.Close();
       return nullptr;
     }
     page_bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
     page_bridge.Hide();
 
-    g_state.sidebar_source = std::move(sidebar_source);
-    g_state.topbar_source = std::move(topbar_source);
-    g_state.page_source = std::move(page_source);
     g_state.host_hwnd = host;
     g_state.sidebar_hwnd = sidebar_hwnd;
     g_state.topbar_hwnd = topbar_hwnd;
@@ -2712,8 +2748,6 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     LogDebug("md_winui_attach failed with unknown exception.");
   }
 
-  DetachIslands();
-  g_state.session_windows.clear();
   return nullptr;
 }
 
@@ -2734,7 +2768,7 @@ MD_WINUI_API void md_winui_layout(int x, int y, int w, int h) {
   }
 }
 
-MD_WINUI_API void md_winui_layout_shell(int sidebar_x,
+MD_WINUI_API int md_winui_layout_shell(int sidebar_x,
                                         int sidebar_y,
                                         int sidebar_w,
                                         int sidebar_h,
@@ -2747,19 +2781,25 @@ MD_WINUI_API void md_winui_layout_shell(int sidebar_x,
                     sidebar_y, sidebar_w, sidebar_h);
     LayoutOneSource(g_state.topbar_source, g_state.topbar_layout, topbar_x,
                     topbar_y, topbar_w, topbar_h);
-  } catch (const winrt::hresult_error& e) {
-    LogHresult("md_winui_layout_shell failed", e.code());
+    return 1;
   } catch (...) {
+    LogDebug("md_winui_layout_shell failed.");
+    g_state.shell_on = false;
+    g_state.hide_flutter = false;
+    return 0;
   }
 }
 
-MD_WINUI_API void md_winui_layout_page(int x, int y, int w, int h, int visible) {
+MD_WINUI_API int md_winui_layout_page(int x, int y, int w, int h, int visible) {
   try {
     LayoutOneSource(g_state.page_source, g_state.page_layout,
                     x, y, w, h, visible != 0);
-  } catch (const winrt::hresult_error& e) {
-    LogHresult("md_winui_layout_page failed", e.code());
+    return 1;
   } catch (...) {
+    LogDebug("md_winui_layout_page failed.");
+    g_state.shell_on = false;
+    g_state.hide_flutter = false;
+    return 0;
   }
 }
 
@@ -3038,15 +3078,16 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
         HWND owner = parse_owner_hwnd(args);
         if (owner) {
-          LayoutRemoteChrome(
+          const bool laid_out = LayoutRemoteChrome(
               owner, static_cast<int>(args.GetInt("x", 0)),
               static_cast<int>(args.GetInt("y", 0)),
               static_cast<int>(args.GetInt("w", 0)),
               static_cast<int>(args.GetInt("h", 0)),
               args.GetBool("maximized", false));
+          return AllocUtf8(laid_out ? "{\"ok\":true}" : "{\"ok\":false}");
         }
       }
-      return AllocUtf8("{\"ok\":true}");
+      return AllocUtf8("{\"ok\":false}");
     }
 
     if (name == "remoteChromeSnapshot") {
@@ -3238,16 +3279,17 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
         HWND owner = parse_owner_hwnd(args);
         if (owner) {
-          LayoutFileTransfer(
+          const bool laid_out = LayoutFileTransfer(
               owner, static_cast<int>(args.GetInt("x", 0)),
               static_cast<int>(args.GetInt("y", 0)),
               static_cast<int>(args.GetInt("w", 0)),
               static_cast<int>(args.GetInt("h", 0)),
               args.GetBool("titleOnly", false),
               args.GetBool("maximized", false));
+          return AllocUtf8(laid_out ? "{\"ok\":true}" : "{\"ok\":false}");
         }
       }
-      return AllocUtf8("{\"ok\":true}");
+      return AllocUtf8("{\"ok\":false}");
     }
 
     if (name == "fileTransferFocus") {
@@ -3512,7 +3554,8 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
     }
 
     if (name == "ping") {
-      std::string reply = "{\"ok\":true,\"phase\":\"W8\",\"attached\":";
+      std::string reply = "{\"ok\":true,\"phase\":\"W8\",\"abi\":\""
+                          MD_WINUI_ABI "\",\"attached\":";
       reply += (g_state.sidebar_hwnd && g_state.topbar_hwnd && g_state.page_hwnd)
                    ? "true"
                    : "false";
@@ -3584,15 +3627,16 @@ MD_WINUI_API int md_winui_pretranslate(MSG* msg) {
   if (!msg || !g_state.initialized || !g_state.content_pretranslate) {
     return 0;
   }
-  if (!g_state.shell_on && !IsSettingsWindowOpen() && !IsAnyDialogWindowOpen() &&
-      !HasAnyRemoteChrome() && !HasAnyFileTransfer() && !HasAnySessionSheet()) {
-    return 0;
-  }
-  if (IsRemoteChromeFlutterViewHwnd(msg->hwnd) ||
-      IsFileTransferFlutterViewHwnd(msg->hwnd)) {
-    return 0;
-  }
   try {
+    if (!g_state.shell_on && !IsSettingsWindowOpen() &&
+        !IsAnyDialogWindowOpen() && !HasAnyRemoteChrome() &&
+        !HasAnyFileTransfer() && !HasAnySessionSheet()) {
+      return 0;
+    }
+    if (IsRemoteChromeFlutterViewHwnd(msg->hwnd) ||
+        IsFileTransferFlutterViewHwnd(msg->hwnd)) {
+      return 0;
+    }
     return g_state.content_pretranslate(msg) ? 1 : 0;
   } catch (...) {
     return 0;
@@ -3608,7 +3652,11 @@ MD_WINUI_API void md_winui_shutdown(void) {
   g_state.event_cb = nullptr;
   g_state.event_ctx = nullptr;
 
-  DetachIslands();
+  try {
+    DetachIslands();
+  } catch (...) {
+    LogDebug("WinUI island cleanup failed.");
+  }
   g_state.session_windows.clear();
 
   if (g_state.xaml_manager) {

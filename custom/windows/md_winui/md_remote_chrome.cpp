@@ -930,7 +930,8 @@ LRESULT CALLBACK ChromeIslandSubclassProc(HWND hwnd,
         }
         int max_left = client_w - 2 * cap_w;
         int max_right = client_w - cap_w;
-        if (pt.x >= max_left && pt.x < max_right && pt.y >= 0 && pt.y < bar_h) {
+        if (MdWindowsBuild() >= 22000 && pt.x >= max_left &&
+            pt.x < max_right && pt.y >= 0 && pt.y < bar_h) {
           return HTTRANSPARENT;
         }
       }
@@ -1037,7 +1038,7 @@ bool AttachRemoteChrome(HWND owner_hwnd,
     std::wstring xaml = LoadXamlResource(IDR_REMOTE_CHROME_XAML);
     if (!xaml.empty()) {
       try {
-        root_fe = MUXM::XamlReader::Load(xaml).try_as<MUX::FrameworkElement>();
+        root_fe = LoadEmbeddedXaml(xaml).try_as<MUX::FrameworkElement>();
       } catch (const winrt::hresult_error& e) {
         LogHresult("RemoteChrome.xaml parse failed; using C++ fallback",
                    e.code());
@@ -1305,7 +1306,7 @@ bool AttachRemoteChrome(HWND owner_hwnd,
   return false;
 }
 
-void LayoutRemoteChrome(HWND owner_hwnd,
+bool LayoutRemoteChrome(HWND owner_hwnd,
                         int x,
                         int y,
                         int w,
@@ -1313,7 +1314,7 @@ void LayoutRemoteChrome(HWND owner_hwnd,
                         bool maximized) {
   auto it = g_chromes.find(owner_hwnd);
   if (it == g_chromes.end() || !it->second) {
-    return;
+    return false;
   }
   auto chrome = it->second;
   RemoteChromeInstance& c = *chrome;
@@ -1322,12 +1323,12 @@ void LayoutRemoteChrome(HWND owner_hwnd,
     UpdateMaximizeVisual(c);
   }
   if (!c.source) {
-    return;
+    return false;
   }
   try {
     auto bridge = c.source.SiteBridge();
     if (!bridge) {
-      return;
+      return false;
     }
     if (w <= 0 || h <= 0) {
       bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
@@ -1336,10 +1337,12 @@ void LayoutRemoteChrome(HWND owner_hwnd,
       bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{x, y, w, h});
       bridge.Show();
     }
+    return true;
   } catch (const winrt::hresult_error& e) {
     LogHresult("LayoutRemoteChrome failed", e.code());
   } catch (...) {
   }
+  return false;
 }
 
 void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {

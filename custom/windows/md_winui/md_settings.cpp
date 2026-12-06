@@ -123,6 +123,7 @@ void TryStyleTitleBarLight(HWND hwnd) {
   set_attr(hwnd, 20, &dark, sizeof(dark));
   // Win11 22000+: DWMWA_CAPTION_COLOR (35) = #FFFFFF, DWMWA_TEXT_COLOR (36) = #262626.
   // Silently ignored on Windows 10.
+  if (MdWindowsBuild() < 22000) return;
   DWORD caption_bg = 0x00FFFFFF;
   DWORD caption_fg = 0x00262626;
   set_attr(hwnd, 35, &caption_bg, sizeof(caption_bg));
@@ -155,14 +156,14 @@ void CopyOwnerWindowIcons(HWND settings_hwnd, HWND owner_hwnd) {
   }
 }
 
-void LayoutSettingsIsland(HWND hwnd) {
+bool LayoutSettingsIsland(HWND hwnd) {
   if (!hwnd || !g_settings.source) {
-    return;
+    return false;
   }
   try {
     RECT rc{};
     if (!GetClientRect(hwnd, &rc)) {
-      return;
+      return false;
     }
     int w = std::max(0, static_cast<int>(rc.right - rc.left));
     int h = std::max(0, static_cast<int>(rc.bottom - rc.top));
@@ -170,11 +171,13 @@ void LayoutSettingsIsland(HWND hwnd) {
     if (bridge) {
       bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, w, h});
       bridge.Show();
+      return true;
     }
   } catch (const winrt::hresult_error& e) {
     LogHresult("LayoutSettingsIsland failed", e.code());
   } catch (...) {
   }
+  return false;
 }
 
 bool IsHwndOrChild(HWND parent, HWND target) {
@@ -1335,7 +1338,7 @@ bool CreateSettingsWindow(std::string_view title_utf8) {
     std::wstring xaml = LoadXamlResource(IDR_SETTINGS_XAML);
     if (!xaml.empty()) {
       try {
-        fe = MUXM::XamlReader::Load(xaml).try_as<MUX::FrameworkElement>();
+        fe = LoadEmbeddedXaml(xaml).try_as<MUX::FrameworkElement>();
       } catch (const winrt::hresult_error& e) {
         LogHresult("XamlReader::Load(SettingsWindow.xaml) failed; using fallback",
                    e.code());
@@ -1397,10 +1400,7 @@ bool CreateSettingsWindow(std::string_view title_utf8) {
     g_settings.hwnd = hwnd;
     g_settings.island_hwnd = island_hwnd;
     g_settings.source = std::move(source);
-    g_settings.open = true;
-    g_settings.hidden_for_modal = false;
-    LayoutSettingsIsland(hwnd);
-    return true;
+    if (LayoutSettingsIsland(hwnd)) return true;
   } catch (const winrt::hresult_error& e) {
     LogHresult("CreateSettingsWindow failed", e.code());
   } catch (...) {
@@ -1418,17 +1418,20 @@ bool ShowSettingsWindow(const MdJsonValue& state) {
   if (!state.IsObject()) {
     return false;
   }
-  bool newly_created = false;
-  if (!g_settings.hwnd || !IsWindow(g_settings.hwnd)) {
-    if (!CreateSettingsWindow(state.GetString("title"))) {
-      return false;
-    }
-    newly_created = true;
+  if ((!g_settings.hwnd || !IsWindow(g_settings.hwnd)) &&
+      !CreateSettingsWindow(state.GetString("title"))) {
+    return false;
   }
 
+  try {
+    UpdateSettingsWindow(state);
+  } catch (...) {
+    LogDebug("Settings presentation failed; using Flutter.");
+    CloseSettingsWindow(/*emit_closed=*/false);
+    return false;
+  }
   g_settings.open = true;
   g_settings.hidden_for_modal = false;
-  UpdateSettingsWindow(state);
 
   if (IsIconic(g_settings.hwnd)) {
     ShowWindow(g_settings.hwnd, SW_RESTORE);
@@ -1436,9 +1439,6 @@ bool ShowSettingsWindow(const MdJsonValue& state) {
     ShowWindow(g_settings.hwnd, SW_SHOW);
   }
   SetForegroundWindow(g_settings.hwnd);
-  if (newly_created) {
-    LayoutSettingsIsland(g_settings.hwnd);
-  }
   return true;
 }
 
