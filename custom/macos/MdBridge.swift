@@ -116,7 +116,9 @@ public final class MdBridge {
         }
     }
 
-    public init() {}
+    /// One instance only: the Rust side has a single global callback slot, and
+    /// the callback context is unretained (the shared instance lives forever).
+    private init() {}
 
     deinit {
         lock.lock()
