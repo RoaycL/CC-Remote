@@ -36,6 +36,7 @@ class MdRemoteChrome {
       bind.mainGetLocalOption(key: 'md-native-remote-chrome') == 'Y';
 
   static Future<void> attach() async {
+    MdRemotePanels.enabled = false;
     if (isWindows && (!mdNativeAvailable || kUseCompatibleUiMode)) {
       return;
     }
@@ -68,6 +69,21 @@ class MdRemoteChrome {
   }
 
   static Future<void> restoreCanvas() => _send<void>('canvas');
+
+  static Future<({bool available, int? value})> _sendPanel(
+      Map<String, Object?> args) async {
+    try {
+      return (
+        available: true,
+        value: await _channel.invokeMethod<int>('panel', args),
+      );
+    } on PlatformException catch (error) {
+      debugPrint('Native remote chrome panel: $error');
+      return (available: false, value: null);
+    } on MissingPluginException {
+      return (available: false, value: null);
+    }
+  }
 
   static Future<T?> _send<T>(String method, [Object? args]) async {
     try {
@@ -248,27 +264,38 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         : Future.value();
 
     final ready = ffi != null && ffi.ffiModel.waitForFirstImage.isFalse;
-    Future<int?> presentPanel(Map<String, Object?> state) =>
-        !panelCurrent() || ffi == null
-            ? Future.value()
-            : mdWhileRemoteUnblocked(
-                ffi,
-                panelCurrent,
-                () => MdRemoteChrome._send<int>('panel', {
-                  ...state,
-                  'sessionID': sessionID,
-                  'close': translate('Close'),
-                }),
-                () => unawaited(MdRemoteChrome._send<void>(
-                    'panelDismiss', {'sessionID': sessionID})),
-              );
+    Future<int?> presentPanel(Map<String, Object?> state,
+        {bool isInfo = false}) async {
+      if (!panelCurrent() || ffi == null) return null;
+      final res = await mdWhileRemoteUnblocked(
+        ffi,
+        panelCurrent,
+        () => MdRemoteChrome._sendPanel({
+          ...state,
+          'sessionID': sessionID,
+          'close': translate('Close'),
+        }),
+        () => unawaited(MdRemoteChrome._send<void>(
+            'panelDismiss', {'sessionID': sessionID})),
+      );
+      if (res.available) return res.value;
+      if (!isWindows || !panelCurrent() || !mounted) return null;
+      if (isInfo) {
+        await showMdConnectionInfoDialog(context, ffi, session);
+        return null;
+      }
+      final items = state['items'];
+      return present(items is List
+          ? items.whereType<Map<String, Object?>>().toList()
+          : const []);
+    }
 
     if (panels && !unblocked()) return;
     if (panels && action == 'info' && ready) {
       await showMdNativeConnectionInfo(
         ffi,
         session,
-        present: presentPanel,
+        present: (state) => presentPanel(state, isInfo: true),
         update: (state) => MdRemoteChrome._send<void>(
             'panelUpdate', {...state, 'sessionID': sessionID}),
         current: panelCurrent,

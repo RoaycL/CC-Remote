@@ -2166,7 +2166,7 @@ void CloseActiveAlertVisual(ActiveAlert& alert, bool restore_foreground = true) 
     if (alert.host_disabled) {
       alert.host_disabled = false;
       HWND owner = alert.owner_hwnd;
-      if (owner && IsWindow(owner)) {
+      if (owner && IsWindow(owner) && !IsWindowSessionSheetOpen(owner)) {
         EnableWindow(owner, TRUE);
         if (restore_foreground && IsWindowVisible(owner) && !IsIconic(owner)) {
           SetForegroundWindow(owner);
@@ -2212,7 +2212,7 @@ void TriggerAlertButton(uint64_t gen, int button_index) {
     lane->current.reset();
     if (owner == GetHostHwnd()) {
       NotifyMainModalStateChanged();
-    } else if (lane->waiting.empty()) {
+    } else if (lane->waiting.empty() && !IsWindowSessionSheetOpen(owner)) {
       OnRemoteChromeModalChanged(owner, /*modal_open=*/false);
     }
     PruneEmptyLane(owner);
@@ -2545,7 +2545,7 @@ LRESULT CALLBACK StackedAlertWndProc(HWND hwnd,
           lane->current.reset();
           if (owner == GetHostHwnd()) {
             NotifyMainModalStateChanged();
-          } else if (lane->waiting.empty()) {
+          } else if (lane->waiting.empty() && !IsWindowSessionSheetOpen(owner)) {
             OnRemoteChromeModalChanged(owner, /*modal_open=*/false);
           }
           PruneEmptyLane(owner);
@@ -2595,6 +2595,11 @@ bool EnsureAlertWindowClass() {
 bool PresentOwnedAlertWindow(HWND owner, std::unique_ptr<ActiveAlert> active) {
   if (!EnsureAlertWindowClass() || !owner || !IsWindow(owner)) {
     return false;
+  }
+
+  // Matches macOS MdFormSheet.dismissRemoteForm before beginning an alert.
+  if (owner != GetHostHwnd()) {
+    DismissRemoteFormSheet(owner, /*restore_focus=*/false);
   }
 
   active->owner_hwnd = owner;
@@ -3862,7 +3867,8 @@ void DismissNativeAlerts(HWND owner_hwnd, const MdJsonValue& args) {
       lane->current.reset();
       if (owner_hwnd == GetHostHwnd()) {
         NotifyMainModalStateChanged();
-      } else if (!lane->closing && lane->waiting.empty()) {
+      } else if (!lane->closing && lane->waiting.empty() &&
+                 !IsWindowSessionSheetOpen(owner_hwnd)) {
         OnRemoteChromeModalChanged(owner_hwnd, /*modal_open=*/false);
       }
       if (!lane->closing) {

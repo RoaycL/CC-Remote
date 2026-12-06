@@ -131,6 +131,10 @@ void EmitSettingsEvent(std::string_view id,
 void EmitSheetEvent(std::string_view sheet_token,
                     std::string_view id,
                     std::string_view raw_json_value = {});
+void EmitSessionSheetEvent(HWND owner_hwnd,
+                           std::string_view sheet_token,
+                           std::string_view id,
+                           std::string_view raw_json_value = {});
 void EmitAlertResult(HWND owner_hwnd,
                      int64_t request_id,
                      bool ok,
@@ -148,6 +152,10 @@ void EmitRemoteChromeAction(HWND owner_hwnd,
 void EmitRemoteChromeMenuResult(HWND owner_hwnd,
                                 int64_t request_id,
                                 const int64_t* chosen_id = nullptr);
+void EmitRemoteChromePanelResult(HWND owner_hwnd,
+                                 int64_t request_id,
+                                 bool ok,
+                                 const int64_t* chosen_id = nullptr);
 void EmitRemoteChromeCanvasFocus(HWND owner_hwnd, bool focused);
 void EmitFileTransferReadDir(HWND owner_hwnd,
                              std::string_view session_id,
@@ -215,6 +223,13 @@ bool AttachRemoteChrome(HWND owner_hwnd,
                         HWND view_hwnd,
                         double logical_height,
                         HWND* out_chrome_hwnd);
+bool EnableRemoteChromePanels(HWND owner_hwnd);
+bool IsRemoteChromePanelsEnabled(HWND owner_hwnd);
+bool GetRemotePanelAnchor(HWND owner_hwnd,
+                          std::string_view session_id,
+                          MUX::FrameworkElement* out_anchor,
+                          bool* out_align_right);
+bool CanShowRemoteFormSheet(HWND owner_hwnd, std::string_view session_id);
 void LayoutRemoteChrome(HWND owner_hwnd,
                         int x,
                         int y,
@@ -236,6 +251,23 @@ bool HasAnyRemoteChrome();
 size_t GetRemoteChromeCount();
 bool IsRemoteChromeFlutterViewHwnd(HWND hwnd);
 void ShutdownRemoteChromes();
+
+// Session-window remote panels and session-owned form sheets (md_remote_panels.cpp).
+bool ShowRemotePanel(HWND owner_hwnd, const MdJsonValue& args);
+void UpdateRemotePanel(HWND owner_hwnd, const MdJsonValue& args);
+void DismissRemotePanel(HWND owner_hwnd, std::string_view session_id);
+void CloseRemotePanel(HWND owner_hwnd);
+bool HasActiveRemotePanel(HWND owner_hwnd);
+size_t GetActiveRemotePanelCount();
+bool ShowSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state);
+void UpdateSessionFormSheet(HWND owner_hwnd, const MdJsonValue& state);
+bool CloseSessionFormSheet(HWND owner_hwnd, const MdJsonValue& args);
+bool DismissRemoteFormSheet(HWND owner_hwnd, bool restore_focus = false);
+bool IsWindowSessionSheetOpen(HWND owner_hwnd);
+bool HasAnySessionSheet();
+size_t GetSessionSheetCount();
+void CleanupWindowRemotePanels(HWND owner_hwnd);
+void ShutdownRemotePanels();
 
 // Session-window native file-transfer hooks implemented in md_file_transfer.cpp.
 bool AttachFileTransfer(HWND owner_hwnd,

@@ -47,6 +47,9 @@
     <ClCompile Include="md_remote_chrome.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="md_remote_panels.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="md_settings.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
