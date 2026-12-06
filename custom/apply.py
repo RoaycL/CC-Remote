@@ -7632,6 +7632,17 @@ fn take_fast_refresh(
             }''')
 
 
+def patch_overlay_dialog_tracking(overlay):
+    """Main-window OverlayDialogManager dialogs keep the macOS native shell
+    inert and the Flutter view visible while they are up."""
+    anchor = "    overlayState.insert(dialog.entry!);\n"
+    overlay.literal(
+        "flutter/lib/common.dart", "MyDesk track overlay dialogs", anchor,
+        anchor + "    mdTrackOverlayDialog(identical(this, gFFI.dialogManager), // MYDESK_UI\n"
+        "        dialog.completer.future);\n",
+    )
+
+
 def patch_native_bot_toasts(overlay):
     """Account / address book toasts go through mdBotToast (native HUD on
     macOS with the native shell; BotToast otherwise)."""
@@ -8092,6 +8103,7 @@ def main():
         patch_macos_clipboard(overlay)
         patch_shared_login_and_password_dialogs(overlay)
         patch_native_bot_toasts(overlay)
+        patch_overlay_dialog_tracking(overlay)
         patch_servers(overlay, brand)
         patch_icons(overlay)
         patch_incoming_sessions(overlay)

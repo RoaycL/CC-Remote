@@ -184,6 +184,17 @@ class MdShellRouteObserver extends NavigatorObserver {
     }
   }
 
+  /// An overlay dialog (OverlayDialogManager) is up until [done] completes.
+  void trackOverlay(Future<Object?> done) {
+    if (!MdShell.active.value) return;
+    _formOverlays++;
+    _changed();
+    done.then<void>((_) {}, onError: (_) {}).whenComplete(() {
+      _formOverlays--;
+      _changed();
+    });
+  }
+
   /// Opacity of the top-most barrier, 0 when it has none.
   double get dim {
     if (_formOverlays > 0) return 0.18;

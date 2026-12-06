@@ -223,10 +223,11 @@ final class MdShellController: NSViewController {
                 window.makeFirstResponder(nil)
             }
             flutter.view.isHidden = hideFlutter
-            // A Flutter dialog is coming up: give it the keyboard (Esc, Tab)
-            // unless a native control holds it.
-            if !hideFlutter, let window = view.window, window.firstResponder === window {
-                window.makeFirstResponder(flutter.view)
+            // A Flutter dialog or page is coming up: give it the keyboard
+            // (Esc, Tab). flutter.view wraps the view that takes key events.
+            if !hideFlutter, let window = view.window,
+               let target = Self.keyView(in: flutter.view) {
+                window.makeFirstResponder(target)
             }
         }
         if enable && !full {
@@ -265,6 +266,15 @@ final class MdShellController: NSViewController {
         }
         page?.update(state)
         pageHost.isHidden = false
+    }
+
+    /// The first view under [root] that takes the keyboard (FlutterView).
+    private static func keyView(in root: NSView) -> NSView? {
+        if root.acceptsFirstResponder { return root }
+        for sub in root.subviews {
+            if let found = keyView(in: sub) { return found }
+        }
+        return nil
     }
 
     fileprivate func send(_ type: String, _ id: String? = nil, _ value: Any? = nil) {

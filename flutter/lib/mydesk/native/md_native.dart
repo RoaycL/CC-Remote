@@ -4,6 +4,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/common.dart' show isMacOS, isWeb, showToast;
 import 'package:flutter_hbb/models/platform_model.dart';
 
+import 'md_shell.dart' show MdShell, MdShellRouteObserver;
+
 /// Native AppKit pieces behind the "mydesk/native" channel (macOS only; see
 /// custom/macos/md_native.swift). Every call returns null when the native
 /// side is unavailable so callers can fall back to the Flutter path.
@@ -44,6 +46,9 @@ bool mdNativeToast(String text, Duration timeout) {
     'seconds': timeout.inMilliseconds / 1000,
   }).then((ok) {
     if (ok == true) return;
+    // Declined (e.g. the window is ordered out): a Flutter toast would sit
+    // unseen under a hidden Flutter view, so drop it then.
+    if (MdShell.flutterHidden.value) return;
     _toastFallback = true;
     try {
       showToast(text, timeout: timeout);
@@ -63,6 +68,13 @@ void mdBotToast({required String text, Color? contentColor}) {
   } else {
     BotToast.showText(text: text, contentColor: contentColor);
   }
+}
+
+/// OverlayDialogManager.show (custom/apply.py): main-window dialogs are
+/// overlay entries, not routes; count them so the native shell goes inert
+/// and the Flutter view stays visible while one is up.
+void mdTrackOverlayDialog(bool mainWindow, Future<Object?> done) {
+  if (mainWindow) MdShellRouteObserver.instance.trackOverlay(done);
 }
 
 /// Set by the main window once its native shell is on (MdShell.probe).
