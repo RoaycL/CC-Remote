@@ -119,8 +119,42 @@ Map<String, Object?> mdDeviceNative(Peer p) {
     },
     'tools': tools,
     'more': tr('更多工具'),
+    'moreMenu': _moreMenu(p),
     if (sessions.isNotEmpty) 'sessions': _sessions(p.id, sessions, selfId),
   };
+}
+
+/// 「调整顺序…」 in the 更多工具 menu (tools use their MdTool index).
+const _editOrder = 1000;
+
+/// 更多工具 as a native menu: pinned tools, then the rest, then 调整顺序.
+List<Map<String, Object?>> _moreMenu(Peer p) {
+  final pinned = MdDeviceActions.instance.pinned;
+  final supported = [
+    for (final i in MdDeviceActions.instance.allTools)
+      if (mdToolVisible(p, i.tool)) i.tool
+  ];
+  Map<String, Object?> item(MdTool t) {
+    final enabled = mdToolEnabled(p, t);
+    return {
+      't': 'item',
+      'id': t.index,
+      'label': mdToolLabel(t),
+      'symbol': _toolSymbol(t),
+      'enabled': enabled,
+      if (!enabled) 'subtitle': mdToolDisabledHint(p, t),
+    };
+  }
+
+  final first = pinned.where(supported.contains).toList();
+  final rest = supported.where((t) => !pinned.contains(t)).toList();
+  return [
+    ...first.map(item),
+    if (first.isNotEmpty && rest.isNotEmpty) {'t': 'sep'},
+    ...rest.map(item),
+    {'t': 'sep'},
+    {'t': 'item', 'id': _editOrder, 'label': tr('调整顺序…')},
+  ];
 }
 
 Map<String, Object?> _sessions(
@@ -186,6 +220,17 @@ Future<void> mdDeviceNativeEvent(BuildContext context, Peer p, String? id,
       }
     case 'more':
       await showMdMoreTools(context, p);
+    case 'moreMenu':
+      if (value == _editOrder) {
+        await showMdMoreTools(context, p, edit: true);
+        return;
+      }
+      final tool = value is int && value >= 0 && value < MdTool.values.length
+          ? MdTool.values[value]
+          : null;
+      if (tool != null && mdToolEnabled(p, tool)) {
+        await mdRunTool(context, p, tool);
+      }
     case 'disconnect':
     case 'disconnectAll':
       if (await blocked() || !context.mounted) return;

@@ -1513,7 +1513,15 @@ private final class MdDevicePage: MdScrollPage {
         let grid = toolItem(symbol: "square.grid.2x2", label: nil, enabled: true)
         grid.frame = NSRect(x: width - gridWidth, y: 0, width: gridWidth, height: 43)
         grid.toolTip = state["more"] as? String
-        grid.onClick = { [weak self] in self?.send("more") }
+        let moreMenu = state["moreMenu"] as? [[String: Any]] ?? []
+        grid.onClick = { [weak self, weak grid] in
+            guard let self = self else { return }
+            // 更多工具 as a native menu; the Flutter dialog only for 调整顺序.
+            guard let grid = grid, !moreMenu.isEmpty else { self.send("more"); return }
+            if let choice = MdNativeMenu.popUp(moreMenu, below: grid, alignLeft: false) {
+                self.send("moreMenu", choice)
+            }
+        }
         row.addSubview(grid)
         return row
     }

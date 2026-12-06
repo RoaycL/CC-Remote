@@ -420,13 +420,18 @@ class _IconBtnState extends State<_IconBtn> {
 
 // ------------------------------------------------------------ 更多工具
 
-Future<void> showMdMoreTools(BuildContext context, Peer p) {
-  return showMdDialog<void>(context, builder: (_) => _MoreTools(peer: p));
+/// [edit] opens straight in 调整顺序 (the macOS native 更多工具 menu's last
+/// item).
+Future<void> showMdMoreTools(BuildContext context, Peer p,
+    {bool edit = false}) {
+  return showMdDialog<void>(context,
+      builder: (_) => _MoreTools(peer: p, edit: edit));
 }
 
 class _MoreTools extends StatefulWidget {
   final Peer peer;
-  const _MoreTools({required this.peer});
+  final bool edit;
+  const _MoreTools({required this.peer, this.edit = false});
 
   @override
   State<_MoreTools> createState() => _MoreToolsState();
@@ -436,6 +441,12 @@ class _MoreToolsState extends State<_MoreTools> {
   bool _editing = false;
   late List<MdTool> _order;
   late Set<MdTool> _pinned;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.edit) _startEdit();
+  }
 
   List<MdTool> get _supported => [
         for (final i in _actions.allTools)
