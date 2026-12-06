@@ -97,10 +97,11 @@ class _Form {
   }
 
   void buttons(String title, List<Map<String, Object?>> buttons,
-      {String? desc, bool muted = false}) {
+      {String? desc, bool muted = false, bool allowWhileLocked = false}) {
     _rows!.add({
       't': 'button',
       'title': title,
+      if (allowWhileLocked) 'allowWhileLocked': true,
       if (desc != null) 'desc': desc,
       if (muted) 'muted': true,
       'buttons': buttons,
@@ -393,13 +394,17 @@ class MdNativeSettings {
           }
           if (s.approveMode != MdApproveMode.click &&
               s.verifyMethod != MdVerifyMethod.temporary) {
+            final canEdit = s.canChangePermanentPassword;
             f.buttons(
                 tr('固定验证码'),
                 [
-                  f.button('permanent', tr('修改'),
-                      (_) => _dialog(s.changePermanentPassword)),
+                  f.button(
+                      'permanent',
+                      tr('修改'),
+                      canEdit ? (_) => _dialog(s.changePermanentPassword) : null),
                 ],
-                desc: tr('设置后可用它随时连接本机，请妥善保管。'));
+                desc: tr('设置后可用它随时连接本机，请妥善保管。'),
+                allowWhileLocked: canEdit);
           }
         });
     f.group(

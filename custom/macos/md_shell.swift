@@ -3199,6 +3199,9 @@ final class MdForm: NSObject, NSTextFieldDelegate {
                 rowY += hairline
             }
             let rowView = self.row(row, width: width)
+            if row["allowWhileLocked"] as? Bool == true {
+                (card as? MdBlockingView)?.unlockedRow = rowView
+            }
             rowView.frame.origin = NSPoint(x: 0, y: rowY)
             card.addSubview(rowView)
             rowY += rowView.frame.height
@@ -3993,9 +3996,15 @@ private extension NSView {
 
 /// A view that keeps clicks from the (locked, dimmed) controls inside it.
 private final class MdBlockingView: NSView {
+    weak var unlockedRow: NSView?
+
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? {
-        frame.contains(point) ? self : nil
+        guard frame.contains(point) else { return nil }
+        if let row = unlockedRow, let hit = super.hitTest(point), hit.isDescendant(of: row) {
+            return hit
+        }
+        return self
     }
 }
 

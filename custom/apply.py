@@ -6055,6 +6055,151 @@ def patch_same_account(overlay):
         );""")
 
 
+def patch_same_account_cm(overlay):
+    desktop = '#[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]'
+    ipc = "src/ipc.rs"
+    anchor = "        from_switch: bool,\n    },\n    ChatMessage {"
+    overlay.literal(ipc, "Carry CM window policy over local IPC", anchor,
+                    f"        {desktop}\n"
+                    "        #[serde(default)]\n"
+                    "        suppress_cm_window: bool,\n" + anchor)
+
+    host = "src/server/connection.rs"
+    anchor = "            from_switch: self.from_switch,\n        });"
+    overlay.literal(host, "Suppress CM for admitted same-account remote control", anchor,
+                    f"            {desktop}\n"
+                    "            suppress_cm_window: authorized\n"
+                    "                && self.is_authed_remote_conn()\n"
+                    "                && self.conn_audit_primary_auth == ConnAuditPrimaryAuth::SameAccount,\n"
+                    + anchor)
+
+    cm = "src/ui_cm_interface.rs"
+    for anchor, field in (
+        ("    pub from_switch: bool,", "pub suppress_cm_window: bool,"),
+        ("        from_switch: bool,", "suppress_cm_window: bool,"),
+        ("            from_switch,", "suppress_cm_window,"),
+    ):
+        # Include the following line to distinguish the desktop constructor
+        # from the Android destructuring and call.
+        if field == "suppress_cm_window,":
+            anchor += '\n            #[cfg(not(any(target_os = "ios")))]'
+        indent = " " * (len(anchor) - len(anchor.lstrip()))
+        overlay.literal(cm, "Keep CM window policy with the IPC client", anchor,
+                        f"{indent}{desktop}\n{indent}{field}\n" + anchor)
+    anchor = "privacy_mode, from_switch} => {"
+    overlay.literal(cm, "Read CM window policy on desktop", anchor,
+                    f"privacy_mode, from_switch,\n                                    {desktop}\n"
+                    "                                    suppress_cm_window} => {")
+    anchor = "privacy_mode, from_switch, self.tx.clone());"
+    overlay.literal(cm, "Store CM window policy on desktop", anchor,
+                    f"privacy_mode, from_switch,\n                                        {desktop}\n"
+                    "                                        suppress_cm_window, self.tx.clone());")
+
+    main = "flutter/lib/main.dart"
+    anchor = """  if (hide) {
+    await hideCmWindow(isStartup: true);"""
+    overlay.literal(main, "Keep CM hidden until a presentable client is known", anchor,
+                    """  if (hide ||
+      ((isMacOS || isWindows) && !gFFI.serverModel.hasCmWindowClients)) {
+    await hideCmWindow(isStartup: true);""")
+    anchor = """        size: kConnectionManagerWindowSizeClosedChat);
+    windowManager.setOpacity(0);"""
+    overlay.literal(main, "Keep the usual stacking policy when CM starts hidden", anchor,
+                    """        size: kConnectionManagerWindowSizeClosedChat,
+        alwaysOnTop: (isMacOS || isWindows) && !gFFI.serverModel.hideCm);
+    await windowManager.setOpacity(0);""")
+
+    model = "flutter/lib/models/server_model.dart"
+    anchor = "  List<Client> get clients => _clients;"
+    overlay.literal(model, "Track which CM clients can show the window", anchor,
+                    anchor + "\n\n  bool get hasCmWindowClients =>\n"
+                    "      _clients.any((client) => !client.suppressCmWindow);")
+    anchor = """          if (_clients.isEmpty) {
+            hideCmWindow();"""
+    overlay.literal(model, "Retire CM after its last hidden client disconnects", anchor,
+                    """          if (_clients.isEmpty ||
+              _clients.every((c) => c.suppressCmWindow && c.disconnected)) {
+            hideCmWindow();""")
+    anchor = "            if (!hideCm) showCmWindow();"
+    overlay.literal(model, "Keep CM hidden while only suppressed clients are present", anchor,
+                    """            if (!hasCmWindowClients) {
+              hideCmWindow();
+            } else if (!hideCm) {
+              showCmWindow();
+            }""")
+    anchor = """      if (_clients.isEmpty) {
+        hideCmWindow();"""
+    overlay.literal(model, "Apply CM window policy when reloading clients", anchor,
+                    """      if (!hasCmWindowClients) {
+        hideCmWindow();""")
+    anchor = "          _clients[index].authorized = true;"
+    overlay.literal(model, "Use the admitted client's CM window policy", anchor,
+                    anchor + "\n          _clients[index].suppressCmWindow = client.suppressCmWindow;")
+    anchor = """      if (desktopType == DesktopType.cm && !hideCm) {
+        showCmWindow();
+      }"""
+    overlay.literal(model, "Only present CM for eligible arrivals", anchor,
+                    """      if (desktopType == DesktopType.cm) {
+        if (!hasCmWindowClients) {
+          hideCmWindow();
+        } else if (!hideCm && !client.suppressCmWindow) {
+          showCmWindow();
+        }
+      }""")
+    anchor = """    Future.delayed(Duration.zero, () async {
+      if (!hideCm) windowOnTop(null);
+    });
+    // Only do the hidden task when on Desktop.
+    if (client.authorized && isDesktop) {"""
+    overlay.literal(model, "Skip foreground and minimize tasks for suppressed CM clients", anchor,
+                    """    if (!client.suppressCmWindow) {
+      Future.delayed(Duration.zero, () async {
+        if (!hideCm &&
+            (desktopType != DesktopType.cm || hasCmWindowClients)) {
+          windowOnTop(null);
+        }
+      });
+    }
+    // Only do the hidden task when on Desktop.
+    if (client.authorized && isDesktop && !client.suppressCmWindow) {""")
+    anchor = "        if (!hideCm) windowManager.minimize();"
+    overlay.literal(model, "Leave a hidden-only CM alone when the minimize timer fires", anchor,
+                    "        if (!hideCm && (desktopType != DesktopType.cm || hasCmWindowClients)) {\n"
+                    "          windowManager.minimize();\n"
+                    "        }")
+    anchor = "      if (desktopType == DesktopType.cm && _clients.isEmpty) {"
+    overlay.literal(model, "Hide CM when its last visible client is removed", anchor,
+                    "      if (desktopType == DesktopType.cm && !hasCmWindowClients) {")
+    anchor = """            // Has incoming phone call, let's set the window on top.
+            Future.delayed"""
+    overlay.literal(model, "Keep hidden CM clients from raising voice-call UI",
+                    "          } else {\n" + anchor,
+                    "          } else if (!client.suppressCmWindow) {\n" + anchor)
+    for anchor, addition in (
+        ("  bool fromSwitch = false;", "  bool suppressCmWindow = false;"),
+        ("    fromSwitch = json['from_switch'];",
+         "    suppressCmWindow = json['suppress_cm_window'] == true;"),
+    ):
+        overlay.literal(model, "Read CM window policy from client snapshots", anchor,
+                        anchor + "\n" + addition)
+
+    chat = "flutter/lib/models/chat_model.dart"
+    anchor = """    if (text.isEmpty) return;
+    if (desktopType == DesktopType.cm) {"""
+    overlay.literal(chat, "Receive chat without raising a hidden CM client", anchor,
+                    """    if (text.isEmpty) return;
+    final suppressCmWindow = desktopType == DesktopType.cm &&
+        session.serverModel.clients.any((c) => c.id == id && c.suppressCmWindow);
+    if (desktopType == DesktopType.cm && !suppressCmWindow) {""")
+    anchor = """      if (isDesktop) {
+        windowOnTop(null);
+        // disable auto jumpTo"""
+    overlay.literal(chat, "Keep CM chat from taking focus for suppressed clients", anchor,
+                    """      if (isDesktop) {
+        if (!suppressCmWindow) windowOnTop(null);
+        // disable auto jumpTo""")
+
+
 def patch_ip_direct(overlay):
     previous = """        // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
@@ -8453,6 +8598,7 @@ def main():
             patch_lan(overlay)
             patch_rendezvous_lan(overlay)
             patch_same_account(overlay)
+            patch_same_account_cm(overlay)
             patch_auto_unlock(overlay)
             patch_ip_direct(overlay)
             patch_connection_stats(overlay)

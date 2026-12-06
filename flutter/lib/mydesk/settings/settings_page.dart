@@ -451,6 +451,7 @@ class _TabBody extends StatelessWidget {
           case MdSettingsTab.security:
             return _Lockable(
               locked: s.securityLocked,
+              blockChild: false,
               onUnlock: () => s.unlockSecurity(context),
               child: _security(context, s),
             );
@@ -535,8 +536,11 @@ class _TabBody extends StatelessWidget {
   }
 
   Widget _security(BuildContext context, MdSettings s) {
+    Widget guarded(Widget child) =>
+        s.securityLocked ? IgnorePointer(child: child) : child;
+    Widget lockedGroup(List<Widget> rows) => guarded(_Group(children: rows));
     return _Sections(children: [
-      _Group(children: [
+      lockedGroup([
         _Row(
           icon: Icons.screen_share_outlined,
           title: tr('允许他人远程协助'),
@@ -544,7 +548,7 @@ class _TabBody extends StatelessWidget {
           trailing: _Toggle(value: s.allowAssist, onChanged: s.setAllowAssist),
         ),
       ]),
-      _Group(children: [
+      lockedGroup([
         _Row(
           icon: Icons.manage_accounts_outlined,
           title: tr('允许同账号设备直接控制'),
@@ -587,7 +591,7 @@ class _TabBody extends StatelessWidget {
         ),
       ]),
       _Group(children: [
-        _Row(
+        guarded(_Row(
           icon: Icons.verified_user_outlined,
           title: tr('连接本设备的确认方式'),
           trailing: _Select<MdApproveMode>(
@@ -599,9 +603,9 @@ class _TabBody extends StatelessWidget {
             ],
             onChanged: s.setApproveMode,
           ),
-        ),
+        )),
         if (s.approveMode != MdApproveMode.click)
-          _Row(
+          guarded(_Row(
             icon: Icons.password_rounded,
             title: tr('验证码类型'),
             trailing: _Select<MdVerifyMethod>(
@@ -613,10 +617,10 @@ class _TabBody extends StatelessWidget {
               ],
               onChanged: s.setVerifyMethod,
             ),
-          ),
+          )),
         if (s.approveMode != MdApproveMode.click &&
             s.verifyMethod != MdVerifyMethod.permanent)
-          _Row(
+          guarded(_Row(
             icon: Icons.pin_outlined,
             title: tr('一次性验证码长度'),
             trailing: _Select<int>(
@@ -626,7 +630,7 @@ class _TabBody extends StatelessWidget {
               ],
               onChanged: s.setTempPasswordLength,
             ),
-          ),
+          )),
         if (s.approveMode != MdApproveMode.click &&
             s.verifyMethod != MdVerifyMethod.temporary)
           _Row(
@@ -635,10 +639,12 @@ class _TabBody extends StatelessWidget {
             desc: tr('设置后可用它随时连接本机，请妥善保管。'),
             trailing: _Button(
                 label: tr('修改'),
-                onTap: () => s.changePermanentPassword(context)),
+                onTap: s.canChangePermanentPassword
+                    ? () => s.changePermanentPassword(context)
+                    : null),
           ),
       ]),
-      _Group(header: tr('被远程协助时允许对方'), children: [
+      guarded(_Group(header: tr('被远程协助时允许对方'), children: [
         _Row(
           icon: Icons.mouse_outlined,
           title: tr('控制键盘和鼠标'),
@@ -662,9 +668,9 @@ class _TabBody extends StatelessWidget {
           title: tr('听到本机声音'),
           trailing: _Toggle(value: s.enableAudio, onChanged: s.setEnableAudio),
         ),
-      ]),
+      ])),
       if (_mac)
-        _Group(children: [
+        lockedGroup([
           _Row(
             icon: Icons.monitor_outlined,
             title: tr('无显示器时使用虚拟显示器'),
@@ -675,7 +681,7 @@ class _TabBody extends StatelessWidget {
           ),
         ]),
       if (s.canUseUnlockPin)
-        _Group(children: [
+        lockedGroup([
           _Row(
             icon: Icons.lock_person_outlined,
             title: tr('客户端锁定'),
@@ -920,14 +926,17 @@ class _NetworkTabState extends State<_NetworkTab> {
 
 // --------------------------------------------------------------- building blocks
 
-/// Security-sensitive tabs stay read-only until the user authenticates
-/// (system password or unlock PIN), mirroring upstream's lock.
+/// Shows the section's unlock control and optionally blocks all child input.
 class _Lockable extends StatelessWidget {
   final bool locked;
+  final bool blockChild;
   final VoidCallback onUnlock;
   final Widget child;
   const _Lockable(
-      {required this.locked, required this.onUnlock, required this.child});
+      {required this.locked,
+      this.blockChild = true,
+      required this.onUnlock,
+      required this.child});
 
   @override
   Widget build(BuildContext context) {
@@ -954,7 +963,8 @@ class _Lockable extends StatelessWidget {
           ]),
         ),
         SizedBox(height: _mac ? 14 : 10),
-        IgnorePointer(child: Opacity(opacity: 0.55, child: child)),
+        IgnorePointer(
+            ignoring: blockChild, child: Opacity(opacity: 0.55, child: child)),
       ],
     );
   }
