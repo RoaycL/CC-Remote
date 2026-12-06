@@ -6,10 +6,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show gFFI;
 import 'package:flutter_hbb/common/widgets/login.dart'
-    show loginDialog, logOutConfirmDialog;
+    show loginDialog;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
+import 'account.dart';
 import 'devices.dart';
 import 'devices/device_groups.dart' show MdDevicePrefs;
 import 'devices/device_actions.dart' show MdDeviceActions, mdPeerOnline;
@@ -428,7 +429,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         await MdDevices.instance.refreshAccount();
       case 'account':
         if (value == 1) shellGo(const MdNavState(MdNav.account));
-        if (value == 2) logOutConfirmDialog();
+        if (value == 2) await mdConfirmLogOut(context);
       case 'menu':
         if (value != null) mdSettingsMenuRun(context, value, shellOpenSettings);
     }

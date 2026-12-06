@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import '../connect.dart';
 import '../theme.dart';
 import '../settings/settings_model.dart';
+import '../widgets/md_dialog.dart';
 import '../widgets/popover.dart';
 import '../widgets/setup_cards.dart';
 import '../i18n/i18n.dart';
@@ -140,10 +141,22 @@ Future<void> mdAssistNativeEvent(
   if (await blocked() || !context.mounted) return;
   switch (id) {
     case 'service':
-      _MdAssistService.want = value == true;
+      final on = value == true;
+      _MdAssistService.want = on;
       changed();
       try {
-        await model.toggleService();
+        // Native confirmation (upstream's is a Flutter dialog with Android
+        // wording); the service itself starts and stops as upstream does.
+        final ok = await showMdConfirm(
+          context,
+          title: on ? tr('允许远程协助') : tr('关闭远程协助'),
+          message: on
+              ? tr('开启后，其他设备可以凭本机 ID 和验证码向本机发起远程协助。')
+              : tr('关闭后，正在进行的远程连接会全部断开。'),
+          confirmLabel: on ? tr('开启') : tr('关闭'),
+          destructive: !on,
+        );
+        if (ok) await (on ? model.startService() : model.stopService());
       } finally {
         _MdAssistService.want = null;
         changed();
