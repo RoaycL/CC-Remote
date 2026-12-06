@@ -72,6 +72,16 @@ struct MdJsonValue {
     return (v && v->type == Type::kString) ? v->string_val
                                            : std::string(fallback);
   }
+
+  void Clear() noexcept {
+    type = Type::kNull;
+    bool_val = false;
+    int_val = 0;
+    double_val = 0.0;
+    string_val.clear();
+    array_val.clear();
+    object_val.clear();
+  }
 };
 
 inline std::string MdJsonEscape(std::string_view input) {

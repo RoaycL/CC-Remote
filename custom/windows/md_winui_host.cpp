@@ -942,6 +942,12 @@ void MdWinuiHost::Shutdown() {
   shutdown_fn_ = nullptr;
 }
 
+void MdWinuiHost::FocusNativePage() {
+  if (ShouldHideFlutter()) {
+    Call("focusPage", "{}");
+  }
+}
+
 bool MdWinuiHost::IsFocusInIsland() const {
   if (!IsAttached() || !shell_active_) {
     return false;

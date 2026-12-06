@@ -57,8 +57,8 @@ class Overlay:
     def literal(self, path, anchor, old, new, count=1, *, previous=None):
         source = self.read(path).decode("utf-8")
         # Match the longer form first when one form contains the other.
-        forms = sorted({old, new} | ({previous} if previous is not None else set()),
-                       key=len, reverse=True)
+        prior = (previous,) if isinstance(previous, str) else previous or ()
+        forms = sorted({old, new, *prior}, key=len, reverse=True)
         pattern = re.compile("|".join(
             r"\r?\n".join(map(re.escape, form.split("\n"))) for form in forms
         ))
@@ -8262,28 +8262,7 @@ def patch_windows_native(overlay, brand):
         '    return false;\n'
         '  }'
     )
-    overlay.literal(
-        cpp, "construct FlutterWindow with native shell opt-in and attach island",
-        'FlutterWindow::FlutterWindow(const flutter::DartProject& project)\n'
-        '    : project_(project) {}\n'
-        '\n'
-        'FlutterWindow::~FlutterWindow() {}\n'
-        '\n'
-        'bool FlutterWindow::OnCreate() {\n'
-        '  if (!Win32Window::OnCreate()) {\n'
-        '    return false;\n'
-        '  }\n'
-        '\n'
-        '  RECT frame = GetClientArea();\n'
-        '\n'
-        '  // The size here must match the window dimensions to avoid unnecessary surface\n'
-        '  // creation / destruction in the startup path.\n'
-        '  flutter_controller_ = std::make_unique<flutter::FlutterViewController>(\n'
-        '      frame.right - frame.left, frame.bottom - frame.top, project_);\n'
-        '  // Ensure that basic setup of the controller was successful.\n'
-        '  if (!flutter_controller_->engine() || !flutter_controller_->view()) {\n'
-        '    return false;\n'
-        '  }',
+    w2_on_create = (
         'FlutterWindow::FlutterWindow(const flutter::DartProject& project,\n'
         '                             bool enable_native_shell)\n'
         '    : project_(project), enable_native_shell_(enable_native_shell) {}\n'
@@ -8367,8 +8346,51 @@ def patch_windows_native(overlay, brand):
         '  if (!flutter_controller_->engine() || !flutter_controller_->view()) {\n'
         '    ShutdownNativeShell();\n'
         '    return false;\n'
+        '  }'
+    )
+    overlay.literal(
+        cpp, "construct FlutterWindow with native shell opt-in and attach island",
+        'FlutterWindow::FlutterWindow(const flutter::DartProject& project)\n'
+        '    : project_(project) {}\n'
+        '\n'
+        'FlutterWindow::~FlutterWindow() {}\n'
+        '\n'
+        'bool FlutterWindow::OnCreate() {\n'
+        '  if (!Win32Window::OnCreate()) {\n'
+        '    return false;\n'
+        '  }\n'
+        '\n'
+        '  RECT frame = GetClientArea();\n'
+        '\n'
+        '  // The size here must match the window dimensions to avoid unnecessary surface\n'
+        '  // creation / destruction in the startup path.\n'
+        '  flutter_controller_ = std::make_unique<flutter::FlutterViewController>(\n'
+        '      frame.right - frame.left, frame.bottom - frame.top, project_);\n'
+        '  // Ensure that basic setup of the controller was successful.\n'
+        '  if (!flutter_controller_->engine() || !flutter_controller_->view()) {\n'
+        '    return false;\n'
         '  }',
-        previous=w1_on_create,
+        w2_on_create.replace(
+            '        if (is_visible) {\n'
+            '          HWND focused = GetFocus();\n'
+            '          if (focused &&\n'
+            '              (focused == flutter_hwnd || IsChild(flutter_hwnd, focused))) {\n'
+            '            HWND page_hwnd = winui_host_->PageHwnd();\n'
+            '            SetFocus(page_hwnd ? page_hwnd : GetHandle());\n'
+            '          }\n'
+            '        }\n'
+            '        SetWindowPos(flutter_hwnd, nullptr, x, y, w, h,\n'
+            '                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);\n',
+            '        HWND focused = GetFocus();\n'
+            '        bool transfer_focus = is_visible && focused &&\n'
+            '            (focused == flutter_hwnd || IsChild(flutter_hwnd, focused));\n'
+            '        SetWindowPos(flutter_hwnd, nullptr, x, y, w, h,\n'
+            '                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);\n'
+            '        if (transfer_focus) {\n'
+            '          winui_host_->FocusNativePage();\n'
+            '        }\n',
+        ),
+        previous=(w1_on_create, w2_on_create),
     )
     w1_channel = (
         '  native_channel_ = std::make_unique<flutter::MethodChannel<>>(\n'
@@ -8598,10 +8620,7 @@ def patch_windows_native(overlay, brand):
         '      break;\n'
         '    case WM_FONTCHANGE:\n'
     )
-    overlay.literal(
-        cpp, "forward WM_SIZE, WM_DPICHANGED and preserve island focus on WM_ACTIVATE",
-        '  switch (message) {\n'
-        '    case WM_FONTCHANGE:\n',
+    w2_messages = (
         '  switch (message) {\n'
         '    case MdWinuiHost::kWmEvent:\n'
         '      if (winui_host_) {\n'
@@ -8639,8 +8658,27 @@ def patch_windows_native(overlay, brand):
         '        }\n'
         '      }\n'
         '      break;\n'
+        '    case WM_FONTCHANGE:\n'
+    )
+    overlay.literal(
+        cpp, "forward WM_SIZE, WM_DPICHANGED and preserve island focus on WM_ACTIVATE",
+        '  switch (message) {\n'
         '    case WM_FONTCHANGE:\n',
-        previous=w0_messages,
+        w2_messages.replace(
+            '          if (winui_host_->IsScreenPointInIsland(pt)) {\n'
+            '            return 0;\n'
+            '          }\n'
+            '        }\n',
+            '          if (winui_host_->IsScreenPointInIsland(pt)) {\n'
+            '            return 0;\n'
+            '          }\n'
+            '        }\n'
+            '        if (winui_host_->ShouldHideFlutter()) {\n'
+            '          winui_host_->FocusNativePage();\n'
+            '          return 0;\n'
+            '        }\n',
+        ),
+        previous=(w0_messages, w2_messages),
     )
     overlay.literal(
         cpp, "skip ForceChildRefresh while Flutter HWND is hidden under a native page",

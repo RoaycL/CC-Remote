@@ -149,19 +149,23 @@ void ScheduleSingleClick(std::function<void()> action) {
     return;
   }
   uint64_t gen = g_pages.generation;
+  UINT dbl_ms = GetDoubleClickTime();
   auto timer = dq.CreateTimer();
-  timer.Interval(std::chrono::milliseconds(220));
+  timer.Interval(std::chrono::milliseconds(dbl_ms > 0 ? dbl_ms : 500));
   timer.IsRepeating(false);
   g_pages.click_timer_revoker = timer.Tick(
       winrt::auto_revoke,
       [alive, gen, action = std::move(action)](
-          MUD::DispatcherQueueTimer const&,
+          MUD::DispatcherQueueTimer const& sender,
           winrt::Windows::Foundation::IInspectable const&) {
-        StopClickTimer();
-        if (!alive->load() || g_pages.generation != gen || IsShellBlocked()) {
+        if (!alive->load() || g_pages.generation != gen ||
+            sender != g_pages.click_timer) {
           return;
         }
-        action();
+        StopClickTimer();
+        if (!IsShellBlocked()) {
+          action();
+        }
       });
   g_pages.click_timer = timer;
   timer.Start();
@@ -2583,12 +2587,21 @@ MUXC::Grid BuildFallbackPageHost() {
 
 void InitPageHost(MUX::FrameworkElement const& page_fe) {
   g_pages.root = page_fe.try_as<MUXC::Grid>();
-  g_pages.scroll = page_fe.FindName(L"PageScroll").try_as<MUXC::ScrollViewer>();
-  g_pages.content_host =
-      page_fe.FindName(L"PageContentHost").try_as<MUXC::Grid>();
+  g_pages.scroll = nullptr;
+  g_pages.content_host = nullptr;
+  if (g_pages.root && g_pages.root.Children().Size() == 1) {
+    g_pages.scroll =
+        g_pages.root.Children().GetAt(0).try_as<MUXC::ScrollViewer>();
+    if (g_pages.scroll) {
+      g_pages.content_host = g_pages.scroll.Content().try_as<MUXC::Grid>();
+    }
+  }
+  if (!g_pages.scroll || !g_pages.content_host) {
+    throw winrt::hresult_error(E_FAIL, L"Invalid PageHost content");
+  }
   g_pages.current_kind.clear();
   g_pages.last_sig.clear();
-  g_pages.last_shell_state = MdJsonValue{};
+  g_pages.last_shell_state.Clear();
   g_pages.device_id.clear();
   g_pages.device_sessions_open = false;
   g_pages.assist_show_code = true;
@@ -2602,7 +2615,7 @@ void UpdateNativePage(const MdJsonValue& full_shell_state) {
   if (!page || !page->IsObject()) {
     if (!g_pages.current_kind.empty() || !g_pages.last_sig.empty()) {
       g_pages.last_sig.clear();
-      g_pages.last_shell_state = MdJsonValue{};
+      g_pages.last_shell_state.Clear();
       RebuildCurrentPage(true);
     }
     return;
@@ -2653,7 +2666,7 @@ void DetachPageHost() {
   g_pages.content_host = nullptr;
   g_pages.current_kind.clear();
   g_pages.last_sig.clear();
-  g_pages.last_shell_state = MdJsonValue{};
+  g_pages.last_shell_state.Clear();
   g_pages.device_id.clear();
   g_pages.device_sessions_open = false;
   g_pages.assist_show_code = true;

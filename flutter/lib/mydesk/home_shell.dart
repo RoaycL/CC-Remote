@@ -83,6 +83,9 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   /// Windows: custom/windows/md_winui/md_pages.cpp).
   bool shellNativePage(MdNavState s) {
     if (!shellOn || !(isMacOS || isWindows)) return false;
+    if (isWindows && bind.mainGetLocalOption(key: 'md-hide-flutter') == 'N') {
+      return false;
+    }
     final current = mdHomePage(s);
     return current.page == MdNav.allDevices ||
         current.page == MdNav.favorites ||
@@ -249,7 +252,8 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     }
     final current = mdHomePage(shellNav);
     final peer = current.peer;
-    _peerItems = peer == null ? const [] : mdPeerMenuItems(peer);
+    final barPeer = isWindows && !native ? null : peer;
+    _peerItems = barPeer == null ? const [] : mdPeerMenuItems(barPeer);
     if (isWindows) {
       final user = gFFI.userModel;
       final avatarImg = user.userName.value.trim().isEmpty
@@ -285,18 +289,20 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         },
       'sections': _sections(),
       'bar': {
-        'title': current.title,
-        if (peer != null) ...{
-          'status': mdPeerOnline(peer) ? 'online' : 'offline',
-          'statusText': mdPeerOnline(peer) ? tr('在线') : tr('离线'),
-          'dim': !peer.online,
+        'title': isWindows && !native && current.page == MdNav.device
+            ? ''
+            : current.title,
+        if (barPeer != null) ...{
+          'status': mdPeerOnline(barPeer) ? 'online' : 'offline',
+          'statusText': mdPeerOnline(barPeer) ? tr('在线') : tr('离线'),
+          'dim': !barPeer.online,
           'peerMenu': mdNativeMenuNodes(_peerItems),
           'peerMenuTooltip': tr('更多操作'),
         },
       },
       'tools': _tools(),
-      if (shellNativePage(shellNav)) 'page': _page(current.page, peer),
-      'hideFlutter': _hideFlutter(routes, native: shellNativePage(shellNav)),
+      if (native) 'page': _page(current.page, peer),
+      'hideFlutter': _hideFlutter(routes, native: native),
     });
   }
 

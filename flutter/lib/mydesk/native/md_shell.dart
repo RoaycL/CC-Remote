@@ -6,7 +6,7 @@ import 'dart:convert' show jsonEncode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart'
-    show canBeBlocked, isMacOS, shouldBeBlocked;
+    show canBeBlocked, isMacOS, isWindows, shouldBeBlocked;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
@@ -187,7 +187,9 @@ class MdShellRouteObserver extends NavigatorObserver {
 
   /// An overlay dialog (OverlayDialogManager) is up until [done] completes.
   void trackOverlay(Future<Object?> done) {
-    if (!MdShell.active.value) return;
+    if (!MdShell.active.value && (!isWindows || MdShell.available == false)) {
+      return;
+    }
     _formOverlays++;
     _changed();
     done.then<void>((_) {}, onError: (_) {}).whenComplete(() {

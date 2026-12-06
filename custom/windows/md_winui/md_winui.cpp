@@ -1618,8 +1618,8 @@ void DetachIslands() {
 
   g_state.last_sidebar_sig.clear();
   g_state.last_topbar_sig.clear();
-  g_state.last_peer_menu = MdJsonValue{};
-  g_state.last_tools = MdJsonValue{};
+  g_state.last_peer_menu.Clear();
+  g_state.last_tools.Clear();
   g_state.images.clear();
   g_state.pending_image_keys.clear();
 
@@ -1903,6 +1903,18 @@ MD_WINUI_API int md_winui_init(void) {
   }
 
   try {
+    // Dispatcher and XAML callbacks can outlive asynchronous queue shutdown.
+    HMODULE pinned_module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_PIN,
+                            reinterpret_cast<LPCWSTR>(&g_state),
+                            &pinned_module)) {
+      LogDebug("Could not retain md_winui.dll for pending callbacks.");
+      md_winui_shutdown();
+      return 0;
+    }
+    (void)pinned_module;
+
     g_state.lifetime = std::make_shared<std::atomic<bool>>(true);
     g_state.dispatcher_controller =
         MUD::DispatcherQueueController::CreateOnCurrentThread();
@@ -2176,7 +2188,16 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
       page_fe = BuildFallbackPageHost();
     }
 
-    InitPageHost(page_fe);
+    try {
+      InitPageHost(page_fe);
+    } catch (const winrt::hresult_error& e) {
+      LogHresult("PageHost initialization failed", e.code());
+      DetachPageHost();
+      page_source.Close();
+      topbar_source.Close();
+      sidebar_source.Close();
+      return nullptr;
+    }
 
     g_state.page_focus_revoker = page_source.TakeFocusRequested(
         winrt::auto_revoke,
@@ -2390,6 +2411,22 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       reply += g_state.shell_on ? "true" : "false";
       reply += "}";
       return AllocUtf8(reply);
+    }
+
+    if (name == "focusPage") {
+      if (!g_state.hide_flutter || !g_state.page_source) {
+        return AllocUtf8("false");
+      }
+      MUXH::XamlSourceFocusNavigationRequest request(
+          MUXH::XamlSourceFocusNavigationReason::First);
+      bool moved = g_state.page_source.NavigateFocus(request).WasFocusMoved();
+      if (!moved && g_state.sidebar_source) {
+        moved = g_state.sidebar_source.NavigateFocus(request).WasFocusMoved();
+      }
+      if (!moved && g_state.topbar_source) {
+        moved = g_state.topbar_source.NavigateFocus(request).WasFocusMoved();
+      }
+      return AllocUtf8(moved ? "true" : "false");
     }
 
     if (name == "focus") {

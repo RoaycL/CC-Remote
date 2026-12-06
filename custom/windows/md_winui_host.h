@@ -61,7 +61,7 @@ class MdWinuiHost {
   bool IsPageActive() const { return page_active_; }
   void SetPageActive(bool active) { page_active_ = active; }
   bool ShouldHideFlutter() const { return shell_active_ && page_active_; }
-  HWND PageHwnd() const { return page_hwnd_; }
+  void FocusNativePage();
 
   // Positions the sidebar and top bar islands (or collapses them to 0x0 when
   // !IsShellActive()) and writes the non-overlapping Flutter client rect to
