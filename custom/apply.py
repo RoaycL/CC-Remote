@@ -5557,18 +5557,226 @@ pub fn main_md_setup_launch() -> bool {
 def patch_connection_stats(overlay):
     client = "src/client.rs"
     loop = "src/client/io_loop.rs"
+    session = "src/ui_session_interface.rs"
     flutter = "src/flutter.rs"
     model = "flutter/lib/models/model.dart"
     decoder = "libs/scrap/src/common/codec.rs"
 
     anchor = "pub mod io_loop;"
     overlay.literal(client, "Include the connection stats helpers", anchor, anchor + '''
-mod md_quality_stats {
+pub(crate) mod md_quality_stats {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/quality_stats.rs"));
 }''')
     anchor = "    pub chroma: Option<String>,"
     overlay.literal("src/client/helper.rs", "Add a periodic connection stats snapshot",
                     anchor, anchor + "\n    pub(crate) connection_stats: Option<super::md_quality_stats::Snapshot>,")
+
+    anchor = "    pub reconnect_count: Arc<AtomicUsize>,"
+    overlay.literal(session, "Keep per-round connection timeline slot with the shared session",
+                    anchor, anchor + "\n    pub(crate) md_timeline: Arc<crate::client::md_quality_stats::TimelineSlot>,")
+    anchor = '''    fn get_lch(&self) -> Arc<RwLock<LoginConfigHandler>> {
+        return self.lc.clone();
+    }'''
+    overlay.literal(session, "Record client connection timeline marks on the active round",
+                    anchor, anchor + '''
+
+    fn md_timeline_mark(
+        &self,
+        phase: crate::client::md_quality_stats::Phase,
+        now: std::time::Instant,
+    ) {
+        self.md_timeline.current().lock().unwrap().mark_once(phase, now);
+    }
+
+    fn md_timeline_commit_leg(&self, leg: crate::client::md_quality_stats::LegMarks) {
+        self.md_timeline.current().lock().unwrap().commit_leg(leg);
+    }''')
+
+    anchor = "    async fn handle_test_delay(&self, t: TestDelay, peer: &mut Stream);"
+    overlay.literal(client, "Add default connection timeline hooks to Interface", anchor, anchor + '''
+
+    fn md_timeline_mark(&self, _phase: md_quality_stats::Phase, _now: std::time::Instant) {}
+
+    fn md_timeline_commit_leg(&self, _leg: md_quality_stats::LegMarks) {}''')
+
+    anchor = '''        let fut = Self::_start_inner(
+            peer.to_owned(),
+            key.to_owned(),'''
+    overlay.literal(client, "Track per-leg timeline marks on the preferred punch attempt", anchor,
+                    '''        let preferred_leg = Arc::new(Mutex::new(md_quality_stats::LegMarks::default()));
+        let fut = Self::_start_inner(
+            peer.to_owned(),
+            preferred_leg.clone(),
+            key.to_owned(),''')
+    anchor = '''            || !tcp_punch_allowed()
+        {
+            return fut.await;
+        }
+        let preferred_fut = fut.boxed();
+        // This is deliberately a pure TCP punch request: its WebRTC argument must stay `None`.
+        // TCP punching closes the rendezvous socket before binding a new connection to the same
+        // local address; a WebRTC ICE bridge would retain that socket and break the port reuse.
+        // The preferred request retains its own socket for WebRTC signaling.
+        let fallback_fut = Self::_start_inner(
+            peer.to_owned(),
+            key.to_owned(),
+            token.to_owned(),
+            conn_type,
+            interface,'''
+    overlay.literal(client, "Track per-leg timeline marks on the fallback punch attempt", anchor,
+                    '''            || !tcp_punch_allowed()
+        {
+            let res = fut.await;
+            if res.is_ok() {
+                interface.md_timeline_commit_leg(*preferred_leg.lock().unwrap());
+            }
+            return res;
+        }
+        let preferred_iface = interface.clone();
+        let preferred_leg_done = preferred_leg.clone();
+        let preferred_fut = async move {
+            let res = fut.await;
+            if res.is_ok() && !has_webrtc_offerer {
+                preferred_iface.md_timeline_commit_leg(*preferred_leg_done.lock().unwrap());
+            }
+            res
+        }
+        .boxed();
+        let fallback_leg = Arc::new(Mutex::new(md_quality_stats::LegMarks::default()));
+        // This is deliberately a pure TCP punch request: its WebRTC argument must stay `None`.
+        // TCP punching closes the rendezvous socket before binding a new connection to the same
+        // local address; a WebRTC ICE bridge would retain that socket and break the port reuse.
+        // The preferred request retains its own socket for WebRTC signaling.
+        let fallback_fut = Self::_start_inner(
+            peer.to_owned(),
+            fallback_leg.clone(),
+            key.to_owned(),
+            token.to_owned(),
+            conn_type,
+            interface.clone(),''')
+    anchor = '''        if has_webrtc_offerer {
+            return race_transports_prefer_webrtc(
+                preferred_fut,
+                vec![fallback_fut],
+                Self::relay_fallback_delay_ms(),
+                |result| result.0 .1,
+            )
+            .await;
+        }'''
+    overlay.literal(client, "Commit winning leg timeline marks after transport race", anchor,
+                    '''        let fallback_iface = interface.clone();
+        let fallback_leg_done = fallback_leg.clone();
+        let fallback_fut = async move {
+            let res = fallback_fut.await;
+            if res.is_ok() && !has_webrtc_offerer {
+                fallback_iface.md_timeline_commit_leg(*fallback_leg_done.lock().unwrap());
+            }
+            res
+        }
+        .boxed();
+        if has_webrtc_offerer {
+            let res = race_transports_prefer_webrtc(
+                async move { preferred_fut.await.map(|r| (r, preferred_leg)) }.boxed(),
+                vec![async move { fallback_fut.await.map(|r| (r, fallback_leg)) }.boxed()],
+                Self::relay_fallback_delay_ms(),
+                |result| result.0 .0 .1,
+            )
+            .await;
+            return res.map(|(conn, leg)| {
+                interface.md_timeline_commit_leg(*leg.lock().unwrap());
+                conn
+            });
+        }''')
+    anchor = '''    async fn _start_inner(
+        peer: String,
+        key: String,'''
+    overlay.literal(client, "Receive per-leg timeline marks in _start_inner", anchor,
+                    '''    async fn _start_inner(
+        peer: String,
+        leg_marks: Arc<Mutex<md_quality_stats::LegMarks>>,
+        key: String,''')
+    anchor = '''                            log::info!("{} Hole Punched {} = {}", punch_type, peer, peer_addr);
+                            break 'punch_attempts;'''
+    overlay.literal(client, "Mark rendezvous punch result on PunchHoleResponse", anchor,
+                    '''                            log::info!("{} Hole Punched {} = {}", punch_type, peer, peer_addr);
+                            let now = std::time::Instant::now();
+                            leg_marks.lock().unwrap().mark_rendezvous(now);
+                            interface.md_timeline_mark(md_quality_stats::Phase::Rendezvous, now);
+                            break 'punch_attempts;''')
+    anchor = '''                        log::info!(
+                            "relay requested from peer, time used: {:?}, relay_server: {}",
+                            start.elapsed(),
+                            rr.relay_server
+                        );
+                        start = Instant::now();'''
+    overlay.literal(client, "Mark rendezvous result on RelayResponse", anchor,
+                    '''                        log::info!(
+                            "relay requested from peer, time used: {:?}, relay_server: {}",
+                            start.elapsed(),
+                            rr.relay_server
+                        );
+                        let now = std::time::Instant::now();
+                        leg_marks.lock().unwrap().mark_rendezvous(now);
+                        interface.md_timeline_mark(md_quality_stats::Phase::Rendezvous, now);
+                        start = Instant::now();''')
+    anchor = '                        log::info!("{:?} used to establish {typ} connection", start.elapsed());'
+    overlay.literal(client, "Mark transport established on RelayResponse path", anchor,
+                    anchor + "\n                        leg_marks.lock().unwrap().set_transport(std::time::Instant::now());")
+    anchor = '''                                })?;
+                                let pk = Self::secure_connection('''
+    overlay.literal(client, "Mark transport established on RelayResponse WebRTC fallback", anchor,
+                    '''                                })?;
+                                leg_marks.lock().unwrap().set_transport(std::time::Instant::now());
+                                let pk = Self::secure_connection(''')
+    anchor = '''                            Err(e) => return Err(e),
+                        };
+                        // `direct` came from the winning future, which resolved it while the pc was'''
+    overlay.literal(client, "Mark secure handshake done on RelayResponse path", anchor,
+                    '''                            Err(e) => return Err(e),
+                        };
+                        if conn.is_secured() {
+                            leg_marks.lock().unwrap().set_secure(std::time::Instant::now());
+                        }
+                        // `direct` came from the winning future, which resolved it while the pc was''')
+    anchor = '''            Self::connect(
+                my_addr,
+                peer_addr,'''
+    overlay.literal(client, "Pass per-leg timeline marks into connect", anchor,
+                    '''            Self::connect(
+                my_addr,
+                &leg_marks,
+                peer_addr,''')
+    anchor = '''    async fn connect(
+        local_addr: SocketAddr,
+        peer: SocketAddr,'''
+    overlay.literal(client, "Receive per-leg timeline marks in connect", anchor,
+                    '''    async fn connect(
+        local_addr: SocketAddr,
+        leg_marks: &Arc<Mutex<md_quality_stats::LegMarks>>,
+        peer: SocketAddr,''')
+    anchor = '''        log::info!(
+            "{:?} used to establish {typ} connection with {} punch",
+            start.elapsed(),
+            punch_type
+        );'''
+    overlay.literal(client, "Mark transport established on punch connect path", anchor,
+                    anchor + "\n        leg_marks.lock().unwrap().set_transport(std::time::Instant::now());")
+    anchor = '''                    Ok(mut relay_conn) => {
+                        match Self::secure_connection(peer_id, signed_id_pk, key, &mut relay_conn, Some(identity))'''
+    overlay.literal(client, "Mark transport established on punch WebRTC fallback", anchor,
+                    '''                    Ok(mut relay_conn) => {
+                        leg_marks.lock().unwrap().set_transport(std::time::Instant::now());
+                        match Self::secure_connection(peer_id, signed_id_pk, key, &mut relay_conn, Some(identity))''')
+    anchor = '''        };
+        if typ == "WebRTC" {
+            // WebRTC through a TURN server (force_relay, or a TURN pair winning under All'''
+    overlay.literal(client, "Mark secure handshake done on punch connect path", anchor,
+                    '''        };
+        if conn.is_secured() {
+            leg_marks.lock().unwrap().set_secure(std::time::Instant::now());
+        }
+        if typ == "WebRTC" {
+            // WebRTC through a TURN server (force_relay, or a TURN pair winning under All''')
 
     anchor = "/// Media data.\npub enum MediaData {"
     overlay.literal(client, "Carry the receive timestamp with each frame", anchor,
@@ -5582,16 +5790,44 @@ mod md_quality_stats {
                     timed_queue.replace("ReceivedVideoFrame", "client::ReceivedVideoFrame"))
     overlay.literal(client, "Pass frame timing and backend to the render handoff",
                     "    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) + Send,", '''    F: 'static
-        + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool, std::time::Instant, Option<&'static str>)
+        + FnMut(
+            usize,
+            &mut scrap::ImageRgb,
+            *mut c_void,
+            bool,
+            std::time::Instant,
+            Option<&'static str>,
+            Option<&str>,
+        )
         + Send,''')
+    anchor = "        let mut video_handler = None;"
+    overlay.literal(client, "Cache active decoder backend name across frames", anchor,
+                    anchor + "\n        let mut last_decoder_backend: (Option<CodecFormat>, Option<String>) = (None, None);")
     overlay.literal(client, "Read the original receive timestamp on both video paths",
                     "                        let vf = match data {",
                     "                        let (vf, received_at) = match data {")
-    anchor = "                                        pixelbuffer,\n                                    );"
+    anchor = '''                                Ok(true) => {
+                                    video_callback(
+                                        display,
+                                        &mut handler.rgb,
+                                        handler.texture.texture,
+                                        pixelbuffer,
+                                    );'''
     overlay.literal(client, "Pass the active decoder and receive time to the handoff", anchor,
-                    '''                                        pixelbuffer,
+                    '''                                Ok(true) => {
+                                    let cur_format = handler.decoder.format();
+                                    if last_decoder_backend.0 != Some(cur_format) {
+                                        last_decoder_backend =
+                                            (Some(cur_format), handler.decoder.backend_name());
+                                    }
+                                    video_callback(
+                                        display,
+                                        &mut handler.rgb,
+                                        handler.texture.texture,
+                                        pixelbuffer,
                                         received_at,
                                         handler.decoder.backend_kind(),
+                                        last_decoder_backend.1.as_deref(),
                                     );''')
 
     anchor = "    // rgb [in/out] fmt and stride must be set in ImageRgb\n    pub fn handle_video_frame("
@@ -5618,19 +5854,80 @@ mod md_quality_stats {
         None
     }
 
+    pub fn backend_name(&self) -> Option<String> {
+        #[cfg(feature = "vram")]
+        if self.h264_vram.is_some() || self.h265_vram.is_some() {
+            return Some("vram".to_owned());
+        }
+        #[cfg(feature = "hwcodec")]
+        if let Some(decoder) = self.h264_ram.as_ref().or(self.h265_ram.as_ref()) {
+            if matches!(
+                decoder.info.hwdevice,
+                ::hwcodec::ffmpeg::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE
+            ) {
+                return Some(decoder.info.name.clone());
+            }
+            let hw = format!("{:?}", decoder.info.hwdevice).to_lowercase();
+            let hw = hw.strip_prefix("av_hwdevice_type_").unwrap_or(&hw);
+            return Some(if decoder.info.name.contains(hw) {
+                decoder.info.name.clone()
+            } else {
+                format!("{}/{hw}", decoder.info.name)
+            });
+        }
+        if self.vp8.is_some() || self.vp9.is_some() {
+            return Some("libvpx".to_owned());
+        }
+        if self.av1.is_some() {
+            return Some("libaom".to_owned());
+        }
+        #[cfg(feature = "mediacodec")]
+        if self.h264_media_codec.is_some() || self.h265_media_codec.is_some() {
+            return Some("mediacodec".to_owned());
+        }
+        None
+    }
+
 ''' + anchor)
 
     anchor = "    video_threads: HashMap<usize, VideoThread>,"
     overlay.literal(loop, "Keep stats with the connection round", anchor, anchor + '''
     md_network_stats: client::md_quality_stats::NetworkStats,
-    md_video_stats: Arc<RwLock<client::md_quality_stats::VideoStats>>,''')
+    md_video_stats: Arc<RwLock<client::md_quality_stats::VideoStats>>,
+    md_timeline: Arc<std::sync::Mutex<client::md_quality_stats::Timeline>>,''')
     anchor = "            video_threads: Default::default(),"
     overlay.literal(loop, "Start each round with empty stats", anchor, anchor + '''
             md_network_stats: Default::default(),
-            md_video_stats: Default::default(),''')
-    anchor = "                Some(message::Union::VideoFrame(vf)) => {"
+            md_video_stats: Default::default(),
+            md_timeline: Default::default(),''')
+    anchor = "        match Client::start("
+    overlay.literal(loop, "Start a fresh monotonic connection timeline for this round", anchor,
+                    "        self.md_timeline = self.handler.md_timeline.start_round(std::time::Instant::now());\n" + anchor)
+    anchor = "                self.handler\n                    .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready"
+    overlay.literal(loop, "Record winning path and LAN/direct-ip timeline completion", anchor, '''                self.md_timeline.lock().unwrap().record_connected(
+                    stream_type,
+                    direct,
+                    crate::common::is_direct_ip_access(&self.handler.get_id()),
+                    is_secured,
+                    std::time::Instant::now(),
+                );
+''' + anchor)
+    anchor = "                        self.handler.handle_peer_info(pi);"
+    overlay.literal(loop, "Mark login accepted in the session timeline", anchor, '''                        self.md_timeline
+                            .lock()
+                            .unwrap()
+                            .mark_once(client::md_quality_stats::Phase::Login, std::time::Instant::now());
+''' + anchor)
+    anchor = "                Some(message::Union::VideoFrame(vf)) => {\n                    if !self.first_frame {"
     overlay.literal(loop, "Timestamp the encoded frame before processing or queueing", anchor,
-                    anchor + "\n                    let received_at = std::time::Instant::now();")
+                    '''                Some(message::Union::VideoFrame(vf)) => {
+                    let received_at = std::time::Instant::now();
+                    self.md_video_stats.write().unwrap().frame_received(received_at);
+                    if !self.first_frame {
+                        self.md_timeline
+                            .lock()
+                            .unwrap()
+                            .mark_once(client::md_quality_stats::Phase::FirstFrameRx, received_at);''')
     overlay.literal(loop, "Keep the timestamp on the key-frame path",
                     "                            .send(MediaData::VideoFrame(Box::new(vf)))",
                     "                            .send(MediaData::VideoFrame(Box::new((vf, received_at))))")
@@ -5639,17 +5936,30 @@ mod md_quality_stats {
                     "                        if video_queue.force_push((vf, received_at)).is_some() {")
     anchor = "        let handler = self.handler.ui_handler.clone();\n        crate::client::start_video_thread("
     overlay.literal(loop, "Share video stats with the handoff callback", anchor,
-                    "        let video_stats = self.md_video_stats.clone();\n" + anchor)
+                    "        let video_stats = self.md_video_stats.clone();\n"
+                    "        let timeline = self.md_timeline.clone();\n" + anchor)
     anchor = "                  pixelbuffer: bool| {"
     overlay.literal(loop, "Receive timing and backend in the handoff callback", anchor,
                     '''                  pixelbuffer: bool,
                   received_at: std::time::Instant,
-                  decoder: Option<&'static str>| {''')
+                  decoder: Option<&'static str>,
+                  decoder_backend: Option<&str>| {''')
     anchor = "                    handler.on_texture(display, _texture);\n                }\n            },"
     overlay.literal(loop, "Record frames that reached the render handoff", anchor, '''                    handler.on_texture(display, _texture);
                 }
-                let elapsed = received_at.elapsed();
-                video_stats.write().unwrap().frame_ready(elapsed, decoder);
+                let decoded_at = std::time::Instant::now();
+                let elapsed = decoded_at.saturating_duration_since(received_at);
+                video_stats.write().unwrap().frame_ready(
+                    elapsed,
+                    decoder,
+                    decoder_backend,
+                    pixelbuffer,
+                    decoded_at,
+                );
+                if let Some(line) = timeline.lock().unwrap().record_first_frame_decoded(decoded_at)
+                {
+                    log::info!("{line}");
+                }
             },''')
 
     anchor = "                    self.handler.handle_test_delay(t, peer).await;"
@@ -5668,7 +5978,14 @@ mod md_quality_stats {
                             });"""
     overlay.literal(loop, "Publish and sample connection stats on the existing status tick", anchor, '''                            let now = std::time::Instant::now();
                             self.md_network_stats.probes.expire(now);
-                            let connection_stats = self.md_network_stats.snapshot(&self.md_video_stats.read().unwrap());
+                            let target_fps = self.md_target_fps();
+                            let timeline = self.md_timeline.lock().unwrap().snapshot();
+                            let connection_stats = {
+                                let mut video_stats = self.md_video_stats.write().unwrap();
+                                video_stats.sample(now);
+                                self.md_network_stats
+                                    .snapshot(&video_stats, target_fps, timeline)
+                            };
                             self.handler.update_quality_status(QualityStatus {
                                 speed: Some(speed),
                                 fps,
@@ -5684,7 +6001,17 @@ mod md_quality_stats {
                                 self.md_send_quality_probe(&mut peer).await;
                             }''')
     anchor = "    async fn handle_msg_from_peer(&mut self, data: &[u8], peer: &mut Stream) -> bool {"
-    overlay.literal(loop, "Use the peer's existing TestDelay echo support", anchor, '''    async fn md_send_quality_probe(&mut self, peer: &mut Stream) {
+    overlay.literal(loop, "Use the peer's existing TestDelay echo support", anchor, '''    fn md_target_fps(&self) -> Option<u32> {
+        if let Some(auto_fps) = self.last_auto_fps {
+            return u32::try_from(auto_fps).ok();
+        }
+        let configured = *self.handler.lc.read().unwrap().custom_fps.lock().unwrap();
+        let fps = configured.unwrap_or(30);
+        let effective = if !(5..=120).contains(&fps) { 30 } else { fps };
+        u32::try_from(effective).ok()
+    }
+
+    async fn md_send_quality_probe(&mut self, peer: &mut Stream) {
         let Some(time) = self.md_network_stats.probes.start(std::time::Instant::now()) else {
             return;
         };
@@ -5743,6 +6070,15 @@ mod md_quality_stats {
                 ("decoder", stats.decoder.unwrap_or_default().to_owned()),
                 // The peer advertises codec support. The active encoder backend is unavailable.
                 ("encoder", String::new()),
+                ("decoder_backend", stats.decoder_backend.unwrap_or_default()),
+                ("decoder_hw", stats.decoder_hw.map(|it| it.to_string()).unwrap_or_default()),
+                ("cpu_readback", stats.cpu_readback.map(|it| it.to_string()).unwrap_or_default()),
+                ("target_fps", stats.target_fps.map(|it| it.to_string()).unwrap_or_default()),
+                ("received_fps", stats.received_fps.map(|it| format!("{it:.1}")).unwrap_or_default()),
+                ("decoded_fps", stats.decoded_fps.map(|it| format!("{it:.1}")).unwrap_or_default()),
+                ("conn_path", stats.conn_path.unwrap_or_default().to_owned()),
+                ("timeline_total_ms", stats.timeline_total_ms.map(|it| it.to_string()).unwrap_or_default()),
+                ("timeline_phases", stats.timeline_phases.unwrap_or_default()),
             ]);
         }
         self.push_event("update_quality_status", &fields, &[]);
@@ -5756,6 +6092,15 @@ mod md_quality_stats {
   String? frameDelay;
   String? decoder;
   String? encoder;
+  String? decoderBackend;
+  bool? decoderHw;
+  bool? cpuReadback;
+  int? targetFps;
+  double? receivedFps;
+  double? decodedFps;
+  String? connPath;
+  int? timelineTotalMs;
+  Map<String, int>? timelinePhases;
 }''')
     anchor = "      if (evt.containsKey('target_bitrate') &&"
     overlay.literal(model, "Read periodic connection snapshots from the quality event", anchor, '''      String? metric(String key, String? current) {
@@ -5770,7 +6115,77 @@ mod md_quality_stats {
       _data.frameDelay = metric('frame_delay', _data.frameDelay);
       _data.decoder = metric('decoder', _data.decoder);
       _data.encoder = metric('encoder', _data.encoder);
+      _parsePhaseAndFpsStats(evt, metric);
 ''' + anchor)
+    anchor = '''      if (evt.containsKey('chroma') && (evt['chroma'] as String).isNotEmpty) {
+        _data.chroma = evt['chroma'];
+      }
+      notifyListeners();
+    } catch (e) {
+      //
+    }
+  }
+}'''
+    overlay.literal(model, "Parse phase timeline and FPS breakdown keys in a dedicated helper", anchor, '''      if (evt.containsKey('chroma') && (evt['chroma'] as String).isNotEmpty) {
+        _data.chroma = evt['chroma'];
+      }
+      notifyListeners();
+    } catch (e) {
+      //
+    }
+  }
+
+  void _parsePhaseAndFpsStats(
+    Map<String, dynamic> evt,
+    String? Function(String, String?) metric,
+  ) {
+    bool? boolMetric(String key, bool? current) {
+      if (!evt.containsKey(key)) return current;
+      final value = evt[key];
+      if (value is! String || value.isEmpty) return null;
+      if (value == 'true') return true;
+      if (value == 'false') return false;
+      return null;
+    }
+
+    int? intMetric(String key, int? current) {
+      if (!evt.containsKey(key)) return current;
+      final value = evt[key];
+      return value is String && value.isNotEmpty ? int.tryParse(value) : null;
+    }
+
+    double? doubleMetric(String key, double? current) {
+      if (!evt.containsKey(key)) return current;
+      final value = evt[key];
+      return value is String && value.isNotEmpty
+          ? double.tryParse(value)
+          : null;
+    }
+
+    _data.decoderBackend = metric('decoder_backend', _data.decoderBackend);
+    _data.decoderHw = boolMetric('decoder_hw', _data.decoderHw);
+    _data.cpuReadback = boolMetric('cpu_readback', _data.cpuReadback);
+    _data.targetFps = intMetric('target_fps', _data.targetFps);
+    _data.receivedFps = doubleMetric('received_fps', _data.receivedFps);
+    _data.decodedFps = doubleMetric('decoded_fps', _data.decodedFps);
+    _data.connPath = metric('conn_path', _data.connPath);
+    _data.timelineTotalMs = intMetric('timeline_total_ms', _data.timelineTotalMs);
+    if (evt.containsKey('timeline_phases')) {
+      final raw = evt['timeline_phases'];
+      if (raw is String && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          _data.timelinePhases = {
+            for (final entry in decoded.entries)
+              if (entry.value is num) entry.key: (entry.value as num).toInt(),
+          };
+        }
+      } else {
+        _data.timelinePhases = null;
+      }
+    }
+  }
+}''')
 
 
 def patch_crash_restart(overlay):
