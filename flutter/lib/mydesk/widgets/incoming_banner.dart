@@ -823,11 +823,16 @@ extension MdIncomingNative on MdIncomingState {
     switch (id) {
       case 'collapse':
         collapse();
+      // The guard awaits: drop the click if the service changed meanwhile.
       case 'disconnectAll':
+        final instance = _serverInstance;
         if (_disconnecting != null || await blocked()) return;
+        if (instance != _serverInstance) return;
         await _disconnect();
       case 'disconnect':
+        final instance = _serverInstance;
         if (value is! int || _disconnecting != null || await blocked()) return;
+        if (instance != _serverInstance) return;
         await _disconnect(value);
     }
   }

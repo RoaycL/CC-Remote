@@ -8,6 +8,7 @@ import 'package:flutter_hbb/common/widgets/dialog.dart'
     show checkUnlockPinDialog;
 import 'package:flutter_hbb/models/platform_model.dart';
 
+import '../native/md_shell.dart' show MdShellRouteObserver;
 import 'md_password_sheets.dart';
 
 class MdAppLock extends ChangeNotifier {
@@ -87,9 +88,12 @@ class MdAppLock extends ChangeNotifier {
         if (native != null) {
           accepted = native;
         } else if (ctx.mounted) {
-          await _runDialog(ctx, () {
-            checkUnlockPinDialog(pin, () => accepted = true);
-          });
+          // Over the native lock cover: mark the shell blocked so the
+          // Flutter dialog gets the clicks.
+          await MdShellRouteObserver.instance.withFormOverlay(
+              () => _runDialog(ctx, () {
+                    checkUnlockPinDialog(pin, () => accepted = true);
+                  }));
         }
       } else if (_canUseSystemAuth) {
         accepted = await callMainCheckSuperUserPermission();
