@@ -10,30 +10,24 @@ import '../i18n/i18n.dart';
 import '../service_recovery.dart';
 import '../theme.dart';
 
-class MdServiceReloadNotice extends StatefulWidget {
-  const MdServiceReloadNotice({super.key});
+/// Whether the notice shows, shared by the Flutter card and the native
+/// macOS sidebar (custom/macos/md_shell.swift).
+class MdServiceReload extends ChangeNotifier {
+  MdServiceReload._();
+  static final instance = MdServiceReload._();
 
-  @override
-  State<MdServiceReloadNotice> createState() => _MdServiceReloadNoticeState();
-}
-
-class _MdServiceReloadNoticeState extends State<MdServiceReloadNotice> {
-  static bool _dismissed = false; // for this app run
   Timer? _timer;
   bool _needed = false;
   bool _busy = false;
+  bool _dismissed = false; // for this app run
 
-  @override
-  void initState() {
-    super.initState();
+  bool get show => _needed && !_dismissed;
+  bool get busy => _busy;
+
+  void start() {
+    if (_timer != null) return;
     _check();
     _timer = Timer.periodic(const Duration(seconds: 15), (_) => _check());
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
   }
 
   void _check() {
@@ -43,27 +37,58 @@ class _MdServiceReloadNoticeState extends State<MdServiceReloadNotice> {
     } catch (_) {
       needed = false;
     }
-    if (needed != _needed && mounted) setState(() => _needed = needed);
+    if (needed != _needed) {
+      _needed = needed;
+      notifyListeners();
+    }
   }
 
-  Future<void> _reload() async {
+  void dismiss() {
+    _dismissed = true;
+    notifyListeners();
+  }
+
+  Future<void> reload() async {
     if (_busy) return;
-    setState(() => _busy = true);
+    _busy = true;
+    notifyListeners();
     bool ok;
     try {
       ok = await mdReloadServices();
     } catch (_) {
       ok = false;
     }
-    if (!mounted) return;
-    setState(() => _busy = false);
+    _busy = false;
+    notifyListeners();
     _check();
     showToast(ok ? tr('后台服务已更新') : tr('后台服务未更新，可稍后在这里重试'));
+  }
+}
+
+class MdServiceReloadNotice extends StatefulWidget {
+  const MdServiceReloadNotice({super.key});
+
+  @override
+  State<MdServiceReloadNotice> createState() => _MdServiceReloadNoticeState();
+}
+
+class _MdServiceReloadNoticeState extends State<MdServiceReloadNotice> {
+  final _model = MdServiceReload.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _model.start();
   }
 
   @override
   Widget build(BuildContext context) {
-    final show = _needed && !_dismissed;
+    return AnimatedBuilder(animation: _model, builder: (_, __) => _build());
+  }
+
+  Widget _build() {
+    final show = _model.show;
+    final busy = _model.busy;
     return AnimatedSize(
       duration: const Duration(milliseconds: 180),
       alignment: Alignment.topCenter,
@@ -104,16 +129,14 @@ class _MdServiceReloadNoticeState extends State<MdServiceReloadNotice> {
                     const SizedBox(height: 9),
                     Row(children: [
                       _NoticeButton(
-                        label: _busy ? tr('正在更新…') : tr('立即更新'),
+                        label: busy ? tr('正在更新…') : tr('立即更新'),
                         primary: true,
-                        onTap: _busy ? null : _reload,
+                        onTap: busy ? null : _model.reload,
                       ),
                       const SizedBox(width: 6),
                       _NoticeButton(
                         label: tr('稍后'),
-                        onTap: _busy
-                            ? null
-                            : () => setState(() => _dismissed = true),
+                        onTap: busy ? null : _model.dismiss,
                       ),
                     ]),
                   ],

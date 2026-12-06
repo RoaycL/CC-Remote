@@ -8,7 +8,6 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show gFFI;
-import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -31,6 +30,7 @@ import 'i18n/i18n.dart';
 import 'widgets/caption_button.dart' show MdWindowCaptions;
 import 'widgets/drag_area.dart';
 import 'brand.dart';
+import 'home_shell.dart';
 import 'widgets/remote_config_guard.dart';
 
 /// 主窗口固定 920×680（与 UU 一致，不可拉伸）。名字沿用旧的以免改动上游 main.dart 的调用。
@@ -64,7 +64,7 @@ class MyDeskHome extends StatefulWidget {
   State<MyDeskHome> createState() => _MyDeskHomeState();
 }
 
-class _MyDeskHomeState extends State<MyDeskHome> {
+class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
   final nav = Rx<MdNavState>(const MdNavState(MdNav.assist));
   final devices = MdDevices.instance;
   late final StreamSubscription<String> _accountSub;
@@ -84,7 +84,17 @@ class _MyDeskHomeState extends State<MyDeskHome> {
     final upd = MdUpdateModel.instance;
     upd.addListener(_onUpdateState);
     upd.startAutoCheck();
+    shellInit();
   }
+
+  @override
+  MdNavState get shellNav => nav.value;
+
+  @override
+  void shellGo(MdNavState s) => _go(s);
+
+  @override
+  void shellOpenSettings() => _openSettings();
 
   String? _promptedVersion;
 
@@ -100,10 +110,14 @@ class _MyDeskHomeState extends State<MyDeskHome> {
   void dispose() {
     unawaited(_accountSub.cancel());
     MdUpdateModel.instance.removeListener(_onUpdateState);
+    shellDispose();
     super.dispose();
   }
 
-  void _go(MdNavState s) => nav.value = s;
+  void _go(MdNavState s) {
+    nav.value = s;
+    shellChanged();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -118,6 +132,17 @@ class _MyDeskHomeState extends State<MyDeskHome> {
             if (MdAppLock.instance.locked) return const MdLockView();
             if (incoming.expanded && incoming.count > 0) {
               return const BeingControlledView();
+            }
+            // macOS: the native sidebar and top bar sit beside this view
+            // (custom/macos/md_shell.swift); only the page body is Flutter.
+            if (shellOn) {
+              return AnimatedBuilder(
+                animation: devices,
+                builder: (_, __) => Obx(() {
+                  shellChanged();
+                  return _body(nav.value);
+                }),
+              );
             }
             return Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -192,33 +217,42 @@ class _MyDeskHomeState extends State<MyDeskHome> {
   }
 
   Widget _content(MdNavState s) {
-    final username =
-        s.nav == MdNav.account ? gFFI.userModel.userName.value : '';
-    final page =
-        s.nav == MdNav.account && username.isEmpty ? MdNav.assist : s.nav;
-    Peer? peer;
-    String title;
-    switch (page) {
-      case MdNav.device:
-        peer = s.deviceId == null ? null : devices.byId(s.deviceId!);
-        title = peer == null ? '' : mdDisplayName(peer);
-        break;
-      case MdNav.allDevices:
-        title = tr('全部设备');
-        break;
-      case MdNav.assist:
-        title = tr('远程协助');
-        break;
-      case MdNav.favorites:
-        title = tr('收藏设备');
-        break;
-      case MdNav.account:
-        title = tr('我的');
-        break;
-      case MdNav.settings:
-        title = '';
-        break;
-    }
+    final current = mdHomePage(s);
+    final page = current.page;
+    final peer = current.peer;
+    final title = current.title;
+    final body = _body(s);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        MdDragArea(
+          child: ColoredBox(
+            color: MdWin.on ? MdWin.chrome : Colors.transparent,
+            child: MdTopBar(
+              // Windows: UU puts the device name in the page, under the bar.
+              title: MdWin.on && page == MdNav.device ? '' : title,
+              peer: MdWin.on ? null : peer,
+              onAccount: () => _go(const MdNavState(MdNav.account)),
+              onSettings: _openSettings,
+              onPeerRemoved: () => _go(const MdNavState(MdNav.allDevices)),
+            ),
+          ),
+        ),
+        Divider(
+            height: 1,
+            thickness: 1,
+            color: MdWin.on ? MdWin.chromeLine : MdColors.divider),
+        Expanded(child: body),
+      ],
+    );
+  }
+
+  /// The page body for [s], without the top bar.
+  Widget _body(MdNavState s) {
+    final current = mdHomePage(s);
+    final page = current.page;
+    final peer = current.peer;
+    final username = gFFI.userModel.userName.value;
     final Widget body;
     switch (page) {
       case MdNav.device:
@@ -254,29 +288,7 @@ class _MyDeskHomeState extends State<MyDeskHome> {
         ));
         break;
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        MdDragArea(
-          child: ColoredBox(
-            color: MdWin.on ? MdWin.chrome : Colors.transparent,
-            child: MdTopBar(
-              // Windows: UU puts the device name in the page, under the bar.
-              title: MdWin.on && page == MdNav.device ? '' : title,
-              peer: MdWin.on ? null : peer,
-              onAccount: () => _go(const MdNavState(MdNav.account)),
-              onSettings: _openSettings,
-              onPeerRemoved: () => _go(const MdNavState(MdNav.allDevices)),
-            ),
-          ),
-        ),
-        Divider(
-            height: 1,
-            thickness: 1,
-            color: MdWin.on ? MdWin.chromeLine : MdColors.divider),
-        Expanded(child: body),
-      ],
-    );
+    return body;
   }
 }
 

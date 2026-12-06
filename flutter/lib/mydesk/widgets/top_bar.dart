@@ -130,6 +130,56 @@ class MdPeerHeader extends StatelessWidget {
   }
 }
 
+/// The device ⋮ menu (UU Mac: a native NSMenu with SF Symbols, 删除设备 in
+/// the normal text colour). Shared by the Flutter button and the native top
+/// bar (custom/macos/md_shell.swift).
+List<MdNativeMenuItem> mdPeerMenuItems(Peer p) {
+  final isFav = MdDevices.instance.isFavorite(p.id);
+  return [
+    MdNativeMenuItem('refresh', tr('刷新'), symbol: 'arrow.clockwise'),
+    MdNativeMenuItem('rename', tr('重命名'), symbol: 'pencil'),
+    MdNativeMenuItem('info', tr('设备信息'), symbol: 'info.circle'),
+    if (!isThisDevice(p) && mdOsPasswordSupported(p.platform))
+      MdNativeMenuItem('os-password',
+          mdHasSavedOsPassword(p.id) ? tr('锁屏密码（已保存）') : tr('锁屏密码…'),
+          symbol: 'key'),
+    MdNativeMenuItem('fav', isFav ? tr('取消收藏') : tr('收藏设备'),
+        symbol: isFav ? 'star.slash' : 'star'),
+    MdNativeMenuItem('copy', tr('复制设备 ID'), symbol: 'doc.on.doc'),
+    const MdNativeMenuItem.separator(),
+    MdNativeMenuItem('delete', tr('删除设备'), symbol: 'trash'),
+  ];
+}
+
+Future<void> mdPeerMenuRun(BuildContext context, Peer p, String? action,
+    VoidCallback? onRemoved) async {
+  switch (action) {
+    case 'refresh':
+      await MdDeviceActions.instance.refresh(p);
+      showToast(tr('已刷新'));
+      break;
+    case 'rename':
+      await mdRenamePeer(context, p);
+      break;
+    case 'info':
+      await showMdDeviceInfo(context, p);
+      break;
+    case 'os-password':
+      await mdEditOsPassword(context, p.id, mdDisplayName(p));
+      break;
+    case 'fav':
+      final added = await MdDevices.instance.toggleFavorite(p.id);
+      showToast(added ? tr('已加入收藏') : tr('已取消收藏'));
+      break;
+    case 'copy':
+      await mdCopyPeerId(p);
+      break;
+    case 'delete':
+      if (await mdDeletePeer(context, p)) onRemoved?.call();
+      break;
+  }
+}
+
 class _StatusPill extends StatelessWidget {
   final bool online;
   const _StatusPill({required this.online});
@@ -185,20 +235,7 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
     // (UU Mac keeps 删除设备 in the normal text colour).
     final native = await mdNativePopUpMenu(
       anchor,
-      [
-        MdNativeMenuItem('refresh', tr('刷新'), symbol: 'arrow.clockwise'),
-        MdNativeMenuItem('rename', tr('重命名'), symbol: 'pencil'),
-        MdNativeMenuItem('info', tr('设备信息'), symbol: 'info.circle'),
-        if (!isThisDevice(p) && mdOsPasswordSupported(p.platform))
-          MdNativeMenuItem('os-password',
-              mdHasSavedOsPassword(p.id) ? tr('锁屏密码（已保存）') : tr('锁屏密码…'),
-              symbol: 'key'),
-        MdNativeMenuItem('fav', isFav ? tr('取消收藏') : tr('收藏设备'),
-            symbol: isFav ? 'star.slash' : 'star'),
-        MdNativeMenuItem('copy', tr('复制设备 ID'), symbol: 'doc.on.doc'),
-        const MdNativeMenuItem.separator(),
-        MdNativeMenuItem('delete', tr('删除设备'), symbol: 'trash'),
-      ],
+      mdPeerMenuItems(p),
       alignLeft: true,
     );
     if (!mounted) return;
@@ -260,31 +297,7 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
           );
     if (!mounted) return;
     setState(() => _open = false);
-    switch (action) {
-      case 'refresh':
-        await MdDeviceActions.instance.refresh(p);
-        showToast(tr('已刷新'));
-        break;
-      case 'rename':
-        await mdRenamePeer(context, p);
-        break;
-      case 'info':
-        await showMdDeviceInfo(context, p);
-        break;
-      case 'os-password':
-        await mdEditOsPassword(context, p.id, mdDisplayName(p));
-        break;
-      case 'fav':
-        final added = await MdDevices.instance.toggleFavorite(p.id);
-        showToast(added ? tr('已加入收藏') : tr('已取消收藏'));
-        break;
-      case 'copy':
-        await mdCopyPeerId(p);
-        break;
-      case 'delete':
-        if (await mdDeletePeer(context, p)) widget.onRemoved?.call();
-        break;
-    }
+    await mdPeerMenuRun(context, p, action, widget.onRemoved);
   }
 
   @override

@@ -143,6 +143,21 @@ class MdNativeMenuItem {
   final bool enabled;
 }
 
+/// [items] as md_native.swift menu nodes; a chosen node's id is its index.
+List<Map<String, Object>> mdNativeMenuNodes(List<MdNativeMenuItem> items) => [
+      for (final (index, item) in items.indexed)
+        item.value == null && !item.enabled
+            ? {'t': 'sep'}
+            : {
+                't': 'item',
+                'id': index,
+                'label': item.label,
+                'enabled': item.enabled,
+                if (item.symbol != null) 'symbol': item.symbol!,
+                if (item.destructive) 'destructive': true,
+              },
+    ];
+
 /// macOS: pops up an NSMenu under [anchor] and returns the chosen value.
 /// Returns null when dismissed; [available] is false when the native side is
 /// missing, so the caller shows its Flutter menu instead.
@@ -160,19 +175,7 @@ Future<({bool available, String? value})> mdNativePopUpMenu(
   final int? chosen;
   try {
     chosen = await mdNativeChannel.invokeMethod<int>('popUpMenu', {
-      'items': [
-        for (final (index, item) in items.indexed)
-          item.value == null && !item.enabled
-              ? {'t': 'sep'}
-              : {
-                  't': 'item',
-                  'id': index,
-                  'label': item.label,
-                  'enabled': item.enabled,
-                  if (item.symbol != null) 'symbol': item.symbol,
-                  if (item.destructive) 'destructive': true,
-                },
-      ],
+      'items': mdNativeMenuNodes(items),
       'anchor': [rect.left, rect.top, rect.right, rect.bottom],
       'align': alignLeft ? 'left' : 'right',
       'gap': gap,

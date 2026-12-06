@@ -32,6 +32,20 @@ enum MdNative {
                     window.performZoom(nil)
                 }
                 result(window.isZoomed)
+            case "shellAvailable":
+                // SF Symbols (macOS 11+) draw the shell's icons.
+                if #available(macOS 11.0, *) {
+                    result(registrar.view?.window?.contentViewController is MdShellController)
+                } else {
+                    result(false)
+                }
+            case "shellUpdate":
+                guard let shell = registrar.view?.window?.contentViewController as? MdShellController else {
+                    result(false)
+                    return
+                }
+                shell.update(call.arguments as? [String: Any], channel: channel)
+                result(true)
             case "alert":
                 guard let args = call.arguments as? [String: Any],
                       let window = registrar.view?.window else {
@@ -75,6 +89,16 @@ final class MdNativeMenu: NSObject {
             ? NSPoint(x: x, y: y)
             : NSPoint(x: x, y: view.bounds.height - y)
         menu.popUp(positioning: nil, at: point, in: view)
+        return target.chosen
+    }
+
+    /// Pops a menu up below [view] and returns the chosen id.
+    static func popUp(_ items: [[String: Any]], below view: NSView, alignLeft: Bool) -> Int? {
+        let target = MdNativeMenu()
+        let menu = target.build(items)
+        let x = alignLeft ? 0 : view.bounds.width - menu.size.width
+        let y: CGFloat = view.isFlipped ? view.bounds.height + 4 : -4
+        menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: view)
         return target.chosen
     }
 

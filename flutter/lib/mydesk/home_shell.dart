@@ -1,0 +1,352 @@
+// macOS: the home's native sidebar and top bar (custom/macos/md_shell.swift).
+// Builds the shell state from the same models the Flutter sidebar/top bar
+// use and runs what the native side reports clicked.
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart'
+    show canBeBlocked, gFFI, shouldBeBlocked;
+import 'package:flutter_hbb/common/widgets/login.dart'
+    show loginDialog, logOutConfirmDialog;
+import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:get/get.dart';
+
+import 'devices.dart';
+import 'devices/device_actions.dart' show mdPeerOnline;
+import 'home.dart';
+import 'i18n/i18n.dart';
+import 'native/md_native.dart';
+import 'native/md_shell.dart';
+import 'pages/server_settings_page.dart'
+    show mdSettingsMenuNative, mdSettingsMenuRun;
+import 'remote_sessions/remote_sessions.dart';
+import 'security/app_lock.dart';
+import 'update.dart' show mdUpdatePending;
+import 'updater/update_model.dart';
+import 'widgets/incoming_banner.dart' show MdIncomingState;
+import 'widgets/service_reload_notice.dart' show MdServiceReload;
+import 'widgets/top_bar.dart' show mdPeerMenuItems, mdPeerMenuRun;
+
+/// The page shown for [s] (account falls back to assist when logged out),
+/// its peer and its top-bar title. Shared with the Flutter top bar.
+({MdNav page, Peer? peer, String title}) mdHomePage(MdNavState s) {
+  final username = s.nav == MdNav.account ? gFFI.userModel.userName.value : '';
+  final page =
+      s.nav == MdNav.account && username.isEmpty ? MdNav.assist : s.nav;
+  Peer? peer;
+  final String title;
+  switch (page) {
+    case MdNav.device:
+      peer = s.deviceId == null ? null : MdDevices.instance.byId(s.deviceId!);
+      title = peer == null ? '' : mdDisplayName(peer);
+    case MdNav.allDevices:
+      title = tr('全部设备');
+    case MdNav.assist:
+      title = tr('远程协助');
+    case MdNav.favorites:
+      title = tr('收藏设备');
+    case MdNav.account:
+      title = tr('我的');
+    case MdNav.settings:
+      title = '';
+  }
+  return (page: page, peer: peer, title: title);
+}
+
+String _osSymbol(Peer p) {
+  final s = p.platform.toLowerCase();
+  if (s.contains('mac')) return 'apple.logo';
+  if (s.contains('ios')) return 'iphone';
+  if (s.contains('android')) return 'candybarphone';
+  if (s.contains('linux')) return 'terminal.fill';
+  return 'square.grid.2x2.fill'; // Windows
+}
+
+mixin MdHomeShell<T extends StatefulWidget> on State<T> {
+  MdNavState get shellNav;
+  void shellGo(MdNavState s);
+  void shellOpenSettings();
+
+  /// The native sidebar and top bar are on; build only the page body.
+  bool get shellOn => MdShell.available == true;
+
+  /// Lock screen or the expanded being-controlled view: the Flutter view
+  /// takes the whole window.
+  bool get shellFullWindow {
+    final incoming = MdIncomingState.instance;
+    return MdAppLock.instance.locked ||
+        (incoming.expanded && incoming.count > 0);
+  }
+
+  static const _maxSidebarDevices = 8;
+  final _open = {'devices': true, 'assist': true};
+  final _subs = <StreamSubscription<dynamic>>[];
+  late final List<Listenable> _sources = [
+    MdDevices.instance,
+    MdIncomingState.instance,
+    MdAppLock.instance,
+    MdRemoteSessions.instance,
+    MdServiceReload.instance,
+    MdUpdateModel.instance,
+    MdShellRouteObserver.instance.revision,
+  ];
+  bool _scheduled = false;
+  List<MdNativeMenuItem> _peerItems = const [];
+
+  void shellInit() {
+    if (MdShell.available == false) return;
+    MdShell.probe().then((ok) {
+      if (!ok || !mounted) return;
+      MdShell.onEvent = _onEvent;
+      for (final source in _sources) {
+        source.addListener(shellChanged);
+      }
+      MdRemoteSessions.instance.watch();
+      MdServiceReload.instance.start();
+      _subs.add(gFFI.userModel.userName.listen((_) => shellChanged()));
+      setState(() {});
+      shellChanged();
+    });
+  }
+
+  void shellDispose() {
+    if (MdShell.available != true) return;
+    MdShell.onEvent = null;
+    for (final source in _sources) {
+      source.removeListener(shellChanged);
+    }
+    for (final sub in _subs) {
+      unawaited(sub.cancel());
+    }
+    MdRemoteSessions.instance.unwatch();
+    MdShell.off();
+  }
+
+  /// Re-sends the state after the current frame (coalesced).
+  void shellChanged() {
+    if (!shellOn || _scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        _scheduled = false;
+        if (mounted) _report();
+      })
+      ..ensureVisualUpdate();
+  }
+
+  void _report() {
+    if (shellFullWindow) {
+      MdShell.off();
+      return;
+    }
+    final routes = MdShellRouteObserver.instance;
+    final current = mdHomePage(shellNav);
+    final peer = current.peer;
+    _peerItems = peer == null ? const [] : mdPeerMenuItems(peer);
+    final incoming = MdIncomingState.instance;
+    final reload = MdServiceReload.instance;
+    MdShell.update({
+      'on': true,
+      'blocked': routes.blocked,
+      'dim': routes.dim,
+      if (incoming.count > 0)
+        'banner': {
+          'title': tr('本机被控中'),
+          'subtitle': tr('当前有 {0} 台设备正在控制此电脑', [incoming.count]),
+          'tooltip': tr('展开详情'),
+        },
+      if (reload.show)
+        'notice': {
+          'title': tr('后台服务需要更新'),
+          'body': tr('刚安装了新版本，后台服务还在运行旧版本。更新后登录界面远控、设置同步等功能才会正常。需要输入一次电脑密码。'),
+          'reload': reload.busy ? tr('正在更新…') : tr('立即更新'),
+          'later': tr('稍后'),
+          'busy': reload.busy,
+        },
+      'sections': _sections(),
+      'bar': {
+        'title': current.title,
+        if (peer != null) ...{
+          'status': mdPeerOnline(peer) ? 'online' : 'offline',
+          'statusText': mdPeerOnline(peer) ? tr('在线') : tr('离线'),
+          'dim': !peer.online,
+          'peerMenu': mdNativeMenuNodes(_peerItems),
+          'peerMenuTooltip': tr('更多操作'),
+        },
+      },
+      'tools': _tools(),
+    });
+  }
+
+  List<Map<String, Object>> _sections() {
+    final s = shellNav;
+    final sessions = MdRemoteSessions.instance;
+    return [
+      {
+        'id': 'devices',
+        'title': tr('我的设备'),
+        'symbol': 'macbook.and.iphone',
+        'fallback': 'desktopcomputer',
+        'open': _open['devices']!,
+        'items': [
+          for (final p in MdDevices.instance.sidebar.take(_maxSidebarDevices))
+            {
+              'id': 'device:${p.id}',
+              'kind': 'device',
+              'label': mdDisplayName(p),
+              'online': p.online,
+              'dim': !p.online,
+              'symbol': _osSymbol(p),
+              'fallback': 'desktopcomputer',
+              'selected': s.nav == MdNav.device && s.deviceId == p.id,
+              'badge': sessions.countOf(p.id),
+              'badgeTooltip': tr('{0} 个远程连接', [sessions.countOf(p.id)]),
+            },
+          {
+            'id': 'all',
+            'kind': 'grid',
+            'label': tr('全部设备'),
+            'selected': s.nav == MdNav.allDevices,
+          },
+        ],
+      },
+      {
+        'id': 'assist',
+        'title': tr('远程协助'),
+        'symbol': 'person.2',
+        'open': _open['assist']!,
+        'items': [
+          {
+            'id': 'assist',
+            'kind': 'tile',
+            'label': tr('开始协助'),
+            'symbol': 'person.line.dotted.person.fill',
+            'fallback': 'person.2.fill',
+            'selected': s.nav == MdNav.assist,
+          },
+          {
+            'id': 'favorites',
+            'kind': 'tile',
+            'label': tr('收藏设备'),
+            'symbol': 'bookmark.fill',
+            'selected': s.nav == MdNav.favorites,
+          },
+        ],
+      },
+    ];
+  }
+
+  List<Map<String, Object>> _tools() {
+    final user = gFFI.userModel;
+    final username = user.userName.value.trim();
+    return [
+      {'id': 'refresh', 'symbol': 'arrow.clockwise', 'tooltip': tr('刷新设备')},
+      if (!bind.isDisableAccount())
+        username.isEmpty
+            ? {
+                'id': 'login',
+                'symbol': 'person.crop.circle',
+                'tooltip': tr('登录'),
+              }
+            : {
+                'id': 'account',
+                'symbol': 'person.crop.circle.fill',
+                'tooltip': user.accountLabelWithHandle,
+                'menu': [
+                  {
+                    't': 'item',
+                    'id': 0,
+                    'label': user.accountLabelWithHandle,
+                    'enabled': false,
+                  },
+                  {'t': 'sep'},
+                  {
+                    't': 'item',
+                    'id': 1,
+                    'label': tr('个人中心'),
+                    'symbol': 'person.crop.circle',
+                  },
+                  {
+                    't': 'item',
+                    'id': 2,
+                    'label': tr('退出登录'),
+                    'symbol': 'rectangle.portrait.and.arrow.right',
+                  },
+                ],
+              },
+      {
+        'id': 'menu',
+        'symbol': 'line.3.horizontal',
+        'tooltip': tr('菜单'),
+        if (mdUpdatePending) 'badge': true,
+        'menu': mdSettingsMenuNative(),
+      },
+    ];
+  }
+
+  Future<void> _onEvent(String type, String? id, Object? value) async {
+    if (!mounted) return;
+    switch (type) {
+      case 'nav':
+        if (id == null) return;
+        if (id.startsWith('device:')) {
+          shellGo(MdNavState(MdNav.device, id.substring('device:'.length)));
+        } else {
+          final nav = {
+            'all': MdNav.allDevices,
+            'assist': MdNav.assist,
+            'favorites': MdNav.favorites,
+          }[id];
+          if (nav != null) shellGo(MdNavState(nav));
+        }
+      case 'toggle':
+        if (id != null && _open.containsKey(id)) {
+          _open[id] = !_open[id]!;
+          shellChanged();
+        }
+      case 'banner':
+        MdIncomingState.instance.expand();
+      case 'notice':
+        if (id == 'reload') unawaited(MdServiceReload.instance.reload());
+        if (id == 'later') MdServiceReload.instance.dismiss();
+      case 'peerMenu':
+        final peer = mdHomePage(shellNav).peer;
+        final index = value is int ? value : -1;
+        if (peer == null || index < 0 || index >= _peerItems.length) return;
+        await mdPeerMenuRun(context, peer, _peerItems[index].value,
+            () => shellGo(const MdNavState(MdNav.allDevices)));
+        shellChanged();
+      case 'tool':
+        await _onTool(id, value is int ? value : null);
+    }
+  }
+
+  Future<void> _onTool(String? id, int? value) async {
+    if (id == 'refresh') {
+      MdDevices.instance.refresh();
+      return;
+    }
+    // Same rule as mdRemoteConfigGuard: a controller may not change this
+    // machine's account or settings.
+    if (await _remoteBlocked() || !mounted) return;
+    switch (id) {
+      case 'login':
+        await loginDialog();
+        await MdDevices.instance.refreshAccount();
+      case 'account':
+        if (value == 1) shellGo(const MdNavState(MdNav.account));
+        if (value == 2) logOutConfirmDialog();
+      case 'menu':
+        if (value != null) mdSettingsMenuRun(context, value, shellOpenSettings);
+    }
+  }
+}
+
+Future<bool> _remoteBlocked() async {
+  final block = false.obs;
+  await shouldBeBlocked(block, canBeBlocked);
+  // shouldBeBlocked settles after its 120 ms mouse-time probe.
+  await Future<void>.delayed(const Duration(milliseconds: 160));
+  return block.value;
+}

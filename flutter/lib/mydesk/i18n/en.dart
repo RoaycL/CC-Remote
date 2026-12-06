@@ -483,6 +483,7 @@ const Map<String, String> mdEn = {
   '更多工具': 'More tools',
   '安全锁定': 'Lock',
   '检查更新': 'Check for updates',
+  '新版本': 'New version',
   '关于 {0}': 'About {0}',
   '菜单': 'Menu',
   '版本 {0}': 'Version {0}',

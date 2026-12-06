@@ -2934,10 +2934,29 @@ def patch_macos_native(overlay):
     """Native AppKit pieces (menus, later sheets/windows) behind the
     "mydesk/native" channel, registered for every Flutter engine."""
     swift = "flutter/macos/Runner/MainFlutterWindow.swift"
-    content = (ROOT / "custom/macos/md_native.swift").read_text()
+    content = ((ROOT / "custom/macos/md_native.swift").read_text().rstrip("\n")
+               .removesuffix("// MYDESK_NATIVE_END") +
+               (ROOT / "custom/macos/md_shell.swift").read_text() +
+               "// MYDESK_NATIVE_END\n")
     overlay.block(swift, "MyDesk native bridge",
                   "// MYDESK_UI: traffic lights centred in the custom title bars.\n",
                   content, "// MYDESK_NATIVE:", "// MYDESK_NATIVE_END")
+    # The main window's content: native sidebar + top bar beside Flutter.
+    overlay.literal(swift, "MyDesk native main-window shell",
+                    "        self.contentViewController = flutterViewController\n",
+                    "        self.contentViewController = MdShellController.wrap(flutterViewController) // MYDESK_UI\n")
+    main = "flutter/lib/main.dart"
+    overlay.literal(main, "MyDesk native shell route observer",
+                    "      navigatorObservers: [\n"
+                    "        // FirebaseAnalyticsObserver(analytics: analytics),\n"
+                    "        BotToastNavigatorObserver(),\n",
+                    "      navigatorObservers: [\n"
+                    "        // FirebaseAnalyticsObserver(analytics: analytics),\n"
+                    "        BotToastNavigatorObserver(),\n"
+                    "        MdShellRouteObserver.instance, // MYDESK_UI\n")
+    anchor = "import 'package:flutter_hbb/mydesk/server_config.dart'; // MYDESK_UI\n"
+    overlay.literal(main, "MyDesk native shell import", anchor,
+                    anchor + "import 'package:flutter_hbb/mydesk/native/md_shell.dart' show MdShellRouteObserver; // MYDESK_UI\n")
     anchor = "    public func setMethodHandler(registrar: FlutterPluginRegistrar) {\n"
     overlay.literal(swift, "MyDesk native bridge registration", anchor,
                     anchor + "        MdNative.register(registrar) // MYDESK_UI\n")

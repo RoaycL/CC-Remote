@@ -1,0 +1,126 @@
+// macOS native main-window shell (custom/macos/md_shell.swift): a native
+// sidebar and top bar laid out beside the Flutter view. Flutter owns the
+// state and sends it whole ("shellUpdate"); clicks come back as "shellEvent".
+import 'dart:convert' show jsonEncode;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+
+import 'md_native.dart';
+
+typedef MdShellEvent = void Function(String type, String? id, Object? value);
+
+class MdShell {
+  MdShell._();
+
+  /// Local option to fall back to the Flutter sidebar and top bar.
+  static const disableOption = 'md-native-shell';
+
+  /// null until the native side has answered; false on Windows/Linux,
+  /// macOS < 11, or when turned off with [disableOption].
+  static bool? available = mdNativeAvailable ? null : false;
+  static Future<bool>? _probe;
+  static MdShellEvent? _onEvent;
+  static String? _sent;
+
+  static Future<bool> probe() => _probe ??= () async {
+        var ok = false;
+        try {
+          ok = bind.mainGetLocalOption(key: disableOption) != 'N' &&
+              (await mdNativeCall<bool>('shellAvailable') ?? false);
+        } catch (_) {
+          ok = false;
+        }
+        available = ok;
+        if (ok) {
+          // The main window's engine has no other handler on this channel.
+          mdNativeChannel.setMethodCallHandler(_handle);
+        }
+        return ok;
+      }();
+
+  static Future<Object?> _handle(MethodCall call) async {
+    if (call.method != 'shellEvent') return null;
+    final args = (call.arguments as Map?) ?? const {};
+    _onEvent?.call(
+        args['type'] as String? ?? '', args['id'] as String?, args['value']);
+    return null;
+  }
+
+  static set onEvent(MdShellEvent? handler) => _onEvent = handler;
+
+  /// Sends [state] unless it equals what was sent last.
+  static void update(Map<String, Object?> state) {
+    if (available != true) return;
+    final encoded = jsonEncode(state);
+    if (encoded == _sent) return;
+    _sent = encoded;
+    mdNativeCall('shellUpdate', state);
+  }
+
+  static void off() => update(const {'on': false});
+}
+
+/// Tracks the main navigator's routes so the native parts go inert (and dim
+/// like Flutter's barrier) while a dialog, popover or pushed page is up.
+/// Registered in main.dart through custom/apply.py.
+class MdShellRouteObserver extends NavigatorObserver {
+  MdShellRouteObserver._();
+  static final instance = MdShellRouteObserver._();
+
+  final _routes = <Route<dynamic>>[];
+
+  /// Bumped after every route change.
+  final revision = ValueNotifier<int>(0);
+
+  /// Something sits above the home route.
+  bool get blocked => _routes.length > 1;
+
+  /// Opacity of the top-most barrier, 0 when it has none.
+  double get dim {
+    for (final route in _routes.reversed) {
+      if (route is ModalRoute && !route.opaque) {
+        final color = route.barrierColor;
+        if (color != null && color.a > 0) return color.a;
+      }
+    }
+    return 0;
+  }
+
+  void _changed() {
+    // Route changes happen mid-build; tell listeners after the frame.
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) => revision.value++)
+      ..ensureVisualUpdate();
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _routes.add(route);
+    _changed();
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _routes.remove(route);
+    _changed();
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _routes.remove(route);
+    _changed();
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    final index = oldRoute == null ? -1 : _routes.indexOf(oldRoute);
+    if (index >= 0 && newRoute != null) {
+      _routes[index] = newRoute;
+    } else if (newRoute != null) {
+      _routes.add(newRoute);
+    }
+    _changed();
+  }
+}

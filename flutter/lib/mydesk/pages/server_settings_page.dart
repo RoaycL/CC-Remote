@@ -79,6 +79,46 @@ class MdSettingsMenu extends StatelessWidget {
   }
 }
 
+/// The ≡ menu as native NSMenu nodes (macOS Liquid Glass capsule); ids go
+/// back to [mdSettingsMenuRun]. Same entries as [MdSettingsMenu].
+List<Map<String, Object>> mdSettingsMenuNative() => [
+      {'t': 'item', 'id': 1, 'label': tr('设置'), 'symbol': 'gearshape'},
+      {'t': 'item', 'id': 2, 'label': tr('服务器设置'), 'symbol': 'server.rack'},
+      if (MdAppLock.instance.available)
+        {'t': 'item', 'id': 3, 'label': tr('安全锁定'), 'symbol': 'lock'},
+      {'t': 'sep'},
+      {
+        't': 'item',
+        'id': 4,
+        'label': tr('检查更新'),
+        'symbol': 'arrow.down.circle',
+        if (mdUpdatePending) 'hint': tr('新版本'),
+      },
+      {
+        't': 'item',
+        'id': 5,
+        'label': tr('关于 {0}', [mdAppName]),
+        'symbol': 'info.circle',
+      },
+    ];
+
+void mdSettingsMenuRun(BuildContext context, int id, VoidCallback onSettings) {
+  switch (id) {
+    case 1:
+      onSettings();
+    case 2:
+      Platform.isMacOS
+          ? showMdSettings(context, tab: MdSettingsTab.network)
+          : showMdServerSettings(context);
+    case 3:
+      MdAppLock.instance.lock();
+    case 4:
+      showMdCheckUpdate(context);
+    case 5:
+      showMdAbout(context);
+  }
+}
+
 class _MenuIconButton extends StatefulWidget {
   final VoidCallback onTap;
   const _MenuIconButton({required this.onTap});
