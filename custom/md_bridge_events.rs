@@ -17,6 +17,11 @@ use std::{
 
 const PEER_QUIET_MS: u64 = 250;
 static EVENTS: OnceLock<BridgeEvents> = OnceLock::new();
+static EVENT_QUEUE: OnceLock<Queue> = OnceLock::new();
+
+pub(crate) fn event_queue() -> &'static Queue {
+    EVENT_QUEUE.get_or_init(|| Queue::create("mydesk.bridge.events", QueueAttribute::Serial))
+}
 
 #[derive(Default)]
 struct PeerDebounce(AtomicU64);
@@ -45,7 +50,7 @@ impl PeerDebounce {
 }
 
 struct BridgeEvents {
-    queue: Queue,
+    queue: &'static Queue,
     started_at: Instant,
     peers: PeerDebounce,
 }
@@ -70,7 +75,7 @@ impl BridgeEvents {
 pub(crate) fn start() {
     if EVENTS
         .set(BridgeEvents {
-            queue: Queue::create("mydesk.bridge.events", QueueAttribute::Serial),
+            queue: event_queue(),
             started_at: Instant::now(),
             peers: PeerDebounce::default(),
         })

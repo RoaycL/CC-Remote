@@ -7263,14 +7263,73 @@ def patch_macos_swift_bridge(overlay):
     previous = (
         anchor
         + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_swift_bridge.rs"]\nmod md_swift_bridge;'
+        + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_events.rs"]\nmod md_bridge_events;'
     )
     overlay.literal(
         "src/lib.rs",
         "Include the macOS Swift C-ABI bridge and event hooks",
         anchor,
         previous
-        + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_events.rs"]\nmod md_bridge_events;',
+        + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_onlines.rs"]\nmod md_bridge_onlines;',
         previous=previous,
+    )
+
+    path = "src/flutter.rs"
+    anchor = """pub(super) mod async_tasks {
+    use hbb_common::{bail, tokio, ResultType};
+    use std::{
+        collections::HashMap,
+        sync::{
+            mpsc::{sync_channel, SyncSender},
+            Arc, Mutex,
+        },
+    };
+
+    type TxQueryOnlines = SyncSender<Vec<String>>;
+    lazy_static::lazy_static! {"""
+    overlay.literal(
+        path, "Share the online query worker between Flutter and Swift on macOS", anchor,
+        """pub(super) mod async_tasks {
+    #[cfg(target_os = "macos")]
+    pub(crate) use crate::md_bridge_onlines::{
+        query_flutter as query_onlines, start_flutter as start_flutter_async_runner,
+    };
+    #[cfg(not(target_os = "macos"))]
+    use hbb_common::{bail, tokio, ResultType};
+    use std::collections::HashMap;
+    #[cfg(not(target_os = "macos"))]
+    use std::sync::{
+        mpsc::{sync_channel, SyncSender},
+        Arc, Mutex,
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    type TxQueryOnlines = SyncSender<Vec<String>>;
+    #[cfg(not(target_os = "macos"))]
+    lazy_static::lazy_static! {""",
+    )
+    for anchor in (
+        "    #[inline]\n    pub fn start_flutter_async_runner() {",
+        '    #[tokio::main(flavor = "current_thread")]\n    async fn start_flutter_async_runner_() {',
+        "    pub fn query_onlines(ids: Vec<String>) -> ResultType<()> {",
+    ):
+        overlay.literal(
+            path, "Keep the upstream online query worker outside macOS", anchor,
+            '    #[cfg(not(target_os = "macos"))]\n' + anchor,
+        )
+    anchor = "    pub fn stop_flutter_async_runner() {\n        let _ = TX_QUERY_ONLINES.lock().unwrap().take();"
+    overlay.literal(
+        path, "Stop the shared online query worker on macOS", anchor,
+        """    pub fn stop_flutter_async_runner() {
+        #[cfg(target_os = "macos")]
+        crate::md_bridge_onlines::stop_flutter();
+        #[cfg(not(target_os = "macos"))]
+        let _ = TX_QUERY_ONLINES.lock().unwrap().take();""",
+    )
+    anchor = "    fn handle_query_onlines(onlines: Vec<String>, offlines: Vec<String>) {"
+    overlay.literal(
+        path, "Reuse the existing Flutter peer online result callback", anchor,
+        anchor.replace("fn ", "pub(crate) fn ", 1),
     )
 
     anchor = 'dispatch = "0.2"\ncore-foundation = "0.9"\n'
