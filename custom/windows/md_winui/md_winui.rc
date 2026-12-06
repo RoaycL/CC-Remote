@@ -1,0 +1,3 @@
+#include "resource.h"
+
+IDR_SIDEBAR_XAML RCDATA "Sidebar.xaml"

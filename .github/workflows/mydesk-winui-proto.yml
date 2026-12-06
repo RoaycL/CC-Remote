@@ -1,0 +1,213 @@
+name: CC-Remote WinUI W0 prototype
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cc-remote-winui-proto-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: "1.75"
+  FLUTTER_VERSION: "3.24.5"
+  LLVM_VERSION: "15.0.6"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+
+jobs:
+  generate-bridge:
+    uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: false
+      mydesk-overlay: true
+
+  build-topmost-window:
+    uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
+    with:
+      upload-artifact: true
+      target: windows-2022
+      configuration: Release
+      platform: x64
+      target_version: Windows10
+
+  windows-winui-proto:
+    runs-on: windows-2022
+    needs: [generate-bridge, build-topmost-window]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+      WINDOWS_DIST: flutter/build/windows/x64/runner/Release
+      WINUI_OUT: custom/windows/md_winui/x64/Release
+    steps:
+      - name: Preserve LF for the overlay anchors
+        run: git config --global core.autocrlf false
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Set the release version
+        run: python3 custom/release.py version >> "$GITHUB_ENV"
+
+      - name: Apply MyDesk overlay
+        run: |
+          python3 custom/apply.py --brand custom/brand.toml
+          python3 custom/apply.py --check
+
+      - name: Restore the Flutter 3.22 bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: .
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+
+      - name: Build md_winui.dll (WinUI 3 self-contained x64)
+        run: |
+          nuget restore custom/windows/md_winui/packages.config \
+            -PackagesDirectory custom/windows/md_winui/packages
+          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          msbuild=$(command -v msbuild || command -v MSBuild.exe || true)
+          if [[ -z "$msbuild" && -x "$vswhere" ]]; then
+            found=$("$vswhere" -latest -products '*' -requires Microsoft.Component.MSBuild \
+              -find 'MSBuild\**\Bin\amd64\MSBuild.exe' | head -n1 | tr -d '\r')
+            [[ -n "$found" ]] && msbuild=$(cygpath -u "$found")
+          fi
+          if [[ -z "$msbuild" ]]; then
+            echo "::error::MSBuild.exe not found."
+            exit 1
+          fi
+          "$msbuild" custom/windows/md_winui/md_winui.vcxproj \
+            -p:Configuration=Release -p:Platform=x64 -m
+          test -f "$WINUI_OUT/md_winui.dll"
+          echo "=== md_winui build output ==="
+          ls -lh "$WINUI_OUT"
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: stable
+          architecture: x64
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Install the upstream x64 Flutter engine
+        shell: pwsh
+        run: |
+          flutter precache --windows
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter engine precache failed' }
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          $flutterRoot = Split-Path (Split-Path (Get-Command flutter.bat).Source)
+          Copy-Item -Recurse -Force windows-x64-release/* "$flutterRoot/bin/cache/artifacts/engine/windows-x64-release/"
+
+      - name: Patch Flutter dropdown filtering
+        run: |
+          flutter_root="$(dirname "$(dirname "$(command -v flutter)")")"
+          git -C "$flutter_root" apply "$PWD/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: mydesk-x86_64-pc-windows-msvc
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
+        run: |
+          if ! "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"; then
+            find "$VCPKG_ROOT" -name '*.log' -print -exec cat {} +
+            exit 1
+          fi
+
+      - name: Build MyDesk
+        run: |
+          python3 build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          test -f "$WINDOWS_DIST/CC-Remote.exe"
+
+      - name: Add the upstream topmost-window DLL
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: topmostwindow-artifacts-x64
+          path: ${{ env.WINDOWS_DIST }}
+
+      - name: Stage md_winui.dll and Windows App SDK self-contained payload
+        shell: pwsh
+        run: |
+          $dist = Resolve-Path $env:WINDOWS_DIST
+          $winui = Resolve-Path $env:WINUI_OUT
+          $beforeBytes = (Get-ChildItem -Path $dist -Recurse -File | Measure-Object -Property Length -Sum).Sum
+
+          $excludeExt = @('.pdb', '.lib', '.exp', '.ilk', '.iobj', '.ipdb', '.recipe', '.lastbuildstate', '.log', '.tlog')
+          Get-ChildItem -Path $winui -Recurse -File | Where-Object {
+            $excludeExt -notcontains $_.Extension.ToLowerInvariant()
+          } | ForEach-Object {
+            $rel = $_.FullName.Substring($winui.Path.Length).TrimStart('\', '/')
+            $target = Join-Path $dist.Path $rel
+            $targetDir = Split-Path -Parent $target
+            if (-not (Test-Path $targetDir)) {
+              New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+            }
+            Copy-Item -Path $_.FullName -Destination $target -Force
+          }
+
+          if (-not (Test-Path (Join-Path $dist.Path 'md_winui.dll'))) {
+            throw 'md_winui.dll missing from staged output'
+          }
+
+          $afterBytes = (Get-ChildItem -Path $dist -Recurse -File | Measure-Object -Property Length -Sum).Sum
+          $deltaMB = [math]::Round(($afterBytes - $beforeBytes) / 1MB, 2)
+          $totalMB = [math]::Round($afterBytes / 1MB, 2)
+          $summary = @(
+            "### WinUI 3 W0 Prototype Staging",
+            "- Base app size: $([math]::Round($beforeBytes / 1MB, 2)) MB",
+            "- WinUI + Windows App SDK delta: +$deltaMB MB",
+            "- Staged folder total: $totalMB MB"
+          )
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $summary | ForEach-Object { Write-Host $_ }
+
+      - name: Upload prototype bundle artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: CC-Remote-winui-w0-proto-x64
+          path: ${{ env.WINDOWS_DIST }}
+          if-no-files-found: error
+          retention-days: 7
