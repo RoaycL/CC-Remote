@@ -210,6 +210,7 @@ class MdLoginController extends ChangeNotifier {
         if (response.access_token == null) return false;
         // UserModel.login has already applied the returned user by this point.
         await _backend.storeLogin(response, withUser: challenge == null);
+        if (challenge != null && !_isCurrent(attempt)) return false;
         await _refresh();
         if (!_isCurrent(attempt)) return false;
         _challenge = null;
@@ -232,8 +233,10 @@ class MdLoginController extends ChangeNotifier {
         _fieldErrors[errorField] = 'Unknown Error: $error';
       }
     } finally {
-      _submitting = false;
-      _changed();
+      if (challenge == null || _isCurrent(attempt)) {
+        _submitting = false;
+        _changed();
+      }
     }
     return false;
   }
@@ -349,7 +352,7 @@ class MdLoginController extends ChangeNotifier {
   Future<void> _oidcOperation = Future<void>.value();
   Completer<bool>? _oidcCompletion;
   Timer? _pollTimer;
-  bool _polling = false;
+  int? _pollingAttempt;
   bool _cancelingOidc = false;
   String? _oidcProvider;
   String? _oidcErrorProvider;
@@ -410,8 +413,8 @@ class MdLoginController extends ChangeNotifier {
   }
 
   Future<void> _pollOidc(int attempt, String provider) async {
-    if (_polling || !_isCurrent(attempt)) return;
-    _polling = true;
+    if (_pollingAttempt == attempt || !_isCurrent(attempt)) return;
+    _pollingAttempt = attempt;
     try {
       final result = await _backend.oidcResult();
       if (!_isCurrent(attempt) || result.isEmpty) return;
@@ -450,7 +453,7 @@ class MdLoginController extends ChangeNotifier {
     } catch (error) {
       _failOidc(attempt, provider, 'query', error);
     } finally {
-      _polling = false;
+      if (_pollingAttempt == attempt) _pollingAttempt = null;
     }
   }
 
@@ -554,6 +557,7 @@ class MdLoginController extends ChangeNotifier {
 
   Future<void> cancel() {
     ++_attempt;
+    if (_challenge != null) _submitting = false;
     _challenge = null;
     _fields.remove('verificationCode');
     _fieldErrors.remove('verificationCode');

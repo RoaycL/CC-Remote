@@ -10,7 +10,10 @@ class _Backend extends MdLoginBackend {
   final stored = <(String?, bool)>[];
   final oidcPolling = Completer<void>();
   final oidcReply = Completer<String>();
+  final oidcResults = <String, Future<String>>{};
+  final polledProviders = <String>[];
   late Future<LoginResponse> Function(LoginRequest) reply;
+  late String _provider;
   int refreshes = 0;
   int cancellations = 0;
 
@@ -36,13 +39,14 @@ class _Backend extends MdLoginBackend {
 
   @override
   Future<void> startOidc(String provider) async {
-    expect(provider, 'azure');
+    _provider = provider;
   }
 
   @override
   Future<String> oidcResult() {
+    polledProviders.add(_provider);
     if (!oidcPolling.isCompleted) oidcPolling.complete();
-    return oidcReply.future;
+    return oidcResults[_provider] ?? oidcReply.future;
   }
 
   @override
@@ -137,6 +141,79 @@ void main() {
     expect(request.autoLogin, isTrue);
     expect(backend.stored, [('verified', false)]);
     expect(backend.refreshes, 1);
+  });
+
+  test('canceling a pending verification releases the form for a retry',
+      () async {
+    addTearDown(controller.dispose);
+    final challenge = LoginResponse(
+      type: HttpType.kAuthResTypeEmailCheck,
+      secret: 'challenge',
+    );
+    backend.reply = (_) async => challenge;
+    controller.setField('username', 'alice');
+    controller.setField('password', 'password');
+    expect(await controller.submit(), isFalse);
+
+    final verificationReply = Completer<LoginResponse>();
+    backend.reply = (_) => verificationReply.future;
+    controller.setField('verificationCode', '123456');
+    final verification = controller.submit();
+    expect(controller.busy, isTrue);
+
+    unawaited(controller.cancel());
+    expect(controller.busy, isFalse);
+    expect(controller.pendingStep, isNull);
+
+    final retryReply = Completer<LoginResponse>();
+    backend.reply = (_) => retryReply.future;
+    final retry = controller.submit();
+    expect(controller.busy, isTrue);
+
+    verificationReply.complete(LoginResponse(
+      type: HttpType.kAuthResTypeToken,
+      access_token: 'late',
+    ));
+    expect(await verification, isFalse);
+    expect(backend.stored, [('late', false)]);
+    expect(backend.refreshes, 0);
+    expect(controller.busy, isTrue);
+
+    retryReply.complete(challenge);
+    expect(await retry, isFalse);
+    expect(controller.pendingStep, MdLoginStep.emailCode);
+  });
+
+  test('switching OIDC providers polls while the previous poll is stalled',
+      () async {
+    addTearDown(controller.dispose);
+    final googleReply = Completer<String>();
+    backend.oidcResults['google'] = googleReply.future;
+    final tokenResult = jsonEncode({
+      'state_msg': 'Waiting account auth',
+      'failed_msg': '',
+      'auth_body': {
+        'type': HttpType.kAuthResTypeToken,
+        'access_token': 'token',
+      },
+    });
+
+    final azure = controller.loginWithOidc('azure');
+    await backend.oidcPolling.future;
+    final google = controller.loginWithOidc('google');
+    expect(await azure, isFalse);
+    await Future<void>.delayed(Duration.zero);
+    expect(backend.polledProviders, ['azure', 'google']);
+
+    backend.oidcReply.complete(tokenResult);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.oidcProvider, 'google');
+    expect(controller.oidcResponseProvider, isNull);
+    expect(backend.refreshes, 0);
+
+    googleReply.complete(tokenResult);
+    expect(await google, isTrue);
+    expect(controller.oidcResponseProvider, 'google');
   });
 
   test('a malformed OIDC result remains a login failure', () async {
