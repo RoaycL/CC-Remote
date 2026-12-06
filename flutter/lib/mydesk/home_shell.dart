@@ -21,6 +21,7 @@ import 'native/md_native.dart';
 import 'native/md_shell.dart';
 import 'pages/all_devices_page.dart'
     show mdAllDevicesNative, mdAllDevicesNativeEvent;
+import 'pages/assist_page.dart' show mdAssistNative, mdAssistNativeEvent;
 import 'pages/device_page_native.dart'
     show MdDeviceNative, mdDeviceNative, mdDeviceNativeEvent;
 import 'pages/favorites_page.dart'
@@ -28,6 +29,9 @@ import 'pages/favorites_page.dart'
 import 'pages/server_settings_page.dart'
     show mdSettingsMenuNative, mdSettingsMenuRun;
 import 'remote_sessions/remote_sessions.dart';
+import 'server_config.dart' show MdServerSettings;
+import 'settings/settings_model.dart' show MdSettings;
+import 'widgets/setup_cards.dart' show MdSetupState;
 import 'security/app_lock.dart';
 import 'update.dart' show mdUpdatePending;
 import 'updater/update_model.dart';
@@ -78,6 +82,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     final current = mdHomePage(s);
     return current.page == MdNav.allDevices ||
         current.page == MdNav.favorites ||
+        current.page == MdNav.assist ||
         (current.page == MdNav.device && current.peer != null);
   }
 
@@ -105,7 +110,25 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     MdWake.instance,
     MdWallpapers.instance,
     MdDeviceNative.instance,
+    gFFI.serverModel,
+    MdSettings.instance,
+    MdServerSettings.instance,
+    MdSetupState.instance,
   ];
+  bool _setupAttached = false;
+
+  /// MdSetupState polls only while the native 开始协助 page shows.
+  void _attachSetup(bool on) {
+    if (on == _setupAttached) return;
+    _setupAttached = on;
+    if (on) {
+      MdSetupState.instance.attach();
+      MdSettings.instance.load();
+    } else {
+      MdSetupState.instance.detach();
+    }
+  }
+
   bool _scheduled = false;
   List<MdNativeMenuItem> _peerItems = const [];
 
@@ -135,6 +158,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       unawaited(sub.cancel());
     }
     MdRemoteSessions.instance.unwatch();
+    _attachSetup(false);
     MdShell.off();
   }
 
@@ -151,6 +175,8 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   }
 
   void _report() {
+    final native = shellNativePage(shellNav) && !shellFullWindow;
+    _attachSetup(native && mdHomePage(shellNav).page == MdNav.assist);
     if (shellFullWindow) {
       MdShell.off();
       return;
@@ -201,6 +227,8 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         return mdDeviceNative(peer);
       case MdNav.favorites:
         return mdFavoritesNative();
+      case MdNav.assist:
+        return mdAssistNative();
       default:
         return mdAllDevicesNative(MdDevices.instance.all);
     }
@@ -351,6 +379,9 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         if (peer != null) {
           await mdDeviceNativeEvent(context, peer, id, value, _remoteBlocked);
         }
+      case 'page' when mdHomePage(shellNav).page == MdNav.assist:
+        await mdAssistNativeEvent(
+            context, id, value, _remoteBlocked, shellChanged);
       case 'page' when mdHomePage(shellNav).page == MdNav.favorites:
         await mdFavoritesNativeEvent(
             context, id, value, (p) => shellGo(MdNavState(MdNav.device, p.id)));

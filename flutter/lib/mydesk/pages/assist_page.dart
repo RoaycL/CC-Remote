@@ -15,6 +15,154 @@ import '../widgets/setup_cards.dart';
 import '../i18n/i18n.dart';
 import '../widgets/remote_config_guard.dart';
 
+String _methodLabel(MdVerifyMethod m) => switch (m) {
+      MdVerifyMethod.temporary => tr('仅使用临时验证码'),
+      MdVerifyMethod.permanent => tr('仅使用自定义验证码'),
+      MdVerifyMethod.both => tr('同时使用两种验证码'),
+    };
+
+Future<void> _setMethod(BuildContext context, MdVerifyMethod picked) async {
+  final s = MdSettings.instance;
+  if (picked == s.verifyMethod) return;
+  try {
+    if (s.isLocked(kOptionVerificationMethod)) {
+      await s.unlockSecurity(context);
+      if (!context.mounted || s.isLocked(kOptionVerificationMethod)) return;
+    }
+    await s.setVerifyMethod(picked, context: context);
+  } catch (e) {
+    showToast(tr('修改失败：{0}', [e]));
+  } finally {
+    s.lock();
+  }
+}
+
+void _copyShare(String id, String code) {
+  Clipboard.setData(ClipboardData(text: tr('设备 ID：{0}\n验证码：{1}', [id, code])));
+  showToast(tr('已复制'));
+}
+
+void _copyId(String id) {
+  Clipboard.setData(ClipboardData(text: id));
+  showToast(tr('已复制'));
+}
+
+/// macOS native shell: the 开始协助 page (MdAssistPage in
+/// custom/macos/md_shell.swift). [MdSetupState] must be attached while it
+/// shows; ServerModel, MdSettings and MdServerSettings drive updates.
+Map<String, Object?> mdAssistNative() {
+  final model = gFFI.serverModel;
+  final method = MdSettings.instance.verifyMethod;
+  final showsTemp = method != MdVerifyMethod.permanent;
+  return {
+    'kind': 'assist',
+    'setup': [
+      for (final item in MdSetupState.instance.items())
+        {
+          'symbol': item.symbol,
+          'title': item.title,
+          'body': item.description,
+          'action': item.actionLabel,
+        },
+    ],
+    'device': {
+      'title': tr('本设备'),
+      'allow': tr('允许他人远程协助'),
+      'service':
+          _MdAssistService.want ?? !mainGetBoolOptionSync(kOptionStopService),
+      'idLabel': tr('本设备 ID'),
+      'id': model.serverId.text,
+      'methodLabel': tr('验证方式：'),
+      'method': _methodLabel(method),
+      'methods': [
+        for (final (i, m) in MdVerifyMethod.values.indexed)
+          {
+            't': 'item',
+            'id': i,
+            'label': _methodLabel(m),
+            'checked': m == method,
+          },
+      ],
+      'temp': showsTemp,
+      'code': showsTemp ? model.serverPasswd.text : '',
+      'show': tr('显示'),
+      'hide': tr('隐藏'),
+      'codeSettings': tr('验证码设置'),
+      'codeMenu': [
+        {
+          't': 'item',
+          'id': 0,
+          'label': tr('立即刷新'),
+          'symbol': 'arrow.clockwise'
+        },
+      ],
+      'share': tr('复制并分享'),
+      'change': tr('修改'),
+      'copyId': tr('复制 ID'),
+      'caption': showsTemp ? tr('每次远控结束后自动刷新') : tr('使用你设置的自定义验证码连接本机'),
+    },
+    'partner': {
+      'title': tr('远控伙伴设备'),
+      'subtitle': tr('输入对方的设备 ID，连接时再输入对方的验证码'),
+      'label': tr('伙伴的设备 ID'),
+      'placeholder': tr('请输入设备 ID'),
+      'connect': tr('连接'),
+    },
+  };
+}
+
+class _MdAssistService {
+  /// The switch's new value while the service is being toggled.
+  static bool? want;
+}
+
+/// Runs what MdAssistPage reports. [blocked] is the mdRemoteConfigGuard
+/// rule, which covers the whole 本设备 card.
+Future<void> mdAssistNativeEvent(
+    BuildContext context,
+    String? id,
+    Object? value,
+    Future<bool> Function() blocked,
+    VoidCallback changed) async {
+  final model = gFFI.serverModel;
+  switch (id) {
+    case 'setup':
+      final items = MdSetupState.instance.items();
+      if (value is int && value >= 0 && value < items.length) {
+        items[value].onAction();
+      }
+      return;
+    case 'connect':
+      final peer = '$value'.replaceAll(' ', '');
+      if (peer.isNotEmpty) await mdConnect(context, peer);
+      return;
+  }
+  if (await blocked() || !context.mounted) return;
+  switch (id) {
+    case 'service':
+      _MdAssistService.want = value == true;
+      changed();
+      try {
+        await model.toggleService();
+      } finally {
+        _MdAssistService.want = null;
+        changed();
+      }
+    case 'method':
+      if (value is int && value >= 0 && value < MdVerifyMethod.values.length) {
+        await _setMethod(context, MdVerifyMethod.values[value]);
+      }
+    case 'codeMenu':
+      if (value == 0) bind.mainUpdateTemporaryPassword();
+    case 'share':
+      _copyShare(model.serverId.text, model.serverPasswd.text);
+    case 'change':
+      await MdSettings.instance.changePermanentPassword(context);
+    case 'copyId':
+      _copyId(model.serverId.text);
+  }
+}
+
 class AssistPage extends StatelessWidget {
   const AssistPage({Key? key}) : super(key: key);
 
@@ -61,15 +209,8 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
     MdSettings.instance.load();
   }
 
-  static String _methodLabel(MdVerifyMethod m) => switch (m) {
-        MdVerifyMethod.temporary => tr('仅使用临时验证码'),
-        MdVerifyMethod.permanent => tr('仅使用自定义验证码'),
-        MdVerifyMethod.both => tr('同时使用两种验证码'),
-      };
-
   Future<void> _pickMethod(BuildContext anchor) async {
-    final s = MdSettings.instance;
-    final current = s.verifyMethod;
+    final current = MdSettings.instance.verifyMethod;
     final picked = await showMdPopover<MdVerifyMethod>(
       anchor: anchor,
       alignLeft: true,
@@ -87,18 +228,8 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
           ),
       ]),
     );
-    if (picked == null || picked == current || !mounted) return;
-    try {
-      if (s.isLocked(kOptionVerificationMethod)) {
-        await s.unlockSecurity(context);
-        if (!mounted || s.isLocked(kOptionVerificationMethod)) return;
-      }
-      await s.setVerifyMethod(picked, context: context);
-    } catch (e) {
-      showToast(tr('修改失败：{0}', [e]));
-    } finally {
-      s.lock();
-    }
+    if (picked == null || !mounted) return;
+    await _setMethod(context, picked);
   }
 
   Future<void> _openCodeMenu(BuildContext anchor) async {
@@ -246,11 +377,7 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
               const SizedBox(width: 6),
               _SmallButton(
                 label: tr('复制并分享'),
-                onTap: () {
-                  Clipboard.setData(ClipboardData(
-                      text: tr('设备 ID：{0}\n验证码：{1}', [id, code])));
-                  showToast(tr('已复制'));
-                },
+                onTap: () => _copyShare(id, code),
               ),
             ],
           )
@@ -267,10 +394,7 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
               const SizedBox(width: 6),
               _SmallButton(
                 label: tr('复制 ID'),
-                onTap: () {
-                  Clipboard.setData(ClipboardData(text: id));
-                  showToast(tr('已复制'));
-                },
+                onTap: () => _copyId(id),
               ),
             ],
           ),

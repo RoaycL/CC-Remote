@@ -223,6 +223,7 @@ final class MdShellController: NSViewController {
             switch kind {
             case "device": made = MdDevicePage()
             case "favorites": made = MdFavoritesPage()
+            case "assist": made = MdAssistPage()
             default: made = MdAllDevicesPage()
             }
             made.shell = self
@@ -1742,26 +1743,38 @@ private final class MdFilledButton: MdHotView {
     private let title: NSTextField
     private var pressed = false
 
-    init(_ text: String) {
-        title = MdShellStyle.label(text, .systemFont(ofSize: 14), .white)
+    private var enabled = true
+
+    init(_ text: String, height: CGFloat = 30, minWidth: CGFloat = 124, padding: CGFloat = 16,
+         font: NSFont = .systemFont(ofSize: 14), radius: CGFloat = 4) {
+        title = MdShellStyle.label(text, font, .white)
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 4
+        layer?.cornerRadius = radius
         title.alignment = .center
         addSubview(title)
-        frame.size = NSSize(width: max(124, ceil(title.fittingSize.width) + 32), height: 30)
+        frame.size = NSSize(width: max(minWidth, ceil(title.fittingSize.width) + 2 * padding), height: height)
         paint()
         onHover = { [weak self] _ in self?.paint() }
+    }
+
+    /// Disabled: pill grey with muted text, no clicks.
+    func setEnabled(_ on: Bool, action: (() -> Void)?) {
+        enabled = on
+        onClick = on ? action : nil
+        title.textColor = on ? .white : MdShellStyle.textMuted
+        window?.invalidateCursorRects(for: self)
+        paint()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     private func paint() {
-        let color: UInt32 = pressed ? 0x1740B0 : hovering ? 0x275BD6 : 0x3A7BFC
+        let color: UInt32 = !enabled ? 0xE9ECF1 : pressed ? 0x1740B0 : hovering ? 0x275BD6 : 0x3A7BFC
         layer?.backgroundColor = NSColor(md: color).cgColor
     }
 
-    override func mouseDown(with event: NSEvent) { pressed = true; paint() }
+    override func mouseDown(with event: NSEvent) { pressed = enabled; paint() }
     override func mouseUp(with event: NSEvent) {
         pressed = false
         paint()
@@ -1937,4 +1950,303 @@ private final class MdFavoritesPage: MdScrollPage {
         [icon, title, hint].forEach(view.addSubview)
         return view
     }
+}
+
+/// 开始协助: setup cards, 本设备 (ID, verification code) and 远控伙伴设备.
+private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
+    override var kind: String { "assist" }
+    private var showCode = true
+    /// Kept across rebuilds so typing and focus survive state updates.
+    private let partnerField = NSTextField()
+    private var connectButton: MdFilledButton?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        partnerField.font = .systemFont(ofSize: 13)
+        partnerField.bezelStyle = .roundedBezel
+        partnerField.focusRingType = .default
+        partnerField.delegate = self
+        partnerField.target = self
+        partnerField.action = #selector(submit)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func rebuild() {
+        let editor = partnerField.currentEditor()
+        let selection = editor?.selectedRange
+        super.rebuild()
+        if editor != nil, window?.makeFirstResponder(partnerField) == true, let range = selection {
+            partnerField.currentEditor()?.selectedRange = range
+        }
+    }
+
+    private var partnerId: String { partnerField.stringValue.replacingOccurrences(of: " ", with: "") }
+
+    @objc private func submit() {
+        guard !partnerId.isEmpty else { return }
+        send("connect", partnerId)
+    }
+
+    func controlTextDidChange(_ obj: Notification) { updateConnect() }
+
+    private func updateConnect() {
+        let on = !partnerField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty
+        connectButton?.setEnabled(on) { [weak self] in self?.submit() }
+    }
+
+    override func build(_ state: [String: Any], width: CGFloat) -> CGFloat {
+        let cardWidth = min(680, width - 80)
+        let left = floor((width - cardWidth) / 2)
+        var y: CGFloat = 28
+        let setup = state["setup"] as? [[String: Any]] ?? []
+        for (index, item) in setup.enumerated() {
+            let card = setupCard(item, width: cardWidth, index: index)
+            card.frame.origin = NSPoint(x: left, y: y)
+            content.addSubview(card)
+            y = card.frame.maxY + (index == setup.count - 1 ? 18 : 10)
+        }
+        let device = deviceCard(state["device"] as? [String: Any] ?? [:], width: cardWidth)
+        device.frame.origin = NSPoint(x: left, y: y)
+        content.addSubview(device)
+        y = device.frame.maxY + 18
+        let partner = partnerCard(state["partner"] as? [String: Any] ?? [:], width: cardWidth)
+        partner.frame.origin = NSPoint(x: left, y: y)
+        content.addSubview(partner)
+        return partner.frame.maxY + 28
+    }
+
+    /// mdCard(): FAFAFA, 1 pt EBEBEB, radius 8.
+    private static func card(width: CGFloat, height: CGFloat) -> MdFlippedView {
+        let card = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(md: 0xFAFAFA).cgColor
+        card.layer?.cornerRadius = 8
+        card.layer?.borderWidth = 1
+        card.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
+        return card
+    }
+
+    private static func line(_ card: NSView, y: CGFloat, width: CGFloat) {
+        let line = NSView(frame: NSRect(x: 20, y: y, width: width - 40, height: 1))
+        line.wantsLayer = true
+        line.layer?.backgroundColor = NSColor(md: 0xEBEBEB).cgColor
+        card.addSubview(line)
+    }
+
+    private static let h2 = NSFont.systemFont(ofSize: 16, weight: .semibold)
+    private static let caption = NSFont.systemFont(ofSize: 12)
+
+    private static func big(_ text: String) -> NSTextField {
+        let field = NSTextField(labelWithAttributedString: NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: 24, weight: .bold),
+            .foregroundColor: MdShellStyle.text,
+            .kern: 0.5,
+        ]))
+        field.lineBreakMode = .byClipping
+        return field
+    }
+
+    private func setupCard(_ item: [String: Any], width: CGFloat, index: Int) -> NSView {
+        let card = Self.card(width: width, height: 57)
+        let tile = NSView(frame: NSRect(x: 14, y: 14.5, width: 28, height: 28))
+        tile.wantsLayer = true
+        tile.layer?.cornerRadius = 6
+        tile.layer?.backgroundColor = NSColor(md: 0xFEF3C7).cgColor
+        let icon = NSImageView(frame: NSRect(x: 5, y: 5, width: 18, height: 18))
+        icon.image = MdShellStyle.symbol(item["symbol"] as? String ?? "exclamationmark.triangle.fill", 13,
+                                         fallback: "exclamationmark.triangle.fill")
+        icon.contentTintColor = NSColor(md: 0xD97706)
+        tile.addSubview(icon)
+        card.addSubview(tile)
+        let button = MdFilledButton(item["action"] as? String ?? "", minWidth: 0, padding: 12,
+                                    font: .systemFont(ofSize: 12, weight: .medium), radius: 6)
+        button.frame.origin = NSPoint(x: width - 14 - button.frame.width, y: 13.5)
+        button.onClick = { [weak self] in self?.send("setup", index) }
+        card.addSubview(button)
+        let textWidth = button.frame.minX - 12 - 54
+        let title = MdShellStyle.label(item["title"] as? String ?? "", .systemFont(ofSize: 14, weight: .medium),
+                                       MdShellStyle.text)
+        title.frame = NSRect(x: 54, y: 10, width: textWidth, height: 19)
+        let body = MdShellStyle.label(item["body"] as? String ?? "", Self.caption, MdShellStyle.textSecondary)
+        body.frame = NSRect(x: 54, y: 31, width: textWidth, height: 16)
+        card.addSubview(title)
+        card.addSubview(body)
+        return card
+    }
+
+    private func deviceCard(_ device: [String: Any], width: CGFloat) -> NSView {
+        let card = Self.card(width: width, height: 162)
+        let title = MdShellStyle.label(device["title"] as? String ?? "", Self.h2, MdShellStyle.text)
+        title.frame = NSRect(x: 20, y: 17, width: 200, height: 22)
+        card.addSubview(title)
+        // Header: 允许他人远程协助 + switch, right-aligned.
+        let service = device["service"] as? Bool == true
+        let toggle: NSControl
+        if #available(macOS 10.15, *) {
+            let control = NSSwitch()
+            control.controlSize = .small
+            control.state = service ? .on : .off
+            control.sizeToFit()
+            toggle = control
+        } else {
+            let control = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+            control.state = service ? .on : .off
+            control.sizeToFit()
+            toggle = control
+        }
+        toggle.target = self
+        toggle.action = #selector(serviceToggled(_:))
+        toggle.frame.origin = NSPoint(x: width - 20 - toggle.frame.width, y: 28 - toggle.frame.height / 2)
+        card.addSubview(toggle)
+        let allow = MdShellStyle.label(device["allow"] as? String ?? "", Self.caption, MdShellStyle.textSecondary)
+        let allowWidth = ceil(allow.fittingSize.width) + 1
+        allow.frame = NSRect(x: toggle.frame.minX - 8 - allowWidth, y: 20, width: allowWidth, height: 16)
+        card.addSubview(allow)
+        Self.line(card, y: 52, width: width)
+
+        let inner = width - 40
+        let leftWidth = floor(inner * 0.4)
+        let idLabel = MdShellStyle.label(device["idLabel"] as? String ?? "", Self.caption, MdShellStyle.textSecondary)
+        idLabel.frame = NSRect(x: 20, y: 68, width: leftWidth - 8, height: 16)
+        card.addSubview(idLabel)
+        let id = Self.big(device["id"] as? String ?? "")
+        id.isSelectable = true
+        id.frame = NSRect(x: 20, y: 94, width: leftWidth - 8, height: 30)
+        card.addSubview(id)
+
+        let x0 = 20 + leftWidth
+        let methodLabel = MdShellStyle.label(device["methodLabel"] as? String ?? "", Self.caption,
+                                             MdShellStyle.textSecondary)
+        let methodWidth = ceil(methodLabel.fittingSize.width) + 1
+        methodLabel.frame = NSRect(x: x0, y: 68, width: methodWidth, height: 16)
+        card.addSubview(methodLabel)
+        let chip = MdChip(device["method"] as? String ?? "")
+        chip.frame.origin = NSPoint(x: methodLabel.frame.maxX, y: 64)
+        let methods = device["methods"] as? [[String: Any]] ?? []
+        chip.onClick = { [weak self, weak chip] in
+            guard let chip = chip, let choice = MdNativeMenu.popUp(methods, below: chip, alignLeft: true) else { return }
+            self?.send("method", choice)
+        }
+        card.addSubview(chip)
+
+        var x = x0
+        let rowY: CGFloat = 94
+        if device["temp"] as? Bool == true {
+            let code = Self.big(showCode ? device["code"] as? String ?? "" : "••••••")
+            let codeWidth = min(ceil(code.fittingSize.width) + 2, width - 20 - x0 - 150)
+            code.frame = NSRect(x: x, y: rowY, width: max(0, codeWidth), height: 30)
+            card.addSubview(code)
+            x = code.frame.maxX + 8
+            let eye = MdIconButton(symbol: showCode ? "eye" : "eye.slash", size: 14, tint: MdShellStyle.textSecondary,
+                                   tooltip: device[showCode ? "hide" : "show"] as? String)
+            eye.layer?.cornerRadius = 13.5
+            eye.frame = NSRect(x: x, y: rowY + 1.5, width: 27, height: 27)
+            eye.onClick = { [weak self] in
+                guard let self = self else { return }
+                self.showCode.toggle()
+                self.rebuild()
+            }
+            card.addSubview(eye)
+            let gear = MdIconButton(symbol: "gearshape", size: 14, tint: MdShellStyle.textSecondary,
+                                    tooltip: device["codeSettings"] as? String)
+            gear.layer?.cornerRadius = 13.5
+            gear.frame = NSRect(x: eye.frame.maxX, y: rowY + 1.5, width: 27, height: 27)
+            let codeMenu = device["codeMenu"] as? [[String: Any]] ?? []
+            gear.onClick = { [weak self, weak gear] in
+                guard let gear = gear, let choice = MdNativeMenu.popUp(codeMenu, below: gear, alignLeft: false) else { return }
+                self?.send("codeMenu", choice)
+            }
+            card.addSubview(gear)
+            x = gear.frame.maxX + 6
+            let share = MdSmallButton(device["share"] as? String ?? "")
+            share.frame.origin = NSPoint(x: x, y: rowY + 2)
+            share.onClick = { [weak self] in self?.send("share") }
+            card.addSubview(share)
+        } else {
+            let code = Self.big("••••••")
+            code.frame = NSRect(x: x, y: rowY, width: ceil(code.fittingSize.width) + 2, height: 30)
+            card.addSubview(code)
+            x = code.frame.maxX + 10
+            let change = MdSmallButton(device["change"] as? String ?? "")
+            change.frame.origin = NSPoint(x: x, y: rowY + 2)
+            change.onClick = { [weak self] in self?.send("change") }
+            card.addSubview(change)
+            let copy = MdSmallButton(device["copyId"] as? String ?? "")
+            copy.frame.origin = NSPoint(x: change.frame.maxX + 6, y: rowY + 2)
+            copy.onClick = { [weak self] in self?.send("copyId") }
+            card.addSubview(copy)
+        }
+        let caption = MdShellStyle.label(device["caption"] as? String ?? "", Self.caption, MdShellStyle.textSecondary)
+        caption.frame = NSRect(x: x0, y: rowY + 34, width: width - 20 - x0, height: 16)
+        card.addSubview(caption)
+        return card
+    }
+
+    @objc private func serviceToggled(_ sender: NSButton) {
+        send("service", sender.state == .on)
+    }
+
+    private func partnerCard(_ partner: [String: Any], width: CGFloat) -> NSView {
+        let card = Self.card(width: width, height: 160)
+        let title = MdShellStyle.label(partner["title"] as? String ?? "", Self.h2, MdShellStyle.text)
+        title.frame = NSRect(x: 20, y: 17, width: width - 40, height: 22)
+        let subtitle = MdShellStyle.label(partner["subtitle"] as? String ?? "", Self.caption, MdShellStyle.textSecondary)
+        subtitle.frame = NSRect(x: 20, y: 42, width: width - 40, height: 16)
+        Self.line(card, y: 70, width: width)
+        let label = MdShellStyle.label(partner["label"] as? String ?? "", Self.caption, MdShellStyle.textSecondary)
+        label.frame = NSRect(x: 20, y: 82, width: width - 40, height: 16)
+        partnerField.placeholderString = partner["placeholder"] as? String
+        partnerField.frame = NSRect(x: 20, y: 106, width: 220, height: 30)
+        let button = MdFilledButton(partner["connect"] as? String ?? "", height: 30, minWidth: 96, radius: 6)
+        button.frame.origin = NSPoint(x: partnerField.frame.maxX + 12, y: 106)
+        connectButton = button
+        [title, subtitle, label, partnerField, button].forEach(card.addSubview)
+        updateConnect()
+        return card
+    }
+}
+
+/// 验证方式 chip: 12-pt label + chevron, hover tint.
+private final class MdChip: MdHotView {
+    init(_ text: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        let label = MdShellStyle.label(text, .systemFont(ofSize: 12, weight: .medium), MdShellStyle.text)
+        let width = ceil(label.fittingSize.width) + 1
+        label.frame = NSRect(x: 6, y: 4, width: width, height: 16)
+        let chevron = NSImageView(frame: NSRect(x: label.frame.maxX + 1, y: 4, width: 16, height: 16))
+        chevron.image = MdShellStyle.symbol("chevron.down", 9, weight: .semibold)
+        chevron.contentTintColor = MdShellStyle.textSecondary
+        addSubview(label)
+        addSubview(chevron)
+        frame.size = NSSize(width: chevron.frame.maxX + 4, height: 24)
+        onHover = { [weak self] hot in
+            self?.layer?.backgroundColor = hot ? NSColor.black.withAlphaComponent(0.05).cgColor : nil
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+/// Assist page's pill button (E9ECF1, radius 5, 12-pt medium).
+private final class MdSmallButton: MdHotView {
+    init(_ text: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 5
+        let label = MdShellStyle.label(text, .systemFont(ofSize: 12, weight: .medium), MdShellStyle.text)
+        let size = label.fittingSize
+        label.frame = NSRect(x: 10, y: 5, width: ceil(size.width) + 1, height: 16)
+        addSubview(label)
+        frame.size = NSSize(width: label.frame.maxX + 10, height: 26)
+        let paint: (Bool) -> Void = { [weak self] hot in
+            self?.layer?.backgroundColor = NSColor(md: hot ? 0xDFE2E8 : 0xE9ECF1).cgColor
+        }
+        paint(false)
+        onHover = paint
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 }

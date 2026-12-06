@@ -19,14 +19,35 @@ import '../i18n/i18n.dart';
 const _warnAccent = Color(0xFFD97706);
 const _warnBg = Color(0xFFFEF3C7);
 
-class SetupCards extends StatefulWidget {
-  const SetupCards({Key? key}) : super(key: key);
+/// One setup/permission card.
+class MdSetupItem {
+  final IconData icon;
 
-  @override
-  State<SetupCards> createState() => _SetupCardsState();
+  /// SF Symbol for the native page.
+  final String symbol;
+  final String title;
+  final String description;
+  final String actionLabel;
+  final VoidCallback onAction;
+
+  const MdSetupItem({
+    this.icon = Icons.warning_amber_rounded,
+    this.symbol = 'exclamationmark.triangle.fill',
+    required this.title,
+    required this.description,
+    required this.actionLabel,
+    required this.onAction,
+  });
 }
 
-class _SetupCardsState extends State<SetupCards> with WindowListener {
+/// Which cards show, polled every second (and on window focus) while a
+/// page showing them is up ([attach]/[detach]). Notifies when a card the
+/// user acted on may have gone.
+class MdSetupState extends ChangeNotifier with WindowListener {
+  MdSetupState._();
+  static final instance = MdSetupState._();
+
+  int _users = 0;
   Timer? _timer;
   RxBool? _svcStopped;
   Worker? _svcWorker;
@@ -35,28 +56,23 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
   bool _watchInputMonitoring = false;
   bool _watchInstalledDaemon = false;
 
-  @override
-  void initState() {
-    super.initState();
-    if (!isMacOS) return;
+  void attach() {
+    if (!isMacOS || _users++ > 0) return;
     if (Get.isRegistered<RxBool>(tag: 'stop-service')) {
       _svcStopped = Get.find<RxBool>(tag: 'stop-service');
-      _svcWorker = ever(_svcStopped!, (_) {
-        if (mounted) setState(() {});
-      });
+      _svcWorker = ever(_svcStopped!, (_) => notifyListeners());
     }
     windowManager.addListener(this);
     _timer = periodic_immediate(const Duration(seconds: 1), _poll);
   }
 
-  @override
-  void dispose() {
-    if (isMacOS) {
-      _timer?.cancel();
-      _svcWorker?.dispose();
-      windowManager.removeListener(this);
-    }
-    super.dispose();
+  void detach() {
+    if (!isMacOS || _users == 0 || --_users > 0) return;
+    _timer?.cancel();
+    _timer = null;
+    _svcWorker?.dispose();
+    _svcWorker = null;
+    windowManager.removeListener(this);
   }
 
   bool _clearGrantedWatches() {
@@ -81,15 +97,13 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
   }
 
   Future<void> _poll() async {
-    if (!mounted) return;
-    if (_clearGrantedWatches() && mounted) setState(() {});
+    if (_clearGrantedWatches()) notifyListeners();
   }
 
   @override
   void onWindowFocus() {
-    if (!mounted) return;
     _clearGrantedWatches();
-    setState(() {});
+    notifyListeners();
   }
 
   /// Account-gated built-in ID server in use while signed out: this device
@@ -100,24 +114,13 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
     return gate.accountGateRequired && !gate.accountGateLoggedIn;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    // Gate state changes arrive through MdServerSettings (login/logout,
-    // server change, registration rejected).
-    return ListenableBuilder(
-      listenable: MdServerSettings.instance,
-      builder: (_, __) => Obx(() {
-        gFFI.userModel.userName.value;
-        return _buildCards();
-      }),
-    );
-  }
-
-  Widget _buildCards() {
-    final cards = <Widget>[];
+  /// The cards to show now.
+  List<MdSetupItem> items() {
+    final cards = <MdSetupItem>[];
     if (_needsLogin()) {
-      cards.add(_SetupCard(
+      cards.add(MdSetupItem(
         icon: Icons.person_outline_rounded,
+        symbol: 'person.fill',
         title: tr('登录后才能被远程'),
         description: tr('登录 {0} 账号后，其他人才能通过设备 ID 连接这台电脑', [tr('CC远程')]),
         actionLabel: tr('登录'),
@@ -125,32 +128,20 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
       ));
     }
     if (isMacOS) cards.addAll(_macCards());
-    if (cards.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < cards.length; i++) ...[
-            if (i > 0) const SizedBox(height: 10),
-            cards[i],
-          ],
-        ],
-      ),
-    );
+    return cards;
   }
 
-  List<Widget> _macCards() {
+  List<MdSetupItem> _macCards() {
     final isOutgoingOnly = bind.isOutgoingOnly();
     final hideHelpCards =
         bind.mainGetBuildinOption(key: kOptionHideHelpCards) == 'Y';
     final svcStopped =
         _svcStopped?.value ?? mainGetBoolOptionSync(kOptionStopService);
 
-    final cards = <Widget>[];
+    final cards = <MdSetupItem>[];
     if (!hideHelpCards &&
         !(isOutgoingOnly || bind.mainIsCanScreenRecording(prompt: false))) {
-      cards.add(_SetupCard(
+      cards.add(MdSetupItem(
         title: tr('屏幕录制权限'),
         description: tr('授予「屏幕录制」权限后，他人才能查看此电脑画面'),
         actionLabel: tr('前往设置'),
@@ -167,7 +158,7 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
     if (!hideHelpCards &&
         !isOutgoingOnly &&
         !bind.mainIsProcessTrusted(prompt: false)) {
-      cards.add(_SetupCard(
+      cards.add(MdSetupItem(
         title: tr('辅助功能权限'),
         description: tr('授予「辅助功能」权限后，他人才能远程控制鼠键'),
         actionLabel: tr('前往设置'),
@@ -178,7 +169,7 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
       ));
     }
     if (!hideHelpCards && !bind.mainIsCanInputMonitoring(prompt: false)) {
-      cards.add(_SetupCard(
+      cards.add(MdSetupItem(
         title: tr('输入监控权限'),
         description: tr('授予「输入监控」权限后，才能通过键盘控制远程桌面'),
         actionLabel: tr('前往设置'),
@@ -192,7 +183,7 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
         !svcStopped &&
         bind.mainIsInstalled() &&
         !bind.mainIsInstalledDaemon(prompt: false)) {
-      cards.add(_SetupCard(
+      cards.add(MdSetupItem(
         title: tr('安装后台服务'),
         description: tr('安装系统服务以支持开机自启和无人值守访问'),
         actionLabel: tr('安装'),
@@ -202,8 +193,65 @@ class _SetupCardsState extends State<SetupCards> with WindowListener {
         },
       ));
     }
-
     return cards;
+  }
+}
+
+class SetupCards extends StatefulWidget {
+  const SetupCards({Key? key}) : super(key: key);
+
+  @override
+  State<SetupCards> createState() => _SetupCardsState();
+}
+
+class _SetupCardsState extends State<SetupCards> {
+  @override
+  void initState() {
+    super.initState();
+    MdSetupState.instance.attach();
+  }
+
+  @override
+  void dispose() {
+    MdSetupState.instance.detach();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Gate state changes arrive through MdServerSettings (login/logout,
+    // server change, registration rejected).
+    return ListenableBuilder(
+      listenable:
+          Listenable.merge([MdServerSettings.instance, MdSetupState.instance]),
+      builder: (_, __) => Obx(() {
+        gFFI.userModel.userName.value;
+        return _buildCards();
+      }),
+    );
+  }
+
+  Widget _buildCards() {
+    final cards = MdSetupState.instance.items();
+    if (cards.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < cards.length; i++) ...[
+            if (i > 0) const SizedBox(height: 10),
+            _SetupCard(
+              icon: cards[i].icon,
+              title: cards[i].title,
+              description: cards[i].description,
+              actionLabel: cards[i].actionLabel,
+              onAction: cards[i].onAction,
+            ),
+          ],
+        ],
+      ),
+    );
   }
 }
 
