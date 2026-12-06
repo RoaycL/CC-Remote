@@ -3,9 +3,19 @@
 // multi-window engine (remote sessions, file transfer).
 enum MdNative {
     static func register(_ registrar: FlutterPluginRegistrar) {
+        // Light only for now (no dark palette yet): system controls, title
+        // bars and window outlines must not turn dark around light content.
+        if NSApp.appearance?.name != .aqua { NSApp.appearance = NSAppearance(named: .aqua) }
+        if #available(macOS 11, *) { MdFileTransferWindowController.register(registrar) }
         let channel = FlutterMethodChannel(name: "mydesk/native", binaryMessenger: registrar.messenger)
         channel.setMethodCallHandler { call, result in
             switch call.method {
+            case "remoteChromeAttach":
+                guard #available(macOS 11, *),
+                      let args = call.arguments as? [String: Any],
+                      let height = args["height"] as? NSNumber, height.doubleValue > 0
+                else { result(false); return }
+                result(MdRemoteChrome.attach(registrar, height: CGFloat(height.doubleValue)))
             case "popUpMenu":
                 guard let args = call.arguments as? [String: Any],
                       let view = registrar.view else {
@@ -41,6 +51,8 @@ enum MdNative {
                 } else {
                     result(false)
                 }
+            case "shellSwiftUIAvailable":
+                result(MdShellController.swiftUIPages)
             case "settingsShow":
                 guard MdSettingsWindow.owned(by: channel) else { result(false); return }
                 MdSettingsWindow.show(call.arguments as? [String: Any] ?? [:], channel: channel,
@@ -72,8 +84,14 @@ enum MdNative {
                 // Any window of this engine (main window, session windows).
                 // Symbols in the form need macOS 11.
                 guard #available(macOS 11.0, *) else { result(false); return }
-                result(MdFormSheet.show(call.arguments as? [String: Any] ?? [:], channel: channel,
-                                        parent: registrar.view?.window))
+                let args = call.arguments as? [String: Any] ?? [:]
+                let parent = registrar.view?.window
+                if let id = args["remoteSessionID"] as? String,
+                   !MdRemoteChrome.canShowForm(id, in: parent) {
+                    result(false)
+                    return
+                }
+                result(MdFormSheet.show(args, channel: channel, parent: parent))
             case "sheetUpdate":
                 MdFormSheet.update(call.arguments as? [String: Any] ?? [:], channel: channel)
                 result(nil)
@@ -426,7 +444,9 @@ final class MdNativeAlert: NSObject {
         lane.current = sheet
         // On top of a form sheet, if one is up.
         var target = root
-        while let attached = target.attachedSheet { target = attached }
+        if !MdFormSheet.dismissRemoteForm(in: root) {
+            while let attached = target.attachedSheet { target = attached }
+        }
         sheet.alert.beginSheetModal(for: target) { [weak root] response in
             let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             sheet.finish(button: sheet.dismissed ? -1 : index)

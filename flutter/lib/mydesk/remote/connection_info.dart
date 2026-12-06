@@ -12,6 +12,7 @@ import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../i18n/i18n.dart';
+import '../native/md_remote_panels.dart';
 import '../theme.dart';
 import '../widgets/popover.dart';
 import 'network_status.dart' show mdBitrate, mdClock;
@@ -26,6 +27,58 @@ Future<void> showMdConnectionInfo(
       gap: 6,
       builder: (_) => _ConnectionInfo(ffi: ffi, session: session),
     );
+
+Future<void> showMdNativeConnectionInfo(
+  FFI ffi,
+  MyDeskSessionState session, {
+  required MdRemotePanelPresenter present,
+  required Future<void> Function(Map<String, Object?>) update,
+  required bool Function() current,
+}) async {
+  final (version, quality) = await (
+    bind.mainGetVersion(),
+    bind.sessionGetImageQuality(sessionId: ffi.sessionId),
+  ).wait;
+  if (!current()) return;
+
+  Map<String, Object?> snapshot() {
+    final data = ffi.qualityMonitorModel.data;
+    return {
+      'title': tr('网络延时'),
+      'items': [
+        for (final (label, value) in [
+          (tr('当前'), _ConnectionInfoState._ms(data.delay)),
+          (tr('平均'), _ConnectionInfoState._ms(data.delayAvg)),
+          (tr('最高'), _ConnectionInfoState._ms(data.delayMax)),
+          ..._ConnectionInfoState._rows(ffi, session, quality ?? '', version),
+        ])
+          {'t': 'value', 'label': label, 'hint': value},
+        {
+          't': 'item',
+          'id': 0,
+          'label': tr('复制全部信息'),
+          'enabled': true,
+        },
+      ],
+    };
+  }
+
+  final answer = present(snapshot());
+  final tick = Timer.periodic(const Duration(seconds: 1), (_) {
+    if (current()) unawaited(update(snapshot()));
+  });
+  try {
+    if (await answer == 0 && current()) {
+      final data = ffi.qualityMonitorModel.data;
+      final rows = _ConnectionInfoState._rows(ffi, session, quality ?? '', version);
+      await Clipboard.setData(
+          ClipboardData(text: _ConnectionInfoState._copyText(data, rows)));
+      if (current()) showToast(tr('已复制'));
+    }
+  } finally {
+    tick.cancel();
+  }
+}
 
 class _ConnectionInfo extends StatefulWidget {
   const _ConnectionInfo({required this.ffi, required this.session});
@@ -64,7 +117,7 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
     super.dispose();
   }
 
-  String _transport() {
+  static String _transport(FFI ffi) {
     final type = ConnectionTypeState.find(ffi.id);
     final stream = type.stream_type.value;
     if (stream.startsWith('LAN')) return tr('局域网直连');
@@ -88,7 +141,7 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
     return tr('未知');
   }
 
-  String _qualityLabel() => switch (_quality) {
+  static String _qualityLabel(String quality) => switch (quality) {
         'best' => tr('原画'),
         'balanced' => tr('自动'),
         'low' => tr('高清'),
@@ -154,7 +207,8 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
     return tr('近 1 分钟 {0} 次，最长 {1} 秒', [count, longest]);
   }
 
-  List<(String, String)> _rows() {
+  static List<(String, String)> _rows(
+      FFI ffi, MyDeskSessionState session, String quality, String version) {
     final data = ffi.qualityMonitorModel.data;
     final pi = ffi.ffiModel.pi;
     final type = ConnectionTypeState.find(ffi.id);
@@ -170,8 +224,8 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
     final frameDelay = double.tryParse(data.frameDelay ?? '');
     final total = data.timelineTotalMs;
     return [
-      (tr('连接时间'), mdClock(widget.session.elapsed.elapsed)),
-      (tr('连接方式'), _transport()),
+      (tr('连接时间'), mdClock(session.elapsed.elapsed)),
+      (tr('连接方式'), _transport(ffi)),
       (
         tr('加密通道'),
         type.secure.value == ConnectionType.strSecure ? tr('已加密') : tr('未加密')
@@ -186,19 +240,29 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
       if (total != null) (tr('建立用时'), '$total ms'),
       (tr('带宽占用'), mdBitrate(data.speed)),
       (tr('编解码器'), codec.isEmpty ? '-' : codec),
-      (tr('画质'), _qualityLabel()),
+      (tr('画质'), _qualityLabel(quality)),
       (tr('被控端系统'), _system(pi.platform)),
       (tr('客户端版本'), pi.version.isEmpty ? '-' : pi.version),
       (tr('控制端系统'), _localSystem()),
-      (tr('控制端版本'), _localVersion.isEmpty ? '-' : _localVersion),
+      (tr('控制端版本'), version.isEmpty ? '-' : version),
     ];
   }
+
+  static String _copyText(
+      QualityMonitorData data, List<(String, String)> rows) => [
+        '${tr('网络延时')}: ${data.delay ?? '-'} ms '
+            '(${tr('平均')} ${_ms(data.delayAvg)}, '
+            '${tr('最高')} ${_ms(data.delayMax)})',
+        for (final (k, v) in rows) '$k: $v',
+        if (data.timelinePhases?.isNotEmpty == true)
+          '${tr('建立过程')}: ${data.timelinePhases!.entries.map((e) => '${e.key} ${e.value} ms').join(', ')}',
+      ].join('\n');
 
   @override
   Widget build(BuildContext context) {
     final data = ffi.qualityMonitorModel.data;
     final delay = data.delay;
-    final rows = _rows();
+    final rows = _rows(ffi, widget.session, _quality, _localVersion);
     return MdGlass(
       glass: mdGlassPlatform,
       radius: isMacOS ? 14 : 8,
@@ -216,14 +280,7 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
               const Spacer(),
               InkWell(
                 onTap: () {
-                  final text = [
-                    '${tr('网络延时')}: ${delay ?? '-'} ms '
-                        '(${tr('平均')} ${_ms(data.delayAvg)}, '
-                        '${tr('最高')} ${_ms(data.delayMax)})',
-                    for (final (k, v) in rows) '$k: $v',
-                    if (data.timelinePhases?.isNotEmpty == true)
-                      '${tr('建立过程')}: ${data.timelinePhases!.entries.map((e) => '${e.key} ${e.value} ms').join(', ')}',
-                  ].join('\n');
+                  final text = _copyText(data, rows);
                   Clipboard.setData(ClipboardData(text: text));
                   showToast(tr('已复制'));
                 },

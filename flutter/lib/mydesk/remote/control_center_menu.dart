@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -18,6 +19,7 @@ import 'floating_ball.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
 import '../native/md_native.dart';
+import '../native/md_remote_panels.dart';
 
 // Windows: UU 4.50 Windows control-center menu, measured 1:1 from the client
 // and its /control/menu/new_menu_*.svg assets (20x20 icons, 6x12 arrow):
@@ -605,6 +607,56 @@ List<Map<String, Object?>> _native(
         },
     ];
 
+Future<void> showMdRemoteControlMenu(
+  BuildContext context,
+  FFI ffi,
+  MyDeskSessionState session, {
+  required Future<int?> Function(List<Map<String, Object?>>) present,
+  required bool Function() current,
+  MdRemotePanelPresenter? panel,
+  Future<void> Function(VoidCallback)? confirmLock,
+  Future<void> Function(VoidCallback)? customQuality,
+}) async {
+  Future<void>? followup;
+  VoidCallback Function(VoidCallback)? wrap(
+    Future<void> Function(VoidCallback)? run,
+  ) {
+    if (run == null) return null;
+    return (action) => () {
+          followup = run(action);
+        };
+  }
+  final nodes = await _SessionMenu(context, ffi, session,
+          confirmLock: wrap(confirmLock), customQuality: wrap(customQuality))
+      .load();
+  if (!current()) return;
+  final actions = <VoidCallback>[];
+  _Sub? selectedPanel;
+  final chosen = await present(_native([
+    for (final node in nodes)
+      if (panel != null && node is _Sub)
+        _item(node.label, onPressed: () => selectedPanel = node)
+      else
+        node,
+  ], actions));
+  if (!current() || chosen == null || chosen < 0 || chosen >= actions.length) {
+    return;
+  }
+  actions[chosen]();
+  final section = selectedPanel;
+  if (section != null && panel != null) {
+    final actions = <VoidCallback>[];
+    final item = await panel({
+      'title': section.label,
+      'items': _native(section.children, actions),
+    });
+    if (current() && item != null && item >= 0 && item < actions.length) {
+      actions[item]();
+    }
+  }
+  await followup;
+}
+
 _Item _toggle(String label, TToggleMenu menu) => _item(
       label,
       checked: menu.value,
@@ -622,11 +674,14 @@ _Item _radio(String label, TRadioMenu<String> menu) => _item(
     );
 
 class _SessionMenu {
-  _SessionMenu(this.context, this.ffi, this.session);
+  _SessionMenu(this.context, this.ffi, this.session,
+      {this.confirmLock, this.customQuality});
 
   final BuildContext context;
   final FFI ffi;
   final MyDeskSessionState session;
+  final VoidCallback Function(VoidCallback)? confirmLock;
+  final VoidCallback Function(VoidCallback)? customQuality;
 
   SessionID get sid => ffi.sessionId;
   String get id => ffi.id;
@@ -692,6 +747,7 @@ class _SessionMenu {
       tr('显示网络状态'),
     );
     final lock = _control(controls, kShortcutActionInsertLock);
+    final lockAction = lock == null ? null : confirmLock?.call(lock) ?? lock;
     final sas = _control(controls, kShortcutActionSendCtrlAltDel);
     // UU 安全: unlock, then the session-end protections, then 防窥.
     final unlockItems = _unlockItems();
@@ -700,7 +756,7 @@ class _SessionMenu {
       ...unlockItems,
       if (unlockItems.isNotEmpty && (lockAfter != null || lock != null)) _sep,
       if (lockAfter != null) lockAfter,
-      if (lock != null) _item(tr('锁定被控端'), onPressed: lock),
+      if (lockAction != null) _item(tr('锁定被控端'), onPressed: lockAction),
       if (privacy.isNotEmpty) ...[_sep, ...privacy],
     ];
     final peripherals = _peripherals(keyboard, sas);
@@ -921,6 +977,10 @@ class _SessionMenu {
     final custom = quality
         .where((menu) => menu.value == kRemoteImageQualityCustom)
         .firstOrNull;
+    void editQuality() {
+      if (custom != null) custom.onChanged?.call(custom.value);
+    }
+
     final group = quality.firstOrNull?.groupValue;
     final isCustom = group == kRemoteImageQualityCustom;
     final trueColor = toggles
@@ -988,7 +1048,7 @@ class _SessionMenu {
           _item(
             tr('启用自定义码率'),
             checked: isCustom && !known,
-            onPressed: () => custom.onChanged?.call(custom.value),
+            onPressed: customQuality?.call(editQuality) ?? editQuality,
           ),
         ]),
       // UU: frame rates sit inline, highest first, between dividers.

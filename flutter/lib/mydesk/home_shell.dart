@@ -309,14 +309,24 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   Map<String, Object?> _page(MdNav page, Peer? peer) {
     switch (page) {
       case MdNav.device when peer != null:
-        return mdDeviceNative(peer);
+        return {
+          ...mdDeviceNative(peer),
+          if (MdShell.swiftUIPages) 'swiftUI': true,
+        };
       case MdNav.favorites:
-        return mdFavoritesNative();
+        return {
+          ...mdFavoritesNative(),
+          if (MdShell.swiftUIPages)
+            'swiftUI': {'online': tr('在线'), 'offline': tr('离线')},
+        };
       case MdNav.assist:
         return mdAssistNative();
       case MdNav.account:
-        return mdAccountNative(
-            gFFI.userModel.userName.value, MdDevices.instance.accountPeers);
+        return {
+          ...mdAccountNative(
+              gFFI.userModel.userName.value, MdDevices.instance.accountPeers),
+          if (MdShell.swiftUIPages) 'swiftUI': true,
+        };
       default:
         return mdAllDevicesNative(MdDevices.instance.all);
     }
@@ -472,6 +482,9 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         shellChanged();
       case 'tool':
         await _onTool(id, value is int ? value : null);
+      case 'page' when id == 'reloadLocal' && MdShell.swiftUIPages:
+        bind.mainLoadRecentPeers();
+        bind.mainLoadFavPeers();
       case 'page' when mdHomePage(shellNav).page == MdNav.device:
         final peer = mdHomePage(shellNav).peer;
         if (peer != null) {

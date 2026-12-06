@@ -51,6 +51,10 @@
 //!   writes in `src/flutter_ffi.rs`, or polling/observing
 //!   `hbb_common::config::NEW_STORED_PEER_CONFIG`).
 
+#[cfg(feature = "flutter")]
+#[path = "md_bridge_file_transfer.rs"]
+mod file_transfer;
+
 use hbb_common::config::{LanPeers, LocalConfig, PeerConfig, OVERWRITE_LOCAL_SETTINGS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -633,6 +637,28 @@ fn dispatch(
             .map_err(|err| format!("failed to serialize online_state: {err}")),
         "peers" => serde_json::to_value(backend.peers())
             .map_err(|err| format!("failed to serialize peers: {err}")),
+        #[cfg(feature = "flutter")]
+        "file_transfer_window" => {
+            file_transfer::set_window(
+                args,
+                // On by default; md-native-file-transfer=N opts out.
+                backend.get_local_option(file_transfer::NATIVE_OPTION) != "N",
+            )
+        }
+        #[cfg(feature = "flutter")]
+        "file_transfer_sessions" | "file_transfer_read_local_directory" => {
+            if backend.get_local_option(file_transfer::OPTION) != "Y"
+                && backend.get_local_option(file_transfer::NATIVE_OPTION) == "N"
+                && !file_transfer::has_window(&args)
+            {
+                return Err("file transfer bridge is disabled".to_owned());
+            }
+            if method == "file_transfer_sessions" {
+                Ok(file_transfer::sessions())
+            } else {
+                file_transfer::request_local_directory(args)
+            }
+        }
         "set_alias" => {
             let req: SetAliasArgs =
                 serde_json::from_value(args).map_err(|err| format!("invalid args: {err}"))?;
@@ -870,6 +896,43 @@ mod tests {
     };
 
     static EVENT_TEST_GUARD: Mutex<()> = Mutex::new(());
+
+    #[cfg(feature = "flutter")]
+    #[test]
+    fn md_file_transfer_bridge_is_disabled_when_opted_out() {
+        let backend = MockBackend {
+            fixed_local_options: HashMap::from([(file_transfer::NATIVE_OPTION.to_owned(), "N".to_owned())]),
+            ..MockBackend::default()
+        };
+        for method in ["file_transfer_sessions", "file_transfer_read_local_directory"] {
+            assert_eq!(
+                dispatch(&backend, method, None).unwrap_err(),
+                "file transfer bridge is disabled"
+            );
+        }
+    }
+
+    #[cfg(feature = "flutter")]
+    #[test]
+    fn md_file_transfer_window_lifetime() {
+        let disabled = MockBackend {
+            fixed_local_options: HashMap::from([(file_transfer::NATIVE_OPTION.to_owned(), "N".to_owned())]),
+            ..MockBackend::default()
+        };
+        let enabled = MockBackend {
+            fixed_local_options: HashMap::from([(file_transfer::NATIVE_OPTION.to_owned(), "Y".to_owned())]),
+            ..MockBackend::default()
+        };
+        let id = uuid::Uuid::new_v4();
+        let open = format!(r#"{{"window_id":"{id}","open":true}}"#);
+        let close = format!(r#"{{"window_id":"{id}","open":false}}"#);
+        let args = format!(r#"{{"window_id":"{id}"}}"#);
+        assert!(dispatch(&disabled, "file_transfer_window", Some(&open)).is_err());
+        dispatch(&enabled, "file_transfer_window", Some(&open)).unwrap();
+        assert!(dispatch(&disabled, "file_transfer_sessions", Some(&args)).is_ok());
+        dispatch(&disabled, "file_transfer_window", Some(&close)).unwrap();
+        assert!(dispatch(&disabled, "file_transfer_sessions", Some(&args)).is_err());
+    }
 
     #[test]
     fn pin_locked_local_options_are_not_writable() {

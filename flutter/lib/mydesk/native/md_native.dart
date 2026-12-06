@@ -176,14 +176,21 @@ Future<MdAlertReply?> mdNativeAlert({
   ({bool secure, String placeholder, String value})? input,
   ({int index, int seconds, bool auto})? countdown,
   Object? owner,
+  void Function(VoidCallback)? onDismissHandle,
 }) async {
   if (!mdNativeAlertsAvailable) return null;
   final id = 'a${++_alertSeq}';
   final entry = (owner: owner, id: id);
   _alerts.add(entry);
   try {
-    return await _alertCall(id, title, message, buttons, style, cancel,
+    final reply = _alertCall(id, title, message, buttons, style, cancel,
         destructive, checkbox, checked, input, countdown);
+    onDismissHandle?.call(() {
+      if (_alerts.contains(entry)) {
+        mdNativeCall<void>('dismissAlerts', {'ids': [id]});
+      }
+    });
+    return await reply;
   } finally {
     _alerts.remove(entry);
   }

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import '../native/md_shell.dart' show MdShellRouteObserver;
+import '../security/md_custom_code.dart';
 import '../security/md_password_sheets.dart';
 import '../i18n/i18n.dart';
 import 'package:flutter/foundation.dart';
@@ -212,7 +213,25 @@ class MdSettings extends ChangeNotifier {
       !_hidden(kOptionHideNetworkSetting) &&
       !_hidden(kOptionHideProxySetting);
 
+  bool get canChangePermanentPassword =>
+      !isWeb &&
+      !bind.isOutgoingOnly() &&
+      !_securitySettingsDisabled &&
+      !isOptionFixed(permanentPasswordKey) &&
+      !isChangePermanentPasswordDisabled();
+
+  String get _settingsUnlockPin =>
+      isUnlockPinDisabled() ? '' : bind.mainGetUnlockPin();
+
+  String get _customCodePin =>
+      isDesktop && bind.mainIsInstalled() && !_securityUnlocked
+          ? _settingsUnlockPin
+          : '';
+
   bool isLocked(String key) {
+    if (key == permanentPasswordKey) {
+      return !canChangePermanentPassword || _customCodePin.isNotEmpty;
+    }
     if (isOptionFixed(key)) return true;
     if (_securityKeys.contains(key)) {
       if (isWeb || bind.isOutgoingOnly()) return true;
@@ -229,9 +248,6 @@ class MdSettings extends ChangeNotifier {
         return !isDesktop ||
             (_hidden(kOptionHideStopService) &&
                 !mainGetBoolOptionSync(kOptionStopService));
-      }
-      if (key == permanentPasswordKey) {
-        return isChangePermanentPasswordDisabled();
       }
       if (key == unlockPinKey) return !installed || isUnlockPinDisabled();
     }
@@ -458,8 +474,12 @@ class MdSettings extends ChangeNotifier {
   }
 
   Future<void> changePermanentPassword(BuildContext context) async {
-    _requireUnlocked(permanentPasswordKey);
-    await _runDialog(context, setPasswordDialog, mdNativePermanentPassword);
+    if (!context.mounted || !canChangePermanentPassword) return;
+    final pin = _customCodePin;
+    if (pin.isNotEmpty && !await _checkPin(context, pin)) return;
+    if (!context.mounted || !canChangePermanentPassword) return;
+    // UU's 设置/修改自定义验证码 form (native sheet on macOS).
+    await _runDialog(context, setPasswordDialog, () => mdEditCustomCode(context));
     await load();
   }
 
@@ -498,18 +518,10 @@ class MdSettings extends ChangeNotifier {
     if (!isDesktop || !bind.mainIsInstalled() || !context.mounted) return;
     if (network ? !_canReadProxy : bind.isOutgoingOnly()) return;
     if (network ? !networkLocked : !securityLocked) return;
-    final pin = isUnlockPinDisabled() ? '' : bind.mainGetUnlockPin();
-    var accepted = false;
-    if (pin.isEmpty) {
-      accepted = await callMainCheckSuperUserPermission();
-    } else {
-      final native = await _runDialog(
-        context,
-        () => checkUnlockPinDialog(pin, () => accepted = true),
-        () => mdNativeCheckPin(pin),
-      );
-      if (native != null) accepted = native;
-    }
+    final pin = _settingsUnlockPin;
+    final accepted = pin.isEmpty
+        ? await callMainCheckSuperUserPermission()
+        : await _checkPin(context, pin);
     if (!accepted || !context.mounted) return;
     if (network) {
       _networkUnlocked = true;
@@ -517,6 +529,16 @@ class MdSettings extends ChangeNotifier {
       _securityUnlocked = true;
     }
     notifyListeners();
+  }
+
+  Future<bool> _checkPin(BuildContext context, String pin) async {
+    var accepted = false;
+    final native = await _runDialog(
+      context,
+      () => checkUnlockPinDialog(pin, () => accepted = true),
+      () => mdNativeCheckPin(pin),
+    );
+    return native ?? accepted;
   }
 
   /// Call when the settings view closes, to end its authorization.

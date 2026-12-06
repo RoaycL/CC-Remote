@@ -6,6 +6,7 @@ import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../native/md_native.dart';
+import '../native/md_remote_panels.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
 
@@ -43,6 +44,7 @@ Future<bool> _confirmExit(BuildContext context, RemotePage page) async {
     buttons: [tr('确定'), tr('取消')],
     cancel: 1,
     checkbox: tr('不再提示'),
+    owner: MdRemotePanels.enabled ? state.connected.value?.dialogManager : null,
   );
   if (native != null) {
     if (native.button != 0) return false;

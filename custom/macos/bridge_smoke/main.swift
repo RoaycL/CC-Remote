@@ -23,7 +23,8 @@ private func fail(_ message: String) -> Never {
 let bridge = MdBridge.shared
 
 let abiVersion = MdBridge.version
-guard abiVersion >= 1 else {
+// The direct reference keeps the smoke executable's dylib dependency live.
+guard MdBridge.isAvailable, abiVersion == 1, md_bridge_version() == abiVersion else {
     fail("unexpected md_bridge_version: \(abiVersion)")
 }
 print("md_bridge_version: \(abiVersion)")

@@ -323,6 +323,7 @@ jobs:
       PYTHONUTF8: "1"
       VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
       WINDOWS_DIST: flutter/build/windows/x64/runner/Release
+      WINUI_OUT: custom/windows/md_winui/x64/Release
     steps:
       - name: Preserve LF for the overlay anchors
         run: git config --global core.autocrlf false
@@ -486,6 +487,49 @@ jobs:
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
 
+      # Native Windows UI (WinUI 3, custom/windows/md_winui): md_winui.dll and
+      # the self-contained Windows App SDK runtime sit next to CC-Remote.exe.
+      # The runner loads it unless md-native-shell=N.
+      - name: Build md_winui.dll (WinUI 3 self-contained x64)
+        run: |
+          nuget restore custom/windows/md_winui/packages.config \
+            -PackagesDirectory custom/windows/md_winui/packages
+          vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          msbuild=$(command -v msbuild || command -v MSBuild.exe || true)
+          if [[ -z "$msbuild" && -x "$vswhere" ]]; then
+            found=$("$vswhere" -latest -products '*' -requires Microsoft.Component.MSBuild \
+              -find 'MSBuild\**\Bin\amd64\MSBuild.exe' | head -n1 | tr -d '\r')
+            [[ -n "$found" ]] && msbuild=$(cygpath -u "$found")
+          fi
+          if [[ -z "$msbuild" ]]; then
+            echo "::error::MSBuild.exe not found."
+            exit 1
+          fi
+          "$msbuild" custom/windows/md_winui/md_winui.vcxproj \
+            -p:Configuration=Release -p:Platform=x64 -m
+          test -f "$WINUI_OUT/md_winui.dll"
+
+      - name: Stage md_winui.dll and the Windows App SDK payload
+        shell: pwsh
+        run: |
+          $dist = Resolve-Path $env:WINDOWS_DIST
+          $winui = Resolve-Path $env:WINUI_OUT
+          $excludeExt = @('.pdb', '.lib', '.exp', '.ilk', '.iobj', '.ipdb', '.recipe', '.lastbuildstate', '.log', '.tlog')
+          Get-ChildItem -Path $winui -Recurse -File | Where-Object {
+            $excludeExt -notcontains $_.Extension.ToLowerInvariant()
+          } | ForEach-Object {
+            $rel = $_.FullName.Substring($winui.Path.Length).TrimStart('\', '/')
+            $target = Join-Path $dist.Path $rel
+            $targetDir = Split-Path -Parent $target
+            if (-not (Test-Path $targetDir)) {
+              New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+            }
+            Copy-Item -Path $_.FullName -Destination $target -Force
+          }
+          if (-not (Test-Path (Join-Path $dist.Path 'md_winui.dll'))) {
+            throw 'md_winui.dll missing from staged output'
+          }
+
       - name: Package the MyDesk MSI
         id: package
         env:
@@ -496,7 +540,11 @@ jobs:
             cd res/msi || exit 1
             python3 preprocess.py --arp -d "../../$WINDOWS_DIST" --revision-version "${CC_REMOTE_VERSION##*+}" || exit 1
             nuget restore msi.sln || exit 1
-            "$msbuild" msi.sln -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10
+            # ICE03: the Windows App SDK payload (md_winui) has resource DLLs
+            # whose version-info language IDs WiX rejects; they are not localized
+            # components, so skip that validator only.
+            "$msbuild" msi.sln -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10 \
+              -p:SuppressIces=ICE03
           )
           # Git Bash does not always see the PATH entry setup-msbuild adds, so
           # locate MSBuild.exe through vswhere and fall back to PATH.

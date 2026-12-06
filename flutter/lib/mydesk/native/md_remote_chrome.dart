@@ -1,0 +1,459 @@
+import 'dart:async';
+
+import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/common/widgets/toolbar.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/pages/remote_page.dart';
+import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/models/chat_model.dart';
+import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
+import 'package:get/get.dart';
+import 'package:uuid/uuid.dart';
+
+import '../i18n/i18n.dart';
+import '../remote/auto_unlock_ui.dart';
+import '../remote/connection_info.dart';
+import '../remote/control_center_menu.dart';
+import '../remote/exit_confirm_dialog.dart';
+import '../remote/session_state.dart';
+import 'md_native.dart';
+import 'md_remote_panels.dart';
+
+class MdRemoteChrome {
+  static const _channel = MethodChannel('mydesk/remote_chrome');
+  static final canvasFocused = ValueNotifier(false);
+  static Future<void> Function(MethodCall)? _action;
+
+  static SessionID newSessionId() => Uuid().v4obj();
+
+  static bool get requested =>
+      bind.mainGetLocalOption(key: 'md-native-remote-chrome') == 'Y';
+
+  static Future<void> attach() async {
+    _channel.setMethodCallHandler((call) async {
+      switch (call.method) {
+        case 'canvasFocus':
+          canvasFocused.value = call.arguments == true;
+        case 'action':
+          await _action?.call(call);
+        default:
+          throw MissingPluginException(call.method);
+      }
+    });
+    try {
+      stateGlobal.nativeRemoteChrome = await mdNativeChannel.invokeMethod<bool>(
+            'remoteChromeAttach',
+            {'height': kDesktopRemoteTabBarHeight},
+          ) ==
+          true;
+    } on MissingPluginException {
+      // The runner can use the existing Flutter chrome without the channel.
+    } on PlatformException catch (error) {
+      debugPrint('Native remote chrome attach: $error');
+    }
+    if (!stateGlobal.nativeRemoteChrome) {
+      _channel.setMethodCallHandler(null);
+    } else if (MdRemotePanels.requested) {
+      MdRemotePanels.enabled = await _send<bool>('enablePanels') == true;
+    }
+  }
+
+  static Future<void> restoreCanvas() => _send<void>('canvas');
+
+  static Future<T?> _send<T>(String method, [Object? args]) async {
+    try {
+      return await _channel.invokeMethod<T>(method, args);
+    } on PlatformException catch (error) {
+      debugPrint('Native remote chrome $method: $error');
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+}
+
+class MdRemoteChromeHost extends StatefulWidget {
+  const MdRemoteChromeHost({
+    super.key,
+    required this.controller,
+    required this.windowId,
+    required this.child,
+  });
+
+  final DesktopTabController controller;
+  final int windowId;
+  final Widget child;
+
+  @override
+  State<MdRemoteChromeHost> createState() => _MdRemoteChromeHostState();
+}
+
+class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
+  DesktopTabState get _state => widget.controller.state.value;
+  TabInfo? get _selected => _state.tabs.isEmpty ? null : _state.selectedTabInfo;
+  FFI? _watched;
+  VoidCallback? _detachUnlock;
+
+  @override
+  void initState() {
+    super.initState();
+    MdRemoteChrome._action = _handle;
+  }
+
+  @override
+  void dispose() {
+    MdRemoteChrome._action = null;
+    _detachUnlock?.call();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Stack(
+        fit: StackFit.expand,
+        children: [
+          widget.child,
+          Obx(() {
+            final rows = [
+              for (final tab in _state.tabs)
+                _tabRow(tab, tab.page as RemotePage)
+            ];
+            final page = _selected?.page as RemotePage?;
+            final ffi = page == null ? null : _session(page).connected.value;
+            final relative = page != null &&
+                stateGlobal.relativeMouseModeState[page.id] == true;
+            final ready = ffi != null &&
+                !ffi.closed &&
+                ffi.ffiModel.waitForFirstImage.isFalse;
+            void publish() {
+              final data = ready ? ffi.qualityMonitorModel.data : null;
+              final delay = int.tryParse(data?.delay ?? '');
+              final status = [
+                if (relative) translate('rel-mouse-exit-{Cmd+G}-tip'),
+                if (delay != null && delay >= 0) tr('延迟 {0} ms', [delay]),
+                if (data?.fps != null) '${data!.fps} FPS',
+                if (data?.speed != null) data!.speed!,
+              ];
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted) return;
+                if (!identical(ffi, _watched)) {
+                  _detachUnlock?.call();
+                  _watched = ffi;
+                  _detachUnlock = ffi == null
+                      ? null
+                      : MdAutoUnlockWatcher.attach(
+                          context, ffi, () => myDeskDeviceName(ffi.id, ffi));
+                }
+                unawaited(MdRemoteChrome._send<void>('snapshot', {
+                  'tabs': rows,
+                  'selected': page?.sessionId.toString(),
+                  'ready': ready,
+                  'relative': relative,
+                  if (delay != null && delay >= 0) 'delay': delay,
+                  'status': status.isEmpty ? tr('等待延迟数据') : status.join(' · '),
+                  'labels': {
+                    'display': translate('Select Monitor'),
+                    if (MdRemotePanels.enabled) 'info': tr('网络延时'),
+                    'control': tr('控制中心'),
+                    'files': translate('Transfer file'),
+                    'chat': translate('Chat'),
+                    'more': tr('更多'),
+                    'close': tr('退出远控'),
+                  },
+                }));
+              });
+            }
+
+            if (ffi == null) {
+              publish();
+              return const SizedBox.shrink();
+            }
+            return ListenableBuilder(
+              listenable: ffi.qualityMonitorModel,
+              builder: (_, __) {
+                publish();
+                return const SizedBox.shrink();
+              },
+            );
+          }),
+        ],
+      );
+
+  static MyDeskSessionState _session(RemotePage page) =>
+      page.toolbarState as MyDeskSessionState;
+
+  static Map<String, Object> _tabRow(TabInfo tab, RemotePage page) {
+    final ffi = _session(page).connected.value;
+    return {
+      'sessionID': page.sessionId.toString(),
+      'name': myDeskDeviceName(tab.key, ffi),
+      'unread': UnreadChatCountState.find(tab.key).value,
+    };
+  }
+
+  Future<void> _handle(MethodCall call) async {
+    final args = call.arguments;
+    if (!mounted || args is! Map) return;
+    final sessionID = args['sessionID'];
+    final target = _state.tabs.firstWhereOrNull(
+        (tab) => (tab.page as RemotePage).sessionId.toString() == sessionID);
+    if (target == null) return;
+    final action = args['action'];
+    if (action == 'select') {
+      widget.controller.jumpToByKey(target.key);
+      return;
+    }
+    if (action == 'close') {
+      if (MdRemotePanels.enabled) {
+        await _closeTab(target);
+      } else {
+        target.onTabCloseButton?.call();
+      }
+      return;
+    }
+
+    final page = target.page as RemotePage;
+    final session = _session(page);
+    final ffi = session.connected.value;
+    final tabMenu = action == 'tabMenu';
+    final panels = MdRemotePanels.enabled;
+    bool current() =>
+        mounted &&
+        _state.tabs.contains(target) &&
+        (tabMenu || identical(_selected, target)) &&
+        ffi?.closed != true;
+    bool unblocked() =>
+        current() &&
+        ModalRoute.of(context)?.isCurrent != false &&
+        ffi?.dialogManager.hasOverlays != true;
+    bool panelCurrent() =>
+        unblocked() && ffi?.ffiModel.waitForFirstImage.isFalse == true;
+    if (!current()) return;
+
+    Future<int?> present(List<Map<String, Object?>> items) => current()
+        ? MdRemoteChrome._send<int>(
+            'menu', {'sessionID': sessionID, 'items': items})
+        : Future.value();
+
+    final ready = ffi != null && ffi.ffiModel.waitForFirstImage.isFalse;
+    Future<int?> presentPanel(Map<String, Object?> state) =>
+        !panelCurrent() || ffi == null
+            ? Future.value()
+            : mdWhileRemoteUnblocked(
+                ffi,
+                panelCurrent,
+                () => MdRemoteChrome._send<int>('panel', {
+                  ...state,
+                  'sessionID': sessionID,
+                  'close': translate('Close'),
+                }),
+                () => unawaited(MdRemoteChrome._send<void>(
+                    'panelDismiss', {'sessionID': sessionID})),
+              );
+
+    if (panels && !unblocked()) return;
+    if (panels && action == 'info' && ready) {
+      await showMdNativeConnectionInfo(
+        ffi,
+        session,
+        present: presentPanel,
+        update: (state) => MdRemoteChrome._send<void>(
+            'panelUpdate', {...state, 'sessionID': sessionID}),
+        current: panelCurrent,
+      );
+      return;
+    }
+    Future<void> confirm(FFI ffi, FutureOr<void> Function() run,
+            {bool restart = false}) =>
+        mdConfirmRemoteCommand(
+          ffi,
+          restart: restart,
+          name: myDeskDeviceName(ffi.id, ffi),
+          current: panelCurrent,
+          run: run,
+        );
+    final controls = ready && (action == 'files' || action == 'more')
+        ? toolbarControls(context, target.key, ffi)
+        : const <TTextMenu>[];
+    if (action == 'files') {
+      controls
+          .firstWhereOrNull(
+              (item) => _text(item.child) == translate('Transfer file'))
+          ?.onPressed
+          ?.call();
+      return;
+    }
+    if (action == 'control' && ready) {
+      await showMdRemoteControlMenu(
+        context,
+        ffi,
+        session,
+        present: present,
+        current: panels ? panelCurrent : current,
+        panel: panels ? presentPanel : null,
+        confirmLock: panels ? (run) => confirm(ffi, run) : null,
+        customQuality: panels
+            ? (fallback) => mdShowRemoteCustomQuality(ffi, panelCurrent, fallback)
+            : null,
+      );
+      return;
+    }
+
+    final options = <(String, FutureOr<void> Function()?, bool)>[];
+    void add(String label, FutureOr<void> Function()? run,
+            {bool checked = false}) =>
+        options.add((label, run, checked));
+
+    switch (action) {
+      case 'display' when ready:
+        final pi = ffi.ffiModel.pi;
+        final canSwitch = myDeskCanSwitchDisplay(ffi);
+        void select(int index) {
+          if (myDeskCanSwitchDisplay(ffi) &&
+              pi.currentDisplay != index &&
+              (index == kAllDisplayValue || index < pi.displays.length)) {
+            myDeskSwitchDisplay(ffi, index);
+          }
+        }
+
+        for (final (index, display) in pi.displays.indexed) {
+          add(myDeskDisplayLabel(index, display),
+              canSwitch ? () => select(index) : null,
+              checked: pi.currentDisplay == index);
+        }
+        if (pi.isSupportMultiDisplay && pi.displays.length > 1) {
+          add(translate('All monitors'),
+              canSwitch ? () => select(kAllDisplayValue) : null,
+              checked: pi.currentDisplay == kAllDisplayValue);
+          final individual = bind.sessionGetDisplaysAsIndividualWindows(
+                sessionId: ffi.sessionId,
+              ) ==
+              'Y';
+          add(translate('Show displays as individual windows'), () {
+            bind.sessionSetDisplaysAsIndividualWindows(
+                sessionId: ffi.sessionId, value: individual ? 'N' : 'Y');
+          }, checked: individual);
+        }
+      case 'chat' when ready:
+        void textChat() {
+          ffi.chatModel
+              .changeCurrentKey(MessageKey(ffi.id, ChatModel.clientModeID));
+          ffi.chatModel.toggleChatOverlay();
+        }
+
+        if (bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) ==
+            'Y') {
+          textChat();
+          return;
+        }
+        add(translate('Text chat'), textChat);
+        add(translate('Voice call'),
+            () => bind.sessionRequestVoiceCall(sessionId: ffi.sessionId));
+      case 'more':
+      case 'tabMenu':
+        if (!tabMenu) {
+          final fullscreen = stateGlobal.fullscreen.value;
+          add(translate(fullscreen ? 'Exit Fullscreen' : 'Fullscreen'),
+              () => stateGlobal.setFullscreen(!fullscreen));
+          if (ffi != null) {
+            add(
+                translate('Reconnect'),
+                () => ffi.ffiModel
+                    .reconnect(ffi.dialogManager, ffi.sessionId, false));
+          }
+        }
+        if (_state.tabs.length > 1 && ffi != null) {
+          add(translate('Move tab to new window'), () async {
+            if (_state.tabs.length < 2) return;
+            await DesktopMultiWindow.invokeMethod(
+              kMainWindowId,
+              kWindowEventMoveTabToNewWindow,
+              '${widget.windowId},${target.key},${ffi.sessionId},RemoteDesktop',
+            );
+          });
+        }
+        for (final item in controls) {
+          final label = _text(item.child);
+          if (label != null && label != translate('Transfer file')) {
+            final run = item.onPressed;
+            if (panels && ffi != null && run != null) {
+              switch (item.actionId) {
+                case kShortcutActionRestartRemote:
+                  add(
+                    label,
+                    () => confirm(
+                      ffi,
+                      () => bind.sessionRestartRemoteDevice(
+                          sessionId: ffi.sessionId),
+                      restart: true,
+                    ),
+                  );
+                  continue;
+                case kShortcutActionInsertLock:
+                  add(label, () => confirm(ffi, run));
+                  continue;
+              }
+            }
+            add(label, run);
+          }
+        }
+        if (ready &&
+            bind.mainGetLocalOption(key: kOptionHideRecordingButton) != 'Y' &&
+            (ffi.recordingModel.start ||
+                ffi.ffiModel.permissions['recording'] != false)) {
+          add(
+              translate(ffi.recordingModel.start
+                  ? 'Stop session recording'
+                  : 'Start session recording'),
+              () => ffi.recordingModel.toggle());
+        }
+        if (tabMenu) {
+          add(translate('Close'),
+              panels ? () => _closeTab(target) : target.onTabCloseButton);
+        }
+    }
+    if (options.isEmpty) return;
+    final items = [
+      for (final (index, (label, run, checked)) in options.indexed)
+        {
+          't': 'item',
+          'id': index,
+          'label': label,
+          'enabled': run != null,
+          if (checked) 'checked': true,
+        },
+    ];
+    final displayPanel = panels && action == 'display';
+    final chosen = displayPanel
+        ? await presentPanel({
+            'title': translate('Select Monitor'),
+            'items': items,
+          })
+        : await present(items);
+    final valid =
+        displayPanel ? panelCurrent() : (panels ? unblocked() : current());
+    if (valid && chosen != null && chosen >= 0 && chosen < options.length) {
+      await options[chosen].$2?.call();
+    }
+  }
+
+  Future<void> _closeTab(TabInfo tab) async {
+    if (tab.onTabCloseButton == null) return;
+    if (await canCloseMyDeskSession(context, widget.controller, tab.key) &&
+        mounted &&
+        _state.tabs.contains(tab)) {
+      widget.controller.closeBy(tab.key);
+    }
+  }
+
+  static String? _text(Widget widget) => switch (widget) {
+        Text(:final data) => data,
+        Row(children: [Text(:final data), ...]) => data,
+        _ => null,
+      };
+}

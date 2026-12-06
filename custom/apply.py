@@ -3252,7 +3252,10 @@ def patch_ui(overlay, brand):
     overlay.literal(
         remote_tab, "MyDesk UI fullscreen control center",
         "        pageViewBuilder: (pageView) => pageView,",
-        "        pageViewBuilder: (pageView) => Stack( // MYDESK_UI\n"
+        "        pageViewBuilder: (pageView) => stateGlobal.nativeRemoteChrome\n"
+        "            ? MdRemoteChromeHost(\n"
+        "                controller: tabController, windowId: windowId(), child: pageView)\n"
+        "            : Stack( // MYDESK_UI\n"
         + "          fit: StackFit.expand,\n"
         + "          children: [\n"
         + "            pageView,\n"
@@ -3263,6 +3266,17 @@ def patch_ui(overlay, brand):
         + "            ),\n"
         + "          ],\n"
         + "        ),",
+        previous="        pageViewBuilder: (pageView) => Stack( // MYDESK_UI\n"
+        "          fit: StackFit.expand,\n"
+        "          children: [\n"
+        "            pageView,\n"
+        "            Positioned.fill(\n"
+        "              child: MyDeskSessionControls(\n"
+        "                controller: tabController, floating: true,\n"
+        "              ),\n"
+        "            ),\n"
+        "          ],\n"
+        "        ),",
     )
     for peer in ("peerId!", "id", "key"):
         anchor = (
@@ -3405,9 +3419,7 @@ def patch_ui(overlay, brand):
     # windows 40 pt, every 20 pt). Same container trick as Tauri's
     # traffic-light positioning; reapplied whenever AppKit lays the bar out.
     MAIN_WINDOW_SWIFT = "flutter/macos/Runner/MainFlutterWindow.swift"
-    overlay.literal(
-        MAIN_WINDOW_SWIFT, "MyDesk UI traffic lights",
-        "class MainFlutterWindow: NSWindow {\n",
+    traffic_lights = (
         "// MYDESK_UI: traffic lights centred in the custom title bars.\n"
         "enum MdTrafficLights {\n"
         "    static let observers: [NSObjectProtocol] = [\n"
@@ -3448,8 +3460,17 @@ def patch_ui(overlay, brand):
         "    }\n"
         "}\n"
         "\n"
-        "class MainFlutterWindow: NSWindow {\n",
+        "class MainFlutterWindow: NSWindow {\n"
     )
+    # A window with a toolbar (the main window's empty unified toolbar,
+    # custom/macos/md_shell.swift) has AppKit place the buttons itself.
+    overlay.literal(MAIN_WINDOW_SWIFT, "MyDesk UI traffic lights",
+                    "class MainFlutterWindow: NSWindow {\n",
+                    traffic_lights.replace(
+                        "        guard window.styleMask.contains(.fullSizeContentView),\n",
+                        "        guard window.toolbar == nil, // MYDESK_UI\n"
+                        "              window.styleMask.contains(.fullSizeContentView),\n"),
+                    previous=traffic_lights)
     overlay.literal(
         MAIN_WINDOW_SWIFT, "MyDesk UI traffic lights observer",
         "        _ = MainFlutterWindow.fullscreenObserver\n",
@@ -3989,6 +4010,18 @@ def patch_windows_tray(overlay):
         "        (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs))) {\n")
 
 
+def patch_macos_light_only(overlay):
+    """macOS: the native UI has light colours only (a dark palette from UU's
+    asset catalogue comes later), so Flutter stays light too; the native side
+    pins NSApp.appearance to aqua (custom/macos/md_native.swift)."""
+    anchor = ("  static ThemeMode getThemeModePreference() {\n"
+              "    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));\n")
+    overlay.literal("flutter/lib/common.dart", "macOS stays light", anchor,
+                    "  static ThemeMode getThemeModePreference() {\n"
+                    "    if (isMacOS) return ThemeMode.light; // MYDESK_UI: light only for now\n"
+                    "    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));\n")
+
+
 def patch_macos_quit_for_run(overlay):
     """⌘Q / Dock quit on macOS ends this run only, like the Windows tray's
     退出: custom/macos_service_recovery.rs boots the daemon and agent out
@@ -4265,6 +4298,14 @@ def patch_macos_native(overlay):
     content = ((ROOT / "custom/macos/md_native.swift").read_text().rstrip("\n")
                .removesuffix("// MYDESK_NATIVE_END") +
                (ROOT / "custom/macos/md_shell.swift").read_text() +
+               (ROOT / "custom/macos/MdBridge.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftDevices.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftPages.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftShell.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftFileTransfer.swift").read_text() +
+               (ROOT / "custom/macos/MdFileTransferWindowController.swift").read_text() +
+               (ROOT / "custom/macos/MdRemoteChrome.swift").read_text() +
+               (ROOT / "custom/macos/MdRemotePanel.swift").read_text() +
                "// MYDESK_NATIVE_END\n")
     overlay.block(swift, "MyDesk native bridge",
                   "// MYDESK_UI: traffic lights centred in the custom title bars.\n",
@@ -6034,6 +6075,151 @@ def patch_same_account(overlay):
             self.inner.id(),
             self.conn_audit_primary_auth == ConnAuditPrimaryAuth::SameAccount,
         );""")
+
+
+def patch_same_account_cm(overlay):
+    desktop = '#[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]'
+    ipc = "src/ipc.rs"
+    anchor = "        from_switch: bool,\n    },\n    ChatMessage {"
+    overlay.literal(ipc, "Carry CM window policy over local IPC", anchor,
+                    f"        {desktop}\n"
+                    "        #[serde(default)]\n"
+                    "        suppress_cm_window: bool,\n" + anchor)
+
+    host = "src/server/connection.rs"
+    anchor = "            from_switch: self.from_switch,\n        });"
+    overlay.literal(host, "Suppress CM for admitted same-account remote control", anchor,
+                    f"            {desktop}\n"
+                    "            suppress_cm_window: authorized\n"
+                    "                && self.is_authed_remote_conn()\n"
+                    "                && self.conn_audit_primary_auth == ConnAuditPrimaryAuth::SameAccount,\n"
+                    + anchor)
+
+    cm = "src/ui_cm_interface.rs"
+    for anchor, field in (
+        ("    pub from_switch: bool,", "pub suppress_cm_window: bool,"),
+        ("        from_switch: bool,", "suppress_cm_window: bool,"),
+        ("            from_switch,", "suppress_cm_window,"),
+    ):
+        # Include the following line to distinguish the desktop constructor
+        # from the Android destructuring and call.
+        if field == "suppress_cm_window,":
+            anchor += '\n            #[cfg(not(any(target_os = "ios")))]'
+        indent = " " * (len(anchor) - len(anchor.lstrip()))
+        overlay.literal(cm, "Keep CM window policy with the IPC client", anchor,
+                        f"{indent}{desktop}\n{indent}{field}\n" + anchor)
+    anchor = "privacy_mode, from_switch} => {"
+    overlay.literal(cm, "Read CM window policy on desktop", anchor,
+                    f"privacy_mode, from_switch,\n                                    {desktop}\n"
+                    "                                    suppress_cm_window} => {")
+    anchor = "privacy_mode, from_switch, self.tx.clone());"
+    overlay.literal(cm, "Store CM window policy on desktop", anchor,
+                    f"privacy_mode, from_switch,\n                                        {desktop}\n"
+                    "                                        suppress_cm_window, self.tx.clone());")
+
+    main = "flutter/lib/main.dart"
+    anchor = """  if (hide) {
+    await hideCmWindow(isStartup: true);"""
+    overlay.literal(main, "Keep CM hidden until a presentable client is known", anchor,
+                    """  if (hide ||
+      ((isMacOS || isWindows) && !gFFI.serverModel.hasCmWindowClients)) {
+    await hideCmWindow(isStartup: true);""")
+    anchor = """        size: kConnectionManagerWindowSizeClosedChat);
+    windowManager.setOpacity(0);"""
+    overlay.literal(main, "Keep the usual stacking policy when CM starts hidden", anchor,
+                    """        size: kConnectionManagerWindowSizeClosedChat,
+        alwaysOnTop: (isMacOS || isWindows) && !gFFI.serverModel.hideCm);
+    await windowManager.setOpacity(0);""")
+
+    model = "flutter/lib/models/server_model.dart"
+    anchor = "  List<Client> get clients => _clients;"
+    overlay.literal(model, "Track which CM clients can show the window", anchor,
+                    anchor + "\n\n  bool get hasCmWindowClients =>\n"
+                    "      _clients.any((client) => !client.suppressCmWindow);")
+    anchor = """          if (_clients.isEmpty) {
+            hideCmWindow();"""
+    overlay.literal(model, "Retire CM after its last hidden client disconnects", anchor,
+                    """          if (_clients.isEmpty ||
+              _clients.every((c) => c.suppressCmWindow && c.disconnected)) {
+            hideCmWindow();""")
+    anchor = "            if (!hideCm) showCmWindow();"
+    overlay.literal(model, "Keep CM hidden while only suppressed clients are present", anchor,
+                    """            if (!hasCmWindowClients) {
+              hideCmWindow();
+            } else if (!hideCm) {
+              showCmWindow();
+            }""")
+    anchor = """      if (_clients.isEmpty) {
+        hideCmWindow();"""
+    overlay.literal(model, "Apply CM window policy when reloading clients", anchor,
+                    """      if (!hasCmWindowClients) {
+        hideCmWindow();""")
+    anchor = "          _clients[index].authorized = true;"
+    overlay.literal(model, "Use the admitted client's CM window policy", anchor,
+                    anchor + "\n          _clients[index].suppressCmWindow = client.suppressCmWindow;")
+    anchor = """      if (desktopType == DesktopType.cm && !hideCm) {
+        showCmWindow();
+      }"""
+    overlay.literal(model, "Only present CM for eligible arrivals", anchor,
+                    """      if (desktopType == DesktopType.cm) {
+        if (!hasCmWindowClients) {
+          hideCmWindow();
+        } else if (!hideCm && !client.suppressCmWindow) {
+          showCmWindow();
+        }
+      }""")
+    anchor = """    Future.delayed(Duration.zero, () async {
+      if (!hideCm) windowOnTop(null);
+    });
+    // Only do the hidden task when on Desktop.
+    if (client.authorized && isDesktop) {"""
+    overlay.literal(model, "Skip foreground and minimize tasks for suppressed CM clients", anchor,
+                    """    if (!client.suppressCmWindow) {
+      Future.delayed(Duration.zero, () async {
+        if (!hideCm &&
+            (desktopType != DesktopType.cm || hasCmWindowClients)) {
+          windowOnTop(null);
+        }
+      });
+    }
+    // Only do the hidden task when on Desktop.
+    if (client.authorized && isDesktop && !client.suppressCmWindow) {""")
+    anchor = "        if (!hideCm) windowManager.minimize();"
+    overlay.literal(model, "Leave a hidden-only CM alone when the minimize timer fires", anchor,
+                    "        if (!hideCm && (desktopType != DesktopType.cm || hasCmWindowClients)) {\n"
+                    "          windowManager.minimize();\n"
+                    "        }")
+    anchor = "      if (desktopType == DesktopType.cm && _clients.isEmpty) {"
+    overlay.literal(model, "Hide CM when its last visible client is removed", anchor,
+                    "      if (desktopType == DesktopType.cm && !hasCmWindowClients) {")
+    anchor = """            // Has incoming phone call, let's set the window on top.
+            Future.delayed"""
+    overlay.literal(model, "Keep hidden CM clients from raising voice-call UI",
+                    "          } else {\n" + anchor,
+                    "          } else if (!client.suppressCmWindow) {\n" + anchor)
+    for anchor, addition in (
+        ("  bool fromSwitch = false;", "  bool suppressCmWindow = false;"),
+        ("    fromSwitch = json['from_switch'];",
+         "    suppressCmWindow = json['suppress_cm_window'] == true;"),
+    ):
+        overlay.literal(model, "Read CM window policy from client snapshots", anchor,
+                        anchor + "\n" + addition)
+
+    chat = "flutter/lib/models/chat_model.dart"
+    anchor = """    if (text.isEmpty) return;
+    if (desktopType == DesktopType.cm) {"""
+    overlay.literal(chat, "Receive chat without raising a hidden CM client", anchor,
+                    """    if (text.isEmpty) return;
+    final suppressCmWindow = desktopType == DesktopType.cm &&
+        session.serverModel.clients.any((c) => c.id == id && c.suppressCmWindow);
+    if (desktopType == DesktopType.cm && !suppressCmWindow) {""")
+    anchor = """      if (isDesktop) {
+        windowOnTop(null);
+        // disable auto jumpTo"""
+    overlay.literal(chat, "Keep CM chat from taking focus for suppressed clients", anchor,
+                    """      if (isDesktop) {
+        if (!suppressCmWindow) windowOnTop(null);
+        // disable auto jumpTo""")
 
 
 def patch_ip_direct(overlay):
@@ -7828,9 +8014,12 @@ def patch_connecting_card(overlay):
     )
     model = "flutter/lib/models/model.dart"
     imp = "import 'package:flutter_hbb/utils/scale.dart';\n"
+    card_import = imp + "import 'package:flutter_hbb/mydesk/remote/connecting_card.dart'; // MYDESK_UI\n"
     overlay.literal(
         model, "MyDesk connecting card import", imp,
-        imp + "import 'package:flutter_hbb/mydesk/remote/connecting_card.dart'; // MYDESK_UI\n",
+        card_import + "import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart' show DesktopTabController;\n"
+        "import 'package:flutter_hbb/mydesk/remote/native_msgbox.dart' show mdConnectionErrorContent;\n",
+        previous=card_import,
     )
     old = ("    dialogManager.show(\n"
            "      (setState, close, context) => CustomAlertDialog(\n"
@@ -7844,6 +8033,59 @@ def patch_connecting_card(overlay):
         "          CustomAlertDialog(\n"
         "          title: null,\n"
         "          content: SelectionArea(child: msgboxContent(type, title, text)),\n",
+    )
+
+
+def patch_windows_session_dialogs(overlay):
+    model = "flutter/lib/models/model.dart"
+    anchor = ("    final link = evt['link'];\n\n"
+              "    // The peer-gone detector reconnects")
+    overlay.literal(
+        model, "Ignore late errors after a Windows remote tab closes", anchor,
+        "    final link = evt['link'];\n\n"
+        "    if (isWindows && desktopType == DesktopType.remote &&\n"
+        "        title == 'Connection Error' &&\n"
+        "        (!Get.isRegistered<DesktopTabController>() ||\n"
+        "            Get.find<DesktopTabController>().widget(peerId) == null)) {\n"
+        "      return;\n"
+        "    }\n\n"
+        "    // The peer-gone detector reconnects",
+    )
+    anchor = ("    dialogManager.show(tag: '$sessionId-$type', (setState, close, context) {\n"
+              "      onClose() {\n"
+              "        closeConnection();\n"
+              "        close();")
+    overlay.literal(
+        model, "Clear progress before the Windows relay error", anchor,
+        "    final mdConnectionError = isWindows && title == 'Connection Error';\n"
+        "    if (mdConnectionError) dialogManager.dismissAll();\n" + anchor,
+    )
+    anchor = ("      return CustomAlertDialog(\n"
+              "        title: null,\n"
+              "        content: msgboxContent(type, title, text2),\n")
+    overlay.literal(
+        model, "Use the MyDesk title and body for Windows relay errors", anchor,
+        "      return CustomAlertDialog(\n"
+        "        title: mdConnectionError ? Text(translate(title)) : null,\n"
+        "        content: mdConnectionError\n"
+        "            ? mdConnectionErrorContent(text2)\n"
+        "            : msgboxContent(type, title, text2),\n",
+    )
+    anchor = ("  dialogManager.show(\n"
+              "    (setState, close, context) => CustomAlertDialog(\n"
+              "      title: null,\n"
+              "      content: SelectionArea(child: msgboxContent(type, title, text)),\n"
+              "      actions: buttons,\n")
+    overlay.literal(
+        "flutter/lib/common.dart", "Use the MyDesk title and body for Windows connection errors", anchor,
+        "  final mdConnectionError = isWindows && title == 'Connection Error';\n"
+        "  dialogManager.show(\n"
+        "    (setState, close, context) => CustomAlertDialog(\n"
+        "      title: mdConnectionError ? Text(translate(title)) : null,\n"
+        "      content: mdConnectionError\n"
+        "          ? mdConnectionErrorContent(text)\n"
+        "          : SelectionArea(child: msgboxContent(type, title, text)),\n"
+        "      actions: buttons,\n",
     )
 
 
@@ -7921,11 +8163,19 @@ Future<bool?> _openLoginDialogOnce(
 
 
 def patch_macos_clipboard(overlay):
-    old = """        let _lock = ARBOARD_MTX.lock().unwrap();
-        let data = self.get_formats(formats)?;
-        if data.is_empty() {"""
-    new = """        let _lock = ARBOARD_MTX.lock().unwrap();
-        #[cfg(target_os = "macos")]
+    source = "src/clipboard.rs"
+    context = "libs/clipboard/src/platform/unix/macos/pasteboard_context.rs"
+    lock = "        let _lock = ARBOARD_MTX.lock().unwrap();\n"
+    file_owner = """        #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
+        {
+            if formats.iter().any(|f| matches!(f, ClipboardFormat::FileUrl))
+                && clipboard::platform::unix::macos::has_rustdesk_file_url_owner()
+            {
+                return Ok(vec![]);
+            }
+        }
+"""
+    host_owner = """        #[cfg(target_os = "macos")]
         if side == ClipboardSide::Host
             && !force
             && formats.iter().any(|f| matches!(f, ClipboardFormat::ImageRgba))
@@ -7938,10 +8188,87 @@ def patch_macos_clipboard(overlay):
                 return Ok(vec![]);
             }
         }
-        let data = self.get_formats(formats)?;
+"""
+    read = """        let data = self.get_formats(formats)?;
         if data.is_empty() {"""
-    overlay.literal("src/clipboard.rs", "check macOS host ownership before reading clipboard data",
-                    old, new)
+    overlay.literal(source, "serialize macOS ownership checks and format reads",
+                    file_owner + lock + read,
+                    lock + file_owner.replace("has_rustdesk_file_url_owner()",
+                                              "has_rustdesk_file_url_owner(&_lock)")
+                    + host_owner + read,
+                    previous=file_owner + lock + host_owner + read)
+
+    overlay.literal("libs/clipboard/src/lib.rs", "share the macOS pasteboard mutex",
+                    "pub mod platform;\n",
+                    """pub mod platform;
+
+/// Serializes AppKit pasteboard access across the clipboard backends.
+#[cfg(target_os = "macos")]
+pub static MACOS_PASTEBOARD_LOCK: Mutex<()> = Mutex::new(());
+""")
+    overlay.literal(source, "use the shared pasteboard mutex and local macOS listener",
+                    """#[cfg(not(target_os = "android"))]
+lazy_static::lazy_static! {
+    static ref ARBOARD_MTX: Arc<Mutex<()>> = Arc::new(Mutex::new(()));""",
+                    """#[cfg(target_os = "macos")]
+use clipboard::MACOS_PASTEBOARD_LOCK as ARBOARD_MTX;
+#[cfg(target_os = "macos")]
+#[path = "../custom/macos_clipboard.rs"]
+mod macos_clipboard;
+
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
+lazy_static::lazy_static! {
+    static ref ARBOARD_MTX: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
+}
+
+#[cfg(not(target_os = "android"))]
+lazy_static::lazy_static! {""")
+    overlay.literal(source, "serialize opening arboard on macOS",
+                    "            board = arboard::Clipboard::new()?;",
+                    """            #[cfg(target_os = "macos")]
+            let _lock = ARBOARD_MTX.lock().unwrap();
+            board = arboard::Clipboard::new()?;""")
+    overlay.literal(source, "reuse the pasteboard guard when clearing copied files",
+                    "            if clipboard::platform::unix::macos::has_rustdesk_file_url_owner() {",
+                    "            if clipboard::platform::unix::macos::has_rustdesk_file_url_owner(&_lock) {")
+    overlay.literal(source, "select the macOS polling backend",
+                    "    use clipboard_master::{CallbackResult, ClipboardHandler, Master, Shutdown};",
+                    """    #[cfg(target_os = "macos")]
+    use super::macos_clipboard::{start as start_clipboard_master_thread, Shutdown};
+    use clipboard_master::{CallbackResult, ClipboardHandler};
+    #[cfg(not(target_os = "macos"))]
+    use clipboard_master::{Master, Shutdown};""")
+    overlay.literal(source, "keep clipboard-master on the other platforms",
+                    "    fn start_clipboard_master_thread(\n",
+                    '    #[cfg(not(target_os = "macos"))]\n    fn start_clipboard_master_thread(\n')
+
+    overlay.literal(context, "serialize opening the macOS file pasteboard",
+                    """    let pasteboard: Option<Id<NSPasteboard>> =
+        unsafe { msg_send_id![NSPasteboard::class(), generalPasteboard] };""",
+                    """    let pasteboard: Option<Id<NSPasteboard>> = {
+        let _lock = crate::MACOS_PASTEBOARD_LOCK.lock().unwrap();
+        unsafe { msg_send_id![NSPasteboard::class(), generalPasteboard] }
+    };""")
+    overlay.literal(context, "serialize publishing the lazy file URL",
+                    "            self.pasteboard.clearContents();",
+                    """            let _lock = crate::MACOS_PASTEBOARD_LOCK.lock().unwrap();
+            self.pasteboard.clearContents();""")
+    overlay.literal(context, "require the caller's pasteboard guard for the file ownership probe",
+                    "pub fn has_rustdesk_file_url_owner() -> bool {",
+                    "pub fn has_rustdesk_file_url_owner(_lock: &std::sync::MutexGuard<'_, ()>) -> bool {")
+    overlay.literal(context, "guard pasteboard acquisition in the lazy file URL test",
+                    """        let pasteboard: Option<Id<NSPasteboard>> =
+            unsafe { msg_send_id![NSPasteboard::class(), generalPasteboard] };
+        let pasteboard = pasteboard.expect""",
+                    """        let pasteboard: Option<Id<NSPasteboard>> = {
+            let _lock = crate::MACOS_PASTEBOARD_LOCK.lock().unwrap();
+            unsafe { msg_send_id![NSPasteboard::class(), generalPasteboard] }
+        };
+        let pasteboard = pasteboard.expect""")
+    overlay.literal(context, "guard ownership and URL reads in the lazy file URL test",
+                    "        assert!(has_rustdesk_file_url_owner());",
+                    """        let lock = crate::MACOS_PASTEBOARD_LOCK.lock().unwrap();
+        assert!(has_rustdesk_file_url_owner(&lock));""")
 
 
 def patch_crash_restart(overlay):
@@ -8059,6 +8386,336 @@ def patch_file_list_mac_uu(overlay):
     overlay.literal(fm, "UU Mac row tiles",
                     "                      ? MyTheme.button\n                      : Theme.of(context).cardColor,\n                  borderRadius: BorderRadius.all(\n                    Radius.circular(5.0),\n                  ),",
                     "                      ? MyTheme.button\n                      : mdFileRowColor(Theme.of(context).cardColor), // MYDESK_UI\n                  borderRadius: BorderRadius.all(\n                    Radius.circular(mdFileRowRadius),\n                  ),")
+
+
+def patch_macos_remote_chrome(overlay):
+    adapter = "import 'package:flutter_hbb/mydesk/native/md_remote_chrome.dart'"
+    main = "flutter/lib/main.dart"
+    anchor = "import 'package:flutter_hbb/desktop/screen/desktop_remote_screen.dart';\n"
+    overlay.literal(main, "import the native remote presenter", anchor,
+                    anchor + adapter + " show MdRemoteChrome;\n")
+    anchor = """  WindowController.fromWindowId(kWindowId!).setPreventClose(true);
+  if (isMacOS) {
+    disableWindowMovable(kWindowId);
+  }
+  late Widget widget;
+"""
+    overlay.literal(main, "select the remote presenter at window startup", anchor, """  WindowController.fromWindowId(kWindowId!).setPreventClose(true);
+  if (isMacOS) {
+    if (appType == kAppTypeDesktopRemote && MdRemoteChrome.requested) {
+      await MdRemoteChrome.attach();
+    }
+    if (!stateGlobal.nativeRemoteChrome) disableWindowMovable(kWindowId);
+  }
+  late Widget widget;
+""")
+
+    state = "flutter/lib/models/state_model.dart"
+    anchor = "  double get tabBarHeight => fullscreen.isTrue ? 0 : kDesktopRemoteTabBarHeight;\n"
+    overlay.literal(state, "reserve the native toolbar inset in fullscreen", anchor, """  bool nativeRemoteChrome = false;
+  double get tabBarHeight =>
+      fullscreen.isTrue && !nativeRemoteChrome ? 0 : kDesktopRemoteTabBarHeight;
+""")
+
+    tabs = "flutter/lib/desktop/widgets/tabbar_widget.dart"
+    anchor = """    return Column(children: [
+      Obx(() {
+"""
+    overlay.literal(tabs, "keep the canvas inset under the native toolbar", anchor, """    return Column(children: [
+      if (stateGlobal.nativeRemoteChrome && tabType == DesktopTabType.remoteScreen)
+        SizedBox(height: _kTabBarHeight)
+      else
+      Obx(() {
+""")
+    anchor = """  void onWindowFocus() {
+    stateGlobal.isFocused.value = true;
+  }
+
+  @override
+  void onWindowBlur() {
+    stateGlobal.isFocused.value = false;
+  }
+"""
+    overlay.literal(tabs, "use key-window and sheet focus in native remote windows", anchor, """  void onWindowFocus() {
+    if (!stateGlobal.nativeRemoteChrome) stateGlobal.isFocused.value = true;
+  }
+
+  @override
+  void onWindowBlur() {
+    if (!stateGlobal.nativeRemoteChrome) stateGlobal.isFocused.value = false;
+  }
+""")
+
+    remote_tab = "flutter/lib/desktop/pages/remote_tab_page.dart"
+    anchor = "import 'package:bot_toast/bot_toast.dart';\n"
+    overlay.literal(remote_tab, "import the native tab projection", anchor,
+                    anchor + adapter + " show MdRemoteChromeHost;\n")
+
+    remote_page = "flutter/lib/desktop/pages/remote_page.dart"
+    anchor = "import '../../models/shortcut_model.dart';\n"
+    overlay.literal(remote_page, "import native canvas focus", anchor,
+                    anchor + adapter + " show MdRemoteChrome;\n")
+    anchor = """    required this.toolbarState,
+    this.sessionId,
+"""
+    overlay.literal(remote_page, "accept a session UUID before the native tab mounts", anchor,
+                    anchor.replace("this.sessionId", "SessionID? sessionId"))
+    anchor = """  }) : super(key: key) {
+    initSharedStates(id);
+"""
+    overlay.literal(remote_page, "allocate native tabs' UUIDs for the existing FFI session", anchor, """  })  : sessionId = sessionId ??
+            (stateGlobal.nativeRemoteChrome ? MdRemoteChrome.newSessionId() : null),
+        super(key: key) {
+    initSharedStates(id);
+""")
+    anchor = "  StreamSubscription<DesktopTabState>? _tabStateSubscription;\n"
+    overlay.literal(remote_page, "track the native canvas focus transition", anchor,
+                    anchor + "  bool _nativeCanvasFocused = false;\n")
+    anchor = "    Get.put<FFI>(_ffi, tag: widget.id);\n"
+    overlay.literal(remote_page, "listen for canvas focus and completed tab switches", anchor,
+                    anchor + """    if (stateGlobal.nativeRemoteChrome) {
+      MdRemoteChrome.canvasFocused.addListener(_syncNativeCanvasFocus);
+      widget.tabController?.state.value.pageController
+          .addListener(_syncNativeCanvasFocus);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncNativeCanvasFocus();
+      });
+    }
+""")
+    anchor = "  void _onMacOSTabStateChanged(DesktopTabState _) {\n"
+    overlay.literal(remote_page, "release the outgoing native tab before focusing its replacement",
+                    anchor, anchor + """    if (stateGlobal.nativeRemoteChrome) {
+      _syncNativeCanvasFocus();
+      return;
+    }
+""")
+    anchor = "  void _releaseMacOSRemoteInput() {\n"
+    overlay.literal(remote_page, "apply native focus to the visible selected session", anchor, """  bool get _wantsNativeCanvasFocus {
+    if (!_isSelectedTab || !MdRemoteChrome.canvasFocused.value) return false;
+    final tabs = widget.tabController?.state.value;
+    final pages = tabs?.pageController;
+    return pages != null &&
+        pages.hasClients &&
+        pages.position.hasContentDimensions &&
+        pages.page == tabs?.selected.toDouble();
+  }
+
+  void _syncNativeCanvasFocus() {
+    if (!_wantsNativeCanvasFocus) {
+      if (_nativeCanvasFocused) {
+        _nativeCanvasFocused = false;
+        _handleWindowBlur();
+      }
+      return;
+    }
+    scheduleMicrotask(() {
+      if (!mounted || _nativeCanvasFocused || !_wantsNativeCanvasFocus) return;
+      _nativeCanvasFocused = true;
+      _handleWindowFocus();
+    });
+  }
+
+""" + anchor)
+    for event in ("Blur", "Focus"):
+        anchor = f"  void onWindow{event}() {{\n    super.onWindow{event}();\n"
+        overlay.literal(remote_page, f"share the existing remote window {event.lower()} transition",
+                        anchor, anchor + f"""    if (!stateGlobal.nativeRemoteChrome) _handleWindow{event}();
+  }}
+
+  void _handleWindow{event}() {{
+""")
+    anchor = "      _tabStateSubscription?.cancel();\n"
+    overlay.literal(remote_page, "remove this session's native focus listeners", anchor,
+                    anchor + """      if (stateGlobal.nativeRemoteChrome) {
+        MdRemoteChrome.canvasFocused.removeListener(_syncNativeCanvasFocus);
+        widget.tabController?.state.value.pageController
+            .removeListener(_syncNativeCanvasFocus);
+      }
+""")
+    anchor = "          if (onEnter == null || onExit == null) return;\n"
+    overlay.literal(remote_page, "restore the native Flutter responder on canvas clicks", anchor,
+                    anchor + """          if (stateGlobal.nativeRemoteChrome) {
+            unawaited(MdRemoteChrome.restoreCanvas());
+          }
+""")
+
+
+def patch_macos_file_transfer_window(overlay):
+    adapter = "import 'package:flutter_hbb/mydesk/native/md_file_transfer.dart'"
+    main = "flutter/lib/main.dart"
+    anchor = "import 'package:flutter_hbb/desktop/screen/desktop_file_transfer_screen.dart';\n"
+    overlay.literal(main, "import the macOS file-transfer presenter",
+                    anchor, anchor + adapter + " show MdFileTransferScreen;\n")
+    anchor = """    case kAppTypeDesktopFileTransfer:
+      widget = DesktopFileTransferScreen(
+        params: argument,
+      );"""
+    overlay.literal(main, "select the file-transfer presenter before mounting it",
+                    anchor, """    case kAppTypeDesktopFileTransfer:
+      final native = MdFileTransferScreen.requested(argument)
+          ? await MdFileTransferScreen.tryCreate(argument)
+          : null;
+      widget = native ?? DesktopFileTransferScreen(params: argument);""")
+
+    windows = "flutter/lib/utils/multi_window_manager.dart"
+    anchor = "import 'package:flutter_hbb/models/input_model.dart';\n"
+    overlay.literal(windows, "import native file-transfer routing",
+                    anchor, anchor + adapter + " show MdFileTransferRoutes;\n")
+    anchor = "  final List<int> _fileTransferWindows = List.empty(growable: true);\n"
+    overlay.literal(windows, "track native file-transfer windows independently of the Flutter tabs",
+                    anchor, anchor + "  final _nativeFileTransfer = MdFileTransferRoutes();\n")
+    anchor = "    // separate window for file transfer is not supported"
+    overlay.literal(windows, "route opted-in macOS file transfers to per-peer windows",
+                    anchor, """    if (isMacOS && type == WindowType.FileTransfer) {
+      final id = await _nativeFileTransfer.open(remoteId, windows, () {
+        params[MdFileTransferRoutes.launchKey] = true;
+        return newSessionWindow(type, remoteId, jsonEncode(params),
+            _nativeFileTransfer.windows, false);
+      });
+      if (id != null) return MultiWindowCallResult(id, null);
+    }
+
+""" + anchor)
+    anchor = "      windows = _findWindowsByType(type);\n"
+    overlay.literal(windows, "include native file transfers when closing all windows",
+                    anchor, anchor + """      if (type == WindowType.FileTransfer &&
+          _nativeFileTransfer.windows.isNotEmpty) {
+        windows = [...windows, ..._nativeFileTransfer.windows];
+      }
+""")
+    anchor = "        await WindowController.fromWindowId(wId).setPreventClose(false);\n"
+    overlay.literal(windows, "save native transfer state before shutting down its engine",
+                    anchor, """        if (type == WindowType.FileTransfer) {
+          await _nativeFileTransfer.prepareClose(wId);
+        }
+""" + anchor)
+
+    tabs = "flutter/lib/desktop/pages/file_manager_tab_page.dart"
+    anchor = "      if (call.method == kWindowEventNewFileTransfer) {\n"
+    overlay.literal(tabs, "focus an existing Flutter transfer before opening a native one",
+                    anchor, """      if (call.method == kWindowEventActiveSession) {
+        final found = tabController.jumpToByKey(call.arguments as String);
+        if (found) await windowOnTop(windowId());
+        return found;
+      }
+""" + anchor)
+
+    common = "flutter/lib/common.dart"
+    anchor = "import 'models/model.dart';\n"
+    overlay.literal(common, "import the native file-transfer close hook",
+                    anchor, anchor + adapter + " show MdFileTransferScreen;\n")
+    anchor = "      final controller = Get.find<DesktopTabController>();\n"
+    overlay.literal(common, "route session-dialog close to the native transfer window",
+                    anchor, """      if (isMacOS && MdFileTransferScreen.closeCurrent(id)) return;
+""" + anchor)
+    anchor = "class OverlayDialogManager {\n"
+    overlay.literal(common, "let the session presenter reveal its Flutter overlays",
+                    anchor, anchor + """  VoidCallback? onOverlayChanged;
+  bool get hasOverlays => _dialogs.isNotEmpty;
+
+""")
+    anchor = "    }, name: dialogTag);\n    return dialog.completer.future;\n"
+    overlay.literal(common, "update the presenter when a Flutter overlay opens or closes",
+                    anchor, """    }, name: dialogTag);
+    if (onOverlayChanged != null) {
+      onOverlayChanged?.call();
+      unawaited(dialog.completer.future.then<void>((_) => onOverlayChanged?.call()));
+    }
+    return dialog.completer.future;
+""")
+
+    file_model = "flutter/lib/models/file_model.dart"
+    anchor = "  late final FileDialogEventLoop evtLoop;\n"
+    overlay.literal(file_model, "native transfer presentation hooks",
+                    anchor, anchor + """  Future<void> Function()? nativeReady;
+  Future<void> Function()? nativeRefresh;
+  VoidCallback? nativeDisconnected;
+  Future<({bool? decision, bool remember, bool dismissed})?> Function(
+      Map<String, dynamic>)?
+      nativeOverwrite;
+""")
+    anchor = "    fileFetcher.beginRemoteSession();\n    await evtLoop.onReady();\n"
+    overlay.literal(file_model, "initialize directories through the native adapter",
+                    anchor, """    fileFetcher.beginRemoteSession();
+    final ready = nativeReady;
+    if (ready != null) {
+      await ready();
+      return;
+    }
+    await evtLoop.onReady();
+""")
+    anchor = "  Future<void> refreshAll() async {\n"
+    overlay.literal(file_model, "refresh native transfer panes after job completion",
+                    anchor, anchor + """    final refresh = nativeRefresh;
+    if (refresh != null) {
+      await refresh();
+      return;
+    }
+""")
+    anchor = "        if (_directoryRequestGeneration == 0) {\n"
+    overlay.literal(file_model, "leave native directory commits to the owning presenter",
+                    anchor, """        if (_directoryRequestGeneration == 0 &&
+            rootState.target?.fileModel.nativeReady == null) {
+""")
+    anchor = "    final resp = overrideConfirm ??\n"
+    overlay.literal(file_model, "present a native conflict before the Flutter dialog fallback",
+                    anchor, """    final present = nativeOverwrite;
+    final native = present != null && !skip && overrideConfirm == null
+        ? await present(evt)
+        : null;
+    if (native?.dismissed == true) return;
+    if (native != null) fileConfirmCheckboxRemember = native.remember;
+    final resp = native != null
+        ? native.decision
+        : overrideConfirm ??
+""")
+
+    anchor = "      final jobID = jobController.addTransferJob(from, isRemoteToLocal);\n"
+    overlay.literal(file_model, "provide the native queue with the transfer paths",
+                    anchor, anchor + """      if (rootState.target?.fileModel.nativeReady != null) {
+        final job = jobController.jobTable.last;
+        job.fileName = from.name;
+        job.to = PathUtil.join(toPath, from.name, isWindows);
+      }
+""")
+
+    model = "flutter/lib/models/model.dart"
+    anchor = "    // Disable relative mouse mode on any error-type message to ensure cursor is released.\n"
+    overlay.literal(model, "invalidate native transfer reads when the peer disconnects",
+                    anchor, """    if (title == 'Connection Error' || type == 'restarting' ||
+        type == 'restarting-show') {
+      parent.target?.fileModel.nativeDisconnected?.call();
+    }
+
+""" + anchor)
+    anchor = "            debugPrint('Exit session event loop');\n"
+    overlay.literal(model, "invalidate native transfer reads when the stream closes",
+                    anchor, "            fileModel.nativeDisconnected?.call();\n" + anchor)
+
+
+def patch_macos_file_transfer_bridge(overlay):
+    anchor = """    #[inline]
+    pub fn get_sessions() -> Vec<FlutterSession> {
+        SESSIONS.read().unwrap().values().cloned().collect()
+    }
+"""
+    overlay.literal(
+        "src/flutter.rs", "List existing file-transfer UI sessions for the macOS bridge",
+        anchor, anchor + """
+    #[cfg(target_os = "macos")]
+    pub(crate) fn md_file_transfer_sessions() -> Vec<(SessionID, String)> {
+        let sessions = SESSIONS.read().unwrap();
+        let mut matches = Vec::new();
+        for ((peer_id, conn_type), session) in sessions.iter() {
+            if *conn_type == ConnType::FILE_TRANSFER {
+                let handlers = session.session_handlers.read().unwrap();
+                matches.extend(handlers.keys().map(|id| (*id, peer_id.clone())));
+            }
+        }
+        matches
+    }
+""",
+    )
 
 
 def patch_macos_swift_bridge(overlay):
@@ -9330,7 +9987,7 @@ def patch_windows_native(overlay, brand):
     )
 
     main_dart = "flutter/lib/main.dart"
-    session_imp = "import 'package:flutter_hbb/desktop/screen/desktop_remote_screen.dart';\n"
+    session_imp = "import 'package:flutter_hbb/desktop/screen/desktop_terminal_screen.dart';\n"
     overlay.literal(
         main_dart, "import Windows session-window native capability probe",
         session_imp,
@@ -9396,6 +10053,7 @@ def main():
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
+        patch_macos_light_only(overlay)
         patch_macos_silent_update(overlay, brand)
         patch_macos_virtual_display(overlay)
         patch_wake(overlay, brand)
@@ -9409,6 +10067,7 @@ def main():
             patch_lan(overlay)
             patch_rendezvous_lan(overlay)
             patch_same_account(overlay)
+            patch_same_account_cm(overlay)
             patch_auto_unlock(overlay)
             patch_ip_direct(overlay)
             patch_connection_stats(overlay)
@@ -9421,8 +10080,12 @@ def main():
             patch_file_path_bar_uu(overlay)
             patch_file_list_mac_uu(overlay)
             patch_macos_native(overlay)
+            patch_windows_session_dialogs(overlay)
             patch_macos_swift_bridge(overlay)
             patch_windows_native(overlay, brand)
+            patch_macos_file_transfer_bridge(overlay)
+            patch_macos_file_transfer_window(overlay)
+            patch_macos_remote_chrome(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

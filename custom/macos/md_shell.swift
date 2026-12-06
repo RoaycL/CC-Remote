@@ -50,6 +50,25 @@ private enum MdShellStyle {
     }
 }
 
+/// A rounded text field taller than AppKit's 22 pt (UU's 30 pt inputs) with
+/// its text, placeholder and caret centred vertically.
+private final class MdCenteredTextFieldCell: NSTextFieldCell {
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        let base = super.drawingRect(forBounds: rect)
+        guard let font = font else { return base }
+        let line = ceil(font.ascender - font.descender + font.leading)
+        let inset = max(0, ((base.height - line) / 2).rounded(.down))
+        return base.insetBy(dx: 0, dy: inset)
+    }
+}
+
+private final class MdCenteredTextField: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { MdCenteredTextFieldCell.self }
+        set {}
+    }
+}
+
 /// Views of the shell move the window on a drag over empty space, and a
 /// double click there does what the system title-bar setting says.
 private class MdDragView: NSView {
@@ -94,10 +113,35 @@ private class MdHotView: NSView {
     }
 }
 
+@MainActor
+private protocol MdShellSidebarPart: AnyObject {
+    var shell: MdShellController? { get set }
+    func update(_ state: [String: Any])
+}
+
+@MainActor
+private protocol MdShellBarPart: AnyObject {
+    var shell: MdShellController? { get set }
+    func update(_ bar: [String: Any], tools: [[String: Any]])
+}
+
 final class MdShellController: NSViewController {
+    static let swiftUIPages: Bool = {
+        guard #available(macOS 11, *),
+              // On by default; `defaults write <bundle> md-swiftui -bool NO` opts out.
+              UserDefaults.standard.object(forKey: "md-swiftui") as? Bool ?? true else { return false }
+        return MdBridge.isAvailable
+    }()
+
     private let flutter: NSViewController
-    private let sidebar = MdShellSidebar()
-    private let bar = MdShellBar()
+    private let sidebar: MdDimmable & MdShellSidebarPart = {
+        if #available(macOS 11, *), MdShellController.swiftUIPages { return MdSwiftShellSidebar() }
+        return MdShellSidebar()
+    }()
+    private let bar: MdDimmable & MdShellBarPart = {
+        if #available(macOS 11, *), MdShellController.swiftUIPages { return MdSwiftShellBar() }
+        return MdShellBar()
+    }()
     private let barLine = NSView()
     /// Native page under the (then transparent) Flutter view.
     fileprivate let pageHost = MdPageHost()
@@ -203,9 +247,19 @@ final class MdShellController: NSViewController {
         let enable = state["on"] as? Bool == true
         let fullPage = enable ? state["full"] as? [String: Any] : nil
         if enable != on || (fullPage != nil) != full {
+            // 本机被控中 expanding over the window / collapsing back to
+            // the sidebar banner: cross-fade like UU instead of a hard cut.
+            if enable && on && (fullPage != nil) != full {
+                view.wantsLayer = true
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.22
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                view.layer?.add(fade, forKey: "md-full")
+            }
             on = enable
             full = fullPage != nil
-            [sidebar, bar, barLine].forEach { $0.isHidden = !enable || full }
+            ([sidebar, bar, barLine] as [NSView]).forEach { $0.isHidden = !enable || full }
         }
         blocked = state["blocked"] as? Bool == true
         // Flutter's modal barrier only covers its own view: dim the native
@@ -239,25 +293,42 @@ final class MdShellController: NSViewController {
 
     private func setPage(_ state: [String: Any]?) {
         guard let state = state, let kind = state["kind"] as? String else {
+            if #available(macOS 11, *), page is MdSwiftPage {
+                page?.removeFromSuperview()
+                page = nil
+            }
             pageHost.isHidden = true
             return
         }
-        if page?.kind != kind {
-            page?.removeFromSuperview()
+        let swiftUI = Self.swiftUIPages && state["swiftUI"] != nil
+        var replace = page?.kind != kind
+        if #available(macOS 11, *), MdSwiftPage.supports(kind) {
+            replace = replace || swiftUI != (page is MdSwiftPage)
+        }
+        if replace {
+            let previous = page
             let made: MdNativePage
-            switch kind {
-            case "device": made = MdDevicePage()
-            case "favorites": made = MdFavoritesPage()
-            case "assist": made = MdAssistPage()
-            case "account": made = MdAccountPage()
-            case "lock": made = MdLockPage()
-            case "incoming": made = MdIncomingPage()
-            default: made = MdAllDevicesPage()
+            if #available(macOS 11, *), swiftUI, let hosted = MdSwiftPage.make(kind) {
+                made = hosted
+            } else {
+                previous?.removeFromSuperview()
+                switch kind {
+                case "device": made = MdDevicePage()
+                case "favorites": made = MdFavoritesPage()
+                case "assist": made = MdAssistPage()
+                case "account": made = MdAccountPage()
+                case "lock": made = MdLockPage()
+                case "incoming": made = MdIncomingPage()
+                default: made = MdAllDevicesPage()
+                }
             }
             made.shell = self
             made.frame = pageHost.bounds
             made.autoresizingMask = [.width, .height]
             pageHost.addSubview(made)
+            if #available(macOS 11, *), made is MdSwiftPage {
+                previous?.removeFromSuperview()
+            }
             page = made
         }
         // Flutter paints nothing over a native page, only dialogs/toasts.
@@ -289,6 +360,21 @@ final class MdShellController: NSViewController {
 private final class MdShellRoot: NSView {
     weak var controller: MdShellController?
     override var isFlipped: Bool { true }
+    /// UU Mac's main window has an (empty) unified toolbar: AppKit then
+    /// places and draws the traffic lights itself, 52 pt bar, buttons from
+    /// (19, 19), in the system's current style (Liquid Glass on macOS 26).
+    /// Without items the toolbar takes no clicks; the native bar below it
+    /// keeps them.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard #available(macOS 11.0, *), let window = window, window.toolbar == nil else { return }
+        let toolbar = NSToolbar(identifier: "md-main")
+        toolbar.allowsUserCustomization = false
+        toolbar.showsBaselineSeparator = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
+    }
     override func layout() {
         super.layout()
         controller?.layoutParts()
@@ -334,7 +420,7 @@ private class MdDimmable: MdDragView {
 
 // MARK: - Sidebar
 
-private final class MdShellSidebar: MdDimmable {
+private final class MdShellSidebar: MdDimmable, MdShellSidebarPart {
     weak var shell: MdShellController?
     private let scroll = NSScrollView()
     private let list = MdFlippedView()
@@ -708,10 +794,10 @@ private final class MdPillButton: MdHotView {
 
 // MARK: - Top bar
 
-private final class MdShellBar: MdDimmable {
+private final class MdShellBar: MdDimmable, MdShellBarPart {
     weak var shell: MdShellController?
     private let pill = MdStatusPill()
-    private let title = MdShellStyle.label("", .systemFont(ofSize: 16, weight: .semibold), MdShellStyle.text)
+    private let title = MdShellStyle.label("", .systemFont(ofSize: 15, weight: .semibold), MdShellStyle.text)
     private let more = NSButton()
     private var peerMenu: [[String: Any]]?
     private let cluster = MdToolCluster()
@@ -767,7 +853,7 @@ private final class MdShellBar: MdDimmable {
     }
 
     /// UU's ⋮: SF Symbols has only the horizontal ellipsis, so turn it.
-    private static func vertical(_ image: NSImage?) -> NSImage? {
+    fileprivate static func vertical(_ image: NSImage?) -> NSImage? {
         guard let image = image else { return nil }
         let size = NSSize(width: image.size.height, height: image.size.width)
         let turned = NSImage(size: size, flipped: false) { rect in
@@ -1966,40 +2052,59 @@ private final class MdDevicePage: MdScrollPage {
             view.addSubview(glyph)
         }
         if online && !connected {
-            let shade = overlay(NSColor.black.withAlphaComponent(0.10))
+            // UU: 进入桌面 → always sits 42 pt above the wallpaper's bottom
+            // edge; on hover the wallpaper fades to a blurred copy (a light
+            // shade when there is no wallpaper), the label lifts 3 pt and the
+            // arrow slides 4 pt right.
+            let hot = heroHover
+            let blur = CALayer()
+            if let blurred = shell?.blurredImage(key), wallpaper != nil {
+                blur.contents = blurred
+                blur.contentsGravity = .resizeAspectFill
+            } else {
+                blur.backgroundColor = NSColor.black.withAlphaComponent(0.10).cgColor
+            }
+            blur.frame = view.bounds
+            blur.opacity = hot ? 1 : 0
+            view.layer?.insertSublayer(blur, above: background)
+
             let enter = MdFlippedView()
-            let text = MdShellStyle.label(hero["enter"] as? String ?? "", .systemFont(ofSize: 16, weight: .semibold), .white)
+            let text = MdShellStyle.label(hero["enter"] as? String ?? "", .systemFont(ofSize: 15, weight: .semibold), .white)
             let textSize = text.fittingSize
             text.frame = NSRect(x: 0, y: 0, width: ceil(textSize.width) + 1, height: ceil(textSize.height))
-            let arrow = NSImageView(frame: NSRect(x: text.frame.maxX + 8, y: (text.frame.height - 20) / 2, width: 20, height: 20))
-            arrow.image = MdShellStyle.symbol("arrow.right", 16, weight: .semibold)
+            let arrow = NSImageView(frame: NSRect(x: text.frame.maxX + 12, y: (text.frame.height - 18) / 2, width: 18, height: 18))
+            arrow.image = MdShellStyle.symbol("arrow.right", 14, weight: .regular)
             arrow.contentTintColor = .white
             enter.addSubview(text)
             enter.addSubview(arrow)
             enter.wantsLayer = true
             enter.shadow = {
                 let shadow = NSShadow()
-                shadow.shadowColor = NSColor.black.withAlphaComponent(0.2)
+                shadow.shadowColor = NSColor.black.withAlphaComponent(0.25)
                 shadow.shadowBlurRadius = 6
                 return shadow
             }()
-            let enterWidth = arrow.frame.maxX
-            enter.frame = NSRect(x: (size.width - enterWidth) / 2, y: (size.height - text.frame.height) / 2,
+            let enterWidth = arrow.frame.maxX + 4
+            let restY = size.height - 42 - text.frame.height / 2
+            enter.frame = NSRect(x: (size.width - enterWidth) / 2, y: restY - (hot ? 3 : 0),
                                  width: enterWidth, height: text.frame.height)
+            let arrowX = arrow.frame.origin.x
+            if hot { arrow.frame.origin.x = arrowX + 4 }
             view.addSubview(enter)
-            let show = { [weak self] (hot: Bool) in
+            view.onHover = { [weak self] hot in
                 self?.heroHover = hot
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(0.18)
+                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+                blur.opacity = hot ? 1 : 0
+                CATransaction.commit()
                 NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.15
-                    shade.animator().alphaValue = hot ? 1 : 0
-                    enter.animator().alphaValue = hot ? 1 : 0
-                    enter.animator().frame.origin.x = (size.width - enterWidth) / 2 + (hot ? 6 : 0)
+                    context.duration = 0.18
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    enter.animator().frame.origin.y = restY - (hot ? 3 : 0)
+                    arrow.animator().frame.origin.x = arrowX + (hot ? 4 : 0)
                 }
             }
-            shade.alphaValue = heroHover ? 1 : 0
-            enter.alphaValue = heroHover ? 1 : 0
-            if heroHover { enter.frame.origin.x += 6 }
-            view.onHover = show
             view.onClick = { [weak self] in self?.send("enter") }
         }
         if connected {
@@ -2066,7 +2171,7 @@ private final class MdDevicePage: MdScrollPage {
         return box
     }
 
-    private static func platformSymbol(_ platform: String) -> String {
+    fileprivate static func platformSymbol(_ platform: String) -> String {
         switch platform {
         case "mac": return "laptopcomputer"
         case "mobile": return "iphone"
@@ -2076,7 +2181,7 @@ private final class MdDevicePage: MdScrollPage {
     }
 
     /// No remote screenshot: a gradient near the system's default wallpaper.
-    private static func gradient(_ platform: String) -> CAGradientLayer {
+    fileprivate static func gradient(_ platform: String) -> CAGradientLayer {
         let layer = CAGradientLayer()
         // Layer space is not flipped: y = 1 is the top.
         switch platform {
@@ -2364,7 +2469,7 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     override var kind: String { "assist" }
     private var showCode = true
     /// Kept across rebuilds so typing and focus survive state updates.
-    private let partnerField = NSTextField()
+    private let partnerField = MdCenteredTextField()
     private var connectButton: MdFilledButton?
 
     override init(frame: NSRect) {
@@ -3136,6 +3241,9 @@ final class MdForm: NSObject, NSTextFieldDelegate {
                 rowY += hairline
             }
             let rowView = self.row(row, width: width)
+            if row["allowWhileLocked"] as? Bool == true {
+                (card as? MdBlockingView)?.unlockedRow = rowView
+            }
             rowView.frame.origin = NSPoint(x: 0, y: rowY)
             card.addSubview(rowView)
             rowY += rowView.frame.height
@@ -3166,6 +3274,7 @@ final class MdForm: NSObject, NSTextFieldDelegate {
         case "info": return infoRow(row, width: width)
         case "step": return stepRow(row, width: width)
         case "capture": return captureRow(row, width: width)
+        case "chips": return chipsRow(row, width: width)
         default: break
         }
         let view = MdFlippedView()
@@ -3390,6 +3499,29 @@ final class MdForm: NSObject, NSTextFieldDelegate {
     }
 
     /// Label / value (selectable) / trailing buttons, e.g. 设备信息.
+    /// UU's rule chips under an input (自定义验证码: 8-16个字符 · 数字 ·
+    /// 字母): small rounded tags, blue once satisfied ("on"), grey before.
+    private func chipsRow(_ row: [String: Any], width: CGFloat) -> NSView {
+        let view = MdFlippedView()
+        var x: CGFloat = 10
+        for chip in row["chips"] as? [[String: Any]] ?? [] {
+            let on = chip["on"] as? Bool == true
+            let label = MdShellStyle.label(chip["text"] as? String ?? "", .systemFont(ofSize: 11),
+                                           on ? MdShellStyle.accent : NSColor(md: 0x9A9DA3))
+            let textWidth = ceil(label.fittingSize.width)
+            let tag = MdFlippedView(frame: NSRect(x: x, y: 2, width: textWidth + 12, height: 18))
+            tag.wantsLayer = true
+            tag.layer?.cornerRadius = 4
+            tag.layer?.backgroundColor = (on ? MdShellStyle.accentSoft : NSColor(md: 0xF0F1F3)).cgColor
+            label.frame = NSRect(x: 6, y: 1, width: textWidth, height: 16)
+            tag.addSubview(label)
+            view.addSubview(tag)
+            x = tag.frame.maxX + 6
+        }
+        view.frame.size = NSSize(width: width, height: 24)
+        return view
+    }
+
     private func infoRow(_ row: [String: Any], width: CGFloat) -> NSView {
         let view = MdFlippedView()
         let trailing = buttons(row["buttons"] as? [[String: Any]] ?? [])
@@ -3718,6 +3850,14 @@ final class MdFormSheet: NSObject {
         return true
     }
 
+    static func dismissRemoteForm(in window: NSWindow) -> Bool {
+        guard let sheet = sheets.values.first(where: {
+            $0.parent === window && $0.state["remoteSessionID"] is String
+        }) else { return false }
+        sheet.close(notify: true)
+        return true
+    }
+
     /// Updates the sheet the state's token names (ignored once it closed).
     static func update(_ state: [String: Any], channel: FlutterMethodChannel) {
         guard let sheet = sheets[key(channel, state["sheet"])] else { return }
@@ -3906,9 +4046,15 @@ private extension NSView {
 
 /// A view that keeps clicks from the (locked, dimmed) controls inside it.
 private final class MdBlockingView: NSView {
+    weak var unlockedRow: NSView?
+
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? {
-        frame.contains(point) ? self : nil
+        guard frame.contains(point) else { return nil }
+        if let row = unlockedRow, let hit = super.hitTest(point), hit.isDescendant(of: row) {
+            return hit
+        }
+        return self
     }
 }
 

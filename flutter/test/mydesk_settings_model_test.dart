@@ -11,6 +11,7 @@ class _Binding extends Fake implements RustdeskImpl {
   final userDefaults = <String, String>{};
   final fixed = <String>{};
   bool installed = false;
+  String unlockPin = '1234';
   bool permanentPasswordSet = true;
   bool permanentPasswordChangesDisabled = false;
   String sources = '[["Input source 1","tip"],["Input source 2","tip"]]';
@@ -61,7 +62,7 @@ class _Binding extends Fake implements RustdeskImpl {
           : '';
 
   @override
-  String mainGetUnlockPin({dynamic hint}) => '1234';
+  String mainGetUnlockPin({dynamic hint}) => unlockPin;
 
   @override
   Future<String> mainGetLangs({dynamic hint}) async => '[["en","English"]]';
@@ -271,6 +272,24 @@ void main() {
       expect(binding.options[kOptionDirectAccessPort], '');
     }
     expect(seen, ['1', '65535', '']);
+  });
+
+  test('custom code requires a configured PIN while other settings stay locked',
+      () async {
+    binding.installed = true;
+    binding.unlockPin = '';
+    await settings.load();
+
+    expect(settings.isLocked(MdSettings.permanentPasswordKey), isFalse);
+    expect(settings.isLocked(kOptionVerificationMethod), isTrue);
+    expect(settings.isLocked(MdSettings.proxyKey), isTrue);
+
+    binding.unlockPin = '1234';
+    expect(settings.isLocked(MdSettings.permanentPasswordKey), isTrue);
+
+    binding.unlockPin = '';
+    binding.permanentPasswordChangesDisabled = true;
+    expect(settings.isLocked(MdSettings.permanentPasswordKey), isTrue);
   });
 
   test(

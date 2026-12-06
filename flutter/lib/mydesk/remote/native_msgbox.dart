@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/model.dart' show ReconnectHandle;
 import 'package:url_launcher/url_launcher.dart';
@@ -101,6 +101,9 @@ bool mdNativeMsgBox(
   });
   return true;
 }
+
+Widget mdConnectionErrorContent(String text) =>
+    createDialogContent(_translateText(text));
 
 var _flutterFallback = false;
 
