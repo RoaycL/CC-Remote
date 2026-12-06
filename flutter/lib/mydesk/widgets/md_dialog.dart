@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../theme.dart';
 import 'popover.dart';
 import '../i18n/i18n.dart';
+import '../native/md_native.dart';
 
 /// Opens [builder] as a centered modal with the shared barrier and a short
 /// fade/scale transition.
@@ -178,6 +179,17 @@ Future<bool> showMdConfirm(
   String? confirmLabel,
   bool destructive = false,
 }) async {
+  // macOS: a native alert sheet on this window.
+  final native = await mdNativeAlert(
+    title: title,
+    message: message,
+    buttons: [confirmLabel ?? tr('确定'), tr('取消')],
+    style: destructive ? 'warning' : 'info',
+    cancel: 1,
+    destructive: destructive ? 0 : null,
+  );
+  if (native != null) return native.button == 0;
+  if (!context.mounted) return false;
   final ok = await showMdDialog<bool>(
     context,
     builder: (ctx) => MdDialogFrame(
@@ -207,7 +219,17 @@ Future<String?> showMdTextInput(
   String hint = '',
   String? helper,
   String? confirmLabel,
-}) {
+}) async {
+  // macOS: a native alert sheet with a text field.
+  final native = await mdNativeAlert(
+    title: title,
+    message: helper ?? '',
+    buttons: [confirmLabel ?? tr('保存'), tr('取消')],
+    cancel: 1,
+    input: (secure: false, placeholder: hint, value: initial),
+  );
+  if (native != null) return native.button == 0 ? native.text.trim() : null;
+  if (!context.mounted) return null;
   return showMdDialog<String>(
     context,
     builder: (ctx) => _TextInputDialog(
