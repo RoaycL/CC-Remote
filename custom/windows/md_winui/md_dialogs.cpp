@@ -2212,6 +2212,8 @@ void TriggerAlertButton(uint64_t gen, int button_index) {
     lane->current.reset();
     if (owner == GetHostHwnd()) {
       NotifyMainModalStateChanged();
+    } else if (lane->waiting.empty()) {
+      OnRemoteChromeModalChanged(owner, /*modal_open=*/false);
     }
     PruneEmptyLane(owner);
     ScheduleNextAlert(owner);
@@ -2543,6 +2545,8 @@ LRESULT CALLBACK StackedAlertWndProc(HWND hwnd,
           lane->current.reset();
           if (owner == GetHostHwnd()) {
             NotifyMainModalStateChanged();
+          } else if (lane->waiting.empty()) {
+            OnRemoteChromeModalChanged(owner, /*modal_open=*/false);
           }
           PruneEmptyLane(owner);
           ScheduleNextAlert(owner);
@@ -2768,6 +2772,8 @@ bool PresentOwnedAlertWindow(HWND owner, std::unique_ptr<ActiveAlert> active) {
     lane.current = std::move(active);
     if (owner == GetHostHwnd()) {
       NotifyMainModalStateChanged();
+    } else {
+      OnRemoteChromeModalChanged(owner, /*modal_open=*/true);
     }
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
@@ -3856,6 +3862,8 @@ void DismissNativeAlerts(HWND owner_hwnd, const MdJsonValue& args) {
       lane->current.reset();
       if (owner_hwnd == GetHostHwnd()) {
         NotifyMainModalStateChanged();
+      } else if (!lane->closing && lane->waiting.empty()) {
+        OnRemoteChromeModalChanged(owner_hwnd, /*modal_open=*/false);
       }
       if (!lane->closing) {
         ScheduleNextAlert(owner_hwnd);
@@ -4133,6 +4141,11 @@ bool IsMainModalDialogOpen() {
   AlertLane* main_lane = FindAlertLane(GetHostHwnd());
   return g_sheets[static_cast<int>(SheetTarget::Main)].dialog_showing ||
          (main_lane && main_lane->current != nullptr);
+}
+
+bool IsWindowModalAlertOpen(HWND owner_hwnd) {
+  AlertLane* lane = FindAlertLane(owner_hwnd);
+  return lane && lane->current != nullptr;
 }
 
 bool IsAnyDialogWindowOpen() {

@@ -141,6 +141,16 @@ void EmitMenuResult(HWND owner_hwnd,
                     int64_t request_id,
                     bool ok,
                     const int64_t* chosen_id = nullptr);
+void EmitRemoteChromeAction(HWND owner_hwnd,
+                            int64_t seq,
+                            std::string_view session_id,
+                            std::string_view action);
+void EmitRemoteChromeMenuResult(HWND owner_hwnd,
+                                int64_t request_id,
+                                const int64_t* chosen_id = nullptr);
+void EmitRemoteChromeCanvasFocus(HWND owner_hwnd, bool focused);
+void EnsureBrandIconLoaded();
+void EnsureContentPreTranslateResolved();
 bool IsSessionWindowRegistered(HWND owner_hwnd);
 MUX::XamlRoot GetMainPageXamlRoot();
 bool GetVisibleMenuAnchor(MUX::FrameworkElement* out_element, HWND* out_hwnd);
@@ -172,10 +182,38 @@ void DismissNativeAlerts(HWND owner_hwnd, const MdJsonValue& args);
 bool ShowNativePopUpMenu(HWND owner_hwnd, const MdJsonValue& args);
 bool ShowNativeToast(HWND owner_hwnd, const MdJsonValue& args);
 bool IsMainModalDialogOpen();
+bool IsWindowModalAlertOpen(HWND owner_hwnd);
 bool IsAnyDialogWindowOpen();
 void CleanupWindowDialogs(HWND owner_hwnd);
 void OnSettingsWindowClosing();
 void OnMainShellDeactivated();
 void ShutdownDialogs();
+
+// Session-window remote chrome hooks implemented in md_remote_chrome.cpp.
+bool AttachRemoteChrome(HWND owner_hwnd,
+                        HWND view_hwnd,
+                        double logical_height,
+                        HWND* out_chrome_hwnd);
+void LayoutRemoteChrome(HWND owner_hwnd,
+                        int x,
+                        int y,
+                        int w,
+                        int h,
+                        bool maximized);
+void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args);
+bool ShowRemoteChromeMenu(HWND owner_hwnd, const MdJsonValue& args);
+void OnRemoteChromeActionDone(HWND owner_hwnd, int64_t seq);
+void RestoreRemoteChromeCanvas(HWND owner_hwnd);
+void OnRemoteChromeWindowActivate(HWND owner_hwnd,
+                                  bool active,
+                                  bool click_in_chrome);
+void OnRemoteChromeNcState(HWND owner_hwnd, bool max_hover, bool max_pressed);
+void OnRemoteChromeModalChanged(HWND owner_hwnd, bool modal_open);
+void OnRemoteChromeBrandIconUpdated();
+void DetachRemoteChrome(HWND owner_hwnd);
+bool HasAnyRemoteChrome();
+size_t GetRemoteChromeCount();
+bool IsRemoteChromeFlutterViewHwnd(HWND hwnd);
+void ShutdownRemoteChromes();
 
 }  // namespace md_winui_internal

@@ -92,6 +92,7 @@ inline const wchar_t* MdMapSfSymbol(std::string_view name,
     if (key == "arrow.counterclockwise") return L"\uE777";  // UpdateRestore
     if (key == "cursorarrow") return L"\uE962";         // TouchPointer
     if (key == "message") return L"\uE8BD";             // Message
+    if (key == "bubble.left") return L"\uE8BD";         // Message
     if (key == "record.circle") return L"\uE7C8";       // Record
     if (key == "wrench") return L"\uE90F";              // Repair
     if (key == "wrench.and.screwdriver") return L"\uE90F";  // Repair

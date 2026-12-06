@@ -416,6 +416,7 @@ void DecodeAndCacheImageAsync(std::string name,
           g_state.images[name] = CachedImage{key, bitmap};
           if (name == "_brand_icon") {
             ApplyBrandIconBitmap(bitmap);
+            OnRemoteChromeBrandIconUpdated();
           } else if (name == "avatar" && g_state.last_tools.IsArray()) {
             RebuildTopBarTools(g_state.last_tools);
           }
@@ -1483,6 +1484,7 @@ void LayoutOneSource(MUXH::DesktopWindowXamlSource const& source,
 }
 
 void DetachIslands() {
+  ShutdownRemoteChromes();
   ShutdownDialogs();
   ShutdownSettingsWindow();
   DetachPageHost();
@@ -1985,6 +1987,63 @@ void EmitMenuResult(HWND owner_hwnd,
   }
   json.push_back('}');
   EmitEvent("menuResult", json);
+}
+
+void EmitRemoteChromeAction(HWND owner_hwnd,
+                            int64_t seq,
+                            std::string_view session_id,
+                            std::string_view action) {
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(
+      static_cast<int64_t>(reinterpret_cast<uintptr_t>(owner_hwnd)));
+  json += ",\"seq\":";
+  json += std::to_string(seq);
+  json += ",\"sessionID\":\"";
+  json += MdJsonEscape(session_id);
+  json += "\",\"action\":\"";
+  json += MdJsonEscape(action);
+  json += "\"}";
+  EmitEvent("remoteChromeAction", json);
+}
+
+void EmitRemoteChromeMenuResult(HWND owner_hwnd,
+                                int64_t request_id,
+                                const int64_t* chosen_id) {
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(
+      static_cast<int64_t>(reinterpret_cast<uintptr_t>(owner_hwnd)));
+  json += ",\"requestId\":";
+  json += std::to_string(request_id);
+  json += ",\"chosen\":";
+  if (chosen_id) {
+    json += std::to_string(*chosen_id);
+  } else {
+    json += "null";
+  }
+  json.push_back('}');
+  EmitEvent("remoteChromeMenuResult", json);
+}
+
+void EmitRemoteChromeCanvasFocus(HWND owner_hwnd, bool focused) {
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(
+      static_cast<int64_t>(reinterpret_cast<uintptr_t>(owner_hwnd)));
+  json += ",\"focused\":";
+  json += focused ? "true" : "false";
+  json.push_back('}');
+  EmitEvent("remoteChromeCanvasFocus", json);
+}
+
+void EnsureBrandIconLoaded() {
+  if (!FindCachedImage("_brand_icon") &&
+      g_state.pending_image_keys.find("_brand_icon") ==
+          g_state.pending_image_keys.end()) {
+    TryLoadBrandAppIcon();
+  }
+}
+
+void EnsureContentPreTranslateResolved() {
+  ResolveContentPreTranslate();
 }
 
 bool IsSessionWindowRegistered(HWND owner_hwnd) {
@@ -2686,7 +2745,144 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
         HWND owner = parse_owner_hwnd(args);
         if (owner) {
           g_state.session_windows.erase(owner);
+          DetachRemoteChrome(owner);
           CleanupWindowDialogs(owner);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "remoteChromeAttach") {
+      if (!g_state.initialized) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
+      }
+      MdJsonValue args;
+      if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      HWND owner = parse_owner_hwnd(args);
+      if (!owner || !IsWindow(owner) ||
+          g_state.session_windows.find(owner) ==
+              g_state.session_windows.end()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_hwnd\"}");
+      }
+      HWND view = nullptr;
+      if (const MdJsonValue* vv = args.Find("viewHwnd"); vv && vv->IsNumber()) {
+        int64_t raw = vv->AsInt(0);
+        if (raw != 0) {
+          view = reinterpret_cast<HWND>(static_cast<uintptr_t>(raw));
+        }
+      }
+      double height = args.GetDouble("height", 40.0);
+      HWND chrome_hwnd = nullptr;
+      if (!AttachRemoteChrome(owner, view, height, &chrome_hwnd) ||
+          !chrome_hwnd) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"attach_failed\"}");
+      }
+      std::string reply = "{\"ok\":true,\"chromeHwnd\":";
+      reply += std::to_string(
+          static_cast<int64_t>(reinterpret_cast<uintptr_t>(chrome_hwnd)));
+      reply.push_back('}');
+      return AllocUtf8(reply);
+    }
+
+    if (name == "remoteChromeLayout") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          LayoutRemoteChrome(
+              owner, static_cast<int>(args.GetInt("x", 0)),
+              static_cast<int>(args.GetInt("y", 0)),
+              static_cast<int>(args.GetInt("w", 0)),
+              static_cast<int>(args.GetInt("h", 0)),
+              args.GetBool("maximized", false));
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "remoteChromeSnapshot") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          UpdateRemoteChromeSnapshot(owner, args);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "remoteChromeMenu") {
+      if (!g_state.initialized) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
+      }
+      MdJsonValue args;
+      if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      HWND owner = parse_owner_hwnd(args);
+      if (!owner) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"unavailable\"}");
+      }
+      return AllocUtf8(ShowRemoteChromeMenu(owner, args)
+                           ? "{\"ok\":true}"
+                           : "{\"ok\":false,\"error\":\"unavailable\"}");
+    }
+
+    if (name == "remoteChromeActionDone") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnRemoteChromeActionDone(owner, args.GetInt("seq", 0));
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "remoteChromeRestoreCanvas") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          RestoreRemoteChromeCanvas(owner);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "remoteChromeActivate") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnRemoteChromeWindowActivate(
+              owner, args.GetBool("active", false),
+              args.GetBool("clickInChrome", false));
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "remoteChromeNcState") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          OnRemoteChromeNcState(owner, args.GetBool("maxHover", false),
+                                args.GetBool("maxPressed", false));
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "remoteChromeDetach") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          DetachRemoteChrome(owner);
         }
       }
       return AllocUtf8("{\"ok\":true}");
@@ -2803,7 +2999,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
     }
 
     if (name == "ping") {
-      std::string reply = "{\"ok\":true,\"phase\":\"W5\",\"attached\":";
+      std::string reply = "{\"ok\":true,\"phase\":\"W6\",\"attached\":";
       reply += (g_state.sidebar_hwnd && g_state.topbar_hwnd && g_state.page_hwnd)
                    ? "true"
                    : "false";
@@ -2815,6 +3011,8 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       reply += IsSettingsWindowOpen() ? "true" : "false";
       reply += ",\"sessionWindows\":";
       reply += std::to_string(g_state.session_windows.size());
+      reply += ",\"remoteChromes\":";
+      reply += std::to_string(GetRemoteChromeCount());
       reply += "}";
       return AllocUtf8(reply);
     }
@@ -2867,7 +3065,11 @@ MD_WINUI_API int md_winui_pretranslate(MSG* msg) {
   if (!msg || !g_state.initialized || !g_state.content_pretranslate) {
     return 0;
   }
-  if (!g_state.shell_on && !IsSettingsWindowOpen() && !IsAnyDialogWindowOpen()) {
+  if (!g_state.shell_on && !IsSettingsWindowOpen() && !IsAnyDialogWindowOpen() &&
+      !HasAnyRemoteChrome()) {
+    return 0;
+  }
+  if (IsRemoteChromeFlutterViewHwnd(msg->hwnd)) {
     return 0;
   }
   try {

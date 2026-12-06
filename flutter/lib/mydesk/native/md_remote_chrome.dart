@@ -36,6 +36,9 @@ class MdRemoteChrome {
       bind.mainGetLocalOption(key: 'md-native-remote-chrome') == 'Y';
 
   static Future<void> attach() async {
+    if (isWindows && (!mdNativeAvailable || kUseCompatibleUiMode)) {
+      return;
+    }
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'canvasFocus':
@@ -127,6 +130,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
             final ffi = page == null ? null : _session(page).connected.value;
             final relative = page != null &&
                 stateGlobal.relativeMouseModeState[page.id] == true;
+            final fullscreen = isWindows && stateGlobal.fullscreen.value;
             final ready = ffi != null &&
                 !ffi.closed &&
                 ffi.ffiModel.waitForFirstImage.isFalse;
@@ -134,7 +138,9 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
               final data = ready ? ffi.qualityMonitorModel.data : null;
               final delay = int.tryParse(data?.delay ?? '');
               final status = [
-                if (relative) translate('rel-mouse-exit-{Cmd+G}-tip'),
+                if (relative)
+                  translate(
+                      'rel-mouse-exit-{${isMacOS ? "Cmd+G" : "Ctrl+Alt"}}-tip'),
                 if (delay != null && delay >= 0) tr('延迟 {0} ms', [delay]),
                 if (data?.fps != null) '${data!.fps} FPS',
                 if (data?.speed != null) data!.speed!,
@@ -154,6 +160,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                   'selected': page?.sessionId.toString(),
                   'ready': ready,
                   'relative': relative,
+                  if (isWindows) 'fullscreen': fullscreen,
                   if (delay != null && delay >= 0) 'delay': delay,
                   'status': status.isEmpty ? tr('等待延迟数据') : status.join(' · '),
                   'labels': {

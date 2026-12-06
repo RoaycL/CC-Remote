@@ -2,6 +2,7 @@
 
 #include <flutter/flutter_view_controller.h>
 #include <flutter/method_channel.h>
+#include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
 #include <flutter_plugin_registrar.h>
 #include <flutter_windows.h>
@@ -629,15 +630,28 @@ struct SessionPendingEvent {
 struct SessionWindowState {
   HWND owner_hwnd = nullptr;
   HWND view_hwnd = nullptr;
+  HWND chrome_hwnd = nullptr;
   FlutterDesktopPluginRegistrarRef registrar = nullptr;
+  flutter::BinaryMessenger* messenger = nullptr;
   std::unique_ptr<flutter::MethodChannel<>> channel;
+  std::unique_ptr<flutter::MethodChannel<>> chrome_channel;
   int64_t next_request_id = 1;
   std::unordered_map<int64_t, std::unique_ptr<flutter::MethodResult<>>>
       pending_alert_results;
   std::unordered_map<int64_t, std::unique_ptr<flutter::MethodResult<>>>
       pending_menu_results;
+  std::unordered_map<int64_t, std::unique_ptr<flutter::MethodResult<>>>
+      pending_chrome_menu_results;
   std::mutex events_mutex;
   std::vector<SessionPendingEvent> pending_events;
+  double chrome_logical_height = 40.0;
+  bool remote_chrome_attached = false;
+  bool chrome_fullscreen = false;
+  bool chrome_max_nc_pressed = false;
+  bool chrome_tracking_nc_leave = false;
+  bool in_chrome_layout = false;
+  WNDPROC prev_owner_wndproc = nullptr;
+  WNDPROC prev_view_wndproc = nullptr;
   bool destroyed = false;
   bool delegate_registered = false;
 };
@@ -667,6 +681,7 @@ struct WinuiRuntime {
   HWND main_hwnd = nullptr;
   std::unordered_map<HWND, std::unique_ptr<SessionWindowState>> sessions;
   std::unordered_map<FlutterDesktopPluginRegistrarRef, HWND> registrar_to_hwnd;
+  std::unordered_map<HWND, HWND> view_to_owner;
 };
 
 WinuiRuntime& Runtime() {
@@ -791,6 +806,379 @@ bool SessionTopLevelWindowProc(HWND hwnd,
                                void* user_data,
                                LRESULT* result);
 
+int ComputeSessionChromeBarHeightPx(const SessionWindowState& session,
+                                    const RECT& client) {
+  if (!session.remote_chrome_attached || !session.owner_hwnd) {
+    return 0;
+  }
+  UINT dpi = QueryWindowDpi(session.owner_hwnd);
+  int bar_h = MulDiv(
+      static_cast<int>(std::lround(session.chrome_logical_height)),
+      static_cast<int>(dpi), 96);
+  int client_h = static_cast<int>(client.bottom - client.top);
+  if (client_h < 0) client_h = 0;
+  if (bar_h < 0) bar_h = 0;
+  if (bar_h > client_h) bar_h = client_h;
+  return bar_h;
+}
+
+void SendRemoteChromeNcState(HWND owner_hwnd,
+                             bool max_hover,
+                             bool max_pressed) {
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(HwndToInt64(owner_hwnd));
+  json += ",\"maxHover\":";
+  json += max_hover ? "true" : "false";
+  json += ",\"maxPressed\":";
+  json += max_pressed ? "true" : "false";
+  json.push_back('}');
+  RuntimeCall("remoteChromeNcState", json);
+}
+
+void SendRemoteChromeActivate(HWND owner_hwnd,
+                              bool active,
+                              bool click_in_chrome) {
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(HwndToInt64(owner_hwnd));
+  json += ",\"active\":";
+  json += active ? "true" : "false";
+  json += ",\"clickInChrome\":";
+  json += click_in_chrome ? "true" : "false";
+  json.push_back('}');
+  RuntimeCall("remoteChromeActivate", json);
+}
+
+SessionWindowState* FindLiveSession(HWND owner_hwnd) {
+  auto& rt = Runtime();
+  std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+  auto it = rt.sessions.find(owner_hwnd);
+  if (it != rt.sessions.end() && it->second && !it->second->destroyed &&
+      it->second->remote_chrome_attached) {
+    return it->second.get();
+  }
+  return nullptr;
+}
+
+void LayoutSessionRemoteChrome(SessionWindowState* session) {
+  if (!session || session->destroyed || !session->remote_chrome_attached ||
+      !session->owner_hwnd || !IsWindow(session->owner_hwnd)) {
+    return;
+  }
+  RECT client{};
+  if (!GetClientRect(session->owner_hwnd, &client)) {
+    return;
+  }
+  int left = static_cast<int>(client.left);
+  int top = static_cast<int>(client.top);
+  int client_w = static_cast<int>(client.right - client.left);
+  int client_h = static_cast<int>(client.bottom - client.top);
+  if (client_w < 0) client_w = 0;
+  if (client_h < 0) client_h = 0;
+  int bar_h = ComputeSessionChromeBarHeightPx(*session, client);
+  int view_h = client_h > bar_h ? (client_h - bar_h) : 0;
+
+  bool zoomed = IsZoomed(session->owner_hwnd) != FALSE;
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(HwndToInt64(session->owner_hwnd));
+  json += ",\"x\":";
+  json += std::to_string(left);
+  json += ",\"y\":";
+  json += std::to_string(top);
+  json += ",\"w\":";
+  json += std::to_string(client_w);
+  json += ",\"h\":";
+  json += std::to_string(bar_h);
+  json += ",\"maximized\":";
+  json += zoomed ? "true" : "false";
+  json.push_back('}');
+  RuntimeCall("remoteChromeLayout", json);
+
+  if (session->view_hwnd && IsWindow(session->view_hwnd)) {
+    session->in_chrome_layout = true;
+    MoveWindow(session->view_hwnd, left, top + bar_h, client_w, view_h, TRUE);
+    session->in_chrome_layout = false;
+  }
+}
+
+LRESULT CALLBACK SessionViewSubclassProc(HWND hwnd,
+                                         UINT msg,
+                                         WPARAM wparam,
+                                         LPARAM lparam) {
+  auto& rt = Runtime();
+  SessionWindowState* session = nullptr;
+  WNDPROC prev = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    auto vit = rt.view_to_owner.find(hwnd);
+    if (vit != rt.view_to_owner.end()) {
+      auto sit = rt.sessions.find(vit->second);
+      if (sit != rt.sessions.end() && sit->second) {
+        session = sit->second.get();
+        prev = session->prev_view_wndproc;
+      }
+    }
+  }
+  if (session && msg == WM_WINDOWPOSCHANGING &&
+      session->remote_chrome_attached && !session->destroyed &&
+      !session->in_chrome_layout && lparam != 0 && session->owner_hwnd &&
+      IsWindow(session->owner_hwnd)) {
+    auto* wp = reinterpret_cast<WINDOWPOS*>(lparam);
+    if (!(wp->flags & SWP_NOSIZE) || !(wp->flags & SWP_NOMOVE)) {
+      RECT client{};
+      if (GetClientRect(session->owner_hwnd, &client)) {
+        int bar_h = ComputeSessionChromeBarHeightPx(*session, client);
+        int client_w = static_cast<int>(client.right - client.left);
+        int client_h = static_cast<int>(client.bottom - client.top);
+        if (client_w < 0) client_w = 0;
+        if (client_h < 0) client_h = 0;
+        int view_h = client_h > bar_h ? (client_h - bar_h) : 0;
+        wp->x = static_cast<int>(client.left);
+        wp->y = static_cast<int>(client.top) + bar_h;
+        wp->cx = client_w;
+        wp->cy = view_h;
+      }
+    }
+  } else if (msg == WM_NCDESTROY) {
+    {
+      std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+      rt.view_to_owner.erase(hwnd);
+    }
+    if (prev &&
+        reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC)) ==
+            &SessionViewSubclassProc) {
+      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(prev));
+    }
+    if (session) {
+      session->prev_view_wndproc = nullptr;
+    }
+  }
+  return prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
+              : DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
+                                          UINT msg,
+                                          WPARAM wparam,
+                                          LPARAM lparam) {
+  auto& rt = Runtime();
+  SessionWindowState* session = nullptr;
+  WNDPROC prev = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    auto sit = rt.sessions.find(hwnd);
+    if (sit != rt.sessions.end() && sit->second) {
+      session = sit->second.get();
+      prev = session->prev_owner_wndproc;
+    }
+  }
+
+  if (session && session->remote_chrome_attached && !session->destroyed) {
+    switch (msg) {
+      case WM_NCHITTEST:
+        if (!session->chrome_fullscreen) {
+          POINT pt{static_cast<LONG>(static_cast<SHORT>(LOWORD(lparam))),
+                   static_cast<LONG>(static_cast<SHORT>(HIWORD(lparam)))};
+          ScreenToClient(hwnd, &pt);
+          RECT client{};
+          if (GetClientRect(hwnd, &client)) {
+            UINT dpi = QueryWindowDpi(hwnd);
+            int client_w = static_cast<int>(client.right - client.left);
+            int bar_h = ComputeSessionChromeBarHeightPx(*session, client);
+            int top_edge = MulDiv(5, static_cast<int>(dpi), 96);
+            int corner = MulDiv(8, static_cast<int>(dpi), 96);
+            int cap_w = MulDiv(46, static_cast<int>(dpi), 96);
+
+            if (!IsZoomed(hwnd) && pt.y >= 0 && pt.y < top_edge) {
+              if (pt.x < corner) {
+                return HTTOPLEFT;
+              }
+              if (pt.x >= client_w - corner) {
+                return HTTOPRIGHT;
+              }
+              return HTTOP;
+            }
+            int max_left = client_w - 2 * cap_w;
+            int max_right = client_w - cap_w;
+            if (pt.x >= max_left && pt.x < max_right && pt.y >= 0 &&
+                pt.y < bar_h) {
+              return HTMAXBUTTON;
+            }
+          }
+        }
+        break;
+
+      case WM_NCMOUSEMOVE:
+        if (!session->chrome_fullscreen && wparam == HTMAXBUTTON) {
+          if (!session->chrome_tracking_nc_leave) {
+            TRACKMOUSEEVENT tme{};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_NONCLIENT | TME_LEAVE;
+            tme.hwndTrack = hwnd;
+            if (TrackMouseEvent(&tme)) {
+              session->chrome_tracking_nc_leave = true;
+            }
+          }
+          SendRemoteChromeNcState(hwnd, true, session->chrome_max_nc_pressed);
+          return 0;
+        } else if (session->chrome_tracking_nc_leave ||
+                   session->chrome_max_nc_pressed) {
+          session->chrome_tracking_nc_leave = false;
+          session->chrome_max_nc_pressed = false;
+          SendRemoteChromeNcState(hwnd, false, false);
+        }
+        break;
+
+      case WM_NCMOUSELEAVE:
+        if (session->chrome_tracking_nc_leave ||
+            session->chrome_max_nc_pressed) {
+          session->chrome_tracking_nc_leave = false;
+          session->chrome_max_nc_pressed = false;
+          SendRemoteChromeNcState(hwnd, false, false);
+        }
+        break;
+
+      case WM_NCLBUTTONDOWN:
+        if (!session->chrome_fullscreen && wparam == HTMAXBUTTON) {
+          session->chrome_max_nc_pressed = true;
+          SendRemoteChromeNcState(hwnd, true, true);
+          return 0;
+        }
+        break;
+
+      case WM_NCLBUTTONUP:
+        if (!session->chrome_fullscreen && wparam == HTMAXBUTTON) {
+          bool fire = session->chrome_max_nc_pressed;
+          session->chrome_max_nc_pressed = false;
+          SendRemoteChromeNcState(hwnd, false, false);
+          if (fire) {
+            PostMessageW(hwnd, WM_SYSCOMMAND,
+                         IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+          }
+          return 0;
+        }
+        break;
+
+      case WM_SIZE: {
+        LRESULT r = prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
+                         : DefWindowProcW(hwnd, msg, wparam, lparam);
+        if (wparam != SIZE_MINIMIZED) {
+          if (SessionWindowState* live = FindLiveSession(hwnd)) {
+            LayoutSessionRemoteChrome(live);
+          }
+        }
+        return r;
+      }
+
+      case WM_DPICHANGED: {
+        LRESULT r = prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
+                         : DefWindowProcW(hwnd, msg, wparam, lparam);
+        if (SessionWindowState* live = FindLiveSession(hwnd)) {
+          LayoutSessionRemoteChrome(live);
+        }
+        return r;
+      }
+
+      case WM_ACTIVATE: {
+        WORD act = LOWORD(wparam);
+        bool active = (act != WA_INACTIVE);
+        bool click_in_chrome = false;
+        if (act == WA_CLICKACTIVE && session->chrome_hwnd) {
+          DWORD pos = GetMessagePos();
+          POINT pt{static_cast<LONG>(static_cast<SHORT>(LOWORD(pos))),
+                   static_cast<LONG>(static_cast<SHORT>(HIWORD(pos)))};
+          click_in_chrome = IsPointInHwnd(session->chrome_hwnd, pt);
+        }
+        LRESULT r = prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
+                         : DefWindowProcW(hwnd, msg, wparam, lparam);
+        if (FindLiveSession(hwnd)) {
+          SendRemoteChromeActivate(hwnd, active, click_in_chrome);
+        }
+        return r;
+      }
+
+      case WM_EXITSIZEMOVE: {
+        LRESULT r = prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
+                         : DefWindowProcW(hwnd, msg, wparam, lparam);
+        if (FindLiveSession(hwnd)) {
+          RuntimeCall("remoteChromeRestoreCanvas", MakeOwnerHwndJson(hwnd));
+        }
+        return r;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  if (msg == WM_NCDESTROY) {
+    if (prev &&
+        reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC)) ==
+            &SessionOwnerSubclassProc) {
+      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(prev));
+    }
+    if (session) {
+      session->prev_owner_wndproc = nullptr;
+    }
+  }
+
+  return prev ? CallWindowProcW(prev, hwnd, msg, wparam, lparam)
+              : DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void UnsubclassSessionRemoteChrome(SessionWindowState* session) {
+  if (!session) {
+    return;
+  }
+  auto& rt = Runtime();
+  if (session->view_hwnd) {
+    {
+      std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+      rt.view_to_owner.erase(session->view_hwnd);
+    }
+    if (session->prev_view_wndproc && IsWindow(session->view_hwnd) &&
+        reinterpret_cast<WNDPROC>(
+            GetWindowLongPtrW(session->view_hwnd, GWLP_WNDPROC)) ==
+            &SessionViewSubclassProc) {
+      SetWindowLongPtrW(session->view_hwnd, GWLP_WNDPROC,
+                        reinterpret_cast<LONG_PTR>(session->prev_view_wndproc));
+    }
+    session->prev_view_wndproc = nullptr;
+  }
+  if (session->owner_hwnd && session->prev_owner_wndproc) {
+    if (IsWindow(session->owner_hwnd) &&
+        reinterpret_cast<WNDPROC>(
+            GetWindowLongPtrW(session->owner_hwnd, GWLP_WNDPROC)) ==
+            &SessionOwnerSubclassProc) {
+      SetWindowLongPtrW(
+          session->owner_hwnd, GWLP_WNDPROC,
+          reinterpret_cast<LONG_PTR>(session->prev_owner_wndproc));
+    }
+    session->prev_owner_wndproc = nullptr;
+  }
+  session->remote_chrome_attached = false;
+  session->chrome_hwnd = nullptr;
+}
+
+void OnRemoteChromeActionComplete(HWND owner_hwnd, int64_t seq) {
+  auto& rt = Runtime();
+  bool alive = false;
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    auto it = rt.sessions.find(owner_hwnd);
+    alive = (it != rt.sessions.end() && it->second && !it->second->destroyed &&
+             it->second->remote_chrome_attached);
+  }
+  if (!alive) {
+    return;
+  }
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(HwndToInt64(owner_hwnd));
+  json += ",\"seq\":";
+  json += std::to_string(seq);
+  json.push_back('}');
+  RuntimeCall("remoteChromeActionDone", json);
+}
+
 void DrainSessionEvents(SessionWindowState* session) {
   if (!session || session->destroyed) {
     return;
@@ -880,6 +1268,77 @@ void DrainSessionEvents(SessionWindowState* session) {
         }
       }
       res->Success();
+    } else if (ev.name == "remoteChromeCanvasFocus") {
+      if (session->chrome_channel) {
+        bool focused = false;
+        auto fit = map->find(flutter::EncodableValue("focused"));
+        if (fit != map->end()) {
+          if (const auto* b = std::get_if<bool>(&fit->second)) {
+            focused = *b;
+          }
+        }
+        session->chrome_channel->InvokeMethod(
+            "canvasFocus",
+            std::make_unique<flutter::EncodableValue>(focused));
+      }
+    } else if (ev.name == "remoteChromeAction") {
+      int64_t seq = 0;
+      auto seq_it = map->find(flutter::EncodableValue("seq"));
+      if (seq_it != map->end()) {
+        if (const auto* i32 = std::get_if<int32_t>(&seq_it->second)) {
+          seq = *i32;
+        } else if (const auto* i64 = std::get_if<int64_t>(&seq_it->second)) {
+          seq = *i64;
+        }
+      }
+      if (!session->chrome_channel) {
+        OnRemoteChromeActionComplete(session->owner_hwnd, seq);
+        continue;
+      }
+      flutter::EncodableMap args_map;
+      auto sid_it = map->find(flutter::EncodableValue("sessionID"));
+      if (sid_it != map->end()) {
+        args_map.emplace(flutter::EncodableValue("sessionID"), sid_it->second);
+      }
+      auto act_it = map->find(flutter::EncodableValue("action"));
+      if (act_it != map->end()) {
+        args_map.emplace(flutter::EncodableValue("action"), act_it->second);
+      }
+      HWND owner = session->owner_hwnd;
+      session->chrome_channel->InvokeMethod(
+          "action",
+          std::make_unique<flutter::EncodableValue>(std::move(args_map)),
+          std::make_unique<flutter::MethodResultFunctions<>>(
+              [owner, seq](const flutter::EncodableValue*) {
+                OnRemoteChromeActionComplete(owner, seq);
+              },
+              [owner, seq](const std::string&, const std::string&,
+                           const flutter::EncodableValue*) {
+                OnRemoteChromeActionComplete(owner, seq);
+              },
+              [owner, seq]() { OnRemoteChromeActionComplete(owner, seq); }));
+    } else if (ev.name == "remoteChromeMenuResult") {
+      auto pit = session->pending_chrome_menu_results.find(req_id);
+      if (pit == session->pending_chrome_menu_results.end()) {
+        continue;
+      }
+      auto res = std::move(pit->second);
+      session->pending_chrome_menu_results.erase(pit);
+      if (!res) {
+        continue;
+      }
+      auto ch_it = map->find(flutter::EncodableValue("chosen"));
+      if (ch_it != map->end()) {
+        if (const auto* i32 = std::get_if<int32_t>(&ch_it->second)) {
+          res->Success(flutter::EncodableValue(*i32));
+          continue;
+        }
+        if (const auto* i64 = std::get_if<int64_t>(&ch_it->second)) {
+          res->Success(flutter::EncodableValue(static_cast<int32_t>(*i64)));
+          continue;
+        }
+      }
+      res->Success();
     }
   }
 }
@@ -891,6 +1350,7 @@ void MarkSessionWindowDestroyed(SessionWindowState* session,
   }
   bool was_destroyed = session->destroyed;
   session->destroyed = true;
+  UnsubclassSessionRemoteChrome(session);
   if (!was_destroyed && session->owner_hwnd) {
     RuntimeCall("sessionUnregister", MakeOwnerHwndJson(session->owner_hwnd));
   }
@@ -913,9 +1373,17 @@ void MarkSessionWindowDestroyed(SessionWindowState* session,
         kv.second->Success();
       }
     }
+    auto chrome_menus = std::move(session->pending_chrome_menu_results);
+    session->pending_chrome_menu_results.clear();
+    for (auto& kv : chrome_menus) {
+      if (kv.second) {
+        kv.second->Success();
+      }
+    }
   } else {
     session->pending_alert_results.clear();
     session->pending_menu_results.clear();
+    session->pending_chrome_menu_results.clear();
   }
 }
 
@@ -978,10 +1446,113 @@ void OnSessionRegistrarDestroyed(FlutterDesktopPluginRegistrarRef registrar) {
     session->delegate_registered = false;
   }
   MarkSessionWindowDestroyed(session.get(), /*reply_pending=*/false);
+  if (session->chrome_channel) {
+    session->chrome_channel->SetMethodCallHandler(nullptr);
+    session->chrome_channel.reset();
+  }
   if (session->channel) {
     session->channel->SetMethodCallHandler(nullptr);
     session->channel.reset();
   }
+}
+
+void HandleRemoteChromeMethodCall(
+    HWND owner_hwnd,
+    const flutter::MethodCall<>& call,
+    std::unique_ptr<flutter::MethodResult<>> result) {
+  auto& rt = Runtime();
+  SessionWindowState* session = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    auto it = rt.sessions.find(owner_hwnd);
+    if (it != rt.sessions.end()) {
+      session = it->second.get();
+    }
+  }
+  const std::string& method = call.method_name();
+  if (method == "snapshot") {
+    if (session && !session->destroyed && session->remote_chrome_attached &&
+        rt.initialized && call.arguments()) {
+      flutter::EncodableMap args_map;
+      if (const auto* m = std::get_if<flutter::EncodableMap>(call.arguments())) {
+        args_map = *m;
+      }
+      auto fs_it = args_map.find(flutter::EncodableValue("fullscreen"));
+      if (fs_it != args_map.end()) {
+        if (const auto* b = std::get_if<bool>(&fs_it->second)) {
+          if (session->chrome_fullscreen != *b) {
+            session->chrome_fullscreen = *b;
+            if (*b) {
+              session->chrome_max_nc_pressed = false;
+              session->chrome_tracking_nc_leave = false;
+            }
+          }
+        }
+      }
+      args_map[flutter::EncodableValue("ownerHwnd")] =
+          flutter::EncodableValue(HwndToInt64(owner_hwnd));
+      std::string json =
+          MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+      RuntimeCall("remoteChromeSnapshot", json);
+    }
+    result->Success();
+    return;
+  }
+
+  if (method == "menu") {
+    if (!session || session->destroyed || !session->remote_chrome_attached ||
+        !rt.initialized || !call.arguments()) {
+      result->Success();
+      return;
+    }
+    flutter::EncodableMap args_map;
+    if (const auto* m = std::get_if<flutter::EncodableMap>(call.arguments())) {
+      args_map = *m;
+    }
+    int64_t req_id = session->next_request_id++;
+    args_map[flutter::EncodableValue("requestId")] =
+        flutter::EncodableValue(req_id);
+    args_map[flutter::EncodableValue("ownerHwnd")] =
+        flutter::EncodableValue(HwndToInt64(owner_hwnd));
+    session->pending_chrome_menu_results.emplace(req_id, std::move(result));
+    std::string json =
+        MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+    std::string reply;
+    bool ok = RuntimeCall("remoteChromeMenu", json, &reply) && IsOkReply(reply);
+    if (!ok) {
+      auto it = session->pending_chrome_menu_results.find(req_id);
+      if (it != session->pending_chrome_menu_results.end()) {
+        auto res = std::move(it->second);
+        session->pending_chrome_menu_results.erase(it);
+        if (res) {
+          res->Success();
+        }
+      }
+    }
+    return;
+  }
+
+  if (method == "canvas") {
+    if (session && !session->destroyed && session->remote_chrome_attached &&
+        rt.initialized) {
+      RuntimeCall("remoteChromeRestoreCanvas", MakeOwnerHwndJson(owner_hwnd));
+    }
+    result->Success();
+    return;
+  }
+
+  if (method == "enablePanels") {
+    result->Success(flutter::EncodableValue(false));
+    return;
+  }
+
+  if (method == "panel" || method == "panelUpdate" ||
+      method == "panelDismiss") {
+    result->Success();
+    return;
+  }
+
+  result->NotImplemented();
 }
 
 void HandleSessionMethodCall(
@@ -1135,6 +1706,101 @@ void HandleSessionMethodCall(
     return;
   }
 
+  if (method == "remoteChromeAttach") {
+    if (!session || session->destroyed || !rt.initialized ||
+        !session->messenger || !session->view_hwnd ||
+        !IsWindow(session->view_hwnd)) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    double height = 40.0;
+    if (call.arguments()) {
+      if (const auto* m = std::get_if<flutter::EncodableMap>(call.arguments())) {
+        auto hit = m->find(flutter::EncodableValue("height"));
+        if (hit != m->end()) {
+          if (const auto* d = std::get_if<double>(&hit->second)) {
+            height = *d;
+          } else if (const auto* i32 = std::get_if<int32_t>(&hit->second)) {
+            height = static_cast<double>(*i32);
+          } else if (const auto* i64 = std::get_if<int64_t>(&hit->second)) {
+            height = static_cast<double>(*i64);
+          }
+        }
+      }
+    }
+    if (!std::isfinite(height) || height <= 0.0) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    if (session->remote_chrome_attached) {
+      session->chrome_logical_height = height;
+      LayoutSessionRemoteChrome(session);
+      result->Success(flutter::EncodableValue(true));
+      return;
+    }
+
+    flutter::EncodableMap req;
+    req[flutter::EncodableValue("ownerHwnd")] =
+        flutter::EncodableValue(HwndToInt64(owner_hwnd));
+    req[flutter::EncodableValue("viewHwnd")] =
+        flutter::EncodableValue(HwndToInt64(session->view_hwnd));
+    req[flutter::EncodableValue("height")] = flutter::EncodableValue(height);
+    std::string reply;
+    flutter::EncodableValue parsed;
+    if (!RuntimeCall("remoteChromeAttach",
+                     MdWinuiHost::EncodableToJson(
+                         flutter::EncodableValue(std::move(req))),
+                     &reply) ||
+        !IsOkReply(reply) || !MdWinuiHost::JsonToEncodable(reply, &parsed)) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    HWND chrome_hwnd = nullptr;
+    if (const auto* rmap = std::get_if<flutter::EncodableMap>(&parsed)) {
+      auto cit = rmap->find(flutter::EncodableValue("chromeHwnd"));
+      if (cit != rmap->end()) {
+        if (const auto* i64 = std::get_if<int64_t>(&cit->second)) {
+          chrome_hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(*i64));
+        } else if (const auto* i32 = std::get_if<int32_t>(&cit->second)) {
+          chrome_hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(*i32));
+        }
+      }
+    }
+    if (!chrome_hwnd) {
+      RuntimeCall("remoteChromeDetach", MakeOwnerHwndJson(owner_hwnd));
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+
+    session->chrome_hwnd = chrome_hwnd;
+    session->chrome_logical_height = height;
+    session->remote_chrome_attached = true;
+    session->chrome_channel = std::make_unique<flutter::MethodChannel<>>(
+        session->messenger, "mydesk/remote_chrome",
+        &flutter::StandardMethodCodec::GetInstance());
+    session->chrome_channel->SetMethodCallHandler(
+        [owner_hwnd](const flutter::MethodCall<>& chrome_call,
+                     std::unique_ptr<flutter::MethodResult<>> chrome_res) {
+          HandleRemoteChromeMethodCall(owner_hwnd, chrome_call,
+                                       std::move(chrome_res));
+        });
+
+    {
+      std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+      rt.view_to_owner[session->view_hwnd] = owner_hwnd;
+    }
+    session->prev_view_wndproc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+        session->view_hwnd, GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(&SessionViewSubclassProc)));
+    session->prev_owner_wndproc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+        owner_hwnd, GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(&SessionOwnerSubclassProc)));
+
+    LayoutSessionRemoteChrome(session);
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
   result->NotImplemented();
 }
 
@@ -1146,6 +1812,7 @@ void ShutdownProcessRuntime() {
     rt.main_host = nullptr;
     rt.main_hwnd = nullptr;
     rt.registrar_to_hwnd.clear();
+    rt.view_to_owner.clear();
     old_sessions.reserve(rt.sessions.size());
     for (auto& kv : rt.sessions) {
       old_sessions.push_back(std::move(kv.second));
@@ -1162,6 +1829,10 @@ void ShutdownProcessRuntime() {
       session->delegate_registered = false;
     }
     MarkSessionWindowDestroyed(session.get(), /*reply_pending=*/false);
+    if (session->chrome_channel) {
+      session->chrome_channel->SetMethodCallHandler(nullptr);
+      session->chrome_channel.reset();
+    }
     if (session->channel) {
       session->channel->SetMethodCallHandler(nullptr);
       session->channel.reset();
@@ -1398,8 +2069,9 @@ bool MdWinuiHost::AttachSessionWindow(flutter::FlutterViewController* controller
   session->owner_hwnd = owner_hwnd;
   session->view_hwnd = view_hwnd;
   session->registrar = registrar;
+  session->messenger = controller->engine()->messenger();
   session->channel = std::make_unique<flutter::MethodChannel<>>(
-      controller->engine()->messenger(), "mydesk/native",
+      session->messenger, "mydesk/native",
       &flutter::StandardMethodCodec::GetInstance());
   session->channel->SetMethodCallHandler(
       [owner_hwnd](const flutter::MethodCall<>& call,
@@ -1713,7 +2385,10 @@ void MdWinuiHost::OnRuntimeEvent(const char* event_name,
   }
   auto& rt = Runtime();
   std::string_view ev(event_name);
-  bool is_window_scoped = (ev == "alertResult" || ev == "menuResult");
+  bool is_window_scoped = (ev == "alertResult" || ev == "menuResult" ||
+                           ev == "remoteChromeAction" ||
+                           ev == "remoteChromeMenuResult" ||
+                           ev == "remoteChromeCanvasFocus");
   HWND target_owner =
       is_window_scoped ? ExtractOwnerHwndFromJson(json_payload) : nullptr;
 
