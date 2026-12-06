@@ -3847,6 +3847,127 @@ UINT __stdcall CreateStartService(__in MSIHANDLE hInstall)""")
     if (MyCreateServiceW(svcName, szSvcDisplayName, svcBinary)) {""")
 
 
+def patch_windows_tray(overlay):
+    """UU Remote's tray on Windows: 显示主界面 / 安全锁定 / 检查更新 / 退出.
+    退出 stops the service for this run instead of removing it
+    (custom/windows_tray.rs); 安全锁定 and 检查更新 reach the main window as
+    `<scheme>md-tray/<action>` links (flutter/lib/mydesk/tray_link.dart)."""
+    windows = "src/platform/windows.rs"
+    anchor = "#[inline]\npub fn is_self_service_running() -> bool {\n"
+    overlay.literal(windows, "MyDesk tray actions module", anchor,
+                    'pub(crate) mod md_tray {\n'
+                    '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/windows_tray.rs"));\n'
+                    '}\n\n' + anchor)
+    tray = "src/tray.rs"
+    old_menu = (
+        '    let quit_i = if !hide_stop_service {\n'
+        '        Some(MenuItem::new(translate("Stop service".to_owned()), true, None))\n'
+        '    } else {\n'
+        '        None\n'
+        '    };\n'
+        '    let open_i = MenuItem::new(translate("Open".to_owned()), true, None);\n'
+        '    if let Some(quit_i) = &quit_i {\n'
+        '        tray_menu.append_items(&[&open_i, quit_i]).ok();\n'
+        '    } else {\n'
+        '        tray_menu.append_items(&[&open_i]).ok();\n'
+        '    }\n')
+    overlay.literal(tray, "UU tray menu on Windows", old_menu,
+        '    // MYDESK_UI: UU Remote\'s tray on Windows; 退出 ends this run only.\n'
+        '    #[cfg(windows)]\n'
+        '    let quit_i = if !hide_stop_service {\n'
+        '        Some(MenuItem::new(translate("Quit".to_owned()), true, None))\n'
+        '    } else {\n'
+        '        None\n'
+        '    };\n'
+        '    #[cfg(not(windows))]\n'
+        '    let quit_i = if !hide_stop_service {\n'
+        '        Some(MenuItem::new(translate("Stop service".to_owned()), true, None))\n'
+        '    } else {\n'
+        '        None\n'
+        '    };\n'
+        '    #[cfg(windows)]\n'
+        '    let open_i = MenuItem::new(translate("Show main window".to_owned()), true, None);\n'
+        '    #[cfg(not(windows))]\n'
+        '    let open_i = MenuItem::new(translate("Open".to_owned()), true, None);\n'
+        '    #[cfg(windows)]\n'
+        '    let lock_i = MenuItem::new(translate("Lock now".to_owned()), true, None);\n'
+        '    #[cfg(windows)]\n'
+        '    let update_i = MenuItem::new(translate("Check for updates".to_owned()), true, None);\n'
+        '    #[cfg(windows)]\n'
+        '    {\n'
+        '        tray_menu.append_items(&[&open_i, &lock_i, &update_i]).ok();\n'
+        '        if let Some(quit_i) = &quit_i {\n'
+        '            let separator = tray_icon::menu::PredefinedMenuItem::separator();\n'
+        '            tray_menu.append_items(&[&separator, quit_i]).ok();\n'
+        '        }\n'
+        '    }\n'
+        '    #[cfg(not(windows))]\n'
+        '    if let Some(quit_i) = &quit_i {\n'
+        '        tray_menu.append_items(&[&open_i, quit_i]).ok();\n'
+        '    } else {\n'
+        '        tray_menu.append_items(&[&open_i]).ok();\n'
+        '    }\n')
+    old_quit = (
+        '                    if !crate::platform::uninstall_service(false, false) {\n'
+        '                        *control_flow = ControlFlow::Exit;\n'
+        '                    }\n')
+    overlay.literal(tray, "tray quit stops the service for this run on Windows", old_quit,
+        '                    #[cfg(windows)]\n'
+        '                    if crate::platform::windows::md_tray::quit_for_now() {\n'
+        '                        *control_flow = ControlFlow::Exit;\n'
+        '                        return;\n'
+        '                    }\n'
+        '                    #[cfg(not(windows))]\n' + old_quit)
+    old_open = (
+        '                } else if event.id == open_i.id() {\n'
+        '                    open_func();\n'
+        '                }\n'
+        '            } else if event.id == open_i.id() {\n'
+        '                open_func();\n'
+        '            }\n')
+    overlay.literal(tray, "tray lock and update actions on Windows", old_open,
+        '                } else if event.id == open_i.id() {\n'
+        '                    open_func();\n'
+        '                }\n'
+        '            } else if event.id == open_i.id() {\n'
+        '                open_func();\n'
+        '            }\n'
+        '            #[cfg(windows)]\n'
+        '            if event.id == lock_i.id() {\n'
+        '                crate::platform::windows::md_tray::send_action("lock");\n'
+        '            } else if event.id == update_i.id() {\n'
+        '                crate::platform::windows::md_tray::send_action("update");\n'
+        '            }\n')
+    core = "src/core_main.rs"
+    anchor = ("        #[cfg(target_os = \"windows\")]\n"
+              "        let should_check_start_tray = crate::platform::is_self_service_running()\n")
+    overlay.literal(core, "restart a service the tray's quit stopped", anchor,
+        "        // MYDESK: opening the app again undoes the tray's 退出.\n"
+        "        #[cfg(target_os = \"windows\")]\n"
+        "        crate::platform::windows::md_tray::start_stopped_service();\n" + anchor)
+    for path, rows in (
+        ("src/lang/cn.rs", ('("Show main window", "显示主界面"),', '("Lock now", "安全锁定"),',
+                            '("Check for updates", "检查更新"),')),
+        ("src/lang/tw.rs", ('("Show main window", "顯示主介面"),', '("Lock now", "安全鎖定"),',
+                            '("Check for updates", "檢查更新"),')),
+    ):
+        stop = '("Stop service", "停止服务"),' if path.endswith("cn.rs") else '("Stop service", "停止服務"),'
+        overlay.literal(path, "UU tray menu strings", "        " + stop + "\n",
+                        "        " + stop + "\n" + "".join("        " + r + "\n" for r in rows))
+    common = "flutter/lib/common.dart"
+    anchor = ("  List<String>? args;\n"
+              "  if (cmdArgs != null && cmdArgs.isNotEmpty) {\n"
+              "    args = cmdArgs;\n")
+    overlay.literal(common, "tray action links", anchor,
+        "  if (mdHandleTrayLink(uri?.toString() ?? uriString ?? // MYDESK_UI\n"
+        "      ((cmdArgs?.isNotEmpty ?? false) ? cmdArgs!.first : null))) {\n"
+        "    return true;\n"
+        "  }\n" + anchor)
+    anchor = "import 'package:uni_links/uni_links.dart';\n"
+    overlay.literal(common, "tray action links import", anchor,
+                    anchor + "import 'package:flutter_hbb/mydesk/tray_link.dart' show mdHandleTrayLink; // MYDESK_UI\n")
+
+
 def patch_windows_silent_update(overlay):
     windows = "src/platform/windows.rs"
     overlay.literal(windows, "SYSTEM MSI update module", "mod verified_update;",
@@ -8162,6 +8283,7 @@ def main():
         patch_linux(overlay, brand)
         patch_updater(overlay)
         patch_windows_silent_update(overlay)
+        patch_windows_tray(overlay)
         patch_macos_silent_update(overlay, brand)
         patch_macos_virtual_display(overlay)
         patch_wake(overlay, brand)
