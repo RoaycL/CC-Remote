@@ -134,6 +134,16 @@ final class MdNativeMenu: NSObject {
         item.tag = node["id"] as? Int ?? -1
         item.isEnabled = node["enabled"] as? Bool ?? true
         if node["checked"] as? Bool == true { item.state = .on }
+        if let symbol = node["symbol"] as? String, #available(macOS 11.0, *) {
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+            // macOS 27 hides menu images unless asked (UU Mac shows them).
+            // KVC keeps this building with SDKs that predate the property.
+            let visibility = Selector(("setPreferredImageVisibility:"))
+            if item.responds(to: visibility) {
+                item.setValue(1, forKey: "preferredImageVisibility")
+            }
+        }
         var hint = node["hint"] as? String
         // Shortcuts use the native key-equivalent column (display only: the
         // menu is not in the main menu, so they fire nothing on their own).

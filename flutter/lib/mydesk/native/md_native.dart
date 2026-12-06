@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/common.dart' show isMacOS, isWeb;
 
 /// Native AppKit pieces behind the "mydesk/native" channel (macOS only; see
@@ -117,3 +118,74 @@ Future<MdAlertReply?> _alertCall(
 
 /// Closes this window's native alert sheet, if any (its reply is -1).
 Future<void> mdNativeDismissAlerts() => mdNativeCall<void>('dismissAlerts');
+
+/// One entry of a native pop-up menu: an item returning [value], or a
+/// separator. [symbol] is an SF Symbol name (UU Mac menus show them).
+class MdNativeMenuItem {
+  const MdNativeMenuItem(
+    this.value,
+    this.label, {
+    this.symbol,
+    this.destructive = false,
+    this.enabled = true,
+  });
+  const MdNativeMenuItem.separator()
+      : value = null,
+        label = '',
+        symbol = null,
+        destructive = false,
+        enabled = false;
+
+  final String? value;
+  final String label;
+  final String? symbol;
+  final bool destructive;
+  final bool enabled;
+}
+
+/// macOS: pops up an NSMenu under [anchor] and returns the chosen value.
+/// Returns null when dismissed; [available] is false when the native side is
+/// missing, so the caller shows its Flutter menu instead.
+Future<({bool available, String? value})> mdNativePopUpMenu(
+  BuildContext anchor,
+  List<MdNativeMenuItem> items, {
+  bool alignLeft = false,
+  double gap = 6,
+}) async {
+  final box = anchor.findRenderObject() as RenderBox?;
+  if (!mdNativeAvailable || box == null || !box.hasSize) {
+    return (available: false, value: null);
+  }
+  final rect = box.localToGlobal(Offset.zero) & box.size;
+  final int? chosen;
+  try {
+    chosen = await mdNativeChannel.invokeMethod<int>('popUpMenu', {
+      'items': [
+        for (final (index, item) in items.indexed)
+          item.value == null && !item.enabled
+              ? {'t': 'sep'}
+              : {
+                  't': 'item',
+                  'id': index,
+                  'label': item.label,
+                  'enabled': item.enabled,
+                  if (item.symbol != null) 'symbol': item.symbol,
+                  if (item.destructive) 'destructive': true,
+                },
+      ],
+      'anchor': [rect.left, rect.top, rect.right, rect.bottom],
+      'align': alignLeft ? 'left' : 'right',
+      'gap': gap,
+    });
+  } on MissingPluginException {
+    return (available: false, value: null);
+  } on PlatformException {
+    return (available: false, value: null);
+  }
+  return (
+    available: true,
+    value: chosen != null && chosen >= 0 && chosen < items.length
+        ? items[chosen].value
+        : null,
+  );
+}

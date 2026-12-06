@@ -19,6 +19,7 @@ import 'incoming_banner.dart' show MdIncomingState;
 import '../remote/auto_unlock.dart' show mdHasSavedOsPassword;
 import '../remote/auto_unlock_ui.dart';
 import '../i18n/i18n.dart';
+import '../native/md_native.dart';
 import 'remote_config_guard.dart';
 
 class MdTopBar extends StatelessWidget {
@@ -85,8 +86,7 @@ class MdTopBar extends StatelessWidget {
               ),
             ),
           // Leave the top-right corner to the window caption buttons.
-          SizedBox(
-              width: MdWindowCaptions.shown ? MdWindowCaptions.width : 8),
+          SizedBox(width: MdWindowCaptions.shown ? MdWindowCaptions.width : 8),
         ],
       ),
     );
@@ -118,7 +118,8 @@ class MdPeerHeader extends StatelessWidget {
               fontSize: 26,
               height: 1.05,
               fontWeight: FontWeight.w700,
-              color: peer.online ? MdColors.textPrimary : MdColors.textSecondary,
+              color:
+                  peer.online ? MdColors.textPrimary : MdColors.textSecondary,
             ),
           ),
         ),
@@ -180,58 +181,83 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
     final p = widget.peer;
     final isFav = MdDevices.instance.isFavorite(p.id);
     setState(() => _open = true);
-    final action = await showMdPopover<String>(
-      anchor: anchor,
+    // macOS: a native NSMenu with SF Symbols, as UU Mac's device menu
+    // (UU Mac keeps 删除设备 in the normal text colour).
+    final native = await mdNativePopUpMenu(
+      anchor,
+      [
+        MdNativeMenuItem('refresh', tr('刷新'), symbol: 'arrow.clockwise'),
+        MdNativeMenuItem('rename', tr('重命名'), symbol: 'pencil'),
+        MdNativeMenuItem('info', tr('设备信息'), symbol: 'info.circle'),
+        if (!isThisDevice(p) && mdOsPasswordSupported(p.platform))
+          MdNativeMenuItem('os-password',
+              mdHasSavedOsPassword(p.id) ? tr('锁屏密码（已保存）') : tr('锁屏密码…'),
+              symbol: 'key'),
+        MdNativeMenuItem('fav', isFav ? tr('取消收藏') : tr('收藏设备'),
+            symbol: isFav ? 'star.slash' : 'star'),
+        MdNativeMenuItem('copy', tr('复制设备 ID'), symbol: 'doc.on.doc'),
+        const MdNativeMenuItem.separator(),
+        MdNativeMenuItem('delete', tr('删除设备'), symbol: 'trash'),
+      ],
       alignLeft: true,
-      width: 168,
-      gap: 6,
-      builder: (ctx) {
-        void pick(String v) => Navigator.of(ctx).pop(v);
-        return MdMenuSurface(
-          children: [
-            MdMenuItem(
-              icon: Icons.refresh_rounded,
-              label: tr('刷新'),
-              onTap: () => pick('refresh'),
-            ),
-            MdMenuItem(
-              icon: Icons.edit_outlined,
-              label: tr('重命名'),
-              onTap: () => pick('rename'),
-            ),
-            MdMenuItem(
-              icon: Icons.info_outline_rounded,
-              label: tr('设备信息'),
-              onTap: () => pick('info'),
-            ),
-            if (!isThisDevice(p) && mdOsPasswordSupported(p.platform))
-              MdMenuItem(
-                icon: Icons.password_rounded,
-                label:
-                    mdHasSavedOsPassword(p.id) ? tr('锁屏密码（已保存）') : tr('锁屏密码…'),
-                onTap: () => pick('os-password'),
-              ),
-            MdMenuItem(
-              icon: isFav ? Icons.star_rounded : Icons.star_outline_rounded,
-              label: isFav ? tr('取消收藏') : tr('收藏设备'),
-              onTap: () => pick('fav'),
-            ),
-            MdMenuItem(
-              icon: Icons.copy_rounded,
-              label: tr('复制设备 ID'),
-              onTap: () => pick('copy'),
-            ),
-            const MdMenuDivider(),
-            MdMenuItem(
-              icon: Icons.delete_outline_rounded,
-              label: tr('删除设备'),
-              color: const Color(0xFFE63E2A),
-              onTap: () => pick('delete'),
-            ),
-          ],
-        );
-      },
     );
+    if (!mounted) return;
+    final action = native.available
+        ? native.value
+        : await showMdPopover<String>(
+            anchor: anchor,
+            alignLeft: true,
+            width: 168,
+            gap: 6,
+            builder: (ctx) {
+              void pick(String v) => Navigator.of(ctx).pop(v);
+              return MdMenuSurface(
+                children: [
+                  MdMenuItem(
+                    icon: Icons.refresh_rounded,
+                    label: tr('刷新'),
+                    onTap: () => pick('refresh'),
+                  ),
+                  MdMenuItem(
+                    icon: Icons.edit_outlined,
+                    label: tr('重命名'),
+                    onTap: () => pick('rename'),
+                  ),
+                  MdMenuItem(
+                    icon: Icons.info_outline_rounded,
+                    label: tr('设备信息'),
+                    onTap: () => pick('info'),
+                  ),
+                  if (!isThisDevice(p) && mdOsPasswordSupported(p.platform))
+                    MdMenuItem(
+                      icon: Icons.password_rounded,
+                      label: mdHasSavedOsPassword(p.id)
+                          ? tr('锁屏密码（已保存）')
+                          : tr('锁屏密码…'),
+                      onTap: () => pick('os-password'),
+                    ),
+                  MdMenuItem(
+                    icon:
+                        isFav ? Icons.star_rounded : Icons.star_outline_rounded,
+                    label: isFav ? tr('取消收藏') : tr('收藏设备'),
+                    onTap: () => pick('fav'),
+                  ),
+                  MdMenuItem(
+                    icon: Icons.copy_rounded,
+                    label: tr('复制设备 ID'),
+                    onTap: () => pick('copy'),
+                  ),
+                  const MdMenuDivider(),
+                  MdMenuItem(
+                    icon: Icons.delete_outline_rounded,
+                    label: tr('删除设备'),
+                    color: const Color(0xFFE63E2A),
+                    onTap: () => pick('delete'),
+                  ),
+                ],
+              );
+            },
+          );
     if (!mounted) return;
     setState(() => _open = false);
     switch (action) {
@@ -435,13 +461,11 @@ class _ToolButtonState extends State<_ToolButton> {
             // UU draws its Windows title-bar icons near-black.
             child: Icon(widget.icon,
                 size: 18,
-                color: isWindows
-                    ? MdColors.textPrimary
-                    : MdColors.textSecondary),
+                color:
+                    isWindows ? MdColors.textPrimary : MdColors.textSecondary),
           ),
         ),
       ),
     );
   }
 }
-
