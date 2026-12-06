@@ -3239,6 +3239,11 @@ def patch_ui(overlay, brand):
     overlay.literal(
         remote_tab, "MyDesk UI session title bar", anchor,
         anchor
+        + "        barColor: myDeskSessionBarColor(context), // MYDESK_UI\n"
+        + "        barContentBuilder: (peerTabs) => MyDeskSessionTitleBar(\n"
+        + "          controller: tabController, peerTabs: peerTabs,\n"
+        + "        ),\n",
+        previous=anchor
         + "        barColor: myDeskSessionBarColor, // MYDESK_UI\n"
         + "        barContentBuilder: (peerTabs) => MyDeskSessionTitleBar(\n"
         + "          controller: tabController, peerTabs: peerTabs,\n"
@@ -4010,16 +4015,90 @@ def patch_windows_tray(overlay):
         "        (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs))) {\n")
 
 
-def patch_macos_light_only(overlay):
-    """macOS: the native UI has light colours only (a dark palette from UU's
-    asset catalogue comes later), so Flutter stays light too; the native side
-    pins NSApp.appearance to aqua (custom/macos/md_native.swift)."""
+def patch_macos_appearance(overlay):
+    common = "flutter/lib/common.dart"
     anchor = ("  static ThemeMode getThemeModePreference() {\n"
               "    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));\n")
-    overlay.literal("flutter/lib/common.dart", "macOS stays light", anchor,
+    overlay.literal(common, "macOS appearance preference and kill switch", anchor,
+                    "  static bool _macDarkSupported = true;\n"
+                    "  static bool get _macForceLight => isMacOS &&\n"
+                    "      (!_macDarkSupported || bind.mainGetLocalOption(key: 'md-dark-mode') != 'Y');\n\n"
                     "  static ThemeMode getThemeModePreference() {\n"
+                    "    if (_macForceLight) return ThemeMode.light;\n"
+                    "    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));\n",
+                    previous="  static ThemeMode getThemeModePreference() {\n"
                     "    if (isMacOS) return ThemeMode.light; // MYDESK_UI: light only for now\n"
                     "    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));\n")
+    anchor = ("  static Future<void> changeDarkMode(ThemeMode mode) async {\n"
+              "    Get.changeThemeMode(mode);\n")
+    overlay.literal(common, "apply appearance for each Flutter engine", anchor,
+                    "  static Future<void> changeDarkMode(ThemeMode mode) async {\n"
+                    "    final effective = _macForceLight ? ThemeMode.light : mode;\n"
+                    "    Get.changeThemeMode(effective);\n"
+                    "    if (isMacOS) await updateSystemWindowTheme(effective);\n")
+    anchor = "      // Synchronize the window theme of the system.\n      updateSystemWindowTheme();\n"
+    overlay.literal(common, "apply macOS appearance once per change", anchor,
+                    "      if (!isMacOS) updateSystemWindowTheme();\n")
+    anchor = ("  static ThemeMode currentThemeMode() {\n"
+              "    final preference = getThemeModePreference();\n")
+    overlay.literal(common, "leave system appearance live on macOS", anchor,
+                    anchor + "    if (isMacOS) return preference;\n")
+    overlay.literal(common, "send light, dark or system to AppKit",
+                    '''Future<void> updateSystemWindowTheme() async {
+  // Set system window theme for macOS.
+  final userPreference = MyTheme.getThemeModePreference();
+  if (userPreference != ThemeMode.system) {
+    if (isMacOS) {
+      await RdPlatformChannel.instance.changeSystemWindowTheme(
+          userPreference == ThemeMode.light
+              ? SystemWindowTheme.light
+              : SystemWindowTheme.dark);
+    }
+  }
+}''',
+                    '''Future<void> updateSystemWindowTheme([ThemeMode? mode]) async {
+  if (!isMacOS) return;
+  final preference = mode ?? MyTheme.getThemeModePreference();
+  MyTheme._macDarkSupported = await RdPlatformChannel.instance
+          .changeSystemWindowTheme(SystemWindowTheme.values.byName(preference.name)) ??
+      true;
+}''')
+    channel = "flutter/lib/utils/platform_channel.dart"
+    overlay.literal(channel, "window follows system appearance",
+                    "enum SystemWindowTheme { light, dark }",
+                    "enum SystemWindowTheme { light, dark, system }")
+    overlay.literal(channel, "report dynamic color support",
+                    "  Future<void> changeSystemWindowTheme(SystemWindowTheme theme) {",
+                    "  Future<bool?> changeSystemWindowTheme(SystemWindowTheme theme) {")
+    overlay.literal(channel, "decode macOS appearance support",
+                    '        .invokeMethod("setWindowTheme", {"themeName": theme.name});',
+                    '        .invokeMethod<bool>("setWindowTheme", {"themeName": theme.name});')
+    overlay.literal("flutter/lib/main.dart", "read appearance support before first frame",
+                    "  // Update the system theme.\n  updateSystemWindowTheme();",
+                    "  // Update the system theme.\n  await updateSystemWindowTheme();")
+    anchor = ("      WidgetsBinding.instance.handlePlatformBrightnessChanged();\n"
+              "      final systemIsDark =\n")
+    overlay.literal("flutter/lib/main.dart", "let MaterialApp follow macOS brightness",
+                    anchor, "      WidgetsBinding.instance.handlePlatformBrightnessChanged();\n"
+                    "      if (isMacOS) return;\n      final systemIsDark =\n")
+    overlay.literal("flutter/macos/Runner/MainFlutterWindow.swift", "AppKit appearance for native windows",
+                    '        window.appearance = NSAppearance(named: themeName == "light" ? .aqua : .darkAqua)',
+                    '        MdAppearance.apply(themeName)\n        window.appearance = nil')
+    anchor = ('                    let themeName = arg["themeName"] as? String\n'
+              '                    guard let window = registrar.view?.window else {\n'
+              '                        result(nil)\n'
+              '                        return\n'
+              '                    }\n'
+              '                    self.setWindowInterfaceMode(window: window,themeName: themeName ?? "light")\n'
+              '                    result(nil)\n')
+    overlay.literal("flutter/macos/Runner/MainFlutterWindow.swift", "share AppKit color availability",
+                    anchor, '                    let themeName = arg["themeName"] as? String ?? "system"\n'
+                    '                    if let window = registrar.view?.window {\n'
+                    '                        self.setWindowInterfaceMode(window: window, themeName: themeName)\n'
+                    '                    } else {\n'
+                    '                        MdAppearance.apply(themeName)\n'
+                    '                    }\n'
+                    '                    result(MdAppearance.supportsDark)\n')
 
 
 def patch_macos_quit_for_run(overlay):
@@ -4297,6 +4376,7 @@ def patch_macos_native(overlay):
     swift = "flutter/macos/Runner/MainFlutterWindow.swift"
     content = ((ROOT / "custom/macos/md_native.swift").read_text().rstrip("\n")
                .removesuffix("// MYDESK_NATIVE_END") +
+               (ROOT / "custom/macos/MdPalette.swift").read_text() +
                (ROOT / "custom/macos/md_shell.swift").read_text() +
                (ROOT / "custom/macos/MdBridge.swift").read_text() +
                (ROOT / "custom/macos/MdSwiftDevices.swift").read_text() +
@@ -8289,16 +8369,17 @@ def patch_fast_presence(overlay):
                     "pub const REG_INTERVAL: i64 = 5_000;")
 
 
-def patch_light_only(overlay):
-    # UU has no dark mode (no 深色/浅色/外观 strings on Windows or macOS).
-    # MyDesk surfaces are light-only, so a dark system theme only turned the
-    # upstream parts of the file transfer / port forward / terminal windows
-    # dark. Use the light theme for dark mode in every window.
+def patch_mydesk_themes(overlay):
     main = "flutter/lib/main.dart"
+    anchor = "import 'package:flutter_hbb/common/widgets/overlay.dart';\n"
+    overlay.literal(main, "macOS MyDesk theme import", anchor,
+                    anchor + "import 'package:flutter_hbb/mydesk/theme.dart' show mdMacDarkTheme;\n")
     for indent in ("      ", "          "):
-        overlay.literal(main, f"light theme in dark mode ({len(indent)})",
-                        f"{indent}theme: MyTheme.lightTheme,\n{indent}darkTheme: MyTheme.darkTheme,",
-                        f"{indent}theme: MyTheme.lightTheme,\n{indent}darkTheme: MyTheme.lightTheme, // MYDESK_UI")
+        theme = f"{indent}theme: MyTheme.lightTheme,\n"
+        overlay.literal(main, f"MyDesk dark theme ({len(indent)})",
+                        theme + f"{indent}darkTheme: MyTheme.darkTheme,",
+                        theme + f"{indent}darkTheme: isMacOS ? mdMacDarkTheme() : MyTheme.lightTheme, // MYDESK_UI",
+                        previous=theme + f"{indent}darkTheme: MyTheme.lightTheme, // MYDESK_UI")
 
 
 def patch_file_pane_uu(overlay):
@@ -9983,7 +10064,6 @@ def main():
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
-        patch_macos_light_only(overlay)
         patch_macos_silent_update(overlay, brand)
         patch_macos_virtual_display(overlay)
         patch_wake(overlay, brand)
@@ -10004,7 +10084,8 @@ def main():
             patch_video_recovery(overlay)
             patch_crash_restart(overlay)
             patch_fast_presence(overlay)
-            patch_light_only(overlay)
+            patch_mydesk_themes(overlay)
+            patch_macos_appearance(overlay)
             patch_file_pane_uu(overlay)
             patch_even_leading(overlay)
             patch_file_path_bar_uu(overlay)

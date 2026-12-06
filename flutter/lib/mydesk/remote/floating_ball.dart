@@ -53,11 +53,15 @@ class _MdFloatingBallState extends State<MdFloatingBall> {
             ? const Size(_kTab, kMdBallSize)
             : const Size(kMdBallSize, _kTab);
     final pressed = _down || widget.open;
-    final bg = pressed
-        ? const Color(0xFFDCE6FA)
-        : _hover
-            ? Colors.white
-            : const Color(0xEBF7F8FA);
+    final dark = MdColors.isMacDark(context);
+    final accent = dark ? MdColors.darkAccentText : MdColors.accent;
+    final bg = dark
+        ? (pressed || _hover ? MdColors.darkControlHover : MdColors.darkControl)
+        : pressed
+            ? const Color(0xFFDCE6FA)
+            : _hover
+                ? Colors.white
+                : const Color(0xEBF7F8FA);
     const r = Radius.circular(9);
     final shape = !collapsed
         ? const BoxDecoration(shape: BoxShape.circle)
@@ -75,7 +79,10 @@ class _MdFloatingBallState extends State<MdFloatingBall> {
     final icon = !collapsed
         ? Icon(Icons.tune_rounded,
             size: 20,
-            color: pressed ? MdColors.accent : const Color(0xff232933))
+            color: pressed
+                ? accent
+                : MdColors.adaptive(
+                    context, const Color(0xff232933), MdColors.darkText))
         : Icon(
             switch (dock) {
               MdBallDock.left => Icons.chevron_right_rounded,
@@ -84,8 +91,10 @@ class _MdFloatingBallState extends State<MdFloatingBall> {
               _ => Icons.expand_less_rounded,
             },
             size: 16,
-            color:
-                _hover || pressed ? MdColors.accent : const Color(0xff5c6370));
+            color: _hover || pressed
+                ? accent
+                : MdColors.adaptive(
+                    context, const Color(0xff5c6370), MdColors.darkSecondary));
     return Tooltip(
       message: widget.tooltip,
       waitDuration: const Duration(milliseconds: 600),
@@ -107,7 +116,9 @@ class _MdFloatingBallState extends State<MdFloatingBall> {
               alignment: Alignment.center,
               decoration: shape.copyWith(
                 color: bg,
-                border: Border.all(color: const Color(0x1F000000)),
+                border: Border.all(
+                    color:
+                        dark ? MdColors.darkBorder : const Color(0x1F000000)),
                 boxShadow: const [
                   BoxShadow(
                       color: Color(0x29000000),

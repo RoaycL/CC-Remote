@@ -106,7 +106,7 @@ final class MdRemoteChrome: NSVisualEffectView {
             width.isActive = true
             buttons[action] = button
         }
-        buttons["close"]?.contentTintColor = .systemRed
+        buttons["close"]?.contentTintColor = MdPalette.danger
 
         channel.setMethodCallHandler { [weak self] call, result in
             guard let self = self else { result(nil); return }
@@ -256,11 +256,11 @@ final class MdRemoteChrome: NSVisualEffectView {
         signal.setAccessibilityLabel(signal.toolTip)
         switch delay {
         case let value? where value <= 120:
-            signal.textColor = NSColor(srgbRed: 0, green: 182/255, blue: 117/255, alpha: 1)
+            signal.textColor = MdPalette.color(0x00B675, 0x00B675)
         case let value? where value <= 250:
-            signal.textColor = NSColor(srgbRed: 229/255, green: 124/255, blue: 0, alpha: 1)
+            signal.textColor = MdPalette.color(0xE57C00, 0xE57C00)
         case .some:
-            signal.textColor = NSColor(srgbRed: 237/255, green: 41/255, blue: 58/255, alpha: 1)
+            signal.textColor = MdPalette.color(0xED293A, 0xED293A)
         case .none:
             signal.textColor = .secondaryLabelColor
         }
@@ -346,7 +346,7 @@ final class MdRemoteChrome: NSVisualEffectView {
             group.addArrangedSubview(close)
             if tab.id == selected {
                 group.wantsLayer = true
-                group.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor
+                group.layer?.backgroundColor = MdPalette.rgb(0x3A7BFC, 0.16).cgColor
                 group.layer?.cornerRadius = 6
                 selectedView = group
             }

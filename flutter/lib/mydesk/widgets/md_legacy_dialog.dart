@@ -57,11 +57,11 @@ class MdLegacyDialog extends StatelessWidget {
                   children: [
                     if (title != null) ...[
                       DefaultTextStyle.merge(
-                        style: const TextStyle(
+                        style: TextStyle(
                             fontSize: 16,
                             height: 1.3,
                             fontWeight: FontWeight.w700,
-                            color: MdColors.textPrimary),
+                            color: MdColors.primaryText(context)),
                         child: IconTheme.merge(
                           data: const IconThemeData(
                               size: 18, color: MdColors.accent),
@@ -73,10 +73,10 @@ class MdLegacyDialog extends StatelessWidget {
                     Flexible(
                       child: SingleChildScrollView(
                         child: DefaultTextStyle.merge(
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 13.5,
                               height: 1.5,
-                              color: MdColors.textSecondary),
+                              color: MdColors.secondaryText(context)),
                           child: ConstrainedBox(
                             constraints: contentBoxConstraints,
                             child: content,
@@ -129,6 +129,12 @@ OutlineInputBorder _border(Color c, [double w = 1]) => OutlineInputBorder(
 /// Theme for the content of restyled upstream dialogs: flat fields with the
 /// label as placeholder, accent checkboxes/radios, compact list tiles.
 ThemeData mdLegacyDialogTheme(ThemeData base) {
+  final dark = MdColors.usesDarkPalette(base.brightness);
+  final muted = dark ? MdColors.darkMuted : MdColors.textTertiary;
+  final text = dark ? MdColors.darkText : MdColors.textPrimary;
+  final error = dark ? MdColors.darkDanger : _kDanger;
+  final outline = dark ? MdColors.darkOutline : Colors.black.mdAlpha(0.12);
+  final hover = dark ? MdColors.darkBorder : Colors.black.mdAlpha(0.06);
   WidgetStateProperty<Color?> selected(Color on, Color? off) =>
       WidgetStateProperty.resolveWith((s) {
         if (s.contains(WidgetState.disabled)) return on.mdAlpha(0.35);
@@ -140,7 +146,7 @@ ThemeData mdLegacyDialogTheme(ThemeData base) {
     colorScheme: base.colorScheme.copyWith(
       primary: MdColors.accent,
       secondary: MdColors.accent,
-      error: _kDanger,
+      error: error,
     ),
     textSelectionTheme: TextSelectionThemeData(
       cursorColor: MdColors.accent,
@@ -150,52 +156,57 @@ ThemeData mdLegacyDialogTheme(ThemeData base) {
     inputDecorationTheme: InputDecorationTheme(
       isDense: true,
       filled: true,
-      fillColor: Colors.white,
+      fillColor: dark ? MdColors.darkSurface : Colors.white,
       floatingLabelBehavior: FloatingLabelBehavior.never,
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-      labelStyle: const TextStyle(fontSize: 13.5, color: MdColors.textTertiary),
-      hintStyle: const TextStyle(fontSize: 13.5, color: MdColors.textTertiary),
-      helperStyle: const TextStyle(
-          fontSize: 11.5, height: 1.45, color: MdColors.textTertiary),
-      errorStyle: const TextStyle(fontSize: 11.5, color: _kDanger),
-      prefixIconColor: MdColors.textTertiary,
-      suffixIconColor: MdColors.textTertiary,
+      labelStyle: TextStyle(fontSize: 13.5, color: muted),
+      hintStyle: TextStyle(fontSize: 13.5, color: muted),
+      helperStyle: TextStyle(fontSize: 11.5, height: 1.45, color: muted),
+      errorStyle: TextStyle(fontSize: 11.5, color: error),
+      prefixIconColor: muted,
+      suffixIconColor: muted,
       // No prefix/suffixIconConstraints here: InputDecorationTheme only gained them after
       // Flutter 3.24, which the Windows/Linux builds still use.
-      border: _border(Colors.black.mdAlpha(0.12)),
-      enabledBorder: _border(Colors.black.mdAlpha(0.12)),
-      focusedBorder: _border(MdColors.accent, 1.5),
-      errorBorder: _border(_kDanger),
-      focusedErrorBorder: _border(_kDanger, 1.5),
-      disabledBorder: _border(Colors.black.mdAlpha(0.06)),
+      border: _border(outline),
+      enabledBorder: _border(outline),
+      focusedBorder:
+          _border(dark ? MdColors.focusBorder : MdColors.accent, 1.5),
+      errorBorder: _border(error),
+      focusedErrorBorder: _border(error, 1.5),
+      disabledBorder: _border(hover),
     ),
     checkboxTheme: CheckboxThemeData(
       visualDensity: VisualDensity.compact,
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-      side: BorderSide(color: Colors.black.mdAlpha(0.28), width: 1.2),
+      side: BorderSide(
+          color: dark ? MdColors.darkDisabled : Colors.black.mdAlpha(0.28),
+          width: 1.2),
       fillColor: selected(MdColors.accent, Colors.transparent),
       checkColor: const WidgetStatePropertyAll(Colors.white),
     ),
     radioTheme: RadioThemeData(
       visualDensity: VisualDensity.compact,
-      fillColor: selected(MdColors.accent, Colors.black.mdAlpha(0.35)),
+      fillColor: selected(MdColors.accent,
+          dark ? MdColors.darkDisabled : Colors.black.mdAlpha(0.35)),
     ),
     switchTheme: SwitchThemeData(
-      trackColor: selected(MdColors.accent, Colors.black.mdAlpha(0.12)),
+      trackColor: selected(MdColors.accent, outline),
       thumbColor: const WidgetStatePropertyAll(Colors.white),
       trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
     ),
-    listTileTheme: const ListTileThemeData(
+    listTileTheme: ListTileThemeData(
       dense: true,
       visualDensity: VisualDensity.compact,
       horizontalTitleGap: 6,
       minLeadingWidth: 0,
-      titleTextStyle: TextStyle(fontSize: 13, color: MdColors.textPrimary),
-      subtitleTextStyle: TextStyle(fontSize: 12, color: MdColors.textTertiary),
+      titleTextStyle: TextStyle(fontSize: 13, color: text),
+      subtitleTextStyle: TextStyle(fontSize: 12, color: muted),
     ),
     dividerTheme: DividerThemeData(
-        color: Colors.black.mdAlpha(0.08), thickness: 1, space: 16),
+        color: dark ? MdColors.darkBorder : Colors.black.mdAlpha(0.08),
+        thickness: 1,
+        space: 16),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         foregroundColor: MdColors.accent,
@@ -216,8 +227,8 @@ ThemeData mdLegacyDialogTheme(ThemeData base) {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
-        foregroundColor: MdColors.textPrimary,
-        backgroundColor: Colors.black.mdAlpha(0.06),
+        foregroundColor: text,
+        backgroundColor: hover,
         side: BorderSide.none,
         minimumSize: const Size(0, 30),
         padding: const EdgeInsets.symmetric(horizontal: 14),

@@ -16,6 +16,7 @@ import 'package:flutter_hbb/common.dart'
     show CustomAlertDialog, OverlayDialogManager, isDesktop, isWindows, translate;
 
 import '../i18n/i18n.dart';
+import '../theme.dart';
 
 enum MdConnectingStage { connecting, screen }
 
@@ -114,6 +115,7 @@ class _MdConnectingCardState extends State<MdConnectingCard>
   @override
   Widget build(BuildContext context) {
     final label = tr(_steps[_step].$1);
+    final dark = MdColors.isMacDark(context);
     return KeyboardListener(
       focusNode: _focus,
       autofocus: true,
@@ -130,14 +132,14 @@ class _MdConnectingCardState extends State<MdConnectingCard>
         child: ColoredBox(
           // UU: the last frame, blurred under a white veil; with nothing to
           // blur, the veil alone.
-          color: const Color(0xFFDCDCDE),
+          color: dark ? MdColors.darkSurface : const Color(0xFFDCDCDE),
           child: Center(
             child: Container(
               constraints: const BoxConstraints(minWidth: 156),
               height: 80,
               padding: const EdgeInsets.symmetric(horizontal: 22),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: dark ? MdColors.darkRaised : Colors.white,
                 borderRadius: BorderRadius.circular(8),
                 boxShadow: const [
                   BoxShadow(
@@ -152,8 +154,12 @@ class _MdConnectingCardState extends State<MdConnectingCard>
                 children: [
                   RotationTransition(
                     turns: _spin,
-                    child: const CustomPaint(
-                        size: Size(20, 20), painter: _RingPainter()),
+                    child: CustomPaint(
+                      size: const Size(20, 20),
+                      painter: _RingPainter(dark
+                          ? MdColors.darkSecondary
+                          : const Color(0xFF555555)),
+                    ),
                   ),
                   const SizedBox(height: 9),
                   AnimatedSwitcher(
@@ -161,10 +167,11 @@ class _MdConnectingCardState extends State<MdConnectingCard>
                     child: Text(
                       label,
                       key: ValueKey(label),
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w500,
-                        color: Color(0xFF333333),
+                        color:
+                            dark ? MdColors.darkText : const Color(0xFF333333),
                         decoration: TextDecoration.none,
                       ),
                     ),
@@ -181,12 +188,14 @@ class _MdConnectingCardState extends State<MdConnectingCard>
 
 /// UU's spinner: a thin grey ring with a short gap.
 class _RingPainter extends CustomPainter {
-  const _RingPainter();
+  const _RingPainter(this.color);
+
+  final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = const Color(0xFF555555)
+      ..color = color
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.8
       ..strokeCap = StrokeCap.round;
@@ -196,5 +205,6 @@ class _RingPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _RingPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _RingPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

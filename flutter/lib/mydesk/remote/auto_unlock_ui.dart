@@ -171,10 +171,10 @@ class _OsPasswordDialogState extends State<_OsPasswordDialog> {
           children: [
             Text(
               widget.message,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12.5,
                 height: 1.5,
-                color: MdColors.textSecondary,
+                color: MdColors.secondaryText(context),
               ),
             ),
             const SizedBox(height: 12),
@@ -186,26 +186,32 @@ class _OsPasswordDialogState extends State<_OsPasswordDialog> {
               autocorrect: false,
               onSubmitted: (_) => _submit(),
               cursorColor: MdColors.accent,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 13.5,
-                color: MdColors.textPrimary,
+                color: MdColors.primaryText(context),
               ),
               decoration: InputDecoration(
                 isDense: true,
                 hintText: tr('对方电脑的锁屏密码'),
-                hintStyle: const TextStyle(
+                hintStyle: TextStyle(
                   fontSize: 13.5,
-                  color: MdColors.textTertiary,
+                  color: MdColors.mutedText(context),
                 ),
                 filled: true,
-                fillColor: Colors.white,
+                fillColor: MdColors.adaptive(
+                    context, Colors.white, MdColors.darkSurface),
                 contentPadding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
                 enabledBorder: _border(
                   widget.error != null
-                      ? const Color(0xFFE63E2A)
-                      : Colors.black.mdAlpha(0.12),
+                      ? MdColors.adaptive(
+                          context, MdColors.danger, MdColors.darkDanger)
+                      : MdColors.adaptive(context, Colors.black.mdAlpha(0.12),
+                          MdColors.darkOutline),
                 ),
-                focusedBorder: _border(MdColors.accent, 1.5),
+                focusedBorder: _border(
+                    MdColors.adaptive(
+                        context, MdColors.accent, MdColors.focusBorder),
+                    1.5),
                 suffixIconConstraints: const BoxConstraints(
                   minWidth: 36,
                   minHeight: 32,
@@ -214,7 +220,7 @@ class _OsPasswordDialogState extends State<_OsPasswordDialog> {
                   tooltip: _obscure ? tr('显示密码') : tr('隐藏密码'),
                   splashRadius: 16,
                   iconSize: 17,
-                  color: MdColors.textTertiary,
+                  color: MdColors.mutedText(context),
                   icon: Icon(
                     _obscure
                         ? Icons.visibility_outlined
@@ -236,8 +242,9 @@ class _OsPasswordDialogState extends State<_OsPasswordDialog> {
                         : Icons.lock_outline_rounded,
                     size: 13,
                     color: widget.error != null
-                        ? const Color(0xFFE63E2A)
-                        : MdColors.textTertiary,
+                        ? MdColors.adaptive(
+                            context, MdColors.danger, MdColors.darkDanger)
+                        : MdColors.mutedText(context),
                   ),
                 ),
                 const SizedBox(width: 5),
@@ -248,8 +255,9 @@ class _OsPasswordDialogState extends State<_OsPasswordDialog> {
                       fontSize: 11.5,
                       height: 1.45,
                       color: widget.error != null
-                          ? const Color(0xFFE63E2A)
-                          : MdColors.textTertiary,
+                          ? MdColors.adaptive(
+                              context, MdColors.danger, MdColors.darkDanger)
+                          : MdColors.mutedText(context),
                     ),
                   ),
                 ),

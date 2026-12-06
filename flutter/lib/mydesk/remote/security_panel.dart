@@ -117,7 +117,7 @@ class _SecurityPanelState extends State<_SecurityPanel> {
             !security.trusted || (!privacyOn && lockAfter?.value != true);
 
         return DefaultTextStyle(
-          style: const TextStyle(fontSize: 13, color: MdColors.textPrimary),
+          style: TextStyle(fontSize: 13, color: MdColors.primaryText(context)),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -264,7 +264,7 @@ class _Row extends StatelessWidget {
           // UU: 24 px panel icons on Windows, 20 pt on macOS.
           Icon(icon,
               size: isWindows ? 24 : 20,
-              color: iconColor ?? MdColors.textSecondary),
+              color: iconColor ?? MdColors.secondaryText(context)),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -276,8 +276,8 @@ class _Row extends StatelessWidget {
                   subtitle,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 11.5, color: MdColors.textTertiary),
+                  style: TextStyle(
+                      fontSize: 11.5, color: MdColors.mutedText(context)),
                 ),
               ],
             ),

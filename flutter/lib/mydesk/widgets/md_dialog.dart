@@ -90,10 +90,10 @@ class MdDialogFrame extends StatelessWidget {
                     Row(children: [
                       Expanded(
                         child: Text(title!,
-                            style: const TextStyle(
+                            style: TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w700,
-                                color: MdColors.textPrimary)),
+                                color: MdColors.primaryText(context))),
                       ),
                       if (titleTrailing != null) titleTrailing!,
                     ]),
@@ -139,8 +139,15 @@ class MdButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final (Color bg, Color fg) = switch (kind) {
       MdButtonKind.primary => (MdColors.accent, Colors.white),
-      MdButtonKind.danger => (const Color(0xFFE63E2A), Colors.white),
-      MdButtonKind.normal => (Colors.black.mdAlpha(0.06), MdColors.textPrimary),
+      MdButtonKind.danger => (
+          MdColors.adaptive(context, MdColors.danger, MdColors.darkDanger),
+          Colors.white,
+        ),
+      MdButtonKind.normal => (
+          MdColors.adaptive(
+              context, Colors.black.mdAlpha(0.06), MdColors.darkBorder),
+          MdColors.primaryText(context),
+        ),
       MdButtonKind.plain => (Colors.transparent, MdColors.accent),
     };
     final enabled = onTap != null;
@@ -206,8 +213,8 @@ Future<bool> showMdConfirm(
         ),
       ],
       child: Text(message,
-          style: const TextStyle(
-              fontSize: 13, height: 1.5, color: MdColors.textSecondary)),
+          style: TextStyle(
+              fontSize: 13, height: 1.5, color: MdColors.secondaryText(ctx))),
     ),
   );
   return ok == true;
@@ -292,8 +299,8 @@ class _TextInputDialogState extends State<_TextInputDialog> {
             if (widget.helper != null) ...[
               const SizedBox(height: 8),
               Text(widget.helper!,
-                  style: const TextStyle(
-                      fontSize: 11.5, color: MdColors.textTertiary)),
+                  style: TextStyle(
+                      fontSize: 11.5, color: MdColors.mutedText(context))),
             ],
           ],
         ),
@@ -328,17 +335,19 @@ class MdTextField extends StatelessWidget {
       autofocus: autofocus,
       onSubmitted: onSubmitted,
       cursorColor: MdColors.accent,
-      style: const TextStyle(fontSize: 14, color: MdColors.textPrimary),
+      style: TextStyle(fontSize: 14, color: MdColors.primaryText(context)),
       decoration: InputDecoration(
         isDense: true,
         hintText: hint,
-        hintStyle: const TextStyle(fontSize: 14, color: MdColors.textTertiary),
+        hintStyle: TextStyle(fontSize: 14, color: MdColors.mutedText(context)),
         filled: true,
-        fillColor: Colors.white,
+        fillColor:
+            MdColors.adaptive(context, Colors.white, MdColors.darkSurface),
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        enabledBorder: border(const Color(0x18000000)),
-        focusedBorder: border(const Color(0xFF7DAAF0)),
+        enabledBorder: border(MdColors.adaptive(
+            context, const Color(0x18000000), MdColors.darkOutline)),
+        focusedBorder: border(MdColors.focusBorder),
       ),
     );
   }

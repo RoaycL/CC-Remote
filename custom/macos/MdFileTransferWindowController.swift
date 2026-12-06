@@ -78,7 +78,6 @@ final class MdFileTransferWindowController {
         let hosted = NSHostingView(rootView: MdSwiftFileTransfer(model: model) {
             [weak self] action in self?.perform(action)
         })
-        hosted.appearance = NSAppearance(named: .aqua)
         hosted.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(hosted)
         NSLayoutConstraint.activate([

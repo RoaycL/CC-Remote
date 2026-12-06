@@ -17,8 +17,10 @@ import 'floating_ball.dart';
 import 'security_panel.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
+import '../theme.dart';
 
-const myDeskSessionBarColor = Color(0xffe9ecf1);
+Color myDeskSessionBarColor(BuildContext context) =>
+    MdColors.adaptive(context, const Color(0xffe9ecf1), MdColors.darkRaised);
 const _titleColor = Color(0xff28313d);
 
 // UU 4.50's session bar is 40 high on Windows and macOS (measured; see
@@ -47,7 +49,9 @@ class MyDeskSessionTitleBar extends StatelessWidget {
       final ffi = session.connected.value;
 
       return DefaultTextStyle(
-        style: TextStyle(fontSize: _font, color: _titleColor),
+        style: TextStyle(
+            fontSize: _font,
+            color: MdColors.adaptive(context, _titleColor, MdColors.darkText)),
         child: Row(
           children: [
             if (!isMacOS)
@@ -124,7 +128,8 @@ class _SecurityShield extends StatelessWidget {
               type: MaterialType.transparency,
               child: InkWell(
                 borderRadius: BorderRadius.circular(5),
-                hoverColor: Colors.black.withAlpha(13),
+                hoverColor: MdColors.adaptive(
+                    context, Colors.black.withAlpha(13), MdColors.darkBorder),
                 onTap: open ? () => showMdSecurityPanel(anchor, ffi) : null,
                 child: Padding(
                   padding:
@@ -146,7 +151,10 @@ class _SecurityShield extends StatelessWidget {
                           style: TextStyle(
                               fontSize: _smallFont,
                               height: 1.2,
-                              color: const Color(0xff646a73)),
+                              color: MdColors.adaptive(
+                                  context,
+                                  const Color(0xff646a73),
+                                  MdColors.darkSecondary)),
                         ),
                       ],
                     ],
@@ -239,7 +247,9 @@ class _MonitorTabsState extends State<_MonitorTabs> {
           selected: selected,
           button: true,
           child: Material(
-            color: selected ? Colors.white : const Color(0xffe0e4eb),
+            color: MdColors.isMacDark(context)
+                ? (selected ? MdColors.darkControl : MdColors.darkRaised)
+                : (selected ? Colors.white : const Color(0xffe0e4eb)),
             borderRadius: radius,
             child: InkWell(
               onTap: onTap,

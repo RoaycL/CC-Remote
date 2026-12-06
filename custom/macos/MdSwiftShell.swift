@@ -12,7 +12,7 @@ private final class MdSwiftShellSidebar: MdDimmable, MdShellSidebarPart {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = MdShellStyle.sidebarBg.cgColor
+        paletteBackground = MdShellStyle.sidebarBg
         if #available(macOS 13, *) { hosting.sizingOptions = [] }
         list.addSubview(hosting)
         scroll.drawsBackground = false
@@ -165,8 +165,8 @@ private struct MdSwiftSidebarRow: View {
                 .offset(x: label.minX, y: label.minY)
             if count > 0 {
                 HStack(spacing: 3) {
-                    mdSwiftShellGlyph(glyph, MdShellStyle.accent)
-                    mdSwiftLabel("\(count)", 11, MdShellStyle.accent, weight: .semibold).fixedSize()
+                    mdSwiftShellGlyph(glyph, MdPalette.accentText)
+                    mdSwiftLabel("\(count)", 11, MdPalette.accentText, weight: .semibold).fixedSize()
                 }
                 .frame(width: badge.width, height: badge.height)
                 .background(Capsule().fill(Color(MdShellStyle.accentSoft)))
@@ -182,7 +182,7 @@ private struct MdSwiftSidebarRow: View {
     @ViewBuilder
     private func itemGlyph(kind: String, online: Bool) -> some View {
         if kind == "grid" {
-            mdSwiftShellGlyph(MdShellStyle.symbol("square.grid.2x2.fill", 17), MdShellStyle.accent)
+            mdSwiftShellGlyph(MdShellStyle.symbol("square.grid.2x2.fill", 17), MdPalette.accentText)
         } else {
             let fill = kind == "device" && !online ? MdShellStyle.offlineTile : MdShellStyle.accent
             let glyph = MdShellStyle.symbol(row.values["symbol"] as? String ?? "desktopcomputer", 11,
@@ -241,7 +241,7 @@ private final class MdSwiftShellBar: MdDimmable, MdShellBarPart {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.white.cgColor
+        paletteBackground = MdPalette.surface
         more.bezelStyle = .recessed
         more.showsBorderOnlyWhileMouseInside = true
         more.imagePosition = .imageOnly
@@ -336,7 +336,7 @@ private struct MdSwiftBarHeading: View, Equatable {
         let width = pillWidth
         let left: CGFloat = online ? 20 : 13
         return ZStack(alignment: .topLeading) {
-            Capsule().fill(Color(NSColor(md: online ? 0x262626 : 0xEAEAEA)))
+            Capsule().fill(Color(online ? MdPalette.statusOn : NSColor(md: 0xEAEAEA)))
             if online {
                 Circle().fill(Color(MdShellStyle.online)).frame(width: 6, height: 6).offset(x: 10, y: 7)
             }

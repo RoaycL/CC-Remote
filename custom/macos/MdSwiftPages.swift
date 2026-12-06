@@ -213,7 +213,7 @@ private struct MdSwiftDetailView: View {
                         Color(NSColor(md: 0xEBEBEB)).frame(height: 1)
                         tools(state, width: width)
                     }
-                    .background(Color.white)
+                    .background(Color(MdPalette.surface))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(NSColor(md: 0xEBEBEB))))
                     .shadow(color: .black.opacity(0.04), radius: 10, y: 2)
@@ -281,7 +281,7 @@ private struct MdSwiftDeviceHero: View {
                 } else {
                     MdSwiftPreviewGradient(platform: platform).allowsHitTesting(false)
                 }
-                if !online { Color.white.opacity(0.22) }
+                if !online { Color(MdPalette.wallpaperMask) }
                 if !canWake && wallpaper == nil {
                     mdSwiftDeviceGlyph(MdDevicePage.platformSymbol(platform), size: 52)
                         .foregroundColor(.white.opacity(0.45)).frame(width: 72, height: 72)
@@ -398,7 +398,7 @@ private struct MdSwiftDeviceSessions: View {
                     .padding(.leading, 16).padding(.trailing, 12)
             }
         }
-        .background(Color.white)
+        .background(Color(MdPalette.surface))
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(NSColor(md: 0xD6EDFF))))
     }
@@ -411,16 +411,16 @@ private struct MdSwiftDeviceSessions: View {
             Button(action: { expanded.toggle() }) {
                 HStack(spacing: 0) {
                     mdSwiftDeviceGlyph("display", size: 15, weight: .medium)
-                        .foregroundColor(Color(MdShellStyle.accent)).frame(width: 18, height: 18)
+                        .foregroundColor(Color(MdPalette.accentText)).frame(width: 18, height: 18)
                         .padding(.trailing, 10)
-                    mdSwiftLabel(sessions["title"] as? String ?? "", 16, MdShellStyle.accent, weight: .bold)
+                    mdSwiftLabel(sessions["title"] as? String ?? "", 16, MdPalette.accentText, weight: .bold)
                         .fixedSize()
                     Color(MdShellStyle.accent).opacity(0.3).frame(width: 1, height: 14)
                         .padding(.horizontal, 12)
-                    mdSwiftLabel(sessions["headline"] as? String ?? "", 14, MdShellStyle.accent)
+                    mdSwiftLabel(sessions["headline"] as? String ?? "", 14, MdPalette.accentText)
                     Spacer(minLength: width + 20)
                     mdSwiftDeviceGlyph(expanded ? "chevron.up" : "chevron.down", size: 12, weight: .semibold)
-                        .foregroundColor(Color(MdShellStyle.accent)).frame(width: 26, height: 26)
+                        .foregroundColor(Color(MdPalette.accentText)).frame(width: 26, height: 26)
                 }
                 .padding(.leading, 16).padding(.trailing, 12).frame(height: 44)
                 .contentShape(Rectangle())
@@ -489,7 +489,7 @@ private struct MdSwiftSessionRows: View {
     }
 
     private func tag(_ text: String, filled: Bool) -> some View {
-        mdSwiftLabel(text, 11, filled ? MdShellStyle.accent : MdShellStyle.textSecondary)
+        mdSwiftLabel(text, 11, filled ? MdPalette.accentText : MdShellStyle.textSecondary)
             .fixedSize().padding(.horizontal, 4).frame(height: 18)
             .background(RoundedRectangle(cornerRadius: 2)
                 .fill(filled ? Color(MdShellStyle.accentSoft) : Color.clear))
@@ -569,7 +569,7 @@ private struct MdSwiftAccountView: View {
                     .frame(width: max(0, min(mdSwiftLabelWidth(handle, size: 12) + 2, width - retryWidth)), height: 16)
                 if let retry = retry {
                     Button(action: { send("retry", nil) }) {
-                        mdSwiftLabel(retry, 12, MdShellStyle.accent)
+                        mdSwiftLabel(retry, 12, MdPalette.accentText)
                     }
                     .buttonStyle(PlainButtonStyle())
                 }
@@ -621,7 +621,7 @@ private struct MdSwiftAccountView: View {
                 HStack(spacing: 6) {
                     mdSwiftLabel(row["label"] as? String ?? "", 14, weight: .medium)
                     if let tag = row["tag"] as? String {
-                        mdSwiftLabel(tag, 10.5, MdShellStyle.accent).fixedSize()
+                        mdSwiftLabel(tag, 10.5, MdPalette.accentText).fixedSize()
                             .padding(.horizontal, 5).frame(height: 16)
                             .background(RoundedRectangle(cornerRadius: 4).fill(Color(MdShellStyle.accentSoft)))
                     }
@@ -666,7 +666,7 @@ private struct MdSwiftAccountLink: View {
     @State private var hovering = false
 
     var body: some View {
-        let trailing = hovering ? MdShellStyle.accent : MdShellStyle.textMuted
+        let trailing = hovering ? MdPalette.accentText : MdShellStyle.textMuted
         Button(action: action) {
             HStack(spacing: 0) {
                 mdSwiftAccountGlyph(row["symbol"] as? String ?? "lock", dim: false).padding(.trailing, 14)
@@ -688,7 +688,7 @@ private struct MdSwiftAccountLink: View {
 @available(macOS 11, *)
 private func mdSwiftAccountGlyph(_ symbol: String, dim: Bool) -> some View {
     mdSwiftDeviceGlyph(symbol, size: 13, weight: .medium)
-        .foregroundColor(Color(dim ? MdShellStyle.offlineTile : MdShellStyle.accent))
+        .foregroundColor(Color(dim ? MdShellStyle.offlineTile : MdPalette.accentText))
         .frame(width: 28, height: 28)
         .background(RoundedRectangle(cornerRadius: 7)
             .fill(Color(dim ? NSColor(md: 0xF0F1F3) : MdShellStyle.accentSoft)))

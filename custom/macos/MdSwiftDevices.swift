@@ -294,7 +294,7 @@ private struct MdSwiftDevicesView: View {
     private func tipCard(_ tip: [String: String]) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: "info.circle.fill").font(.system(size: 14))
-                .foregroundColor(Color(MdShellStyle.accent))
+                .foregroundColor(Color(MdPalette.accentText))
                 .frame(width: 16, height: 19)
             VStack(alignment: .leading, spacing: 4) {
                 Text(tip["title"] ?? "").font(.system(size: 14, weight: .semibold))
@@ -375,7 +375,7 @@ private struct MdSwiftDeviceCard: View {
                             .foregroundColor(Color(MdShellStyle.text)).lineLimit(1)
                         if let tag = row.data["tag"] as? String {
                             Text(tag).font(.system(size: 11, weight: .medium))
-                                .foregroundColor(Color(MdShellStyle.accent))
+                                .foregroundColor(Color(MdPalette.accentText))
                                 .padding(.horizontal, 6).frame(height: 18)
                                 .background(RoundedRectangle(cornerRadius: 4).fill(Color(MdShellStyle.accentSoft)))
                         }

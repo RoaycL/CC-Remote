@@ -18,6 +18,7 @@ import 'auto_unlock_ui.dart';
 import 'floating_ball.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
+import '../theme.dart';
 import '../native/md_remote_panels.dart';
 
 // Windows: UU 4.50 Windows control-center menu, measured 1:1 from the client
@@ -66,6 +67,16 @@ final _menuStyle = MenuStyle(
   ),
 );
 
+MenuStyle _menuStyleFor(bool dark) => dark
+    ? _menuStyle.copyWith(
+        backgroundColor: const WidgetStatePropertyAll(MdColors.darkRaised),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+          side: const BorderSide(color: MdColors.darkOutline, width: 0.5),
+          borderRadius: BorderRadius.circular(12),
+        )),
+      )
+    : _menuStyle;
+
 bool _active(Set<WidgetState> states) =>
     states.contains(WidgetState.hovered) ||
     states.contains(WidgetState.focused) ||
@@ -92,6 +103,17 @@ final _itemStyle = ButtonStyle(
       borderRadius: BorderRadius.all(Radius.circular(_mac ? 6 : 4)))),
   textStyle: WidgetStatePropertyAll(TextStyle(fontSize: _mac ? 13 : 14)),
 );
+
+ButtonStyle _itemStyleFor(bool dark) => dark
+    ? _itemStyle.copyWith(
+        foregroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return MdColors.darkDisabled;
+          }
+          return _active(states) ? Colors.white : MdColors.darkText;
+        }),
+      )
+    : _itemStyle;
 
 /// The menu is built as a node tree: macOS hands it to a native NSMenu (as
 /// UU Mac does), Windows renders it with the UU Windows metrics below.
@@ -180,7 +202,10 @@ class _Hint extends StatelessWidget {
     return Text(text,
         style: TextStyle(
             fontSize: _mac ? 13 : 14,
-            color: _mac && fg == Colors.white ? Colors.white : _menuHint));
+            color: _mac && fg == Colors.white
+                ? Colors.white
+                : MdColors.adaptive(
+                    context, _menuHint, MdColors.darkSecondary)));
   }
 }
 
@@ -193,8 +218,9 @@ class _Chevron extends StatelessWidget {
     final fg = DefaultTextStyle.of(context).style.color;
     return CustomPaint(
         size: _mac ? const Size(6, 9) : const Size(6, 12),
-        painter: _ChevronPainter(
-            _mac && fg == Colors.white ? Colors.white : _menuArrow));
+        painter: _ChevronPainter(_mac && fg == Colors.white
+            ? Colors.white
+            : MdColors.adaptive(context, _menuArrow, MdColors.darkSecondary)));
   }
 }
 
@@ -371,15 +397,16 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
   @override
   Widget build(BuildContext context) {
     _watchAutoUnlock();
+    final dark = MdColors.isMacDark(context);
     return MenuAnchor(
       childFocusNode: _focusNode,
       onClose: () => _focusNode.unfocus(
         disposition: UnfocusDisposition.previouslyFocusedChild,
       ),
       consumeOutsideTap: true,
-      style: _menuStyle.copyWith(alignment: Alignment.bottomRight),
+      style: _menuStyleFor(dark).copyWith(alignment: Alignment.bottomRight),
       alignmentOffset: const Offset(0, 3),
-      menuChildren: _items().map(_widget).toList(),
+      menuChildren: _items().map((node) => _widget(node, dark)).toList(),
       builder: (_, controller, __) =>
           KeyedSubtree(key: _anchorKey, child: _button(controller)),
     );
@@ -387,6 +414,7 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
 
   Widget _button(MenuController controller) {
     final open = controller.isOpen || _nativeOpen;
+    final dark = MdColors.isMacDark(context);
     // Windows title bar: flat icon + label like the native/UU chrome; the
     // floating (fullscreen) and macOS variants keep the filled pill.
     final flat = isWindows && !widget.floating;
@@ -405,12 +433,14 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
     return TextButton(
       focusNode: _focusNode,
       style: TextButton.styleFrom(
-        foregroundColor: const Color(0xff232933),
+        foregroundColor: dark ? MdColors.darkText : const Color(0xff232933),
         backgroundColor: flat
             ? (open ? const Color(0x14000000) : null)
             : widget.floating
                 ? const Color(0xeef7f8fa)
-                : const Color(0xffdfe2e5),
+                : dark
+                    ? MdColors.darkControl
+                    : const Color(0xffdfe2e5),
         minimumSize: flat ? const Size(84, 28) : const Size(74, 22),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         padding: EdgeInsets.symmetric(horizontal: flat ? 10 : 8),
@@ -468,8 +498,10 @@ _Sub _submenu(String label, IconData icon, List<_Node> children) =>
 /// Section title inside a submenu (键盘 / 鼠标 / 麦克风).
 _Header _header(String label) => _Header(label);
 
-Widget _widget(_Node node) => switch (node) {
-      _Sep() => _sepWidget,
+Widget _widget(_Node node, bool dark) => switch (node) {
+      _Sep() => dark
+          ? const Divider(indent: 31, endIndent: 17, color: MdColors.darkBorder)
+          : _sepWidget,
       _Header(:final label) => Padding(
           padding: _mac
               ? const EdgeInsets.fromLTRB(31, 6, 14, 2)
@@ -478,20 +510,20 @@ Widget _widget(_Node node) => switch (node) {
               style: TextStyle(
                   fontSize: _mac ? 11 : 12,
                   fontWeight: FontWeight.w600,
-                  color: _menuSubtle)),
+                  color: dark ? MdColors.darkSecondary : _menuSubtle)),
         ),
       _Sub(:final label, :final icon, :final children) => _row(SubmenuButton(
-          style: _itemStyle,
-          menuStyle: _menuStyle,
+          style: _itemStyleFor(dark),
+          menuStyle: _menuStyleFor(dark),
           alignmentOffset: _mac ? const Offset(6, -4) : const Offset(4, -3),
           leadingIcon: _lead(
               _mac ? null : Icon(icon, size: _menuIcon, color: _menuText)),
           trailingIcon: const _Chevron(),
-          menuChildren: children.map(_widget).toList(),
+          menuChildren: children.map((node) => _widget(node, dark)).toList(),
           child: Text(label),
         )),
       _Item(subtitle: final String subtitle) => _row(MenuItemButton(
-          style: _itemStyle.copyWith(
+          style: _itemStyleFor(dark).copyWith(
             minimumSize: WidgetStatePropertyAll(
                 _mac ? const Size(0, 40) : const Size(268, 46)),
             padding: WidgetStatePropertyAll(EdgeInsets.only(
@@ -512,7 +544,9 @@ Widget _widget(_Node node) => switch (node) {
                         color: DefaultTextStyle.of(context).style.color ==
                                 Colors.white
                             ? Colors.white
-                            : _menuSubtle)),
+                            : dark
+                                ? MdColors.darkSecondary
+                                : _menuSubtle)),
               ),
             ],
           ),
@@ -527,8 +561,8 @@ Widget _widget(_Node node) => switch (node) {
       ) =>
         _row(MenuItemButton(
           style: color == null || !_mac
-              ? _itemStyle
-              : _itemStyle.copyWith(
+              ? _itemStyleFor(dark)
+              : _itemStyleFor(dark).copyWith(
                   foregroundColor: WidgetStateProperty.resolveWith(
                       (states) => _active(states) ? Colors.white : color)),
           // UU: Windows marks the chosen option with a bullet, macOS with a

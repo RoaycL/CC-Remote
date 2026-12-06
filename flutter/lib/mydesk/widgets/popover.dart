@@ -34,13 +34,17 @@ class MdGlass extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final r = BorderRadius.circular(radius);
+    final dark = MdColors.isMacDark(context);
+    final surface = dark ? MdColors.darkRaised : Colors.white;
     if (!glass) {
       return Container(
         padding: padding,
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: surface,
           borderRadius: r,
-          border: Border.all(color: borderColor ?? MdColors.cardBorder),
+          border: Border.all(
+              color: borderColor ??
+                  (dark ? MdColors.darkBorder : MdColors.cardBorder)),
           boxShadow: const [
             BoxShadow(
                 color: Color(0x1F000000), blurRadius: 24, offset: Offset(0, 8)),
@@ -71,11 +75,14 @@ class MdGlass extends StatelessWidget {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  Colors.white.mdAlpha(0.80),
-                  Colors.white.mdAlpha(0.66),
+                  surface.mdAlpha(0.80),
+                  surface.mdAlpha(0.66),
                 ],
               ),
-              border: Border.all(color: Colors.white.mdAlpha(0.75), width: 1),
+              border: Border.all(
+                  color:
+                      dark ? MdColors.darkOutline : Colors.white.mdAlpha(0.75),
+                  width: 1),
             ),
             child: child,
           ),
@@ -209,14 +216,19 @@ class _MdMenuItemState extends State<MdMenuItem> {
     final glass = mdGlassPlatform;
     final enabled = widget.onTap != null;
     final fg = !enabled
-        ? MdColors.actionDisabled
-        : (widget.color ?? MdColors.textPrimary);
+        ? MdColors.adaptive(
+            context, MdColors.actionDisabled, MdColors.darkDisabled)
+        : (widget.color ?? MdColors.primaryText(context));
     final bg = !enabled
         ? Colors.transparent
         : _down
-            ? Colors.black.mdAlpha(glass ? 0.09 : 0.07)
+            ? MdColors.adaptive(context,
+                Colors.black.mdAlpha(glass ? 0.09 : 0.07), MdColors.darkOutline)
             : _hover
-                ? Colors.black.mdAlpha(glass ? 0.06 : 0.045)
+                ? MdColors.adaptive(
+                    context,
+                    Colors.black.mdAlpha(glass ? 0.06 : 0.045),
+                    MdColors.darkBorder)
                 : Colors.transparent;
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
@@ -269,7 +281,10 @@ class MdMenuDivider extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
         child: Container(
           height: 1,
-          color: Colors.black.mdAlpha(mdGlassPlatform ? 0.08 : 0.06),
+          color: MdColors.adaptive(
+              context,
+              Colors.black.mdAlpha(mdGlassPlatform ? 0.08 : 0.06),
+              MdColors.darkBorder),
         ),
       );
 }

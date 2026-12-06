@@ -9,14 +9,6 @@
 // Metrics are UU Mac 4.50's main window (sidebar F9F9F9, 36-pitch rows,
 // 224×34 E5E5E5 selection, 50×20 status pill, 38-high toolbar capsule).
 
-private extension NSColor {
-    convenience init(md hex: UInt32, alpha: CGFloat = 1) {
-        self.init(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
-                  green: CGFloat((hex >> 8) & 0xFF) / 255,
-                  blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
-    }
-}
-
 private enum MdShellStyle {
     static let sidebarWidth: CGFloat = 240
     static let barHeight: CGFloat = 52
@@ -24,11 +16,11 @@ private enum MdShellStyle {
     static let selected = NSColor(md: 0xE5E5E5)
     static let hover = NSColor(md: 0xEDEDED)
     static let divider = NSColor(md: 0xF3F3F3)
-    static let text = NSColor(md: 0x262626)
-    static let textSecondary = NSColor(md: 0x606266)
-    static let textMuted = NSColor(md: 0x8A8D91)
-    static let accent = NSColor(md: 0x3A7BFC)
-    static let accentSoft = NSColor(md: 0xDEEAFF)
+    static let text = MdPalette.text
+    static let textSecondary = MdPalette.secondary
+    static let textMuted = MdPalette.muted
+    static let accent = MdPalette.accent
+    static let accentSoft = MdPalette.accentWash
     static let online = NSColor(md: 0x33DD36)
     static let offlineTile = NSColor(md: 0xB0B3B8)
 
@@ -71,7 +63,7 @@ private final class MdCenteredTextField: NSTextField {
 
 /// Views of the shell move the window on a drag over empty space, and a
 /// double click there does what the system title-bar setting says.
-private class MdDragView: NSView {
+private class MdDragView: MdPaletteView {
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
 
@@ -89,7 +81,7 @@ private class MdDragView: NSView {
 }
 
 /// A clickable area with hover tracking and a hand cursor.
-private class MdHotView: NSView {
+private class MdHotView: MdPaletteView {
     var onClick: (() -> Void)?
     var onHover: ((Bool) -> Void)?
     private(set) var hovering = false
@@ -142,7 +134,7 @@ final class MdShellController: NSViewController {
         if #available(macOS 11, *), MdShellController.swiftUIPages { return MdSwiftShellBar() }
         return MdShellBar()
     }()
-    private let barLine = NSView()
+    private let barLine = MdPaletteView()
     /// Native page under the (then transparent) Flutter view.
     fileprivate let pageHost = MdPageHost()
     private var page: MdNativePage?
@@ -212,7 +204,7 @@ final class MdShellController: NSViewController {
             root.addSubview(part)
         }
         barLine.wantsLayer = true
-        barLine.layer?.backgroundColor = MdShellStyle.divider.cgColor
+        barLine.paletteBackground = MdShellStyle.divider
         sidebar.shell = self
         bar.shell = self
     }
@@ -430,7 +422,7 @@ private final class MdShellSidebar: MdDimmable, MdShellSidebarPart {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = MdShellStyle.sidebarBg.cgColor
+        paletteBackground = MdShellStyle.sidebarBg
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -498,7 +490,7 @@ private final class MdShellSidebar: MdDimmable, MdShellSidebarPart {
     }
 }
 
-private final class MdFlippedView: NSView {
+private final class MdFlippedView: MdPaletteView {
     override var isFlipped: Bool { true }
 }
 
@@ -527,7 +519,7 @@ private final class MdSectionRow: MdHotView {
 
 private final class MdItemRow: MdHotView {
     private let selected: Bool
-    private let background = NSView()
+    private let background = MdPaletteView()
 
     init(_ item: [String: Any]) {
         selected = item["selected"] as? Bool == true
@@ -542,10 +534,10 @@ private final class MdItemRow: MdHotView {
         let kind = item["kind"] as? String ?? "device"
         let online = item["online"] as? Bool == true
         if kind == "device", online {
-            let dot = NSView(frame: NSRect(x: 29, y: 15, width: 6, height: 6))
+            let dot = MdPaletteView(frame: NSRect(x: 29, y: 15, width: 6, height: 6))
             dot.wantsLayer = true
             dot.layer?.cornerRadius = 3
-            dot.layer?.backgroundColor = MdShellStyle.online.cgColor
+            dot.paletteBackground = MdShellStyle.online
             addSubview(dot)
         }
         addSubview(Self.icon(item, kind: kind, online: online))
@@ -572,7 +564,7 @@ private final class MdItemRow: MdHotView {
 
     private func paint() {
         let color: NSColor? = selected ? MdShellStyle.selected : (hovering ? MdShellStyle.hover : nil)
-        background.layer?.backgroundColor = color?.cgColor
+        background.paletteBackground = color
     }
 
     /// UU: 22-point platform tiles at x 42; blue when online, grey when not.
@@ -582,14 +574,14 @@ private final class MdItemRow: MdHotView {
         case "grid":
             let view = NSImageView(frame: frame)
             view.image = MdShellStyle.symbol("square.grid.2x2.fill", 17)
-            view.contentTintColor = MdShellStyle.accent
+            view.contentTintColor = MdPalette.accentText
             return view
         default:
-            let tile = NSView(frame: frame.insetBy(dx: 1, dy: 1))
+            let tile = MdPaletteView(frame: frame.insetBy(dx: 1, dy: 1))
             tile.wantsLayer = true
             tile.layer?.cornerRadius = 5
-            tile.layer?.backgroundColor = (kind == "device" && !online
-                ? MdShellStyle.offlineTile : MdShellStyle.accent).cgColor
+            tile.paletteBackground = (kind == "device" && !online
+                ? MdShellStyle.offlineTile : MdShellStyle.accent)
             let glyph = NSImageView(frame: NSRect(x: 2, y: 2, width: 16, height: 16))
             glyph.image = MdShellStyle.symbol(item["symbol"] as? String ?? "desktopcomputer", 11,
                                               weight: .semibold, fallback: item["fallback"] as? String)
@@ -601,20 +593,20 @@ private final class MdItemRow: MdHotView {
 }
 
 /// 「被控中」 count next to a device someone is controlling right now.
-private final class MdBadge: NSView {
+private final class MdBadge: MdPaletteView {
     private let stack: NSStackView
 
     init(_ count: Int) {
         let icon = NSImageView()
         icon.image = MdShellStyle.symbol("rectangle.on.rectangle", 9, weight: .semibold)
-        icon.contentTintColor = MdShellStyle.accent
-        let text = MdShellStyle.label("\(count)", .systemFont(ofSize: 11, weight: .semibold), MdShellStyle.accent)
+        icon.contentTintColor = MdPalette.accentText
+        let text = MdShellStyle.label("\(count)", .systemFont(ofSize: 11, weight: .semibold), MdPalette.accentText)
         stack = NSStackView(views: [icon, text])
         stack.spacing = 3
         stack.edgeInsets = NSEdgeInsets(top: 0, left: 5, bottom: 0, right: 5)
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
+        paletteBackground = MdShellStyle.accentSoft
         layer?.cornerRadius = 9
         addSubview(stack)
     }
@@ -642,7 +634,7 @@ private final class MdBannerCard: MdCard {
         wantsLayer = true
         layer?.cornerRadius = 8
         layer?.masksToBounds = true
-        gradient.colors = [NSColor(md: 0x2678F6).cgColor, NSColor(md: 0x5397FF).cgColor]
+        gradient.colors = [MdPalette.rgb(0x2678F6).cgColor, MdPalette.rgb(0x5397FF).cgColor]
         gradient.startPoint = CGPoint(x: 0, y: 1)
         gradient.endPoint = CGPoint(x: 1, y: 0)
         layer?.addSublayer(gradient)
@@ -704,8 +696,8 @@ private final class MdNoticeCard: MdCard {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 8
-        layer?.backgroundColor = NSColor(md: 0xFFF6E5).cgColor
-        layer?.borderColor = NSColor(md: 0xF5DDB0).cgColor
+        paletteBackground = NSColor(md: 0xFFF6E5)
+        paletteBorder = NSColor(md: 0xF5DDB0)
         layer?.borderWidth = 1
         icon.image = MdShellStyle.symbol("arrow.down.circle", 13, weight: .semibold)
         icon.contentTintColor = NSColor(md: 0xB26B00)
@@ -785,10 +777,9 @@ private final class MdPillButton: MdHotView {
 
     private func paint() {
         let hot = hovering && enabled
-        let color = primary
-            ? NSColor(md: hot ? 0xD98A12 : 0xE8992A)
-            : (hot ? NSColor.black.withAlphaComponent(0.08) : NSColor.clear)
-        layer?.backgroundColor = color.withAlphaComponent(color.alphaComponent * (enabled ? 1 : 0.5)).cgColor
+        paletteBackground = primary
+            ? MdPalette.color(hot ? 0xD98A12 : 0xE8992A, 0xF57C2C, alpha: enabled ? 1 : 0.5)
+            : (hot ? MdPalette.hoverOverlay : nil)
     }
 }
 
@@ -805,7 +796,7 @@ private final class MdShellBar: MdDimmable, MdShellBarPart {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.white.cgColor
+        paletteBackground = MdPalette.surface
         more.bezelStyle = .recessed
         more.showsBorderOnlyWhileMouseInside = true
         more.imagePosition = .imageOnly
@@ -878,8 +869,8 @@ private final class MdShellBar: MdDimmable, MdShellBarPart {
     }
 }
 
-private final class MdStatusPill: NSView {
-    private let dot = NSView()
+private final class MdStatusPill: MdPaletteView {
+    private let dot = MdPaletteView()
     private let text = MdShellStyle.label("", .systemFont(ofSize: 12, weight: .medium), MdShellStyle.textMuted)
     private var online = false
     override var isFlipped: Bool { true }
@@ -890,7 +881,7 @@ private final class MdStatusPill: NSView {
         layer?.cornerRadius = 10
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 3
-        dot.layer?.backgroundColor = MdShellStyle.online.cgColor
+        dot.paletteBackground = MdShellStyle.online
         [dot, text].forEach(addSubview)
     }
 
@@ -900,7 +891,7 @@ private final class MdStatusPill: NSView {
         self.online = online
         text.stringValue = value
         text.textColor = online ? .white : MdShellStyle.textMuted
-        layer?.backgroundColor = NSColor(md: online ? 0x262626 : 0xEAEAEA).cgColor
+        paletteBackground = (online ? MdPalette.statusOn : NSColor(md: 0xEAEAEA))
         dot.isHidden = !online
         needsLayout = true
     }
@@ -936,8 +927,8 @@ private final class MdToolCluster: NSView {
         } else {
             surface = content
             content.wantsLayer = true
-            content.layer?.backgroundColor = NSColor(md: 0xF4F4F4).cgColor
-            content.layer?.borderColor = NSColor(md: 0xE6E6E6).cgColor
+            content.paletteBackground = NSColor(md: 0xF4F4F4)
+            content.paletteBorder = NSColor(md: 0xE6E6E6)
             content.layer?.borderWidth = 1
         }
         super.init(frame: frame)
@@ -1006,7 +997,7 @@ private final class MdToolCluster: NSView {
         guard existing == nil else { return }
         let dot = CALayer()
         dot.name = name
-        dot.backgroundColor = NSColor(md: 0xE63E2A).cgColor
+        dot.backgroundColor = MdPalette.rgb(0xE63E2A).cgColor
         dot.cornerRadius = 3.5
         dot.zPosition = 10
         // Top-right of the glyph. NSButton is flipped, and so is its layer.
@@ -1033,17 +1024,17 @@ private final class MdToolCluster: NSView {
 
 // MARK: - Native pages
 
-private final class MdPageHost: NSView {
+private final class MdPageHost: MdPaletteView {
     override var isFlipped: Bool { true }
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.white.cgColor
+        paletteBackground = MdPalette.surface
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 }
 
-private class MdNativePage: NSView {
+private class MdNativePage: MdPaletteView {
     weak var shell: MdShellController?
     var kind: String { "" }
     override var isFlipped: Bool { true }
@@ -1055,7 +1046,7 @@ private class MdNativePage: NSView {
 /// Drags anywhere move the window (there is no title bar view above it).
 private final class MdLockPage: MdNativePage {
     override var kind: String { "lock" }
-    private let circle = NSView()
+    private let circle = MdPaletteView()
     private let glyph = NSImageView()
     private let title = MdShellStyle.label("", .systemFont(ofSize: 18, weight: .semibold), MdShellStyle.text)
     private let desc = NSTextField(wrappingLabelWithString: "")
@@ -1067,11 +1058,11 @@ private final class MdLockPage: MdNativePage {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.white.cgColor
+        paletteBackground = MdPalette.surface
         circle.wantsLayer = true
-        circle.layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
+        circle.paletteBackground = MdShellStyle.accentSoft
         circle.layer?.cornerRadius = 32
-        glyph.contentTintColor = MdShellStyle.accent
+        glyph.contentTintColor = MdPalette.accentText
         circle.addSubview(glyph)
         desc.font = .systemFont(ofSize: 12.5)
         desc.textColor = MdShellStyle.textSecondary
@@ -1171,7 +1162,7 @@ private final class MdPill: MdHotView {
     }
 
     private func paint() {
-        layer?.backgroundColor = (hovering && enabled ? hot : rest).cgColor
+        paletteBackground = (hovering && enabled ? hot : rest)
     }
 
     override func layout() {
@@ -1210,16 +1201,16 @@ private final class MdIncomingPage: MdNativePage {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.white.cgColor
+        paletteBackground = MdPalette.surface
         panel.wantsLayer = true
-        panel.layer?.backgroundColor = NSColor.white.cgColor
+        panel.paletteBackground = MdPalette.surface
         panel.layer?.borderWidth = 1
-        panel.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
+        panel.paletteBorder = NSColor(md: 0xEBEBEB)
         panel.layer?.cornerRadius = 6
         panel.layer?.masksToBounds = true
         addSubview(panel)
         hero.wantsLayer = true
-        gradient.colors = [NSColor(md: 0x2678F6).cgColor, NSColor(md: 0x5397FF).cgColor]
+        gradient.colors = [MdPalette.rgb(0x2678F6).cgColor, MdPalette.rgb(0x5397FF).cgColor]
         gradient.startPoint = CGPoint(x: 0, y: 0.5)
         gradient.endPoint = CGPoint(x: 1, y: 0.5)
         hero.layer?.addSublayer(gradient)
@@ -1325,16 +1316,16 @@ private final class MdIncomingPage: MdNativePage {
     private func card(_ row: [String: Any], frame: NSRect, busy: Bool) -> NSView {
         let card = MdFlippedView(frame: frame)
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(md: 0xF7F8FA).cgColor
+        card.paletteBackground = NSColor(md: 0xF7F8FA)
         card.layer?.cornerRadius = 6
         card.layer?.borderWidth = 1
-        card.layer?.borderColor = NSColor(md: 0xEDEFF2).cgColor
+        card.paletteBorder = NSColor(md: 0xEDEFF2)
         let tile = NSView(frame: NSRect(x: 16, y: 21, width: 40, height: 40))
         tile.wantsLayer = true
         tile.layer?.cornerRadius = 8
         tile.layer?.masksToBounds = true
         let tileGradient = CAGradientLayer()
-        tileGradient.colors = [NSColor(md: 0x5397FF).cgColor, NSColor(md: 0x2678F6).cgColor]
+        tileGradient.colors = [MdPalette.rgb(0x5397FF).cgColor, MdPalette.rgb(0x2678F6).cgColor]
         tileGradient.startPoint = CGPoint(x: 0, y: 1)
         tileGradient.endPoint = CGPoint(x: 1, y: 0)
         tileGradient.frame = tile.bounds
@@ -1368,9 +1359,9 @@ private final class MdIncomingPage: MdNativePage {
         let kindWidth = min(ceil(kind.fittingSize.width) + 2, textWidth / 2)
         kind.frame = NSRect(x: textX, y: 44, width: kindWidth, height: 16)
         card.addSubview(kind)
-        let bar = NSView(frame: NSRect(x: kind.frame.maxX + 8, y: 47, width: 1, height: 10))
+        let bar = MdPaletteView(frame: NSRect(x: kind.frame.maxX + 8, y: 47, width: 1, height: 10))
         bar.wantsLayer = true
-        bar.layer?.backgroundColor = NSColor(md: 0xD5D8DD).cgColor
+        bar.paletteBackground = NSColor(md: 0xD5D8DD)
         card.addSubview(bar)
         let duration = MdShellStyle.label(row["duration"] as? String ?? "",
                                           .monospacedDigitSystemFont(ofSize: 12, weight: .regular),
@@ -1468,7 +1459,7 @@ private class MdCardView: MdHotView {
         wantsLayer = true
         layer?.cornerRadius = 8
         layer?.borderWidth = 1
-        layer?.borderColor = NSColor(md: 0xEFEFEF).cgColor
+        paletteBorder = NSColor(md: 0xEFEFEF)
         paint()
         onHover = { [weak self] _ in self?.paint() }
     }
@@ -1477,7 +1468,7 @@ private class MdCardView: MdHotView {
 
     private func paint() {
         let hot = hovering && hoverColor != nil
-        layer?.backgroundColor = (hot ? hoverColor! : restColor).cgColor
+        paletteBackground = (hot ? hoverColor! : restColor)
     }
 
     private var pendingClick: DispatchWorkItem?
@@ -1519,7 +1510,7 @@ private final class MdIconButton: MdHotView {
         addSubview(image)
         toolTip = tooltip
         onHover = { [weak self] hot in
-            self?.layer?.backgroundColor = hot ? NSColor.black.withAlphaComponent(0.06).cgColor : nil
+            self?.paletteBackground = hot ? MdPalette.hoverOverlay : nil
         }
     }
 
@@ -1577,7 +1568,7 @@ private final class MdAllDevicesPage: MdScrollPage {
         card.hoverColor = nil
         let icon = NSImageView(frame: NSRect(x: 16, y: 15, width: 16, height: 16))
         icon.image = MdShellStyle.symbol("info.circle.fill", 14)
-        icon.contentTintColor = MdShellStyle.accent
+        icon.contentTintColor = MdPalette.accentText
         let title = MdShellStyle.label(tip["title"] as? String ?? "", .systemFont(ofSize: 14, weight: .semibold),
                                        MdShellStyle.text)
         title.frame = NSRect(x: 38, y: 14, width: width - 90, height: 19)
@@ -1622,10 +1613,10 @@ private final class MdAllDevicesPage: MdScrollPage {
         if row["canConnect"] as? Bool == true {
             card.onDoubleClick = { [weak self] in self?.send("connect", id) }
         }
-        let tile = NSView(frame: NSRect(x: 16, y: 12, width: 32, height: 32))
+        let tile = MdPaletteView(frame: NSRect(x: 16, y: 12, width: 32, height: 32))
         tile.wantsLayer = true
         tile.layer?.cornerRadius = 7
-        tile.layer?.backgroundColor = MdShellStyle.accent.cgColor
+        tile.paletteBackground = MdShellStyle.accent
         let glyph = NSImageView(frame: NSRect(x: 5, y: 5, width: 22, height: 22))
         glyph.image = MdShellStyle.symbol(row["symbol"] as? String ?? "desktopcomputer", 16, weight: .semibold,
                                           fallback: "desktopcomputer")
@@ -1650,12 +1641,12 @@ private final class MdAllDevicesPage: MdScrollPage {
         var tagWidth: CGFloat = 0
         var tag: NSView?
         if let text = row["tag"] as? String {
-            let label = MdShellStyle.label(text, .systemFont(ofSize: 11, weight: .medium), MdShellStyle.accent)
+            let label = MdShellStyle.label(text, .systemFont(ofSize: 11, weight: .medium), MdPalette.accentText)
             label.sizeToFit()
-            let box = NSView(frame: NSRect(x: 0, y: 19, width: ceil(label.frame.width) + 12, height: 18))
+            let box = MdPaletteView(frame: NSRect(x: 0, y: 19, width: ceil(label.frame.width) + 12, height: 18))
             box.wantsLayer = true
             box.layer?.cornerRadius = 4
-            box.layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
+            box.paletteBackground = MdShellStyle.accentSoft
             label.frame = NSRect(x: 6, y: (18 - label.frame.height) / 2, width: ceil(label.frame.width) + 1,
                                  height: label.frame.height)
             box.addSubview(label)
@@ -1719,8 +1710,8 @@ private final class MdOutlineButton: MdHotView {
 
     private func paint() {
         let hot = hovering && onClick != nil
-        layer?.backgroundColor = (hot ? NSColor(md: 0xF5F8FF) : .white).cgColor
-        layer?.borderColor = NSColor(md: hot ? 0xD6EDFF : 0xC3C8D0).cgColor
+        paletteBackground = (hot ? NSColor(md: 0xF5F8FF) : MdPalette.surface)
+        paletteBorder = NSColor(md: hot ? 0xD6EDFF : 0xC3C8D0)
     }
 
     override func layout() {
@@ -1804,18 +1795,18 @@ private final class MdDevicePage: MdScrollPage {
     // MARK: 被控中
 
     private func sessionsPanel(_ sessions: [String: Any], width: CGFloat) -> NSView {
-        let blue = MdShellStyle.accent
+        let blue = MdPalette.accentText
         let panel = MdFlippedView()
         panel.wantsLayer = true
-        panel.layer?.backgroundColor = NSColor.white.cgColor
+        panel.paletteBackground = MdPalette.surface
         panel.layer?.cornerRadius = 8
         panel.layer?.borderWidth = 1
-        panel.layer?.borderColor = NSColor(md: 0xD6EDFF).cgColor
+        panel.paletteBorder = NSColor(md: 0xD6EDFF)
         panel.layer?.masksToBounds = true
 
         let bar = MdHotView(frame: NSRect(x: 0, y: 0, width: width, height: 44))
         bar.wantsLayer = true
-        bar.layer?.backgroundColor = NSColor(md: 0xDEF0FF).cgColor
+        bar.paletteBackground = NSColor(md: 0xDEF0FF)
         bar.onClick = { [weak self] in
             guard let self = self else { return }
             self.sessionsOpen.toggle()
@@ -1826,9 +1817,9 @@ private final class MdDevicePage: MdScrollPage {
         icon.contentTintColor = blue
         let title = MdShellStyle.label(sessions["title"] as? String ?? "", .systemFont(ofSize: 16, weight: .bold), blue)
         title.frame = NSRect(x: 44, y: 12, width: ceil(title.fittingSize.width) + 1, height: 20)
-        let line = NSView(frame: NSRect(x: title.frame.maxX + 12, y: 15, width: 1, height: 14))
+        let line = MdPaletteView(frame: NSRect(x: title.frame.maxX + 12, y: 15, width: 1, height: 14))
         line.wantsLayer = true
-        line.layer?.backgroundColor = blue.withAlphaComponent(0.3).cgColor
+        line.paletteBackground = MdPalette.color(0x3A7BFC, 0x8CB8FF, alpha: 0.30)
         let chevron = NSImageView(frame: NSRect(x: width - 12 - 26, y: 9, width: 26, height: 26))
         chevron.image = MdShellStyle.symbol(sessionsOpen ? "chevron.up" : "chevron.down", 12, weight: .semibold)
         chevron.contentTintColor = blue
@@ -1867,16 +1858,16 @@ private final class MdDevicePage: MdScrollPage {
 
     private static func tag(_ text: String, filled: Bool) -> NSView {
         let label = MdShellStyle.label(text, .systemFont(ofSize: 11),
-                                       filled ? MdShellStyle.accent : MdShellStyle.textSecondary)
+                                       filled ? MdPalette.accentText : MdShellStyle.textSecondary)
         let size = label.fittingSize
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: ceil(size.width) + 8, height: 18))
+        let box = MdPaletteView(frame: NSRect(x: 0, y: 0, width: ceil(size.width) + 8, height: 18))
         box.wantsLayer = true
         box.layer?.cornerRadius = 2
         if filled {
-            box.layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
+            box.paletteBackground = MdShellStyle.accentSoft
         } else {
             box.layer?.borderWidth = 1
-            box.layer?.borderColor = NSColor(md: 0xC9CDD4).cgColor
+            box.paletteBorder = NSColor(md: 0xC9CDD4)
         }
         label.frame = NSRect(x: 4, y: (18 - ceil(size.height)) / 2, width: ceil(size.width), height: ceil(size.height))
         box.addSubview(label)
@@ -1885,10 +1876,10 @@ private final class MdDevicePage: MdScrollPage {
 
     private func sessionRow(_ row: [String: Any], width: CGFloat, format: String) -> NSView {
         let view = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 58))
-        let tile = NSView(frame: NSRect(x: 0, y: 9, width: 40, height: 40))
+        let tile = MdPaletteView(frame: NSRect(x: 0, y: 9, width: 40, height: 40))
         tile.wantsLayer = true
         tile.layer?.cornerRadius = 4
-        tile.layer?.backgroundColor = MdShellStyle.accent.cgColor
+        tile.paletteBackground = MdShellStyle.accent
         let glyph = NSImageView(frame: NSRect(x: 8, y: 8, width: 24, height: 24))
         glyph.image = MdShellStyle.symbol(row["symbol"] as? String ?? "pc", 18, weight: .medium, fallback: "desktopcomputer")
         glyph.contentTintColor = .white
@@ -1947,19 +1938,19 @@ private final class MdDevicePage: MdScrollPage {
         }()
         let card = MdFlippedView(frame: outer.bounds)
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor.white.cgColor
+        card.paletteBackground = MdPalette.surface
         card.layer?.cornerRadius = 8
         card.layer?.borderWidth = 1
-        card.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
+        card.paletteBorder = NSColor(md: 0xEBEBEB)
         card.layer?.masksToBounds = true
         outer.addSubview(card)
 
         let hero = heroView(state["hero"] as? [String: Any] ?? [:],
                             size: NSSize(width: width, height: heroHeight))
         card.addSubview(hero)
-        let divider = NSView(frame: NSRect(x: 0, y: heroHeight, width: width, height: 1))
+        let divider = MdPaletteView(frame: NSRect(x: 0, y: heroHeight, width: width, height: 1))
         divider.wantsLayer = true
-        divider.layer?.backgroundColor = NSColor(md: 0xEBEBEB).cgColor
+        divider.paletteBackground = NSColor(md: 0xEBEBEB)
         card.addSubview(divider)
         let row = toolRow(state, width: width)
         row.frame.origin = NSPoint(x: 0, y: heroHeight + 1)
@@ -1975,9 +1966,9 @@ private final class MdDevicePage: MdScrollPage {
         let each = tools.isEmpty ? 0 : toolsWidth / CGFloat(tools.count)
         var x: CGFloat = 0
         func separator() {
-            let sep = NSView(frame: NSRect(x: round(x), y: 12.5, width: 1, height: 18))
+            let sep = MdPaletteView(frame: NSRect(x: round(x), y: 12.5, width: 1, height: 18))
             sep.wantsLayer = true
-            sep.layer?.backgroundColor = NSColor(md: 0xF0F0F0).cgColor
+            sep.paletteBackground = NSColor(md: 0xF0F0F0)
             row.addSubview(sep)
             x += 1
         }
@@ -2038,13 +2029,13 @@ private final class MdDevicePage: MdScrollPage {
         view.layer?.addSublayer(background)
 
         func overlay(_ color: NSColor) -> NSView {
-            let layerView = NSView(frame: view.bounds)
+            let layerView = MdPaletteView(frame: view.bounds)
             layerView.wantsLayer = true
-            layerView.layer?.backgroundColor = color.cgColor
+            layerView.paletteBackground = color
             view.addSubview(layerView)
             return layerView
         }
-        if !online { _ = overlay(NSColor.white.withAlphaComponent(0.22)) }
+        if !online { _ = overlay(MdPalette.wallpaperMask) }
         if !canWake && wallpaper == nil {
             let glyph = NSImageView(frame: NSRect(x: (size.width - 72) / 2, y: (size.height - 72) / 2, width: 72, height: 72))
             glyph.image = MdShellStyle.symbol(Self.platformSymbol(hero["platform"] as? String ?? ""), 52)
@@ -2186,22 +2177,22 @@ private final class MdDevicePage: MdScrollPage {
         // Layer space is not flipped: y = 1 is the top.
         switch platform {
         case "mac":
-            layer.colors = [0x2B5DD9, 0x5F8BF0, 0xF2A65A, 0xF7C98C, 0x3A66D8].map { NSColor(md: $0).cgColor }
+            layer.colors = [0x2B5DD9, 0x5F8BF0, 0xF2A65A, 0xF7C98C, 0x3A66D8].map { MdPalette.rgb($0).cgColor }
             layer.locations = [0, 0.35, 0.62, 0.8, 1]
             layer.startPoint = CGPoint(x: 0, y: 1)
             layer.endPoint = CGPoint(x: 1, y: 0)
         case "mobile":
-            layer.colors = [0xCFE0FA, 0xA9C4F0].map { NSColor(md: $0).cgColor }
+            layer.colors = [0xCFE0FA, 0xA9C4F0].map { MdPalette.rgb($0).cgColor }
             layer.startPoint = CGPoint(x: 0.5, y: 1)
             layer.endPoint = CGPoint(x: 0.5, y: 0)
         case "linux":
-            layer.colors = [0x12343B, 0x1F6F78, 0x4FB3A9].map { NSColor(md: $0).cgColor }
+            layer.colors = [0x12343B, 0x1F6F78, 0x4FB3A9].map { MdPalette.rgb($0).cgColor }
             layer.startPoint = CGPoint(x: 0, y: 1)
             layer.endPoint = CGPoint(x: 1, y: 0)
         default:
             // Flutter RadialGradient(center (0.35, -0.1), radius 1.1).
             layer.type = .radial
-            layer.colors = [0x3D7BFF, 0x1C3FBF, 0x0B1640, 0x070B1E].map { NSColor(md: $0).cgColor }
+            layer.colors = [0x3D7BFF, 0x1C3FBF, 0x0B1640, 0x070B1E].map { MdPalette.rgb($0).cgColor }
             layer.locations = [0, 0.35, 0.75, 1]
             layer.startPoint = CGPoint(x: 0.675, y: 0.55)
             // Radius 1.1 × the short side; the preview is always 2.5 : 1.
@@ -2236,7 +2227,7 @@ private final class MdToolItem: MdHotView {
         let color = !enabled ? MdShellStyle.offlineTile : hot ? MdShellStyle.text : MdShellStyle.textSecondary
         icon.contentTintColor = color
         label?.textColor = color
-        layer?.backgroundColor = hot ? NSColor(md: 0xF8F8F8).cgColor : nil
+        paletteBackground = hot ? NSColor(md: 0xF8F8F8) : nil
     }
 
     override func layout() {
@@ -2283,7 +2274,7 @@ private final class MdFilledButton: MdHotView {
 
     private func paint() {
         let color: UInt32 = !enabled ? 0xE9ECF1 : pressed ? 0x1740B0 : hovering ? 0x275BD6 : 0x3A7BFC
-        layer?.backgroundColor = NSColor(md: color).cgColor
+        paletteBackground = NSColor(md: color)
     }
 
     override func mouseDown(with event: NSEvent) { pressed = enabled; paint() }
@@ -2306,9 +2297,9 @@ private final class MdPowerButton: MdHotView {
         super.init(frame: NSRect(x: 0, y: 0, width: 72, height: 72))
         wantsLayer = true
         layer?.cornerRadius = 36
-        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.92).cgColor
+        paletteBackground = MdPalette.powerSurface
         layer?.borderWidth = 1.5
-        layer?.borderColor = NSColor.white.cgColor
+        paletteBorder = MdPalette.surface
         shadow = {
             let shadow = NSShadow()
             shadow.shadowColor = NSColor.black.withAlphaComponent(0.12)
@@ -2318,14 +2309,14 @@ private final class MdPowerButton: MdHotView {
         }()
         let icon = NSImageView(frame: NSRect(x: 20, y: 20, width: 32, height: 32))
         icon.image = MdShellStyle.symbol("power", 26, weight: .medium)
-        icon.contentTintColor = busy ? MdShellStyle.accent.withAlphaComponent(0.55) : MdShellStyle.accent
+        icon.contentTintColor = busy ? MdPalette.accentText.withAlphaComponent(0.55) : MdPalette.accentText
         addSubview(icon)
         if busy {
             let arc = CAShapeLayer()
             arc.frame = NSRect(x: 4, y: 4, width: 64, height: 64)
             arc.path = CGPath(ellipseIn: CGRect(x: 1.25, y: 1.25, width: 61.5, height: 61.5), transform: nil)
             arc.fillColor = nil
-            arc.strokeColor = MdShellStyle.accent.cgColor
+            arc.strokeColor = MdPalette.rgb(0x3A7BFC).cgColor
             arc.lineWidth = 2.5
             arc.lineCap = .round
             arc.strokeEnd = 0.3
@@ -2339,7 +2330,7 @@ private final class MdPowerButton: MdHotView {
         }
         onHover = { [weak self] hot in
             self?.shadow?.shadowColor = NSColor.black.withAlphaComponent(hot ? 0.18 : 0.12)
-            self?.layer?.backgroundColor = NSColor.white.withAlphaComponent(hot ? 1 : 0.92).cgColor
+            self?.paletteBackground = (hot ? MdPalette.powerHover : MdPalette.powerSurface)
         }
     }
 
@@ -2365,7 +2356,7 @@ private final class MdGreyButton: MdHotView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     private func paint() {
-        layer?.backgroundColor = NSColor(md: hovering ? 0xDFE1E5 : 0xE9EBEE).cgColor
+        paletteBackground = NSColor(md: hovering ? 0xDFE1E5 : 0xE9EBEE)
     }
 
     override func layout() {
@@ -2410,16 +2401,16 @@ private final class MdFavoritesPage: MdScrollPage {
         let card = MdCardView()
         card.frame = NSRect(x: 0, y: 0, width: width, height: 56)
         card.layer?.cornerRadius = 6
-        card.layer?.borderColor = NSColor(md: 0xEBEDF0).cgColor
+        card.paletteBorder = NSColor(md: 0xEBEDF0)
         card.restColor = NSColor(md: 0xF7F8FA)
         card.hoverColor = NSColor(md: 0xF2F3F5)
         card.onClick = { [weak self] in self?.send("open", id) }
         card.onDoubleClick = { [weak self] in self?.send("connect", id) }
 
-        let tile = NSView(frame: NSRect(x: 15, y: 12, width: 32, height: 32))
+        let tile = MdPaletteView(frame: NSRect(x: 15, y: 12, width: 32, height: 32))
         tile.wantsLayer = true
         tile.layer?.cornerRadius = 6
-        tile.layer?.backgroundColor = MdShellStyle.accent.cgColor
+        tile.paletteBackground = MdShellStyle.accent
         let glyph = NSImageView(frame: NSRect(x: 5, y: 5, width: 22, height: 22))
         glyph.image = MdShellStyle.symbol(row["symbol"] as? String ?? "desktopcomputer", 15, weight: .semibold,
                                           fallback: "desktopcomputer")
@@ -2532,17 +2523,17 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     private static func card(width: CGFloat, height: CGFloat) -> MdFlippedView {
         let card = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(md: 0xFAFAFA).cgColor
+        card.paletteBackground = NSColor(md: 0xFAFAFA)
         card.layer?.cornerRadius = 8
         card.layer?.borderWidth = 1
-        card.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
+        card.paletteBorder = NSColor(md: 0xEBEBEB)
         return card
     }
 
     private static func line(_ card: NSView, y: CGFloat, width: CGFloat) {
-        let line = NSView(frame: NSRect(x: 20, y: y, width: width - 40, height: 1))
+        let line = MdPaletteView(frame: NSRect(x: 20, y: y, width: width - 40, height: 1))
         line.wantsLayer = true
-        line.layer?.backgroundColor = NSColor(md: 0xEBEBEB).cgColor
+        line.paletteBackground = NSColor(md: 0xEBEBEB)
         card.addSubview(line)
     }
 
@@ -2561,10 +2552,10 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
 
     private func setupCard(_ item: [String: Any], width: CGFloat, index: Int) -> NSView {
         let card = Self.card(width: width, height: 57)
-        let tile = NSView(frame: NSRect(x: 14, y: 14.5, width: 28, height: 28))
+        let tile = MdPaletteView(frame: NSRect(x: 14, y: 14.5, width: 28, height: 28))
         tile.wantsLayer = true
         tile.layer?.cornerRadius = 6
-        tile.layer?.backgroundColor = NSColor(md: 0xFEF3C7).cgColor
+        tile.paletteBackground = NSColor(md: 0xFEF3C7)
         let icon = NSImageView(frame: NSRect(x: 5, y: 5, width: 18, height: 18))
         icon.image = MdShellStyle.symbol(item["symbol"] as? String ?? "exclamationmark.triangle.fill", 13,
                                          fallback: "exclamationmark.triangle.fill")
@@ -2735,7 +2726,7 @@ private final class MdChip: MdHotView {
         addSubview(chevron)
         frame.size = NSSize(width: chevron.frame.maxX + 4, height: 24)
         onHover = { [weak self] hot in
-            self?.layer?.backgroundColor = hot ? NSColor.black.withAlphaComponent(0.05).cgColor : nil
+            self?.paletteBackground = hot ? MdPalette.hoverOverlay : nil
         }
     }
 
@@ -2754,7 +2745,7 @@ private final class MdSmallButton: MdHotView {
         addSubview(label)
         frame.size = NSSize(width: label.frame.maxX + 10, height: 26)
         let paint: (Bool) -> Void = { [weak self] hot in
-            self?.layer?.backgroundColor = NSColor(md: hot ? 0xDFE2E8 : 0xE9ECF1).cgColor
+            self?.paletteBackground = NSColor(md: hot ? 0xDFE2E8 : 0xE9ECF1)
         }
         paint(false)
         onHover = paint
@@ -2786,10 +2777,10 @@ private final class MdAccountPage: MdScrollPage {
     private static func card(width: CGFloat, height: CGFloat) -> MdFlippedView {
         let card = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(md: 0xFAFAFA).cgColor
+        card.paletteBackground = NSColor(md: 0xFAFAFA)
         card.layer?.cornerRadius = 8
         card.layer?.borderWidth = 1
-        card.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
+        card.paletteBorder = NSColor(md: 0xEBEBEB)
         card.layer?.masksToBounds = true
         return card
     }
@@ -2833,7 +2824,7 @@ private final class MdAccountPage: MdScrollPage {
         card.addSubview(handle)
         if let retry = state["retry"] as? String {
             let link = MdHotView()
-            let label = MdShellStyle.label(retry, .systemFont(ofSize: 12), MdShellStyle.accent)
+            let label = MdShellStyle.label(retry, .systemFont(ofSize: 12), MdPalette.accentText)
             label.frame = NSRect(x: 0, y: 0, width: ceil(label.fittingSize.width) + 1, height: 16)
             link.addSubview(label)
             link.frame = NSRect(x: handle.frame.maxX, y: 47, width: label.frame.width, height: 16)
@@ -2866,9 +2857,9 @@ private final class MdAccountPage: MdScrollPage {
         }
         for (index, row) in rows.enumerated() {
             if index > 0 {
-                let line = NSView(frame: NSRect(x: 56, y: y, width: width - 56, height: 1))
+                let line = MdPaletteView(frame: NSRect(x: 56, y: y, width: width - 56, height: 1))
                 line.wantsLayer = true
-                line.layer?.backgroundColor = NSColor(md: 0xF0F0F0).cgColor
+                line.paletteBackground = NSColor(md: 0xF0F0F0)
                 card.addSubview(line)
                 y += 1
             }
@@ -2884,13 +2875,13 @@ private final class MdAccountPage: MdScrollPage {
     }
 
     private static func glyph(_ symbol: String, dim: Bool) -> NSView {
-        let tile = NSView(frame: NSRect(x: 14, y: 13, width: 28, height: 28))
+        let tile = MdPaletteView(frame: NSRect(x: 14, y: 13, width: 28, height: 28))
         tile.wantsLayer = true
         tile.layer?.cornerRadius = 7
-        tile.layer?.backgroundColor = (dim ? NSColor(md: 0xF0F1F3) : MdShellStyle.accentSoft).cgColor
+        tile.paletteBackground = (dim ? NSColor(md: 0xF0F1F3) : MdShellStyle.accentSoft)
         let icon = NSImageView(frame: NSRect(x: 4, y: 4, width: 20, height: 20))
         icon.image = MdShellStyle.symbol(symbol, 13, weight: .medium, fallback: "desktopcomputer")
-        icon.contentTintColor = dim ? MdShellStyle.offlineTile : MdShellStyle.accent
+        icon.contentTintColor = dim ? MdShellStyle.offlineTile : MdPalette.accentText
         tile.addSubview(icon)
         return tile
     }
@@ -2909,9 +2900,9 @@ private final class MdAccountPage: MdScrollPage {
         label.frame = NSRect(x: 56, y: 17, width: value.frame.minX - 12 - 56, height: 19)
         [arrow, value, label].forEach(view.addSubview)
         let paint: (Bool) -> Void = { [weak view] hot in
-            view?.layer?.backgroundColor = hot ? NSColor(md: 0xF5F5F5).cgColor : nil
-            value.textColor = hot ? MdShellStyle.accent : MdShellStyle.textMuted
-            arrow.contentTintColor = hot ? MdShellStyle.accent : MdShellStyle.textMuted
+            view?.paletteBackground = hot ? NSColor(md: 0xF5F5F5) : nil
+            value.textColor = hot ? MdPalette.accentText : MdShellStyle.textMuted
+            arrow.contentTintColor = hot ? MdPalette.accentText : MdShellStyle.textMuted
         }
         paint(false)
         view.onHover = paint
@@ -2928,15 +2919,15 @@ private final class MdAccountPage: MdScrollPage {
         let status = MdShellStyle.label(row["status"] as? String ?? "", .systemFont(ofSize: 11.5, weight: .medium),
                                         online ? NSColor(md: 0x248A3D) : MdShellStyle.textMuted)
         let statusWidth = ceil(status.fittingSize.width) + 1
-        let chip = NSView(frame: NSRect(x: 0, y: 17, width: 8 + 6 + 5 + statusWidth + 8, height: 22))
+        let chip = MdPaletteView(frame: NSRect(x: 0, y: 17, width: 8 + 6 + 5 + statusWidth + 8, height: 22))
         chip.frame.origin.x = width - 14 - chip.frame.width
         chip.wantsLayer = true
         chip.layer?.cornerRadius = 11
-        chip.layer?.backgroundColor = NSColor(md: online ? 0xE8F8EC : 0xF0F1F3).cgColor
-        let dot = NSView(frame: NSRect(x: 8, y: 8, width: 6, height: 6))
+        chip.paletteBackground = NSColor(md: online ? 0xE8F8EC : 0xF0F1F3)
+        let dot = MdPaletteView(frame: NSRect(x: 8, y: 8, width: 6, height: 6))
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 3
-        dot.layer?.backgroundColor = (online ? MdShellStyle.online : NSColor(md: 0xD0D2D6)).cgColor
+        dot.paletteBackground = (online ? MdShellStyle.online : NSColor(md: 0xD0D2D6))
         status.frame = NSRect(x: 19, y: 3, width: statusWidth, height: 16)
         chip.addSubview(dot)
         chip.addSubview(status)
@@ -2948,12 +2939,12 @@ private final class MdAccountPage: MdScrollPage {
         var tag: NSView?
         var tagWidth: CGFloat = 0
         if let text = row["tag"] as? String {
-            let label = MdShellStyle.label(text, .systemFont(ofSize: 10.5), MdShellStyle.accent)
+            let label = MdShellStyle.label(text, .systemFont(ofSize: 10.5), MdPalette.accentText)
             let size = label.fittingSize
-            let box = NSView(frame: NSRect(x: 0, y: 11, width: ceil(size.width) + 10, height: 16))
+            let box = MdPaletteView(frame: NSRect(x: 0, y: 11, width: ceil(size.width) + 10, height: 16))
             box.wantsLayer = true
             box.layer?.cornerRadius = 4
-            box.layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
+            box.paletteBackground = MdShellStyle.accentSoft
             label.frame = NSRect(x: 5, y: (16 - ceil(size.height)) / 2, width: ceil(size.width) + 1, height: ceil(size.height))
             box.addSubview(label)
             tag = box
@@ -2991,11 +2982,11 @@ private final class MdAvatarView: MdHotView {
             face.contentsGravity = .resizeAspectFill
             layer?.addSublayer(face)
             layer?.borderWidth = 0.5
-            layer?.borderColor = NSColor.black.withAlphaComponent(0.06).cgColor
+            paletteBorder = MdPalette.hoverOverlay
         } else {
             let gradient = CAGradientLayer()
             gradient.frame = bounds
-            gradient.colors = [NSColor(md: 0x5397FF).cgColor, NSColor(md: 0x2678F6).cgColor]
+            gradient.colors = [MdPalette.rgb(0x5397FF).cgColor, MdPalette.rgb(0x2678F6).cgColor]
             gradient.startPoint = CGPoint(x: 0, y: 1)
             gradient.endPoint = CGPoint(x: 1, y: 0)
             layer?.addSublayer(gradient)
@@ -3052,7 +3043,7 @@ private final class MdNameLine: MdHotView {
         addSubview(pencil)
         frame.size = NSSize(width: pencil.frame.maxX, height: 21)
         let paint: (Bool) -> Void = { hot in
-            pencil.contentTintColor = hot ? MdShellStyle.accent : MdShellStyle.textMuted
+            pencil.contentTintColor = hot ? MdPalette.accentText : MdShellStyle.textMuted
             pencil.alphaValue = hot ? 1 : 0.45
         }
         paint(false)
@@ -3075,8 +3066,8 @@ private final class MdSignOutButton: MdHotView {
         addSubview(label)
         frame.size = NSSize(width: label.frame.maxX + 14, height: 30)
         let paint: (Bool) -> Void = { [weak self] hot in
-            self?.layer?.backgroundColor = (hot ? NSColor(md: 0xFFF1F1) : .white).cgColor
-            self?.layer?.borderColor = NSColor(md: hot ? 0xF6C9CA : 0xEBEBEB).cgColor
+            self?.paletteBackground = (hot ? NSColor(md: 0xFFF1F1) : MdPalette.surface)
+            self?.paletteBorder = NSColor(md: hot ? 0xF6C9CA : 0xEBEBEB)
             label.textColor = hot ? NSColor(md: 0xE63E2A) : MdShellStyle.textSecondary
         }
         paint(false)
@@ -3175,12 +3166,12 @@ final class MdForm: NSObject, NSTextFieldDelegate {
         let banner = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 46))
         banner.wantsLayer = true
         banner.layer?.cornerRadius = 10
-        banner.layer?.backgroundColor = MdShellStyle.accent.withAlphaComponent(0.08).cgColor
+        banner.paletteBackground = MdShellStyle.accent.withAlphaComponent(0.08)
         banner.layer?.borderWidth = 1
-        banner.layer?.borderColor = MdShellStyle.accent.withAlphaComponent(0.18).cgColor
+        banner.paletteBorder = MdShellStyle.accent.withAlphaComponent(0.18)
         let icon = NSImageView(frame: NSRect(x: 14, y: 14, width: 18, height: 18))
         icon.image = MdShellStyle.symbol("lock", 13)
-        icon.contentTintColor = MdShellStyle.accent
+        icon.contentTintColor = MdPalette.accentText
         let button = NSButton(title: lock["button"] as? String ?? "", target: self, action: #selector(controlChanged(_:)))
         button.bezelStyle = .rounded
         button.bezelColor = MdShellStyle.accent
@@ -3204,7 +3195,7 @@ final class MdForm: NSObject, NSTextFieldDelegate {
             }
             if let action = group["action"] as? [String: Any] {
                 let link = MdHotView()
-                let label = MdShellStyle.label(action["label"] as? String ?? "", .systemFont(ofSize: 12), MdShellStyle.accent)
+                let label = MdShellStyle.label(action["label"] as? String ?? "", .systemFont(ofSize: 12), MdPalette.accentText)
                 let size = ceil(label.fittingSize.width) + 1
                 label.frame = NSRect(x: 0, y: 0, width: size, height: 16)
                 link.addSubview(label)
@@ -3217,13 +3208,13 @@ final class MdForm: NSObject, NSTextFieldDelegate {
         }
         // "plain" groups (guide steps) have no card and no separators.
         let plain = group["plain"] as? Bool == true
-        let card: NSView = locked ? MdBlockingView() : MdFlippedView()
+        let card: MdPaletteView = locked ? MdBlockingView() : MdFlippedView()
         card.wantsLayer = true
         if !plain {
-            card.layer?.backgroundColor = NSColor(md: 0xFAFAFA).cgColor
+            card.paletteBackground = NSColor(md: 0xFAFAFA)
             card.layer?.cornerRadius = 8
             card.layer?.borderWidth = 0.5
-            card.layer?.borderColor = NSColor(md: 0xEBEBEB).cgColor
+            card.paletteBorder = NSColor(md: 0xEBEBEB)
         }
         var rowY: CGFloat = 0
         let rows = group["rows"] as? [[String: Any]] ?? []
@@ -3234,9 +3225,9 @@ final class MdForm: NSObject, NSTextFieldDelegate {
         }
         for (index, row) in rows.enumerated() {
             if index > 0, !plain {
-                let line = NSView(frame: NSRect(x: 10, y: rowY, width: width - 20, height: hairline))
+                let line = MdPaletteView(frame: NSRect(x: 10, y: rowY, width: width - 20, height: hairline))
                 line.wantsLayer = true
-                line.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.08).cgColor
+                line.paletteBackground = NSColor(md: 0xEFEFEF)
                 card.addSubview(line)
                 rowY += hairline
             }
@@ -3382,12 +3373,12 @@ final class MdForm: NSObject, NSTextFieldDelegate {
 
     /// A small accent chip (e.g. 可自动修复).
     private static func badge(_ text: String) -> NSView {
-        let label = MdShellStyle.label(text, .systemFont(ofSize: 10.5), MdShellStyle.accent)
+        let label = MdShellStyle.label(text, .systemFont(ofSize: 10.5), MdPalette.accentText)
         let width = ceil(label.fittingSize.width) + 10
-        let chip = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 18))
+        let chip = MdPaletteView(frame: NSRect(x: 0, y: 0, width: width, height: 18))
         chip.wantsLayer = true
         chip.layer?.cornerRadius = 4
-        chip.layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
+        chip.paletteBackground = MdShellStyle.accentSoft
         label.alignment = .center
         label.frame = NSRect(x: 0, y: 2, width: width, height: 14)
         chip.addSubview(label)
@@ -3439,10 +3430,10 @@ final class MdForm: NSObject, NSTextFieldDelegate {
     /// with a copy button (its id is "copy").
     private func stepRow(_ row: [String: Any], width: CGFloat) -> NSView {
         let view = MdFlippedView()
-        let badge = NSView(frame: NSRect(x: 2, y: 9, width: 22, height: 22))
+        let badge = MdPaletteView(frame: NSRect(x: 2, y: 9, width: 22, height: 22))
         badge.wantsLayer = true
         badge.layer?.cornerRadius = 11
-        badge.layer?.backgroundColor = MdShellStyle.accent.cgColor
+        badge.paletteBackground = MdShellStyle.accent
         let number = MdShellStyle.label("\(row["n"] as? Int ?? 0)", .systemFont(ofSize: 12, weight: .semibold), .white)
         number.alignment = .center
         number.frame = NSRect(x: 0, y: 3, width: 22, height: 16)
@@ -3469,10 +3460,10 @@ final class MdForm: NSObject, NSTextFieldDelegate {
             y += 8
             let box = MdFlippedView()
             box.wantsLayer = true
-            box.layer?.backgroundColor = NSColor(md: 0xF4F5F7).cgColor
+            box.paletteBackground = NSColor(md: 0xF4F5F7)
             box.layer?.cornerRadius = 8
             box.layer?.borderWidth = 0.5
-            box.layer?.borderColor = NSColor(md: 0xE5E6EB).cgColor
+            box.paletteBorder = NSColor(md: 0xE5E6EB)
             let label = NSTextField(wrappingLabelWithString: code)
             if #available(macOS 10.15, *) {
                 label.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -3507,12 +3498,12 @@ final class MdForm: NSObject, NSTextFieldDelegate {
         for chip in row["chips"] as? [[String: Any]] ?? [] {
             let on = chip["on"] as? Bool == true
             let label = MdShellStyle.label(chip["text"] as? String ?? "", .systemFont(ofSize: 11),
-                                           on ? MdShellStyle.accent : NSColor(md: 0x9A9DA3))
+                                           on ? MdPalette.accentText : NSColor(md: 0x9A9DA3))
             let textWidth = ceil(label.fittingSize.width)
             let tag = MdFlippedView(frame: NSRect(x: x, y: 2, width: textWidth + 12, height: 18))
             tag.wantsLayer = true
             tag.layer?.cornerRadius = 4
-            tag.layer?.backgroundColor = (on ? MdShellStyle.accentSoft : NSColor(md: 0xF0F1F3)).cgColor
+            tag.paletteBackground = (on ? MdShellStyle.accentSoft : NSColor(md: 0xF0F1F3))
             label.frame = NSRect(x: 6, y: 1, width: textWidth, height: 16)
             tag.addSubview(label)
             view.addSubview(tag)
@@ -3548,12 +3539,12 @@ final class MdForm: NSObject, NSTextFieldDelegate {
     private func captureRow(_ row: [String: Any], width: CGFloat) -> NSView {
         let view = MdFlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 110))
         let caps = row["caps"] as? [String] ?? []
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 72))
+        let box = MdPaletteView(frame: NSRect(x: 0, y: 0, width: width, height: 72))
         box.wantsLayer = true
         box.layer?.cornerRadius = 10
-        box.layer?.backgroundColor = NSColor.white.cgColor
+        box.paletteBackground = MdPalette.surface
         box.layer?.borderWidth = caps.isEmpty ? 1 : 1.5
-        box.layer?.borderColor = (caps.isEmpty ? NSColor(md: 0xE4E6EA) : MdShellStyle.accent).cgColor
+        box.paletteBorder = (caps.isEmpty ? NSColor(md: 0xE4E6EA) : MdShellStyle.accent)
         view.addSubview(box)
         if caps.isEmpty {
             let label = MdShellStyle.label(row["empty"] as? String ?? "", .systemFont(ofSize: 14), MdShellStyle.textMuted)
@@ -3562,11 +3553,11 @@ final class MdForm: NSObject, NSTextFieldDelegate {
             box.addSubview(label)
         } else {
             let views = caps.map { cap -> NSView in
-                let cell = NSView()
+                let cell = MdPaletteView()
                 cell.wantsLayer = true
                 cell.layer?.cornerRadius = 7
-                cell.layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
-                let label = MdShellStyle.label(cap, .systemFont(ofSize: 16, weight: .semibold), MdShellStyle.accent)
+                cell.paletteBackground = MdShellStyle.accentSoft
+                let label = MdShellStyle.label(cap, .systemFont(ofSize: 16, weight: .semibold), MdPalette.accentText)
                 label.alignment = .center
                 let w = max(34, ceil(label.fittingSize.width) + 20)
                 label.frame = NSRect(x: 0, y: 7, width: w, height: 20)
@@ -3632,13 +3623,13 @@ final class MdForm: NSObject, NSTextFieldDelegate {
         // A clickable picture after the field (the register captcha):
         // "image" base64 PNG, else "imageText"; a click sends "imageId".
         if row["image"] != nil || row["imageText"] != nil {
-            let button = NSButton(title: "", target: self, action: #selector(controlChanged(_:)))
+            let button = MdPaletteButton(title: "", target: self, action: #selector(controlChanged(_:)))
             button.isBordered = false
             button.wantsLayer = true
             button.layer?.cornerRadius = 5
-            button.layer?.backgroundColor = NSColor(md: 0xF4F5F7).cgColor
+            button.paletteBackground = NSColor(md: 0xF4F5F7)
             button.layer?.borderWidth = 1
-            button.layer?.borderColor = NSColor(md: 0xE4E6EA).cgColor
+            button.paletteBorder = NSColor(md: 0xE4E6EA)
             if let b64 = row["image"] as? String, let data = Data(base64Encoded: b64),
                let image = NSImage(data: data) {
                 image.size = NSSize(width: 96, height: 28)
@@ -3646,7 +3637,7 @@ final class MdForm: NSObject, NSTextFieldDelegate {
                 button.imagePosition = .imageOnly
             } else {
                 button.attributedTitle = NSAttributedString(string: row["imageText"] as? String ?? "", attributes: [
-                    .font: NSFont.systemFont(ofSize: 12), .foregroundColor: MdShellStyle.accent])
+                    .font: NSFont.systemFont(ofSize: 12), .foregroundColor: MdPalette.accentText])
             }
             button.toolTip = row["imageTip"] as? String
             button.isEnabled = row["imageEnabled"] as? Bool ?? true
@@ -3703,7 +3694,7 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 480),
                               styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        window.backgroundColor = .white
+        window.backgroundColor = MdPalette.surface
         super.init(window: window)
         window.delegate = self
         form.send = { [weak self] id, value in self?.send(id, value) }
@@ -3880,7 +3871,7 @@ final class MdFormSheet: NSObject {
         panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 200), styleMask: [.titled],
                          backing: .buffered, defer: true)
         panel.isReleasedWhenClosed = false
-        panel.backgroundColor = .white
+        panel.backgroundColor = MdPalette.surface
         super.init()
         panel.contentView = content
         scroll.drawsBackground = false
@@ -4045,7 +4036,7 @@ private extension NSView {
 }
 
 /// A view that keeps clicks from the (locked, dimmed) controls inside it.
-private final class MdBlockingView: NSView {
+private final class MdBlockingView: MdPaletteView {
     weak var unlockedRow: NSView?
 
     override var isFlipped: Bool { true }
@@ -4059,13 +4050,13 @@ private final class MdBlockingView: NSView {
 }
 
 /// A shortcut key cap (accent soft, 12-pt semibold, 22 high).
-private final class MdKeycap: NSView {
+private final class MdKeycap: MdPaletteView {
     init(_ cap: String) {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 5
-        layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
-        let label = MdShellStyle.label(cap, .systemFont(ofSize: 12, weight: .semibold), MdShellStyle.accent)
+        paletteBackground = MdShellStyle.accentSoft
+        let label = MdShellStyle.label(cap, .systemFont(ofSize: 12, weight: .semibold), MdPalette.accentText)
         label.alignment = .center
         let width = max(24, ceil(label.fittingSize.width) + 12)
         label.frame = NSRect(x: 0, y: 3, width: width, height: 16)

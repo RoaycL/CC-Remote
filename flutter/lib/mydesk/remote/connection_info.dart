@@ -156,7 +156,8 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
     return unit ? '${n.round()} ms' : '${n.round()}';
   }
 
-  static Widget _latency(String value, String label, {bool big = false}) =>
+  static Widget _latency(BuildContext context, String value, String label,
+          {bool big = false}) =>
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -172,15 +173,15 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
                       fontWeight: FontWeight.w600,
                       fontFeatures: const [FontFeature.tabularFigures()])),
               const SizedBox(width: 3),
-              const Text('ms',
-                  style:
-                      TextStyle(fontSize: 11, color: MdColors.textSecondary)),
+              Text('ms',
+                  style: TextStyle(
+                      fontSize: 11, color: MdColors.secondaryText(context))),
             ],
           ),
           const SizedBox(height: 3),
           Text(label,
-              style:
-                  const TextStyle(fontSize: 11, color: MdColors.textSecondary)),
+              style: TextStyle(
+                  fontSize: 11, color: MdColors.secondaryText(context))),
         ],
       );
 
@@ -268,7 +269,7 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
       radius: isMacOS ? 14 : 8,
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       child: DefaultTextStyle(
-        style: const TextStyle(fontSize: 12, color: MdColors.textPrimary),
+        style: TextStyle(fontSize: 12, color: MdColors.primaryText(context)),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -291,14 +292,17 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
             ]),
             const SizedBox(height: 8),
             Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              _latency(delay ?? '-', tr('当前'), big: true),
+              _latency(context, delay ?? '-', tr('当前'), big: true),
               const SizedBox(width: 18),
-              _latency(_ms(data.delayAvg, unit: false), tr('平均')),
+              _latency(context, _ms(data.delayAvg, unit: false), tr('平均')),
               const SizedBox(width: 18),
-              _latency(_ms(data.delayMax, unit: false), tr('最高')),
+              _latency(context, _ms(data.delayMax, unit: false), tr('最高')),
             ]),
             const SizedBox(height: 10),
-            const Divider(height: 1, color: Color(0x14000000)),
+            Divider(
+                height: 1,
+                color: MdColors.adaptive(
+                    context, const Color(0x14000000), MdColors.darkBorder)),
             const SizedBox(height: 6),
             for (final (k, v) in rows)
               Padding(
@@ -307,7 +311,8 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
                   SizedBox(
                     width: 84,
                     child: Text(k,
-                        style: const TextStyle(color: MdColors.textSecondary)),
+                        style:
+                            TextStyle(color: MdColors.secondaryText(context))),
                   ),
                   Expanded(
                     child: Text(v,

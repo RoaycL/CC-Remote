@@ -1,14 +1,12 @@
 // MyDesk desktop UI — design tokens.
 // Light, airy layout: grey sidebar + white content, blue accent.
 import 'package:flutter/foundation.dart'
-    show defaultTargetPlatform, TargetPlatform;
+    show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show MyTheme;
 
-/// MyDesk surfaces are always light. Wrapping them in this theme keeps the
-/// app's dark theme (followed from the OS) from leaking into text selection,
-/// popups and upstream widgets hosted inside MyDesk views.
-ThemeData mdThemeData() {
+ThemeData mdThemeData({bool dark = false}) {
+  if (dark) return mdMacDarkTheme();
   final base = MyTheme.lightTheme;
   return base.copyWith(
     textTheme: _evenLeading(base.textTheme),
@@ -85,10 +83,80 @@ TextTheme _evenLeading(TextTheme t) {
   );
 }
 
-/// Applies [mdThemeData] to [child].
-Widget mdThemed(Widget child) => Theme(data: mdThemeData(), child: child);
+ThemeData mdMacDarkTheme() {
+  final base = MyTheme.darkTheme;
+  return base.copyWith(
+    colorScheme: base.colorScheme.copyWith(
+      primary: MdColors.accent,
+      secondary: MdColors.darkAccentText,
+      surface: MdColors.darkSurface,
+      background: MdColors.darkSurface,
+      onSurface: MdColors.darkText,
+      error: MdColors.darkDanger,
+    ),
+    scaffoldBackgroundColor: MdColors.darkSurface,
+    canvasColor: MdColors.darkSurface,
+    cardColor: MdColors.darkRaised,
+    dialogBackgroundColor: MdColors.darkRaised,
+    dividerColor: MdColors.darkBorder,
+    hoverColor: MdColors.darkBorder,
+    inputDecorationTheme:
+        base.inputDecorationTheme.copyWith(fillColor: MdColors.darkRaised),
+    popupMenuTheme: base.popupMenuTheme.copyWith(color: MdColors.darkRaised),
+    textTheme: _evenLeading(base.textTheme)
+        .apply(bodyColor: MdColors.darkText, displayColor: MdColors.darkText),
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: MdColors.darkAccentText,
+      selectionColor: MdColors.accent.mdAlpha(0.22),
+      selectionHandleColor: MdColors.darkAccentText,
+    ),
+  );
+}
+
+Widget mdThemed(Widget child) => Builder(
+      builder: (context) => Theme(
+        data: mdThemeData(dark: MdColors.isMacDark(context)),
+        child: child,
+      ),
+    );
 
 class MdColors {
+  static const darkSurface = Color(0xFF242429); // color-bg-0
+  static const darkRaised = Color(0xFF28282F); // color-bg-4
+  static const darkControl = Color(0xFF454752); // color-custom-button1-normal
+  static const darkControlHover =
+      Color(0xFF515461); // color-custom-button1-hover
+  static const darkText = Color(0xE0FFFFFF); // N100
+  static const darkSecondary = Color(0xA8FFFFFF); // N200
+  static const darkMuted = Color(0x70FFFFFF); // N300
+  static const darkDisabled = Color(0x38FFFFFF); // N400
+  static const darkOutline = Color(0x1FFFFFFF); // N500
+  static const darkBorder = Color(0x14FFFFFF); // N600
+  static const darkAccentText = Color(0xFF8CB8FF); // disableBrand
+  static const darkDanger = Color(0xFFFA4B5A); // Functional_Red3
+  static const focusBorder =
+      Color(0xFF7DAAF0); // color-textfield-focus-border-color
+
+  static bool isMacDark(BuildContext context) =>
+      usesDarkPalette(Theme.of(context).brightness);
+
+  static bool usesDarkPalette(Brightness brightness) =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.macOS &&
+      brightness == Brightness.dark;
+
+  static Color adaptive(BuildContext context, Color light, Color dark) =>
+      isMacDark(context) ? dark : light;
+
+  static Color primaryText(BuildContext context) =>
+      adaptive(context, textPrimary, darkText);
+
+  static Color secondaryText(BuildContext context) =>
+      adaptive(context, textSecondary, darkSecondary);
+
+  static Color mutedText(BuildContext context) =>
+      adaptive(context, textMuted, darkMuted);
+
   // Palette from UU 4.50's macOS asset catalog (named colors); its Windows
   // stylesheets use the same brand blue (rgb 58,123,252).
   static const accent = Color(0xFF3A7BFC); // Brand_Brand1

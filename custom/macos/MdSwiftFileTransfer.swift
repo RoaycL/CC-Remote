@@ -122,8 +122,8 @@ enum MdTransferAction {
 struct MdSwiftFileTransfer: View {
     @ObservedObject var model: MdFileTransferViewModel
     let send: (MdTransferAction) -> Void
-    private let background = Color(red: 237.0 / 255, green: 237.0 / 255, blue: 237.0 / 255)
-    private let border = Color(red: 229.0 / 255, green: 229.0 / 255, blue: 229.0 / 255)
+    private let background = Color(MdPalette.color(0xEDEDED, 0x242429))
+    private let border = Color(NSColor(md: 0xE5E5E5))
 
     var body: some View {
         VStack(spacing: 26) {
@@ -141,7 +141,7 @@ struct MdSwiftFileTransfer: View {
                 if !model.connection.isEmpty {
                     Text(model.connection)
                         .font(.system(size: 12))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Color(MdPalette.secondary))
                 }
             }
             queue.frame(minHeight: 110, idealHeight: 170, maxHeight: 210)
@@ -160,7 +160,8 @@ struct MdSwiftFileTransfer: View {
                 .font(.system(size: 12))
                 .padding(.horizontal, 6)
                 .frame(height: 20)
-                .background(label == "local" ? Color.gray.opacity(0.22) : Color.green.opacity(0.20))
+                .background(label == "local" ? Color(MdPalette.color(0x808080, 0xFFFFFF, alpha: 0.22))
+                            : Color(MdPalette.color(0x00FF00, 0x33DD36, alpha: 0.20)))
                 .cornerRadius(3)
         }
         .frame(maxWidth: .infinity, alignment: alignment)
@@ -171,7 +172,7 @@ struct MdSwiftFileTransfer: View {
             Label(model.label("send"), systemImage: symbol)
         }
         .disabled(!model.canSend(side))
-        .foregroundColor(model.conflictSide == side ? .accentColor : .primary)
+        .foregroundColor(Color(model.conflictSide == side ? MdPalette.accentText : MdPalette.text))
         .help(model.label(side == .local ? "destination" : "source"))
     }
 
@@ -212,7 +213,7 @@ struct MdSwiftFileTransfer: View {
             if !pane.error.isEmpty {
                 Text(pane.error)
                     .font(.system(size: 11))
-                    .foregroundColor(.red)
+                    .foregroundColor(Color(MdPalette.danger))
                     .lineLimit(2)
                     .padding(.horizontal, 8)
                     .padding(.bottom, 4)
@@ -227,10 +228,10 @@ struct MdSwiftFileTransfer: View {
         }
         .disabled(disabled)
         .frame(minWidth: 240, minHeight: 150, maxHeight: .infinity)
-        .background(Color.white)
+        .background(Color(MdPalette.surface))
         .cornerRadius(3)
         .overlay(RoundedRectangle(cornerRadius: 3)
-            .stroke(model.selectedSide == side ? Color.accentColor : border, lineWidth: 1)
+            .stroke(model.selectedSide == side ? Color(MdPalette.accent) : border, lineWidth: 1)
             .allowsHitTesting(false))
     }
 
@@ -244,7 +245,7 @@ struct MdSwiftFileTransfer: View {
                 model.label("name"), model.label("status"), model.label("size"),
                 model.label("source"), model.label("destination"),
             ]) { EmptyView() }
-            .foregroundColor(.secondary)
+            .foregroundColor(Color(MdPalette.secondary))
             Divider()
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -264,7 +265,7 @@ struct MdSwiftFileTransfer: View {
                 }
             }
         }
-        .background(Color.white)
+        .background(Color(MdPalette.surface))
         .cornerRadius(3)
         .overlay(RoundedRectangle(cornerRadius: 3).stroke(border, lineWidth: 1).allowsHitTesting(false))
     }
@@ -341,7 +342,7 @@ private struct MdTransferTable: NSViewRepresentable {
         table.rowHeight = 22
         table.intercellSpacing.height = 0
         table.style = .plain
-        table.backgroundColor = .white
+        table.backgroundColor = MdPalette.surface
         table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle

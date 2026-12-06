@@ -118,7 +118,7 @@ final class MdRemotePanel: NSObject, NSPopoverDelegate {
                         Divider().padding(.vertical, 3)
                     case "header":
                         Text(row.label).font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.secondary)
+                            .foregroundColor(Color(MdPalette.secondary))
                     case "sub":
                         DisclosureGroup(row.label) {
                             Rows(rows: row.children, choose: choose)
@@ -126,7 +126,7 @@ final class MdRemotePanel: NSObject, NSPopoverDelegate {
                         .padding(.vertical, 3)
                     case "value":
                         HStack(alignment: .firstTextBaseline) {
-                            Text(row.label).foregroundColor(.secondary)
+                            Text(row.label).foregroundColor(Color(MdPalette.secondary))
                             Spacer(minLength: 12)
                             Text(row.hint ?? "").multilineTextAlignment(.trailing)
                         }
@@ -135,7 +135,7 @@ final class MdRemotePanel: NSObject, NSPopoverDelegate {
                         if let id = row.action {
                             Button(action: { choose(id) }) { item(row) }
                         } else {
-                            item(row).foregroundColor(row.checked ? .primary : .secondary)
+                            item(row).foregroundColor(Color(row.checked ? MdPalette.text : MdPalette.secondary))
                         }
                     }
                 }
@@ -145,15 +145,15 @@ final class MdRemotePanel: NSObject, NSPopoverDelegate {
 
         private func item(_ row: Row) -> some View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if row.checked { Image(systemName: "checkmark").foregroundColor(.accentColor) }
+                if row.checked { Image(systemName: "checkmark").foregroundColor(Color(MdPalette.accentText)) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.label)
                     if let subtitle = row.subtitle {
-                        Text(subtitle).font(.system(size: 11)).foregroundColor(.secondary)
+                        Text(subtitle).font(.system(size: 11)).foregroundColor(Color(MdPalette.secondary))
                     }
                 }
                 Spacer(minLength: 0)
-                if let hint = row.hint { Text(hint).foregroundColor(.secondary) }
+                if let hint = row.hint { Text(hint).foregroundColor(Color(MdPalette.secondary)) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
