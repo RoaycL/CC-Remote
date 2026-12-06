@@ -1282,6 +1282,329 @@ def patch_windows_legacy_install(overlay, slug, legacy):
                     unregister + legacy_condition + rf"reg delete HKEY_CLASSES_ROOT\\{legacy_slug} /f")
 
 
+def patch_windows_recovery(overlay):
+    overlay.literal(
+        "src/server/display_service.rs",
+        "Use live headless recovery only in the subscribed display poll",
+        '''    check_update_displays(&try_get_displays().ok()?);
+    get_displays_msg()
+}''',
+        '''    #[cfg(not(windows))]
+    check_update_displays(&try_get_displays().ok()?);
+    #[cfg(windows)]
+    {
+        let displays = try_get_displays_on_poll().ok().flatten()?;
+        check_update_displays(&displays);
+    }
+    get_displays_msg()
+}''',
+    )
+    previous_headless_poll = '''#[cfg(windows)]
+fn try_get_displays_on_poll() -> ResultType<Option<Vec<Display>>> {
+    let displays = try_get_displays()?;
+    if !virtual_display_manager::is_amyuni_idd()
+        || !no_displays(&displays)
+        || !crate::platform::is_installed()
+        || !virtual_display_manager::is_virtual_display_supported()
+    {
+        return Ok(Some(displays));
+    }
+    if TEMP_IGNORE_DISPLAYS_CHANGED.load(Ordering::Relaxed)
+        || crate::privacy_mode::is_in_privacy_mode()
+    {
+        return Ok(None);
+    }
+
+    let displays = try_get_displays_add_amyuni_headless()?;
+    // An empty snapshot would replace the controller's layout while the driver is coming up.
+    Ok((!no_displays(&displays)).then_some(displays))
+}
+
+// We can't get full control of the virtual display if we use amyuni idd.'''
+
+    overlay.literal(
+        "src/server/display_service.rs",
+        "Retry the Amyuni headless fallback on the display worker",
+        '''// We can't get full control of the virtual display if we use amyuni idd.''',
+        '''#[cfg(any(windows, test))]
+mod headless_backoff {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/custom/headless_backoff.rs"
+    ));
+}
+
+#[cfg(windows)]
+fn try_get_displays_on_poll() -> ResultType<Option<Vec<Display>>> {
+    use std::time::Instant;
+
+    static BACKOFF: Mutex<headless_backoff::HeadlessBackoff> =
+        Mutex::new(headless_backoff::HeadlessBackoff::new());
+
+    let displays = try_get_displays()?;
+    if !virtual_display_manager::is_amyuni_idd() {
+        return Ok(Some(displays));
+    }
+    let mut backoff = BACKOFF.lock().unwrap();
+    if !no_displays(&displays) {
+        backoff.reset();
+        return Ok(Some(displays));
+    }
+    if !crate::platform::is_installed() || !virtual_display_manager::is_virtual_display_supported()
+    {
+        return Ok(Some(displays));
+    }
+    if TEMP_IGNORE_DISPLAYS_CHANGED.load(Ordering::Relaxed)
+        || crate::privacy_mode::is_in_privacy_mode()
+        || !backoff.is_ready(Instant::now())
+    {
+        return Ok(None);
+    }
+
+    let displays = Display::all()?;
+    if !no_displays(&displays) {
+        backoff.reset();
+        return Ok(Some(displays));
+    }
+    log::trace!("no displays, create virtual display");
+    if let Err(e) = virtual_display_manager::plug_in_headless() {
+        backoff.failed(Instant::now());
+        hbb_common::throttled_log!(
+            Duration::from_secs(60),
+            error,
+            "plug in headless failed {}",
+            e
+        );
+        return Ok(None);
+    }
+
+    backoff.reset();
+    let displays = Display::all()?;
+    // An empty snapshot would replace the controller's layout while the driver is coming up.
+    Ok((!no_displays(&displays)).then_some(displays))
+}
+
+// We can't get full control of the virtual display if we use amyuni idd.''',
+        previous=previous_headless_poll,
+    )
+    overlay.literal(
+        "src/server/display_service.rs",
+        "Throttle the headless driver's repeated diagnostics",
+        '''        log::debug!("no displays, create virtual display");
+        if let Err(e) = virtual_display_manager::plug_in_headless() {
+            log::error!("plug in headless failed {}", e);
+        } else {''',
+        '''        log::trace!("no displays, create virtual display");
+        if let Err(e) = virtual_display_manager::plug_in_headless() {
+            hbb_common::throttled_log!(
+                Duration::from_secs(60),
+                error,
+                "plug in headless failed {}",
+                e
+            );
+        } else {''',
+    )
+    overlay.literal(
+        "src/virtual_display_manager.rs",
+        "Report repeated headless install failures through the caller's throttle",
+        '''        if let Err(e) = check_install_driver(&mut is_async) {
+            log::error!("Failed to install driver: {}", e);
+            bail!("Failed to install driver.");
+        }
+
+        plug_in_monitor_(true, is_async, Some(Duration::from_millis(3_000)))''',
+        '''        if let Err(e) = check_install_driver(&mut is_async) {
+            bail!("Failed to install driver: {e}");
+        }
+
+        plug_in_monitor_(true, is_async, Some(Duration::from_millis(3_000)))''',
+    )
+    overlay.literal(
+        "src/privacy_mode/win_topmost_window.rs",
+        "Restore the local screen even if removing the input hook fails",
+        '''        self.check_off_conn_id(conn_id)?;
+        super::win_input::unhook()?;
+        let hwnds = find_privacy_hwnds()?;''',
+        '''        self.check_off_conn_id(conn_id)?;
+        allow_err!(super::win_input::unhook());
+        let hwnds = find_privacy_hwnds()?;''',
+    )
+    overlay.literal(
+        "src/privacy_mode/win_topmost_window.rs",
+        "Reset the overlay broker if its windows disappeared before cleanup",
+        '''        let hide_result = set_privacy_windows_visible(&hwnds, false);
+        if hide_result.is_err() {''',
+        '''        let hide_result = set_privacy_windows_visible(&hwnds, false);
+        let missing_windows = self.conn_id != INVALID_PRIVACY_MODE_CONN_ID && hwnds.is_empty();
+        if hide_result.is_err() || missing_windows {''',
+    )
+    overlay.literal(
+        "src/privacy_mode/win_virtual_display.rs",
+        "Restore the local screen even if removing the input hook fails",
+        '''        self.check_off_conn_id(conn_id)?;
+        super::win_input::unhook()?;
+        let _tmp_ignore_changed_holder = crate::display_service::temp_ignore_displays_changed();''',
+        '''        self.check_off_conn_id(conn_id)?;
+        allow_err!(super::win_input::unhook());
+        let _tmp_ignore_changed_holder = crate::display_service::temp_ignore_displays_changed();''',
+    )
+    overlay.literal(
+        "src/privacy_mode/win_input.rs",
+        "Create the hook thread message queue before publishing its ID",
+        '''        unsafe {
+            match do_hook(tx.clone()) {''',
+        '''        unsafe {
+            // PostThreadMessage requires a queue, which must exist before do_hook signals.
+            PeekMessageA(
+                std::mem::MaybeUninit::<MSG>::uninit().as_mut_ptr(),
+                NULL as _,
+                WM_USER,
+                WM_USER,
+                PM_NOREMOVE,
+            );
+            match do_hook(tx.clone()) {''',
+    )
+    overlay.literal(
+        "src/privacy_mode/win_input.rs",
+        "Keep an exiting hook thread from clearing its replacement",
+        '''            *CUR_HOOK_THREAD_ID.lock().unwrap() = 0;
+        }
+    });''',
+        '''            let mut cur_hook_thread_id = CUR_HOOK_THREAD_ID.lock().unwrap();
+            if *cur_hook_thread_id == GetCurrentThreadId() {
+                *cur_hook_thread_id = 0;
+            }
+        }
+    });''',
+    )
+    overlay.literal(
+        "src/privacy_mode/win_input.rs",
+        "Release the hook registration once its exit is queued",
+        '''        let cur_hook_thread_id = CUR_HOOK_THREAD_ID.lock().unwrap();
+        if *cur_hook_thread_id != 0 {
+            if FALSE == PostThreadMessageA(*cur_hook_thread_id, WM_USER_EXIT_HOOK, 0, 0) {
+                bail!(
+                    "Failed to post message to exit hook, error {}",
+                    Error::last_os_error()
+                );
+            }
+        }''',
+        '''        let mut cur_hook_thread_id = CUR_HOOK_THREAD_ID.lock().unwrap();
+        if *cur_hook_thread_id != 0 {
+            if FALSE == PostThreadMessageA(*cur_hook_thread_id, WM_USER_EXIT_HOOK, 0, 0) {
+                bail!(
+                    "Failed to post message to exit hook, error {}",
+                    Error::last_os_error()
+                );
+            }
+            *cur_hook_thread_id = 0;
+        }''',
+    )
+    overlay.literal(
+        "src/platform/mod.rs",
+        "Include the session handoff decision and its platform-independent tests",
+        '''#[cfg(windows)]
+pub mod windows;''',
+        '''#[cfg(windows)]
+pub mod windows;
+
+#[cfg(any(windows, test))]
+mod windows_session_recovery {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/custom/windows_session_recovery.rs"
+    ));
+}''',
+    )
+    port_forward_query = "async { ipc::get_port_forward_session_count(1000).await.unwrap_or(0) },"
+    cached_port_forward_query = "port_forward_probe.has_active(session_id),"
+    overlay.literal(
+        "src/platform/windows.rs",
+        "Share a port forward probe across both automatic handoff checks",
+        '''    let mut stored_usid = None;
+    loop {''',
+        '''    let mut stored_usid = None;
+    let mut port_forward_probe = super::windows_session_recovery::PortForwardProbe::default();
+    loop {''',
+    )
+    previous_automatic_handoff = '''            // https://github.com/rustdesk/rustdesk/discussions/10039
+            if let Some(next) = super::windows_session_recovery::automatic_server_target(
+                session_id,
+                current_active_session,
+                false,
+                async { ipc::get_port_forward_session_count(1000).await.unwrap_or(0) },
+            )
+            .await
+            {
+                let new_process = launch_server(next, true).await.unwrap_or(NULL);
+                if !h_process.is_null() && unsafe { CloseHandle(h_process) } == FALSE {
+                    log::warn!(
+                        "Failed to close previous server handle: {}",
+                        io::Error::last_os_error()
+                    );
+                }
+                h_process = new_process;
+                session_id = next;
+            }'''
+    overlay.literal(
+        "src/platform/windows.rs",
+        "Defer the automatic session assignment until port forwards release it",
+        '''            if session_id != current_active_session {
+                session_id = current_active_session;
+                // https://github.com/rustdesk/rustdesk/discussions/10039
+                let count = ipc::get_port_forward_session_count(1000).await.unwrap_or(0);
+                if count == 0 {
+                    h_process = launch_server(session_id, true).await.unwrap_or(NULL);
+                }
+            }''',
+        previous_automatic_handoff.replace(port_forward_query, cached_port_forward_query),
+        previous=previous_automatic_handoff,
+    )
+    previous_idle_handoff = '''                    if tmp == u32::MAX {
+                        continue;
+                    }
+                    let next = super::windows_session_recovery::automatic_server_target(
+                        session_id,
+                        tmp,
+                        stored_usid == Some(session_id),
+                        async { ipc::get_port_forward_session_count(1000).await.unwrap_or(0) },
+                    )
+                    .await;
+                    let mut close_sent = false;
+                    if let Some(next) = next {
+                        log::info!("session changed from {} to {}", session_id, next);
+                        session_id = next;
+                        send_close_async("").await.ok();
+                        close_sent = true;
+                    }'''
+    overlay.literal(
+        "src/platform/windows.rs",
+        "Keep the previous session while a tunnel defers the idle handoff",
+        '''                    if tmp == 0xFFFFFFFF {
+                        continue;
+                    }
+                    let mut close_sent = false;
+                    if tmp != session_id && stored_usid != Some(session_id) {
+                        log::info!("session changed from {} to {}", session_id, tmp);
+                        session_id = tmp;
+                        let count = ipc::get_port_forward_session_count(1000).await.unwrap_or(0);
+                        if count == 0 {
+                            send_close_async("").await.ok();
+                            close_sent = true;
+                        }
+                    }''',
+        previous_idle_handoff.replace(port_forward_query, cached_port_forward_query),
+        previous=previous_idle_handoff,
+    )
+    overlay.literal(
+        "src/platform/windows.rs",
+        "Retry a replacement worker if its first launch fails",
+        '''                        match launch_server(session_id, !close_sent).await {''',
+        '''                        h_process = NULL;
+                        match launch_server(session_id, !close_sent).await {''',
+    )
+
+
 def patch_linux(overlay, brand):
     name, app_id, docs = (brand[key] for key in ("app_name", "linux_app_id", "docs_url"))
     slug = name.lower()
@@ -6335,6 +6658,7 @@ def main():
         patch_md_legacy_dialogs(overlay)
         patch_md_setup_page(overlay)
         patch_windows(overlay, brand)
+        patch_windows_recovery(overlay)
         patch_windows_setup(overlay)
         patch_linux(overlay, brand)
         patch_updater(overlay)
