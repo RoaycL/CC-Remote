@@ -146,6 +146,7 @@ struct WinuiState {
   HWND sidebar_hwnd = nullptr;
   HWND topbar_hwnd = nullptr;
   HWND page_hwnd = nullptr;
+  std::unordered_set<HWND> session_windows;
 
   HMODULE windowing_core_owned = nullptr;
   ContentPreTranslateMessageFn content_pretranslate = nullptr;
@@ -1934,13 +1935,19 @@ void EmitSheetEvent(std::string_view sheet_token,
   EmitEvent("sheetEvent", json);
 }
 
-void EmitAlertResult(int64_t request_id,
+void EmitAlertResult(HWND owner_hwnd,
+                     int64_t request_id,
                      bool ok,
                      int button,
                      std::string_view text,
                      bool checked) {
   std::string json = "{\"requestId\":";
   json += std::to_string(request_id);
+  if (owner_hwnd) {
+    json += ",\"ownerHwnd\":";
+    json += std::to_string(
+        static_cast<int64_t>(reinterpret_cast<uintptr_t>(owner_hwnd)));
+  }
   json += ",\"ok\":";
   json += ok ? "true" : "false";
   if (ok) {
@@ -1955,11 +1962,17 @@ void EmitAlertResult(int64_t request_id,
   EmitEvent("alertResult", json);
 }
 
-void EmitMenuResult(int64_t request_id,
+void EmitMenuResult(HWND owner_hwnd,
+                    int64_t request_id,
                     bool ok,
                     const int64_t* chosen_id) {
   std::string json = "{\"requestId\":";
   json += std::to_string(request_id);
+  if (owner_hwnd) {
+    json += ",\"ownerHwnd\":";
+    json += std::to_string(
+        static_cast<int64_t>(reinterpret_cast<uintptr_t>(owner_hwnd)));
+  }
   json += ",\"ok\":";
   json += ok ? "true" : "false";
   if (ok) {
@@ -1972,6 +1985,12 @@ void EmitMenuResult(int64_t request_id,
   }
   json.push_back('}');
   EmitEvent("menuResult", json);
+}
+
+bool IsSessionWindowRegistered(HWND owner_hwnd) {
+  return owner_hwnd != nullptr &&
+         g_state.session_windows.find(owner_hwnd) !=
+             g_state.session_windows.end();
 }
 
 MUX::XamlRoot GetMainPageXamlRoot() {
@@ -2114,6 +2133,7 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
   }
 
   DetachIslands();
+  g_state.session_windows.clear();
 
   try {
     winrt::Microsoft::UI::WindowId host_id =
@@ -2402,6 +2422,7 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
   }
 
   DetachIslands();
+  g_state.session_windows.clear();
   return nullptr;
 }
 
@@ -2604,15 +2625,103 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       return AllocUtf8(CloseFormSheet(args) ? "true" : "false");
     }
 
-    if (name == "alert") {
-      if (!g_state.initialized || !g_state.host_hwnd) {
+    auto parse_owner_hwnd = [](const MdJsonValue& args,
+                               bool* out_specified = nullptr) -> HWND {
+      if (out_specified) {
+        *out_specified = false;
+      }
+      if (!args.IsObject()) {
+        return nullptr;
+      }
+      const MdJsonValue* v = args.Find("ownerHwnd");
+      if (!v || !v->IsNumber()) {
+        return nullptr;
+      }
+      if (out_specified) {
+        *out_specified = true;
+      }
+      int64_t raw = v->AsInt(0);
+      if (raw == 0) {
+        return nullptr;
+      }
+      return reinterpret_cast<HWND>(static_cast<uintptr_t>(raw));
+    };
+
+    auto resolve_target_hwnd = [&](const MdJsonValue& args) -> HWND {
+      bool specified = false;
+      HWND explicit_hwnd = parse_owner_hwnd(args, &specified);
+      if (!specified) {
+        return g_state.host_hwnd;
+      }
+      if (!explicit_hwnd || !IsWindow(explicit_hwnd)) {
+        return nullptr;
+      }
+      if (explicit_hwnd == g_state.host_hwnd ||
+          g_state.session_windows.find(explicit_hwnd) !=
+              g_state.session_windows.end()) {
+        return explicit_hwnd;
+      }
+      return nullptr;
+    };
+
+    if (name == "sessionRegister") {
+      if (!g_state.initialized) {
         return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
       }
       MdJsonValue args;
       if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
         return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
       }
-      return AllocUtf8(ShowNativeAlert(args)
+      HWND owner = parse_owner_hwnd(args);
+      if (!owner || !IsWindow(owner) || owner == g_state.host_hwnd) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_hwnd\"}");
+      }
+      g_state.session_windows.insert(owner);
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "sessionUnregister") {
+      MdJsonValue args;
+      if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
+        HWND owner = parse_owner_hwnd(args);
+        if (owner) {
+          g_state.session_windows.erase(owner);
+          CleanupWindowDialogs(owner);
+        }
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "sessionCapabilities") {
+      if (!g_state.initialized) {
+        return AllocUtf8("{}");
+      }
+      MdJsonValue args;
+      if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
+        return AllocUtf8("{}");
+      }
+      HWND owner = parse_owner_hwnd(args);
+      if (!owner || !IsWindow(owner) ||
+          g_state.session_windows.find(owner) ==
+              g_state.session_windows.end()) {
+        return AllocUtf8("{}");
+      }
+      return AllocUtf8("{\"alert\":true,\"menu\":true,\"toast\":true}");
+    }
+
+    if (name == "alert") {
+      if (!g_state.initialized) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
+      }
+      MdJsonValue args;
+      if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      HWND owner = resolve_target_hwnd(args);
+      if (!owner) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"unavailable\"}");
+      }
+      return AllocUtf8(ShowNativeAlert(owner, args)
                            ? "{\"ok\":true}"
                            : "{\"ok\":false,\"error\":\"unavailable\"}");
     }
@@ -2622,32 +2731,47 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       if (json_args) {
         MdJsonParse(json_args, &args);
       }
-      DismissNativeAlerts(args);
+      bool specified = false;
+      HWND owner = parse_owner_hwnd(args, &specified);
+      if (!specified) {
+        owner = g_state.host_hwnd;
+      }
+      if (owner) {
+        DismissNativeAlerts(owner, args);
+      }
       return AllocUtf8("{\"ok\":true}");
     }
 
     if (name == "popUpMenu") {
-      if (!g_state.initialized || !g_state.host_hwnd) {
+      if (!g_state.initialized) {
         return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
       }
       MdJsonValue args;
       if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
         return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
       }
-      return AllocUtf8(ShowNativePopUpMenu(args)
+      HWND owner = resolve_target_hwnd(args);
+      if (!owner) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"unavailable\"}");
+      }
+      return AllocUtf8(ShowNativePopUpMenu(owner, args)
                            ? "{\"ok\":true}"
                            : "{\"ok\":false,\"error\":\"unavailable\"}");
     }
 
     if (name == "toast") {
-      if (!g_state.initialized || !g_state.host_hwnd) {
+      if (!g_state.initialized) {
         return AllocUtf8("false");
       }
       MdJsonValue args;
       if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
         return AllocUtf8("false");
       }
-      return AllocUtf8(ShowNativeToast(args) ? "true" : "false");
+      HWND owner = resolve_target_hwnd(args);
+      if (!owner) {
+        return AllocUtf8("false");
+      }
+      return AllocUtf8(ShowNativeToast(owner, args) ? "true" : "false");
     }
 
     if (name == "settingsShow") {
@@ -2679,7 +2803,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
     }
 
     if (name == "ping") {
-      std::string reply = "{\"ok\":true,\"phase\":\"W4\",\"attached\":";
+      std::string reply = "{\"ok\":true,\"phase\":\"W5\",\"attached\":";
       reply += (g_state.sidebar_hwnd && g_state.topbar_hwnd && g_state.page_hwnd)
                    ? "true"
                    : "false";
@@ -2689,6 +2813,8 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       reply += g_state.shell_on ? "true" : "false";
       reply += ",\"settingsOpen\":";
       reply += IsSettingsWindowOpen() ? "true" : "false";
+      reply += ",\"sessionWindows\":";
+      reply += std::to_string(g_state.session_windows.size());
       reply += "}";
       return AllocUtf8(reply);
     }
@@ -2761,6 +2887,7 @@ MD_WINUI_API void md_winui_shutdown(void) {
   g_state.event_ctx = nullptr;
 
   DetachIslands();
+  g_state.session_windows.clear();
 
   if (g_state.xaml_manager) {
     try {

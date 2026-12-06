@@ -17,6 +17,7 @@ import 'auto_unlock_ui.dart';
 import 'floating_ball.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
+import '../native/md_native.dart';
 
 // Windows: UU 4.50 Windows control-center menu, measured 1:1 from the client
 // and its /control/menu/new_menu_*.svg assets (20x20 icons, 6x12 arrow):
@@ -305,7 +306,7 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
       setState(() => _sessionItems = const []);
     }
     ffi?.inputModel.enterOrLeave(false);
-    if (_mac && await _openNative()) return;
+    if (mdNativeMenusAvailable && await _openNative()) return;
     if (!mounted) return;
     _focusNode.requestFocus();
     controller.open();
@@ -345,7 +346,7 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
     final items = _native(_items(), actions);
     setState(() => _nativeOpen = true);
     try {
-      final chosen = await _nativeChannel.invokeMethod<int>('popUpMenu', {
+      final chosen = await mdNativeChannel.invokeMethod<int>('popUpMenu', {
         'items': items,
         'anchor': [rect.left, rect.top, rect.right, rect.bottom],
         'align':
@@ -544,7 +545,33 @@ Widget _widget(_Node node) => switch (node) {
         )),
     };
 
-/// Serialises the tree for the native NSMenu; ids index into [actions].
+/// Maps control-center Material icons to SF Symbol names that md_symbols.h
+/// renders with Segoe Fluent Icons / Segoe MDL2 Assets on Windows.
+String? _winMenuSymbol(IconData? icon) {
+  if (icon == null) return null;
+  if (icon == Icons.monitor_outlined) return 'display';
+  if (icon == Icons.zoom_in) return 'magnifyingglass';
+  if (icon == Icons.skip_next) return 'arrow.right';
+  if (icon == Icons.image_outlined) return 'photo';
+  if (icon == Icons.crop_square) return 'rectangle.on.rectangle';
+  if (icon == Icons.volume_up_outlined) return 'speaker.wave.2';
+  if (icon == Icons.shield_outlined) return 'shield';
+  if (icon == Icons.keyboard_outlined) return 'keyboard';
+  if (icon == Icons.build_outlined) return 'wrench';
+  if (icon == Icons.tune) return 'slider.horizontal.3';
+  if (icon == Icons.lock_open_rounded) return 'lock.open';
+  if (icon == Icons.password_rounded) return 'key';
+  if (icon == Icons.visibility_off_outlined) return 'eye.slash';
+  if (icon == Icons.more_horiz) return 'ellipsis';
+  if (icon == Icons.fullscreen) return 'arrow.up.left.and.arrow.down.right';
+  if (icon == Icons.fullscreen_exit) {
+    return 'arrow.down.right.and.arrow.up.left';
+  }
+  if (icon == Icons.logout) return 'rectangle.portrait.and.arrow.right';
+  return null;
+}
+
+/// Serialises the tree for the native popup menu; ids index into [actions].
 List<Map<String, Object?>> _native(
         List<_Node> nodes, List<VoidCallback> actions) =>
     [
@@ -552,9 +579,11 @@ List<Map<String, Object?>> _native(
         switch (node) {
           _Sep() => {'t': 'sep'},
           _Header(:final label) => {'t': 'header', 'label': label},
-          _Sub(:final label, :final children) => {
+          _Sub(:final label, :final icon, :final children) => {
               't': 'sub',
               'label': label,
+              if (isWindows && _winMenuSymbol(icon) != null)
+                'symbol': _winMenuSymbol(icon),
               'children': _native(children, actions)
             },
           _Item() => {
@@ -564,6 +593,10 @@ List<Map<String, Object?>> _native(
                   : (actions..add(node.onPressed!)).length - 1,
               'label': node.label,
               'enabled': node.onPressed != null,
+              if (isWindows &&
+                  node.checked == null &&
+                  _winMenuSymbol(node.icon) != null)
+                'symbol': _winMenuSymbol(node.icon),
               if (node.checked == true) 'checked': true,
               if (node.hint != null) 'hint': node.hint,
               if (node.subtitle != null) 'subtitle': node.subtitle,
@@ -571,8 +604,6 @@ List<Map<String, Object?>> _native(
             },
         },
     ];
-
-const _nativeChannel = MethodChannel('mydesk/native');
 
 _Item _toggle(String label, TToggleMenu menu) => _item(
       label,

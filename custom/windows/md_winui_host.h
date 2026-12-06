@@ -15,9 +15,14 @@
 
 #include "md_winui/md_winui.h"
 
-// Dynamically loads md_winui.dll and hosts the WinUI 3 shell islands (sidebar
-// + top bar) beside the Flutter child HWND. Any failure degrades cleanly to
-// pure Flutter. Compiled with /W4 /WX and _HAS_EXCEPTIONS=0.
+namespace flutter {
+class FlutterViewController;
+}  // namespace flutter
+
+// Dynamically loads md_winui.dll once per process and hosts the WinUI 3 shell
+// islands (sidebar + top bar + page) in the main window, plus per-HWND alert,
+// popup menu, and toast channels in session windows. Any failure degrades
+// cleanly to pure Flutter. Compiled with /W4 /WX and _HAS_EXCEPTIONS=0.
 class MdWinuiHost {
  public:
   static constexpr UINT kWmEvent = WM_APP + 0x101;
@@ -46,9 +51,23 @@ class MdWinuiHost {
   static bool JsonToEncodable(std::string_view json,
                               flutter::EncodableValue* out);
 
-  // Attempts to load md_winui.dll, initialize WinUI 3, and attach the shell
-  // islands to |host_hwnd|. Islands start collapsed until SetShellActive(true).
-  // Returns false on opt-out or any failure without leaving state.
+  // Registers the "mydesk/native" channel (capabilities, alert, dismissAlerts,
+  // popUpMenu, toast) for a desktop_multi_window session window against the
+  // process-wide md_winui.dll runtime. Safe no-op on opt-out or old/missing DLL.
+  static bool AttachSessionWindow(flutter::FlutterViewController* controller,
+                                  const wchar_t* app_name);
+
+  // Pre-translates Win32 messages for any active WinUI island/dialog/menu in
+  // the process (main shell, settings, or session-window alerts/menus).
+  static bool PreTranslateGlobalMessage(MSG* msg);
+
+  // Tears down the process-wide md_winui.dll runtime and any remaining session
+  // registrations. Safe and idempotent to call on application exit.
+  static void ShutdownGlobalRuntime();
+
+  // Attempts to load md_winui.dll (once per process), initialize WinUI 3, and
+  // attach the shell islands to |host_hwnd|. Islands start collapsed until
+  // SetShellActive(true). Returns false on opt-out or any failure.
   bool Attach(HWND host_hwnd,
               const wchar_t* app_name,
               const char* display_name_utf8 = nullptr);
@@ -102,30 +121,17 @@ class MdWinuiHost {
     std::string payload;
   };
 
-  static void OnWinuiEvent(const char* event_name,
-                           const char* json_payload,
-                           void* ctx);
+  static void OnRuntimeEvent(const char* event_name,
+                             const char* json_payload,
+                             void* ctx);
+  void EnqueueEvent(const char* event_name, const char* json_payload);
 
-  HMODULE module_ = nullptr;
   HWND host_hwnd_ = nullptr;
   HWND sidebar_hwnd_ = nullptr;
   HWND topbar_hwnd_ = nullptr;
   HWND page_hwnd_ = nullptr;
   bool shell_active_ = false;
   bool page_active_ = false;
-
-  md_winui_init_fn init_fn_ = nullptr;
-  md_winui_attach_fn attach_fn_ = nullptr;
-  md_winui_topbar_hwnd_fn topbar_hwnd_fn_ = nullptr;
-  md_winui_page_hwnd_fn page_hwnd_fn_ = nullptr;
-  md_winui_layout_fn layout_fn_ = nullptr;
-  md_winui_layout_shell_fn layout_shell_fn_ = nullptr;
-  md_winui_layout_page_fn layout_page_fn_ = nullptr;
-  md_winui_set_event_callback_fn set_event_callback_fn_ = nullptr;
-  md_winui_call_fn call_fn_ = nullptr;
-  md_winui_free_fn free_fn_ = nullptr;
-  md_winui_pretranslate_fn pretranslate_fn_ = nullptr;
-  md_winui_shutdown_fn shutdown_fn_ = nullptr;
 
   std::mutex events_mutex_;
   std::vector<PendingEvent> pending_events_;

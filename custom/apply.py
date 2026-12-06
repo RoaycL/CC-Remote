@@ -8547,6 +8547,50 @@ def patch_windows_native(overlay, brand):
         '    return false;\n'
         '  }'
     )
+    w4_on_create = w2_on_create.replace(
+        '        if (is_visible) {\n'
+        '          HWND focused = GetFocus();\n'
+        '          if (focused &&\n'
+        '              (focused == flutter_hwnd || IsChild(flutter_hwnd, focused))) {\n'
+        '            HWND page_hwnd = winui_host_->PageHwnd();\n'
+        '            SetFocus(page_hwnd ? page_hwnd : GetHandle());\n'
+        '          }\n'
+        '        }\n'
+        '        SetWindowPos(flutter_hwnd, nullptr, x, y, w, h,\n'
+        '                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);\n',
+        '        HWND focused = GetFocus();\n'
+        '        bool transfer_focus = is_visible && focused &&\n'
+        '            (focused == flutter_hwnd || IsChild(flutter_hwnd, focused));\n'
+        '        SetWindowPos(flutter_hwnd, nullptr, x, y, w, h,\n'
+        '                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);\n'
+        '        if (transfer_focus) {\n'
+        '          winui_host_->FocusNativePage();\n'
+        '        }\n',
+    )
+    w5_on_create = (
+        w4_on_create.replace(
+            'bool FlutterWindow::PreTranslateMessage(MSG* msg) const {\n'
+            '  return winui_host_ ? winui_host_->PreTranslateMessage(msg) : false;\n'
+            '}\n',
+            'bool FlutterWindow::PreTranslateMessage(MSG* msg) const {\n'
+            '  return MdWinuiHost::PreTranslateGlobalMessage(msg);\n'
+            '}\n',
+        ).replace(
+            'void FlutterWindow::ShutdownNativeShell() {\n'
+            '  if (winui_host_) {\n'
+            '    winui_host_->Shutdown();\n'
+            '    winui_host_.reset();\n'
+            '  }\n'
+            '}\n',
+            'void FlutterWindow::ShutdownNativeShell() {\n'
+            '  if (winui_host_) {\n'
+            '    winui_host_->Shutdown();\n'
+            '    winui_host_.reset();\n'
+            '  }\n'
+            '  MdWinuiHost::ShutdownGlobalRuntime();\n'
+            '}\n',
+        )
+    )
     overlay.literal(
         cpp, "construct FlutterWindow with native shell opt-in and attach island",
         'FlutterWindow::FlutterWindow(const flutter::DartProject& project)\n'
@@ -8569,27 +8613,30 @@ def patch_windows_native(overlay, brand):
         '  if (!flutter_controller_->engine() || !flutter_controller_->view()) {\n'
         '    return false;\n'
         '  }',
-        w2_on_create.replace(
-            '        if (is_visible) {\n'
-            '          HWND focused = GetFocus();\n'
-            '          if (focused &&\n'
-            '              (focused == flutter_hwnd || IsChild(flutter_hwnd, focused))) {\n'
-            '            HWND page_hwnd = winui_host_->PageHwnd();\n'
-            '            SetFocus(page_hwnd ? page_hwnd : GetHandle());\n'
-            '          }\n'
-            '        }\n'
-            '        SetWindowPos(flutter_hwnd, nullptr, x, y, w, h,\n'
-            '                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);\n',
-            '        HWND focused = GetFocus();\n'
-            '        bool transfer_focus = is_visible && focused &&\n'
-            '            (focused == flutter_hwnd || IsChild(flutter_hwnd, focused));\n'
-            '        SetWindowPos(flutter_hwnd, nullptr, x, y, w, h,\n'
-            '                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);\n'
-            '        if (transfer_focus) {\n'
-            '          winui_host_->FocusNativePage();\n'
-            '        }\n',
-        ),
-        previous=(w1_on_create, w2_on_create),
+        w5_on_create,
+        previous=(w1_on_create, w2_on_create, w4_on_create),
+    )
+    overlay.literal(
+        cpp, "register mydesk/native channel for desktop_multi_window session windows",
+        '  DesktopMultiWindowSetWindowCreatedCallback([](void *controller) {\n'
+        '    auto *flutter_view_controller =\n'
+        '        reinterpret_cast<flutter::FlutterViewController *>(controller);\n'
+        '    auto *registry = flutter_view_controller->engine();\n'
+        '    TextureRgbaRendererPluginCApiRegisterWithRegistrar(\n'
+        '        registry->GetRegistrarForPlugin("TextureRgbaRendererPlugin"));\n'
+        '    FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(\n'
+        '        registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));\n'
+        '  });',
+        '  DesktopMultiWindowSetWindowCreatedCallback([](void *controller) {\n'
+        '    auto *flutter_view_controller =\n'
+        '        reinterpret_cast<flutter::FlutterViewController *>(controller);\n'
+        '    auto *registry = flutter_view_controller->engine();\n'
+        '    TextureRgbaRendererPluginCApiRegisterWithRegistrar(\n'
+        '        registry->GetRegistrarForPlugin("TextureRgbaRendererPlugin"));\n'
+        '    FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(\n'
+        '        registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));\n'
+        f'    MdWinuiHost::AttachSessionWindow(flutter_view_controller, L"{name}");\n'
+        '  });',
     )
     w1_channel = (
         '  native_channel_ = std::make_unique<flutter::MethodChannel<>>(\n'
@@ -9280,6 +9327,29 @@ def patch_windows_native(overlay, brand):
         '\n'
         '  window.ShutdownNativeShell();\n'
         '  ::CoUninitialize();',
+    )
+
+    main_dart = "flutter/lib/main.dart"
+    session_imp = "import 'package:flutter_hbb/desktop/screen/desktop_remote_screen.dart';\n"
+    overlay.literal(
+        main_dart, "import Windows session-window native capability probe",
+        session_imp,
+        session_imp +
+        "import 'package:flutter_hbb/mydesk/native/md_native.dart' show mdNativeProbeSessionWindow; // MYDESK_UI\n",
+    )
+    overlay.literal(
+        main_dart, "probe Windows native capabilities once per session window engine",
+        'void runMultiWindow(\n'
+        '  Map<String, dynamic> argument,\n'
+        '  String appType,\n'
+        ') async {\n'
+        '  await initEnv(appType);\n',
+        'void runMultiWindow(\n'
+        '  Map<String, dynamic> argument,\n'
+        '  String appType,\n'
+        ') async {\n'
+        '  await initEnv(appType);\n'
+        '  await mdNativeProbeSessionWindow(); // MYDESK_UI\n',
     )
 
 

@@ -131,14 +131,17 @@ void EmitSettingsEvent(std::string_view id,
 void EmitSheetEvent(std::string_view sheet_token,
                     std::string_view id,
                     std::string_view raw_json_value = {});
-void EmitAlertResult(int64_t request_id,
+void EmitAlertResult(HWND owner_hwnd,
+                     int64_t request_id,
                      bool ok,
                      int button = -1,
                      std::string_view text = {},
                      bool checked = false);
-void EmitMenuResult(int64_t request_id,
+void EmitMenuResult(HWND owner_hwnd,
+                    int64_t request_id,
                     bool ok,
                     const int64_t* chosen_id = nullptr);
+bool IsSessionWindowRegistered(HWND owner_hwnd);
 MUX::XamlRoot GetMainPageXamlRoot();
 bool GetVisibleMenuAnchor(MUX::FrameworkElement* out_element, HWND* out_hwnd);
 void NotifyMainModalStateChanged();
@@ -164,12 +167,13 @@ void ShutdownSettingsWindow();
 bool ShowFormSheet(const MdJsonValue& state);
 void UpdateFormSheet(const MdJsonValue& state);
 bool CloseFormSheet(const MdJsonValue& args);
-bool ShowNativeAlert(const MdJsonValue& args);
-void DismissNativeAlerts(const MdJsonValue& args);
-bool ShowNativePopUpMenu(const MdJsonValue& args);
-bool ShowNativeToast(const MdJsonValue& args);
+bool ShowNativeAlert(HWND owner_hwnd, const MdJsonValue& args);
+void DismissNativeAlerts(HWND owner_hwnd, const MdJsonValue& args);
+bool ShowNativePopUpMenu(HWND owner_hwnd, const MdJsonValue& args);
+bool ShowNativeToast(HWND owner_hwnd, const MdJsonValue& args);
 bool IsMainModalDialogOpen();
 bool IsAnyDialogWindowOpen();
+void CleanupWindowDialogs(HWND owner_hwnd);
 void OnSettingsWindowClosing();
 void OnMainShellDeactivated();
 void ShutdownDialogs();

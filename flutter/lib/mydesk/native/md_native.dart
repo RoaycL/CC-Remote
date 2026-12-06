@@ -19,9 +19,9 @@ bool get mdNativeAvailable => (isMacOS || isWindows) && !isWeb && !_mdNativeOff(
 Map<String, bool>? _capabilities;
 Future<Map<String, bool>>? _capabilitiesProbe;
 
-/// Probes the native side once for W4 capabilities (sheet, alert, menu, toast).
-/// Old Windows DLLs and Windows session windows (which do not host md_winui.dll)
-/// resolve to an empty map so Flutter fallbacks stay unchanged.
+/// Probes the native side once for W4/W5 capabilities (sheet, alert, menu,
+/// toast). Old Windows DLLs, opt-out configs, or unattached windows resolve to
+/// an empty map so Flutter fallbacks stay unchanged.
 Future<Map<String, bool>> mdNativeProbeCapabilities() {
   if (!isWindows || !mdNativeAvailable) {
     return Future<Map<String, bool>>.value(const {});
@@ -42,6 +42,17 @@ Future<Map<String, bool>> mdNativeProbeCapabilities() {
     _capabilities = map;
     return map;
   }();
+}
+
+/// Probes native capabilities once for a Windows session window engine
+/// (remote desktop, file transfer, port forward, terminal, view camera) and
+/// enables native toasts when reported. No-op on macOS and other platforms.
+Future<void> mdNativeProbeSessionWindow() async {
+  if (!isWindows || !mdNativeAvailable) return;
+  final caps = await mdNativeProbeCapabilities();
+  if (caps['toast'] == true) {
+    mdNativeToasts = true;
+  }
 }
 
 /// Disables probed Windows W4 capabilities when the main shell falls back.

@@ -1,5 +1,11 @@
 #include "md_winui_host.h"
 
+#include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#include <flutter_plugin_registrar.h>
+#include <flutter_windows.h>
+
 #include <knownfolders.h>
 #include <shlobj.h>
 
@@ -8,6 +14,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <unordered_map>
 #include <utility>
 
 namespace {
@@ -573,6 +581,609 @@ bool IsPointInHwnd(HWND hwnd, POINT screen_pt) {
   return PtInRect(&rect, screen_pt) != FALSE;
 }
 
+bool IsOkReply(const std::string& reply) {
+  return reply == "true" || reply.find("\"ok\":true") != std::string::npos;
+}
+
+int64_t HwndToInt64(HWND hwnd) {
+  return static_cast<int64_t>(reinterpret_cast<uintptr_t>(hwnd));
+}
+
+std::string MakeOwnerHwndJson(HWND owner_hwnd) {
+  return std::string("{\"ownerHwnd\":") +
+         std::to_string(HwndToInt64(owner_hwnd)) + "}";
+}
+
+HWND ExtractOwnerHwndFromJson(const char* json_payload) {
+  if (!json_payload) {
+    return nullptr;
+  }
+  std::string_view sv(json_payload);
+  constexpr std::string_view kKey = "\"ownerHwnd\":";
+  size_t pos = sv.find(kKey);
+  if (pos == std::string_view::npos) {
+    return nullptr;
+  }
+  pos += kKey.size();
+  while (pos < sv.size() &&
+         (sv[pos] == ' ' || sv[pos] == '\t' || sv[pos] == '\r' ||
+          sv[pos] == '\n')) {
+    ++pos;
+  }
+  if (pos >= sv.size()) {
+    return nullptr;
+  }
+  char* end = nullptr;
+  long long val = std::strtoll(json_payload + pos, &end, 10);
+  if (!end || end == json_payload + pos || val == 0) {
+    return nullptr;
+  }
+  return reinterpret_cast<HWND>(static_cast<uintptr_t>(val));
+}
+
+struct SessionPendingEvent {
+  std::string name;
+  std::string payload;
+};
+
+struct SessionWindowState {
+  HWND owner_hwnd = nullptr;
+  HWND view_hwnd = nullptr;
+  FlutterDesktopPluginRegistrarRef registrar = nullptr;
+  std::unique_ptr<flutter::MethodChannel<>> channel;
+  int64_t next_request_id = 1;
+  std::unordered_map<int64_t, std::unique_ptr<flutter::MethodResult<>>>
+      pending_alert_results;
+  std::unordered_map<int64_t, std::unique_ptr<flutter::MethodResult<>>>
+      pending_menu_results;
+  std::mutex events_mutex;
+  std::vector<SessionPendingEvent> pending_events;
+  bool destroyed = false;
+  bool delegate_registered = false;
+};
+
+// Process-wide md_winui.dll runtime shared by the main window and every
+// desktop_multi_window session window. Loaded at most once per process.
+struct WinuiRuntime {
+  HMODULE module = nullptr;
+  bool load_attempted = false;
+  bool initialized = false;
+
+  md_winui_init_fn init_fn = nullptr;
+  md_winui_attach_fn attach_fn = nullptr;
+  md_winui_topbar_hwnd_fn topbar_hwnd_fn = nullptr;
+  md_winui_page_hwnd_fn page_hwnd_fn = nullptr;
+  md_winui_layout_fn layout_fn = nullptr;
+  md_winui_layout_shell_fn layout_shell_fn = nullptr;
+  md_winui_layout_page_fn layout_page_fn = nullptr;
+  md_winui_set_event_callback_fn set_event_callback_fn = nullptr;
+  md_winui_call_fn call_fn = nullptr;
+  md_winui_free_fn free_fn = nullptr;
+  md_winui_pretranslate_fn pretranslate_fn = nullptr;
+  md_winui_shutdown_fn shutdown_fn = nullptr;
+
+  std::mutex dispatch_mutex;
+  MdWinuiHost* main_host = nullptr;
+  HWND main_hwnd = nullptr;
+  std::unordered_map<HWND, std::unique_ptr<SessionWindowState>> sessions;
+  std::unordered_map<FlutterDesktopPluginRegistrarRef, HWND> registrar_to_hwnd;
+};
+
+WinuiRuntime& Runtime() {
+  static auto* rt = new WinuiRuntime();
+  return *rt;
+}
+
+bool RuntimeCall(const char* method,
+                 const std::string& json_args,
+                 std::string* json_reply_out = nullptr) {
+  auto& rt = Runtime();
+  if (!rt.initialized || !rt.call_fn || !rt.free_fn || !method) {
+    return false;
+  }
+  char* raw = rt.call_fn(method, json_args.c_str());
+  if (!raw) {
+    return false;
+  }
+  if (json_reply_out) {
+    *json_reply_out = raw;
+  }
+  rt.free_fn(raw);
+  return true;
+}
+
+void ResetRuntimeFunctions(WinuiRuntime& rt) {
+  rt.init_fn = nullptr;
+  rt.attach_fn = nullptr;
+  rt.topbar_hwnd_fn = nullptr;
+  rt.page_hwnd_fn = nullptr;
+  rt.layout_fn = nullptr;
+  rt.layout_shell_fn = nullptr;
+  rt.layout_page_fn = nullptr;
+  rt.set_event_callback_fn = nullptr;
+  rt.call_fn = nullptr;
+  rt.free_fn = nullptr;
+  rt.pretranslate_fn = nullptr;
+  rt.shutdown_fn = nullptr;
+}
+
+bool EnsureRuntimeLoaded(const wchar_t* app_name, md_winui_event_cb event_cb) {
+  auto& rt = Runtime();
+  if (rt.initialized) {
+    return true;
+  }
+  if (rt.load_attempted) {
+    return false;
+  }
+  rt.load_attempted = true;
+
+  if (MdWinuiHost::IsDisabledByLocalConfig(app_name)) {
+    OutputDebugStringA("mydesk: md-native-shell=N, skipping md_winui.dll.\n");
+    return false;
+  }
+
+  std::wstring dir = GetExecutableDirectory();
+  if (dir.empty()) {
+    return false;
+  }
+  std::wstring dll_path = dir + L"md_winui.dll";
+
+  rt.module = LoadLibraryExW(dll_path.c_str(), nullptr,
+                             LOAD_WITH_ALTERED_SEARCH_PATH);
+  if (!rt.module) {
+    OutputDebugStringA("mydesk: md_winui.dll not loaded; using Flutter UI.\n");
+    return false;
+  }
+
+  rt.init_fn = reinterpret_cast<md_winui_init_fn>(
+      GetProcAddress(rt.module, "md_winui_init"));
+  rt.attach_fn = reinterpret_cast<md_winui_attach_fn>(
+      GetProcAddress(rt.module, "md_winui_attach"));
+  rt.topbar_hwnd_fn = reinterpret_cast<md_winui_topbar_hwnd_fn>(
+      GetProcAddress(rt.module, "md_winui_topbar_hwnd"));
+  rt.page_hwnd_fn = reinterpret_cast<md_winui_page_hwnd_fn>(
+      GetProcAddress(rt.module, "md_winui_page_hwnd"));
+  rt.layout_fn = reinterpret_cast<md_winui_layout_fn>(
+      GetProcAddress(rt.module, "md_winui_layout"));
+  rt.layout_shell_fn = reinterpret_cast<md_winui_layout_shell_fn>(
+      GetProcAddress(rt.module, "md_winui_layout_shell"));
+  rt.layout_page_fn = reinterpret_cast<md_winui_layout_page_fn>(
+      GetProcAddress(rt.module, "md_winui_layout_page"));
+  rt.set_event_callback_fn = reinterpret_cast<md_winui_set_event_callback_fn>(
+      GetProcAddress(rt.module, "md_winui_set_event_callback"));
+  rt.call_fn = reinterpret_cast<md_winui_call_fn>(
+      GetProcAddress(rt.module, "md_winui_call"));
+  rt.free_fn = reinterpret_cast<md_winui_free_fn>(
+      GetProcAddress(rt.module, "md_winui_free"));
+  rt.pretranslate_fn = reinterpret_cast<md_winui_pretranslate_fn>(
+      GetProcAddress(rt.module, "md_winui_pretranslate"));
+  rt.shutdown_fn = reinterpret_cast<md_winui_shutdown_fn>(
+      GetProcAddress(rt.module, "md_winui_shutdown"));
+
+  if (!rt.init_fn || !rt.attach_fn || !rt.topbar_hwnd_fn || !rt.page_hwnd_fn ||
+      !rt.layout_fn || !rt.layout_shell_fn || !rt.layout_page_fn ||
+      !rt.set_event_callback_fn || !rt.call_fn || !rt.free_fn ||
+      !rt.pretranslate_fn || !rt.shutdown_fn) {
+    OutputDebugStringA("mydesk: md_winui.dll missing required W2 exports.\n");
+    FreeLibrary(rt.module);
+    rt.module = nullptr;
+    ResetRuntimeFunctions(rt);
+    return false;
+  }
+
+  if (rt.init_fn() == 0) {
+    OutputDebugStringA("mydesk: md_winui_init() failed; using Flutter UI.\n");
+    FreeLibrary(rt.module);
+    rt.module = nullptr;
+    ResetRuntimeFunctions(rt);
+    return false;
+  }
+
+  rt.set_event_callback_fn(event_cb, nullptr);
+  rt.initialized = true;
+  return true;
+}
+
+bool SessionTopLevelWindowProc(HWND hwnd,
+                               UINT message,
+                               WPARAM wparam,
+                               LPARAM lparam,
+                               void* user_data,
+                               LRESULT* result);
+
+void DrainSessionEvents(SessionWindowState* session) {
+  if (!session || session->destroyed) {
+    return;
+  }
+  std::vector<SessionPendingEvent> batch;
+  {
+    std::lock_guard<std::mutex> lock(session->events_mutex);
+    batch.swap(session->pending_events);
+  }
+  for (const auto& ev : batch) {
+    if (session->destroyed) {
+      break;
+    }
+    flutter::EncodableValue payload;
+    if (!MdWinuiHost::JsonToEncodable(ev.payload, &payload)) {
+      continue;
+    }
+    const auto* map = std::get_if<flutter::EncodableMap>(&payload);
+    if (!map) {
+      continue;
+    }
+    int64_t req_id = 0;
+    auto rid_it = map->find(flutter::EncodableValue("requestId"));
+    if (rid_it != map->end()) {
+      if (const auto* i32 = std::get_if<int32_t>(&rid_it->second)) {
+        req_id = *i32;
+      } else if (const auto* i64 = std::get_if<int64_t>(&rid_it->second)) {
+        req_id = *i64;
+      }
+    }
+    bool ok = false;
+    auto ok_it = map->find(flutter::EncodableValue("ok"));
+    if (ok_it != map->end()) {
+      if (const auto* b = std::get_if<bool>(&ok_it->second)) {
+        ok = *b;
+      }
+    }
+
+    if (ev.name == "alertResult") {
+      auto pit = session->pending_alert_results.find(req_id);
+      if (pit == session->pending_alert_results.end()) {
+        continue;
+      }
+      auto res = std::move(pit->second);
+      session->pending_alert_results.erase(pit);
+      if (!res) {
+        continue;
+      }
+      if (!ok) {
+        res->Success();
+        continue;
+      }
+      flutter::EncodableMap reply_map;
+      auto copy_key = [&](const char* key) {
+        auto it = map->find(flutter::EncodableValue(key));
+        if (it != map->end()) {
+          reply_map.emplace(flutter::EncodableValue(key), it->second);
+        }
+      };
+      copy_key("button");
+      copy_key("text");
+      copy_key("checked");
+      res->Success(flutter::EncodableValue(std::move(reply_map)));
+    } else if (ev.name == "menuResult") {
+      auto pit = session->pending_menu_results.find(req_id);
+      if (pit == session->pending_menu_results.end()) {
+        continue;
+      }
+      auto res = std::move(pit->second);
+      session->pending_menu_results.erase(pit);
+      if (!res) {
+        continue;
+      }
+      if (!ok) {
+        res->Error("unavailable", "Native popup menu unavailable");
+        continue;
+      }
+      auto ch_it = map->find(flutter::EncodableValue("chosen"));
+      if (ch_it != map->end()) {
+        if (const auto* i32 = std::get_if<int32_t>(&ch_it->second)) {
+          res->Success(flutter::EncodableValue(*i32));
+          continue;
+        }
+        if (const auto* i64 = std::get_if<int64_t>(&ch_it->second)) {
+          res->Success(flutter::EncodableValue(static_cast<int32_t>(*i64)));
+          continue;
+        }
+      }
+      res->Success();
+    }
+  }
+}
+
+void MarkSessionWindowDestroyed(SessionWindowState* session,
+                                bool reply_pending) {
+  if (!session) {
+    return;
+  }
+  bool was_destroyed = session->destroyed;
+  session->destroyed = true;
+  if (!was_destroyed && session->owner_hwnd) {
+    RuntimeCall("sessionUnregister", MakeOwnerHwndJson(session->owner_hwnd));
+  }
+  {
+    std::lock_guard<std::mutex> lock(session->events_mutex);
+    session->pending_events.clear();
+  }
+  if (reply_pending) {
+    auto alerts = std::move(session->pending_alert_results);
+    session->pending_alert_results.clear();
+    for (auto& kv : alerts) {
+      if (kv.second) {
+        kv.second->Success();
+      }
+    }
+    auto menus = std::move(session->pending_menu_results);
+    session->pending_menu_results.clear();
+    for (auto& kv : menus) {
+      if (kv.second) {
+        kv.second->Success();
+      }
+    }
+  } else {
+    session->pending_alert_results.clear();
+    session->pending_menu_results.clear();
+  }
+}
+
+bool SessionTopLevelWindowProc(HWND hwnd,
+                               UINT message,
+                               WPARAM wparam,
+                               LPARAM lparam,
+                               void* user_data,
+                               LRESULT* result) {
+  (void)wparam;
+  (void)lparam;
+  auto& rt = Runtime();
+  SessionWindowState* session = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    auto it = rt.sessions.find(hwnd);
+    if (it != rt.sessions.end() && it->second.get() == user_data) {
+      session = it->second.get();
+    }
+  }
+  if (!session) {
+    return false;
+  }
+  if (message == MdWinuiHost::kWmEvent) {
+    DrainSessionEvents(session);
+    if (result) {
+      *result = 0;
+    }
+    return true;
+  }
+  if (message == WM_DESTROY) {
+    MarkSessionWindowDestroyed(session, /*reply_pending=*/true);
+    return false;
+  }
+  return false;
+}
+
+void OnSessionRegistrarDestroyed(FlutterDesktopPluginRegistrarRef registrar) {
+  auto& rt = Runtime();
+  std::unique_ptr<SessionWindowState> session;
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    auto rit = rt.registrar_to_hwnd.find(registrar);
+    if (rit != rt.registrar_to_hwnd.end()) {
+      HWND owner = rit->second;
+      rt.registrar_to_hwnd.erase(rit);
+      auto sit = rt.sessions.find(owner);
+      if (sit != rt.sessions.end()) {
+        session = std::move(sit->second);
+        rt.sessions.erase(sit);
+      }
+    }
+  }
+  if (!session) {
+    return;
+  }
+  if (session->delegate_registered && session->registrar) {
+    FlutterDesktopPluginRegistrarUnregisterTopLevelWindowProcDelegate(
+        session->registrar, &SessionTopLevelWindowProc);
+    session->delegate_registered = false;
+  }
+  MarkSessionWindowDestroyed(session.get(), /*reply_pending=*/false);
+  if (session->channel) {
+    session->channel->SetMethodCallHandler(nullptr);
+    session->channel.reset();
+  }
+}
+
+void HandleSessionMethodCall(
+    HWND owner_hwnd,
+    const flutter::MethodCall<>& call,
+    std::unique_ptr<flutter::MethodResult<>> result) {
+  auto& rt = Runtime();
+  SessionWindowState* session = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    auto it = rt.sessions.find(owner_hwnd);
+    if (it != rt.sessions.end()) {
+      session = it->second.get();
+    }
+  }
+
+  const std::string& method = call.method_name();
+  if (method == "capabilities") {
+    flutter::EncodableMap caps;
+    if (session && !session->destroyed && rt.initialized) {
+      std::string reply;
+      flutter::EncodableValue parsed;
+      if (RuntimeCall("sessionCapabilities", MakeOwnerHwndJson(owner_hwnd),
+                      &reply) &&
+          MdWinuiHost::JsonToEncodable(reply, &parsed)) {
+        if (const auto* map = std::get_if<flutter::EncodableMap>(&parsed)) {
+          if (map->find(flutter::EncodableValue("error")) == map->end()) {
+            caps = *map;
+          }
+        }
+      }
+    }
+    result->Success(flutter::EncodableValue(std::move(caps)));
+    return;
+  }
+
+  if (method == "alert") {
+    if (!session || session->destroyed || !rt.initialized ||
+        !call.arguments()) {
+      result->Success();
+      return;
+    }
+    flutter::EncodableMap args_map;
+    if (const auto* m = std::get_if<flutter::EncodableMap>(call.arguments())) {
+      args_map = *m;
+    }
+    int64_t req_id = session->next_request_id++;
+    args_map[flutter::EncodableValue("requestId")] =
+        flutter::EncodableValue(req_id);
+    args_map[flutter::EncodableValue("ownerHwnd")] =
+        flutter::EncodableValue(HwndToInt64(owner_hwnd));
+    session->pending_alert_results.emplace(req_id, std::move(result));
+    std::string json =
+        MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+    std::string reply;
+    bool ok = RuntimeCall("alert", json, &reply) && IsOkReply(reply);
+    if (!ok) {
+      auto it = session->pending_alert_results.find(req_id);
+      if (it != session->pending_alert_results.end()) {
+        auto res = std::move(it->second);
+        session->pending_alert_results.erase(it);
+        if (res) {
+          res->Success();
+        }
+      }
+    }
+    return;
+  }
+
+  if (method == "dismissAlerts") {
+    if (session && !session->destroyed && rt.initialized) {
+      flutter::EncodableMap args_map;
+      if (call.arguments()) {
+        if (const auto* m =
+                std::get_if<flutter::EncodableMap>(call.arguments())) {
+          args_map = *m;
+        }
+      }
+      args_map[flutter::EncodableValue("ownerHwnd")] =
+          flutter::EncodableValue(HwndToInt64(owner_hwnd));
+      std::string json =
+          MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+      RuntimeCall("dismissAlerts", json);
+    }
+    result->Success();
+    return;
+  }
+
+  if (method == "popUpMenu") {
+    if (!session || session->destroyed || !rt.initialized ||
+        !call.arguments()) {
+      result->Error("unavailable", "Native popup menu unavailable");
+      return;
+    }
+    flutter::EncodableMap args_map;
+    if (const auto* m = std::get_if<flutter::EncodableMap>(call.arguments())) {
+      args_map = *m;
+    }
+    int64_t req_id = session->next_request_id++;
+    args_map[flutter::EncodableValue("requestId")] =
+        flutter::EncodableValue(req_id);
+    args_map[flutter::EncodableValue("ownerHwnd")] =
+        flutter::EncodableValue(HwndToInt64(owner_hwnd));
+    HWND view_hwnd = session->view_hwnd ? session->view_hwnd : owner_hwnd;
+    POINT origin{0, 0};
+    if (view_hwnd) {
+      ClientToScreen(view_hwnd, &origin);
+    }
+    args_map[flutter::EncodableValue("viewOrigin")] =
+        flutter::EncodableValue(flutter::EncodableList{
+            flutter::EncodableValue(static_cast<int32_t>(origin.x)),
+            flutter::EncodableValue(static_cast<int32_t>(origin.y)),
+        });
+    args_map[flutter::EncodableValue("dpi")] = flutter::EncodableValue(
+        static_cast<int32_t>(MdWinuiHost::GetWindowDpi(owner_hwnd)));
+    session->pending_menu_results.emplace(req_id, std::move(result));
+    std::string json =
+        MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+    std::string reply;
+    bool ok = RuntimeCall("popUpMenu", json, &reply) && IsOkReply(reply);
+    if (!ok) {
+      auto it = session->pending_menu_results.find(req_id);
+      if (it != session->pending_menu_results.end()) {
+        auto res = std::move(it->second);
+        session->pending_menu_results.erase(it);
+        if (res) {
+          res->Error("unavailable", "Native popup menu unavailable");
+        }
+      }
+    }
+    return;
+  }
+
+  if (method == "toast") {
+    if (!session || session->destroyed || !rt.initialized ||
+        !call.arguments()) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    flutter::EncodableMap args_map;
+    if (const auto* m = std::get_if<flutter::EncodableMap>(call.arguments())) {
+      args_map = *m;
+    }
+    args_map[flutter::EncodableValue("ownerHwnd")] =
+        flutter::EncodableValue(HwndToInt64(owner_hwnd));
+    std::string json =
+        MdWinuiHost::EncodableToJson(flutter::EncodableValue(args_map));
+    std::string reply;
+    bool ok = RuntimeCall("toast", json, &reply) && IsOkReply(reply);
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+
+  result->NotImplemented();
+}
+
+void ShutdownProcessRuntime() {
+  auto& rt = Runtime();
+  std::vector<std::unique_ptr<SessionWindowState>> old_sessions;
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    rt.main_host = nullptr;
+    rt.main_hwnd = nullptr;
+    rt.registrar_to_hwnd.clear();
+    old_sessions.reserve(rt.sessions.size());
+    for (auto& kv : rt.sessions) {
+      old_sessions.push_back(std::move(kv.second));
+    }
+    rt.sessions.clear();
+  }
+  for (auto& session : old_sessions) {
+    if (!session) {
+      continue;
+    }
+    if (session->delegate_registered && session->registrar) {
+      FlutterDesktopPluginRegistrarUnregisterTopLevelWindowProcDelegate(
+          session->registrar, &SessionTopLevelWindowProc);
+      session->delegate_registered = false;
+    }
+    MarkSessionWindowDestroyed(session.get(), /*reply_pending=*/false);
+    if (session->channel) {
+      session->channel->SetMethodCallHandler(nullptr);
+      session->channel.reset();
+    }
+  }
+  old_sessions.clear();
+
+  if (rt.set_event_callback_fn) {
+    rt.set_event_callback_fn(nullptr, nullptr);
+  }
+  if (rt.shutdown_fn) {
+    rt.shutdown_fn();
+  }
+  if (rt.module) {
+    FreeLibrary(rt.module);
+    rt.module = nullptr;
+  }
+  ResetRuntimeFunctions(rt);
+  rt.initialized = false;
+  rt.load_attempted = false;
+}
+
 }  // namespace
 
 MdWinuiHost::~MdWinuiHost() {
@@ -736,6 +1347,95 @@ bool MdWinuiHost::IsDisabledByLocalConfig(const wchar_t* app_name) {
   return IsDisabledInLocalToml(content);
 }
 
+// static
+bool MdWinuiHost::AttachSessionWindow(flutter::FlutterViewController* controller,
+                                      const wchar_t* app_name) {
+  if (!controller || !controller->engine() || !controller->view()) {
+    return false;
+  }
+  HWND view_hwnd = controller->view()->GetNativeWindow();
+  if (!view_hwnd || !IsWindow(view_hwnd)) {
+    return false;
+  }
+  HWND owner_hwnd = GetAncestor(view_hwnd, GA_ROOT);
+  if (!owner_hwnd || !IsWindow(owner_hwnd)) {
+    owner_hwnd = GetParent(view_hwnd);
+  }
+  if (!owner_hwnd || !IsWindow(owner_hwnd)) {
+    return false;
+  }
+
+  if (!EnsureRuntimeLoaded(app_name, &MdWinuiHost::OnRuntimeEvent)) {
+    return false;
+  }
+
+  auto& rt = Runtime();
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    if (owner_hwnd == rt.main_hwnd) {
+      return false;
+    }
+    if (rt.sessions.find(owner_hwnd) != rt.sessions.end()) {
+      return true;
+    }
+  }
+
+  std::string reply;
+  if (!RuntimeCall("sessionRegister", MakeOwnerHwndJson(owner_hwnd), &reply) ||
+      !IsOkReply(reply)) {
+    // Old W2/W3/W4 md_winui.dll or registration error: keep Flutter dialogs.
+    return false;
+  }
+
+  FlutterDesktopPluginRegistrarRef registrar =
+      controller->engine()->GetRegistrarForPlugin("MyDeskNativeSession");
+  if (!registrar) {
+    RuntimeCall("sessionUnregister", MakeOwnerHwndJson(owner_hwnd));
+    return false;
+  }
+
+  auto session = std::make_unique<SessionWindowState>();
+  session->owner_hwnd = owner_hwnd;
+  session->view_hwnd = view_hwnd;
+  session->registrar = registrar;
+  session->channel = std::make_unique<flutter::MethodChannel<>>(
+      controller->engine()->messenger(), "mydesk/native",
+      &flutter::StandardMethodCodec::GetInstance());
+  session->channel->SetMethodCallHandler(
+      [owner_hwnd](const flutter::MethodCall<>& call,
+                   std::unique_ptr<flutter::MethodResult<>> result) {
+        HandleSessionMethodCall(owner_hwnd, call, std::move(result));
+      });
+
+  SessionWindowState* raw_session = session.get();
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    rt.sessions.emplace(owner_hwnd, std::move(session));
+    rt.registrar_to_hwnd[registrar] = owner_hwnd;
+  }
+
+  FlutterDesktopPluginRegistrarRegisterTopLevelWindowProcDelegate(
+      registrar, &SessionTopLevelWindowProc, raw_session);
+  raw_session->delegate_registered = true;
+  FlutterDesktopPluginRegistrarSetDestructionHandler(
+      registrar, &OnSessionRegistrarDestroyed);
+  return true;
+}
+
+// static
+bool MdWinuiHost::PreTranslateGlobalMessage(MSG* msg) {
+  auto& rt = Runtime();
+  if (!rt.initialized || !rt.pretranslate_fn || !msg) {
+    return false;
+  }
+  return rt.pretranslate_fn(msg) != 0;
+}
+
+// static
+void MdWinuiHost::ShutdownGlobalRuntime() {
+  ShutdownProcessRuntime();
+}
+
 bool MdWinuiHost::Attach(HWND host_hwnd,
                          const wchar_t* app_name,
                          const char* display_name_utf8) {
@@ -744,69 +1444,21 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
   if (!host_hwnd || !IsWindow(host_hwnd)) {
     return false;
   }
-  if (IsDisabledByLocalConfig(app_name)) {
-    OutputDebugStringA("mydesk: md-native-shell=N, skipping md_winui.dll.\n");
+  if (!EnsureRuntimeLoaded(app_name, &MdWinuiHost::OnRuntimeEvent)) {
     return false;
   }
 
-  std::wstring dir = GetExecutableDirectory();
-  if (dir.empty()) {
-    return false;
-  }
-  std::wstring dll_path = dir + L"md_winui.dll";
-
-  module_ = LoadLibraryExW(dll_path.c_str(), nullptr,
-                           LOAD_WITH_ALTERED_SEARCH_PATH);
-  if (!module_) {
-    OutputDebugStringA("mydesk: md_winui.dll not loaded; using Flutter UI.\n");
-    return false;
-  }
-
-  init_fn_ = reinterpret_cast<md_winui_init_fn>(
-      GetProcAddress(module_, "md_winui_init"));
-  attach_fn_ = reinterpret_cast<md_winui_attach_fn>(
-      GetProcAddress(module_, "md_winui_attach"));
-  topbar_hwnd_fn_ = reinterpret_cast<md_winui_topbar_hwnd_fn>(
-      GetProcAddress(module_, "md_winui_topbar_hwnd"));
-  page_hwnd_fn_ = reinterpret_cast<md_winui_page_hwnd_fn>(
-      GetProcAddress(module_, "md_winui_page_hwnd"));
-  layout_fn_ = reinterpret_cast<md_winui_layout_fn>(
-      GetProcAddress(module_, "md_winui_layout"));
-  layout_shell_fn_ = reinterpret_cast<md_winui_layout_shell_fn>(
-      GetProcAddress(module_, "md_winui_layout_shell"));
-  layout_page_fn_ = reinterpret_cast<md_winui_layout_page_fn>(
-      GetProcAddress(module_, "md_winui_layout_page"));
-  set_event_callback_fn_ = reinterpret_cast<md_winui_set_event_callback_fn>(
-      GetProcAddress(module_, "md_winui_set_event_callback"));
-  call_fn_ = reinterpret_cast<md_winui_call_fn>(
-      GetProcAddress(module_, "md_winui_call"));
-  free_fn_ = reinterpret_cast<md_winui_free_fn>(
-      GetProcAddress(module_, "md_winui_free"));
-  pretranslate_fn_ = reinterpret_cast<md_winui_pretranslate_fn>(
-      GetProcAddress(module_, "md_winui_pretranslate"));
-  shutdown_fn_ = reinterpret_cast<md_winui_shutdown_fn>(
-      GetProcAddress(module_, "md_winui_shutdown"));
-
-  if (!init_fn_ || !attach_fn_ || !topbar_hwnd_fn_ || !page_hwnd_fn_ ||
-      !layout_fn_ || !layout_shell_fn_ || !layout_page_fn_ ||
-      !set_event_callback_fn_ || !call_fn_ || !free_fn_ || !pretranslate_fn_ ||
-      !shutdown_fn_) {
-    OutputDebugStringA("mydesk: md_winui.dll missing required W2 exports.\n");
-    Shutdown();
-    return false;
-  }
-
-  if (init_fn_() == 0) {
-    OutputDebugStringA("mydesk: md_winui_init() failed; using Flutter UI.\n");
-    Shutdown();
-    return false;
-  }
-
+  auto& rt = Runtime();
   host_hwnd_ = host_hwnd;
-  set_event_callback_fn_(&MdWinuiHost::OnWinuiEvent, this);
-  sidebar_hwnd_ = attach_fn_(host_hwnd);
-  topbar_hwnd_ = topbar_hwnd_fn_();
-  page_hwnd_ = page_hwnd_fn_();
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    rt.main_host = this;
+    rt.main_hwnd = host_hwnd;
+  }
+
+  sidebar_hwnd_ = rt.attach_fn(host_hwnd);
+  topbar_hwnd_ = rt.topbar_hwnd_fn();
+  page_hwnd_ = rt.page_hwnd_fn();
   if (!sidebar_hwnd_ || !topbar_hwnd_ || !page_hwnd_) {
     OutputDebugStringA("mydesk: md_winui_attach() failed; using Flutter UI.\n");
     Shutdown();
@@ -835,7 +1487,8 @@ void MdWinuiHost::LayoutShell(HWND host_hwnd,
   if (client_w < 0) client_w = 0;
   if (client_h < 0) client_h = 0;
 
-  if (!IsAttached() || !layout_shell_fn_) {
+  auto& rt = Runtime();
+  if (!IsAttached() || !rt.layout_shell_fn) {
     if (flutter_rect_out) {
       *flutter_rect_out = client_rect;
     }
@@ -843,9 +1496,9 @@ void MdWinuiHost::LayoutShell(HWND host_hwnd,
   }
 
   if (!shell_active_) {
-    layout_shell_fn_(0, 0, 0, 0, 0, 0, 0, 0);
-    if (layout_page_fn_) {
-      layout_page_fn_(0, 0, 0, 0, 0);
+    rt.layout_shell_fn(0, 0, 0, 0, 0, 0, 0, 0);
+    if (rt.layout_page_fn) {
+      rt.layout_page_fn(0, 0, 0, 0, 0);
     }
     if (flutter_rect_out) {
       *flutter_rect_out = client_rect;
@@ -869,11 +1522,11 @@ void MdWinuiHost::LayoutShell(HWND host_hwnd,
   int right_w = client_w - sidebar_w;
   int body_h = client_h - topbar_h;
 
-  layout_shell_fn_(left, top, sidebar_w, client_h, left + sidebar_w, top,
-                   right_w, topbar_h);
-  if (layout_page_fn_) {
-    layout_page_fn_(left + sidebar_w, top + topbar_h, right_w, body_h,
-                    page_active_ ? 1 : 0);
+  rt.layout_shell_fn(left, top, sidebar_w, client_h, left + sidebar_w, top,
+                     right_w, topbar_h);
+  if (rt.layout_page_fn) {
+    rt.layout_page_fn(left + sidebar_w, top + topbar_h, right_w, body_h,
+                      page_active_ ? 1 : 0);
   }
 
   if (flutter_rect_out) {
@@ -887,25 +1540,14 @@ void MdWinuiHost::LayoutShell(HWND host_hwnd,
 bool MdWinuiHost::Call(const char* method,
                        const std::string& json_args,
                        std::string* json_reply_out) {
-  if (!IsAttached() || !call_fn_ || !free_fn_ || !method) {
+  if (!IsAttached()) {
     return false;
   }
-  char* raw = call_fn_(method, json_args.c_str());
-  if (!raw) {
-    return false;
-  }
-  if (json_reply_out) {
-    *json_reply_out = raw;
-  }
-  free_fn_(raw);
-  return true;
+  return RuntimeCall(method, json_args, json_reply_out);
 }
 
 bool MdWinuiHost::PreTranslateMessage(MSG* msg) const {
-  if (!IsAttached() || !pretranslate_fn_ || !msg) {
-    return false;
-  }
-  return pretranslate_fn_(msg) != 0;
+  return PreTranslateGlobalMessage(msg);
 }
 
 void MdWinuiHost::Shutdown() {
@@ -920,15 +1562,16 @@ void MdWinuiHost::Shutdown() {
     pending_events_.clear();
   }
 
-  if (set_event_callback_fn_) {
-    set_event_callback_fn_(nullptr, nullptr);
+  auto& rt = Runtime();
+  bool owns_runtime = false;
+  {
+    std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+    if (rt.main_host == this) {
+      owns_runtime = true;
+    }
   }
-  if (shutdown_fn_) {
-    shutdown_fn_();
-  }
-  if (module_) {
-    FreeLibrary(module_);
-    module_ = nullptr;
+  if (owns_runtime) {
+    ShutdownProcessRuntime();
   }
 
   host_hwnd_ = nullptr;
@@ -937,18 +1580,6 @@ void MdWinuiHost::Shutdown() {
   page_hwnd_ = nullptr;
   shell_active_ = false;
   page_active_ = false;
-  init_fn_ = nullptr;
-  attach_fn_ = nullptr;
-  topbar_hwnd_fn_ = nullptr;
-  page_hwnd_fn_ = nullptr;
-  layout_fn_ = nullptr;
-  layout_shell_fn_ = nullptr;
-  layout_page_fn_ = nullptr;
-  set_event_callback_fn_ = nullptr;
-  call_fn_ = nullptr;
-  free_fn_ = nullptr;
-  pretranslate_fn_ = nullptr;
-  shutdown_fn_ = nullptr;
 }
 
 void MdWinuiHost::FocusNativePage() {
@@ -1058,22 +1689,49 @@ void MdWinuiHost::DrainEvents() {
   }
 }
 
-// static
-void MdWinuiHost::OnWinuiEvent(const char* event_name,
-                               const char* json_payload,
-                               void* ctx) {
-  auto* self = static_cast<MdWinuiHost*>(ctx);
-  if (!self || !event_name) {
-    return;
-  }
-  HWND host = self->host_hwnd_;
-  if (!host) {
+void MdWinuiHost::EnqueueEvent(const char* event_name,
+                               const char* json_payload) {
+  HWND host = host_hwnd_;
+  if (!host || !event_name) {
     return;
   }
   {
-    std::lock_guard<std::mutex> lock(self->events_mutex_);
-    self->pending_events_.push_back(
+    std::lock_guard<std::mutex> lock(events_mutex_);
+    pending_events_.push_back(
         PendingEvent{event_name, json_payload ? json_payload : ""});
   }
   PostMessageW(host, kWmEvent, 0, 0);
+}
+
+// static
+void MdWinuiHost::OnRuntimeEvent(const char* event_name,
+                                 const char* json_payload,
+                                 void* ctx) {
+  (void)ctx;
+  if (!event_name) {
+    return;
+  }
+  auto& rt = Runtime();
+  std::string_view ev(event_name);
+  bool is_window_scoped = (ev == "alertResult" || ev == "menuResult");
+  HWND target_owner =
+      is_window_scoped ? ExtractOwnerHwndFromJson(json_payload) : nullptr;
+
+  std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
+  if (is_window_scoped && target_owner && target_owner != rt.main_hwnd) {
+    auto it = rt.sessions.find(target_owner);
+    if (it != rt.sessions.end() && it->second && !it->second->destroyed) {
+      {
+        std::lock_guard<std::mutex> ev_lock(it->second->events_mutex);
+        it->second->pending_events.push_back(
+            SessionPendingEvent{event_name, json_payload ? json_payload : ""});
+      }
+      PostMessageW(target_owner, kWmEvent, 0, 0);
+    }
+    return;
+  }
+
+  if (rt.main_host) {
+    rt.main_host->EnqueueEvent(event_name, json_payload);
+  }
 }

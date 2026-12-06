@@ -911,10 +911,109 @@ std::string HeroPlatformSymbol(std::string_view platform) {
   return "pc";
 }
 
+MUXC::PathIcon MakeVerticalMoreGlyph() {
+  // UU Windows 4.50 device_title_more_normal.svg (32x32 viewBox):
+  // 3 circular dots of 3.0px diameter (r=1.5), centers at y=9.5, 16.0, 22.5
+  // (3.5px gap, 16.0px total vertical span, centered in 32x32).
+  MUXMedia::GeometryGroup group;
+  group.FillRule(MUXMedia::FillRule::EvenOdd);
+  const float centers_y[3] = {1.5f, 8.0f, 14.5f};
+  for (float cy : centers_y) {
+    MUXMedia::EllipseGeometry dot;
+    dot.Center(winrt::Windows::Foundation::Point{1.5f, cy});
+    dot.RadiusX(1.5);
+    dot.RadiusY(1.5);
+    group.Children().Append(dot);
+  }
+  MUXC::PathIcon icon;
+  icon.Width(3.0);
+  icon.Height(16.0);
+  icon.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+  icon.VerticalAlignment(MUX::VerticalAlignment::Center);
+  icon.Data(group);
+  return icon;
+}
+
+void ShowDevicePeerMenu(MUX::FrameworkElement const& anchor,
+                        const MdJsonValue& nodes) {
+  if (!anchor || !nodes.IsArray() || nodes.array_val.empty() ||
+      IsShellBlocked()) {
+    return;
+  }
+  try {
+    MUXC::MenuFlyout flyout;
+    flyout.Placement(MUXCP::FlyoutPlacementMode::BottomEdgeAlignedLeft);
+    flyout.ShouldConstrainToRootBounds(false);
+
+    // UU Windows 4.50 QMenu QSS: almost-white alpha 250 bg, 1px black alpha 15
+    // border, 7px radius, 2px vertical padding.
+    try {
+      MUX::Style presenter_style;
+      presenter_style.TargetType(
+          winrt::xaml_typename<MUXC::MenuFlyoutPresenter>());
+      auto add_setter = [&](MUX::DependencyProperty const& prop,
+                            winrt::Windows::Foundation::IInspectable const& val) {
+        MUX::Setter s;
+        s.Property(prop);
+        s.Value(val);
+        presenter_style.Setters().Append(s);
+      };
+      add_setter(MUXC::Control::BackgroundProperty(),
+                 Brush(WUI::Color{0xFA, 0xFF, 0xFF, 0xFF}));
+      add_setter(MUXC::Control::BorderBrushProperty(),
+                 Brush(WUI::Color{0x0F, 0, 0, 0}));
+      add_setter(MUXC::Control::BorderThicknessProperty(),
+                 winrt::box_value(MUX::Thickness{1, 1, 1, 1}));
+      add_setter(MUXC::Control::CornerRadiusProperty(),
+                 winrt::box_value(UniformRadius(7.0)));
+      add_setter(MUXC::Control::PaddingProperty(),
+                 winrt::box_value(MUX::Thickness{0, 2, 0, 2}));
+      add_setter(MUX::FrameworkElement::MinWidthProperty(),
+                 winrt::box_value(156.0));
+      flyout.MenuFlyoutPresenterStyle(presenter_style);
+    } catch (...) {
+    }
+
+    PopulateMenuItems(flyout.Items(), nodes, [](int64_t choice) {
+      EmitShellEvent("peerMenu", nullptr, &choice);
+    });
+
+    // UU Windows 4.50 QMenu::item QSS: 14px Microsoft YaHei UI, #E6000000 fg,
+    // 3px corner radius, 3px 5px margin, 9px left padding, #0D000000 hover.
+    auto item_fg = Brush(WUI::Color{0xE6, 0, 0, 0});
+    auto item_hover = Brush(WUI::Color{0x0D, 0, 0, 0});
+    for (auto const& base_item : flyout.Items()) {
+      if (auto item = base_item.try_as<MUXC::MenuFlyoutItem>()) {
+        item.FontFamily(UiFont());
+        item.FontSize(14.0);
+        item.Foreground(item_fg);
+        item.CornerRadius(UniformRadius(3.0));
+        item.Margin(MUX::Thickness{5, 2, 5, 2});
+        item.Padding(MUX::Thickness{9, 4, 12, 4});
+        auto res = item.Resources();
+        res.Insert(winrt::box_value(L"MenuFlyoutItemBackgroundPointerOver"),
+                   item_hover);
+        res.Insert(winrt::box_value(L"MenuFlyoutItemBackgroundPressed"),
+                   item_hover);
+        res.Insert(winrt::box_value(L"MenuFlyoutItemForegroundPointerOver"),
+                   item_fg);
+        res.Insert(winrt::box_value(L"MenuFlyoutItemForegroundPressed"),
+                   item_fg);
+      }
+    }
+
+    flyout.ShowAt(anchor);
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("ShowDevicePeerMenu failed", e.code());
+  } catch (...) {
+  }
+}
+
 MUX::UIElement BuildDevicePeerHeader(const MdJsonValue& bar) {
-  // UU Windows MdPeerHeader: 24px status pill, 11px gap, 26px bold name, 8px, ⋮.
+  // UU Windows 4.50 DeviceInfoTitle: 24px status pill, 26px bold name (36px
+  // row), 4px gap, 32x32 ⋮ button (rx=4 hover #14000000, dots #E6000000).
   MUXC::Grid row;
-  row.MinHeight(32.0);
+  row.MinHeight(36.0);
   row.HorizontalAlignment(MUX::HorizontalAlignment::Left);
   row.Margin(MUX::Thickness{0, 0, 0, 24});
   MUXC::ColumnDefinition c0;
@@ -970,31 +1069,27 @@ MUX::UIElement BuildDevicePeerHeader(const MdJsonValue& bar) {
   if (peer_menu && peer_menu->IsArray() && !peer_menu->array_val.empty()) {
     MdJsonValue menu_copy = *peer_menu;
     MUXC::Button more_btn;
-    more_btn.Width(28.0);
-    more_btn.Height(28.0);
+    more_btn.Width(32.0);
+    more_btn.Height(32.0);
     more_btn.Padding(MUX::Thickness{0, 0, 0, 0});
-    more_btn.CornerRadius(UniformRadius(7.0));
+    more_btn.CornerRadius(UniformRadius(4.0));
     more_btn.VerticalAlignment(MUX::VerticalAlignment::Center);
-    more_btn.Margin(MUX::Thickness{8, 0, 0, 0});
-    StyleFlatButton(more_btn, kColorTransparent, WUI::Color{0x0F, 0, 0, 0},
-                    WUI::Color{0x1A, 0, 0, 0}, kColorTextSecondary,
-                    kColorTextPrimary, kColorTextPrimary);
+    // 4px gap from title (DeviceInfoTitle: x = title_x + title_w + 4);
+    // +1px top offset aligns the 16px dot span with Microsoft YaHei UI cap/baseline.
+    more_btn.Margin(MUX::Thickness{4, 1, 0, 0});
+    StyleFlatButton(more_btn, kColorTransparent, WUI::Color{0x14, 0, 0, 0},
+                    WUI::Color{0x08, 0, 0, 0}, WUI::Color{0xE6, 0, 0, 0},
+                    WUI::Color{0xE6, 0, 0, 0}, WUI::Color{0x73, 0, 0, 0});
+    more_btn.Resources().Insert(winrt::box_value(L"ButtonForegroundDisabled"),
+                                Brush(WUI::Color{0x59, 0, 0, 0}));
     SetTooltipIfNonEmpty(more_btn, bar.GetString("peerMenuTooltip"));
-
-    auto icon = MakeIcon("ellipsis", 15.0, kColorTextSecondary);
-    MUXMedia::RotateTransform rot;
-    rot.Angle(90.0);
-    icon.RenderTransformOrigin(winrt::Windows::Foundation::Point{0.5f, 0.5f});
-    icon.RenderTransform(rot);
-    more_btn.Content(icon);
+    more_btn.Content(MakeVerticalMoreGlyph());
 
     more_btn.Click([menu_copy](
                        winrt::Windows::Foundation::IInspectable const& sender,
                        MUX::RoutedEventArgs const&) {
       if (auto anchor = sender.try_as<MUX::FrameworkElement>()) {
-        ShowMenuFlyoutAt(
-            anchor, menu_copy, MUXCP::FlyoutPlacementMode::BottomEdgeAlignedLeft,
-            [](int64_t choice) { EmitShellEvent("peerMenu", nullptr, &choice); });
+        ShowDevicePeerMenu(anchor, menu_copy);
       }
     });
     MUXC::Grid::SetColumn(more_btn, 2);
