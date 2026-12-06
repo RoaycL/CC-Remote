@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
+import '../security/md_password_sheets.dart';
 import '../i18n/i18n.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show BuildContext, ThemeMode;
@@ -457,7 +458,9 @@ class MdSettings extends ChangeNotifier {
 
   Future<void> changePermanentPassword(BuildContext context) async {
     _requireUnlocked(permanentPasswordKey);
-    await _runDialog(context, setPasswordDialog);
+    if (await mdNativePermanentPassword() == null && context.mounted) {
+      await _runDialog(context, setPasswordDialog);
+    }
     await load();
   }
 
@@ -479,8 +482,10 @@ class MdSettings extends ChangeNotifier {
   Future<void> editUnlockPin(BuildContext context) async {
     if (!canUseUnlockPin) return;
     _requireUnlocked(unlockPinKey);
-    await _runDialog(
-        context, () => changeUnlockPinDialog(bind.mainGetUnlockPin(), () {}));
+    if (await mdNativeUnlockPin() == null && context.mounted) {
+      await _runDialog(context,
+          () => changeUnlockPinDialog(bind.mainGetUnlockPin(), () {}));
+    }
     await load();
   }
 
@@ -498,9 +503,14 @@ class MdSettings extends ChangeNotifier {
     if (pin.isEmpty) {
       accepted = await callMainCheckSuperUserPermission();
     } else {
-      await _runDialog(context, () {
-        checkUnlockPinDialog(pin, () => accepted = true);
-      });
+      final native = await mdNativeCheckPin(pin);
+      if (native != null) {
+        accepted = native;
+      } else if (context.mounted) {
+        await _runDialog(context, () {
+          checkUnlockPinDialog(pin, () => accepted = true);
+        });
+      }
     }
     if (!accepted || !context.mounted) return;
     if (network) {
