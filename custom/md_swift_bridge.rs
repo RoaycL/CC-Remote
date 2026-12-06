@@ -11,8 +11,9 @@
 //!   wrappers (`my_id`) execute on a dedicated non-Tokio worker thread with a
 //!   5s timeout so calling from inside an existing Tokio runtime never panics.
 //! - `app_version` is non-blocking; `get_option` / `get_local_option` are
-//!   in-memory reads (first call loads local config from disk); `peers` and
-//!   `set_local_option` perform synchronous local config disk I/O.
+//!   in-memory reads (first call loads local config from disk); `peers`,
+//!   `set_local_option`, `set_alias`, `set_favorite`, and `remove_peer`
+//!   perform synchronous local config disk I/O.
 //! - `set_local_option` persists via `LocalConfig::refresh_from_file` and reads
 //!   back the stored value, returning `{"error": ...}` if the key is fixed /
 //!   overridden, persistence fails, or the stored value differs.
@@ -24,8 +25,15 @@
 //! - `set_local_option` additionally restricts writes to non-secret `md-*` keys
 //!   plus an explicit UI-only allow-list so the shell cannot mutate transport,
 //!   security-policy, filesystem-path, or rendering configuration.
-//! - `peers` returns only `{id, alias, platform, online?}` and never includes
-//!   password hashes or raw peer option maps.
+//! - `peers` returns only `{id, alias, platform, hostname, username, favorite,
+//!   online?}` and never includes password hashes or raw peer option maps.
+//!   (`PeerConfig` does not store a last-connected timestamp; `recent` is
+//!   already ordered newest-first by peer config mtime, matching
+//!   `flutter_ffi::main_load_recent_peers`.)
+//! - Peer write methods (`set_alias`, `set_favorite`, `remove_peer`) validate
+//!   peer IDs using upstream's `crate::common::is_valid_untrusted_peer_id` rule
+//!   (plus rejecting `.` / `..`), delegate to upstream's `flutter_ffi` /
+//!   `ui_interface` functions, and emit `peers_changed` on success.
 //! - Connection-starting operations are intentionally excluded from this
 //!   prototype.
 //!
@@ -59,6 +67,9 @@ pub const MD_BRIDGE_ABI_VERSION: u32 = 1;
 /// 2s internal IPC requests before falling back to local config).
 const BRIDGE_IPC_TIMEOUT: Duration = Duration::from_secs(5);
 const BRIDGE_WORKER_QUEUE_CAPACITY: usize = 16;
+/// Maximum character length for a peer alias (covers the 40-char remark counter
+/// and 64-char text field cap in `flutter/lib/mydesk/pages/favorites_page.dart`).
+const MAX_PEER_ALIAS_CHARS: usize = 64;
 
 const BLOCKED_OPTION_SUBSTRINGS: &[&str] = &[
     "password",
@@ -272,6 +283,7 @@ impl BridgeWorker {
 }
 
 static BRIDGE_WORKER: Mutex<Option<BridgeWorker>> = Mutex::new(None);
+static FAV_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 fn run_on_bridge_worker<T, F>(timeout: Duration, work: F) -> Result<T, String>
 where
@@ -299,6 +311,9 @@ struct PeerSummary {
     id: String,
     alias: String,
     platform: String,
+    hostname: String,
+    username: String,
+    favorite: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     online: Option<bool>,
 }
@@ -320,12 +335,32 @@ struct SetLocalOptionArgs {
     value: String,
 }
 
+#[derive(Deserialize)]
+struct PeerIdArgs {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct SetAliasArgs {
+    id: String,
+    alias: String,
+}
+
+#[derive(Deserialize)]
+struct SetFavoriteArgs {
+    id: String,
+    favorite: bool,
+}
+
 trait BridgeBackend {
     fn my_id(&self) -> Result<String, String>;
     fn get_option(&self, key: &str) -> String;
     fn get_local_option(&self, key: &str) -> String;
     fn set_local_option(&self, key: &str, value: &str) -> Result<(), String>;
     fn peers(&self) -> PeersSnapshot;
+    fn set_alias(&self, id: &str, alias: &str) -> Result<(), String>;
+    fn set_favorite(&self, id: &str, favorite: bool) -> Result<(), String>;
+    fn remove_peer(&self, id: &str) -> Result<(), String>;
     fn app_version(&self) -> String;
 }
 
@@ -378,22 +413,28 @@ impl BridgeBackend for RuntimeBackend {
     }
 
     fn peers(&self) -> PeersSnapshot {
+        let fav_ids = crate::ui_interface::get_fav();
+        let fav_set: HashSet<&str> = fav_ids.iter().map(String::as_str).collect();
+
         let recent_raw = PeerConfig::peers(None);
         let mut by_id: HashMap<String, PeerSummary> = HashMap::with_capacity(recent_raw.len());
         let mut recent = Vec::with_capacity(recent_raw.len());
         for (id, _, peer) in recent_raw {
+            let favorite = fav_set.contains(id.as_str());
             let summary = PeerSummary {
                 id: id.clone(),
                 alias: peer.options.get("alias").cloned().unwrap_or_default(),
                 platform: peer.info.platform,
+                hostname: peer.info.hostname,
+                username: peer.info.username,
+                favorite,
                 online: None,
             };
             by_id.entry(id).or_insert_with(|| summary.clone());
             recent.push(summary);
         }
 
-        let fav_ids = crate::ui_interface::get_fav();
-        let mut lan_by_id: Option<HashMap<String, String>> = None;
+        let mut lan_by_id: Option<HashMap<String, (String, String, String)>> = None;
         let mut seen_favs = HashSet::with_capacity(fav_ids.len());
         let mut favorites = Vec::with_capacity(fav_ids.len());
         for fav_id in fav_ids {
@@ -408,20 +449,70 @@ impl BridgeBackend for RuntimeBackend {
                 LanPeers::load()
                     .peers
                     .into_iter()
-                    .map(|p| (p.id, p.platform))
+                    .map(|p| (p.id, (p.platform, p.hostname, p.username)))
                     .collect()
             });
-            if let Some(platform) = lan.get(&fav_id) {
+            if let Some((platform, hostname, username)) = lan.get(&fav_id) {
                 favorites.push(PeerSummary {
                     id: fav_id,
                     alias: String::new(),
                     platform: platform.clone(),
+                    hostname: hostname.clone(),
+                    username: username.clone(),
+                    favorite: true,
                     online: None,
                 });
             }
         }
 
         PeersSnapshot { recent, favorites }
+    }
+
+    fn set_alias(&self, id: &str, alias: &str) -> Result<(), String> {
+        #[cfg(feature = "flutter")]
+        {
+            crate::flutter_ffi::main_set_peer_alias(id.to_owned(), alias.to_owned());
+        }
+        #[cfg(not(feature = "flutter"))]
+        {
+            crate::ui_interface::set_peer_option(
+                id.to_owned(),
+                "alias".to_owned(),
+                alias.to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    fn set_favorite(&self, id: &str, favorite: bool) -> Result<(), String> {
+        let _guard = match FAV_WRITE_LOCK.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut favs = crate::ui_interface::get_fav();
+        if update_favorites_list(&mut favs, id, favorite) {
+            #[cfg(feature = "flutter")]
+            {
+                crate::flutter_ffi::main_store_fav(favs);
+            }
+            #[cfg(not(feature = "flutter"))]
+            {
+                crate::ui_interface::store_fav(favs);
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_peer(&self, id: &str) -> Result<(), String> {
+        #[cfg(feature = "flutter")]
+        {
+            crate::flutter_ffi::main_remove_peer(id.to_owned());
+        }
+        #[cfg(not(feature = "flutter"))]
+        {
+            PeerConfig::remove(id);
+        }
+        Ok(())
     }
 
     fn app_version(&self) -> String {
@@ -431,6 +522,38 @@ impl BridgeBackend for RuntimeBackend {
             crate::ui_interface::get_version()
         }
     }
+}
+
+fn is_valid_peer_id(id: &str) -> bool {
+    crate::common::is_valid_untrusted_peer_id(id) && id != "." && id != ".."
+}
+
+fn update_favorites_list(favs: &mut Vec<String>, id: &str, favorite: bool) -> bool {
+    if favorite {
+        if favs.iter().any(|existing| existing == id) {
+            false
+        } else {
+            favs.push(id.to_owned());
+            true
+        }
+    } else {
+        let before = favs.len();
+        favs.retain(|existing| existing != id);
+        favs.len() != before
+    }
+}
+
+fn validate_and_trim_alias(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.chars().any(char::is_control) {
+        return Err("alias must not contain control characters".to_owned());
+    }
+    if trimmed.chars().count() > MAX_PEER_ALIAS_CHARS {
+        return Err(format!(
+            "alias exceeds maximum length of {MAX_PEER_ALIAS_CHARS} characters"
+        ));
+    }
+    Ok(trimmed)
 }
 
 fn is_valid_option_key(key: &str) -> bool {
@@ -483,6 +606,37 @@ fn dispatch(
         "app_version" => Ok(Value::String(backend.app_version())),
         "peers" => serde_json::to_value(backend.peers())
             .map_err(|err| format!("failed to serialize peers: {err}")),
+        "set_alias" => {
+            let req: SetAliasArgs =
+                serde_json::from_value(args).map_err(|err| format!("invalid args: {err}"))?;
+            if !is_valid_peer_id(&req.id) {
+                return Err("invalid peer id".to_owned());
+            }
+            let alias = validate_and_trim_alias(&req.alias)?;
+            backend.set_alias(&req.id, alias)?;
+            emit_peers_changed();
+            Ok(Value::Bool(true))
+        }
+        "set_favorite" => {
+            let req: SetFavoriteArgs =
+                serde_json::from_value(args).map_err(|err| format!("invalid args: {err}"))?;
+            if !is_valid_peer_id(&req.id) {
+                return Err("invalid peer id".to_owned());
+            }
+            backend.set_favorite(&req.id, req.favorite)?;
+            emit_peers_changed();
+            Ok(Value::Bool(true))
+        }
+        "remove_peer" => {
+            let req: PeerIdArgs =
+                serde_json::from_value(args).map_err(|err| format!("invalid args: {err}"))?;
+            if !is_valid_peer_id(&req.id) {
+                return Err("invalid peer id".to_owned());
+            }
+            backend.remove_peer(&req.id)?;
+            emit_peers_changed();
+            Ok(Value::Bool(true))
+        }
         "get_option" => {
             let req: KeyArgs =
                 serde_json::from_value(args).map_err(|err| format!("invalid args: {err}"))?;
@@ -631,7 +785,6 @@ pub extern "C" fn md_bridge_set_callback(
 /// calls to `md_bridge_set_callback` from the callback thread update the slot
 /// immediately without waiting so they cannot deadlock. The C string pointer
 /// passed to the callback is valid only for the duration of the invocation.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn emit_event(event: &Value) {
     let Some((slot, _in_flight)) = event_callback_registry().begin_delivery() else {
         return;
@@ -647,7 +800,6 @@ pub(crate) fn emit_event(event: &Value) {
     }));
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn emit_peers_changed() {
     emit_event(&json!({ "type": "peers_changed" }));
 }
@@ -688,7 +840,11 @@ mod tests {
         local_options: Mutex<HashMap<String, String>>,
         fixed_local_options: HashMap<String, String>,
         persist_error: Mutex<Option<String>>,
-        peers: PeersSnapshot,
+        recent_peers: Mutex<Vec<PeerSummary>>,
+        fav_ids: Mutex<Vec<String>>,
+        alias_calls: Mutex<Vec<(String, String)>>,
+        fav_calls: Mutex<Vec<(String, bool)>>,
+        remove_calls: Mutex<Vec<String>>,
     }
 
     impl Default for MockBackend {
@@ -711,28 +867,30 @@ mod tests {
                 ])),
                 fixed_local_options: HashMap::new(),
                 persist_error: Mutex::new(None),
-                peers: PeersSnapshot {
-                    recent: vec![
-                        PeerSummary {
-                            id: "111222333".to_owned(),
-                            alias: "Office Mac".to_owned(),
-                            platform: "Mac OS".to_owned(),
-                            online: Some(true),
-                        },
-                        PeerSummary {
-                            id: "444555666".to_owned(),
-                            alias: String::new(),
-                            platform: "Windows".to_owned(),
-                            online: None,
-                        },
-                    ],
-                    favorites: vec![PeerSummary {
+                recent_peers: Mutex::new(vec![
+                    PeerSummary {
                         id: "111222333".to_owned(),
                         alias: "Office Mac".to_owned(),
                         platform: "Mac OS".to_owned(),
+                        hostname: "office-mbp".to_owned(),
+                        username: "alice".to_owned(),
+                        favorite: true,
                         online: Some(true),
-                    }],
-                },
+                    },
+                    PeerSummary {
+                        id: "444555666".to_owned(),
+                        alias: String::new(),
+                        platform: "Windows".to_owned(),
+                        hostname: "lab-win".to_owned(),
+                        username: "bob".to_owned(),
+                        favorite: false,
+                        online: None,
+                    },
+                ]),
+                fav_ids: Mutex::new(vec!["111222333".to_owned()]),
+                alias_calls: Mutex::new(Vec::new()),
+                fav_calls: Mutex::new(Vec::new()),
+                remove_calls: Mutex::new(Vec::new()),
             }
         }
     }
@@ -781,7 +939,69 @@ mod tests {
         }
 
         fn peers(&self) -> PeersSnapshot {
-            self.peers.clone()
+            let fav_ids = self.fav_ids.lock().unwrap().clone();
+            let fav_set: HashSet<&str> = fav_ids.iter().map(String::as_str).collect();
+            let recent: Vec<PeerSummary> = self
+                .recent_peers
+                .lock()
+                .unwrap()
+                .iter()
+                .cloned()
+                .map(|mut p| {
+                    p.favorite = fav_set.contains(p.id.as_str());
+                    p
+                })
+                .collect();
+            let by_id: HashMap<&str, &PeerSummary> =
+                recent.iter().map(|p| (p.id.as_str(), p)).collect();
+            let mut seen = HashSet::new();
+            let mut favorites = Vec::new();
+            for fav_id in &fav_ids {
+                if !seen.insert(fav_id.as_str()) {
+                    continue;
+                }
+                if let Some(summary) = by_id.get(fav_id.as_str()) {
+                    favorites.push((*summary).clone());
+                }
+            }
+            PeersSnapshot { recent, favorites }
+        }
+
+        fn set_alias(&self, id: &str, alias: &str) -> Result<(), String> {
+            if let Some(err) = self.persist_error.lock().unwrap().as_ref() {
+                return Err(err.clone());
+            }
+            self.alias_calls
+                .lock()
+                .unwrap()
+                .push((id.to_owned(), alias.to_owned()));
+            let mut recent = self.recent_peers.lock().unwrap();
+            if let Some(peer) = recent.iter_mut().find(|p| p.id == id) {
+                peer.alias = alias.to_owned();
+            }
+            Ok(())
+        }
+
+        fn set_favorite(&self, id: &str, favorite: bool) -> Result<(), String> {
+            if let Some(err) = self.persist_error.lock().unwrap().as_ref() {
+                return Err(err.clone());
+            }
+            self.fav_calls
+                .lock()
+                .unwrap()
+                .push((id.to_owned(), favorite));
+            let mut favs = self.fav_ids.lock().unwrap();
+            update_favorites_list(&mut favs, id, favorite);
+            Ok(())
+        }
+
+        fn remove_peer(&self, id: &str) -> Result<(), String> {
+            if let Some(err) = self.persist_error.lock().unwrap().as_ref() {
+                return Err(err.clone());
+            }
+            self.remove_calls.lock().unwrap().push(id.to_owned());
+            self.recent_peers.lock().unwrap().retain(|p| p.id != id);
+            Ok(())
         }
 
         fn app_version(&self) -> String {
@@ -809,6 +1029,15 @@ mod tests {
                 recent: vec![],
                 favorites: vec![],
             }
+        }
+        fn set_alias(&self, _id: &str, _alias: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_favorite(&self, _id: &str, _favorite: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn remove_peer(&self, _id: &str) -> Result<(), String> {
+            Ok(())
         }
         fn app_version(&self) -> String {
             String::new()
@@ -859,12 +1088,18 @@ mod tests {
                             "id": "111222333",
                             "alias": "Office Mac",
                             "platform": "Mac OS",
+                            "hostname": "office-mbp",
+                            "username": "alice",
+                            "favorite": true,
                             "online": true
                         },
                         {
                             "id": "444555666",
                             "alias": "",
-                            "platform": "Windows"
+                            "platform": "Windows",
+                            "hostname": "lab-win",
+                            "username": "bob",
+                            "favorite": false
                         }
                     ],
                     "favorites": [
@@ -872,6 +1107,9 @@ mod tests {
                             "id": "111222333",
                             "alias": "Office Mac",
                             "platform": "Mac OS",
+                            "hostname": "office-mbp",
+                            "username": "alice",
+                            "favorite": true,
                             "online": true
                         }
                     ]
@@ -1231,6 +1469,15 @@ mod tests {
                     favorites: vec![],
                 }
             }
+            fn set_alias(&self, _id: &str, _alias: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn set_favorite(&self, _id: &str, _favorite: bool) -> Result<(), String> {
+                Ok(())
+            }
+            fn remove_peer(&self, _id: &str) -> Result<(), String> {
+                Ok(())
+            }
             fn app_version(&self) -> String {
                 String::new()
             }
@@ -1314,6 +1561,263 @@ mod tests {
         assert_eq!(
             call_ffi(&backend, "get_local_option", Some(r#"{"key":"lang"}"#)),
             json!({ "ok": "pt-br" })
+        );
+    }
+
+    extern "C" fn collect_test_event(event_json: *const c_char, ctx: *mut c_void) {
+        if event_json.is_null() || ctx.is_null() {
+            return;
+        }
+        let text = unsafe { CStr::from_ptr(event_json) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let sink = unsafe { &*(ctx as *const Mutex<Vec<Value>>) };
+        sink.lock()
+            .unwrap()
+            .push(serde_json::from_str(&text).unwrap());
+    }
+
+    #[test]
+    fn peer_write_methods_validate_peer_id_and_reject_bad_inputs() {
+        let _serial = EVENT_TEST_GUARD.lock().unwrap();
+        let backend = MockBackend::default();
+        let events: Box<Mutex<Vec<Value>>> = Box::new(Mutex::new(Vec::new()));
+        let ctx = (&*events as *const Mutex<Vec<Value>>) as *mut c_void;
+        md_bridge_set_callback(Some(collect_test_event), ctx);
+
+        for valid in [
+            "123456789",
+            "m\u{00FC}nchen-pc",
+            "192.168.1.10:21118",
+            "9123456234@public",
+        ] {
+            assert!(is_valid_peer_id(valid), "valid peer id rejected: {valid:?}");
+        }
+
+        let too_long = "a".repeat(254);
+        let invalid_ids = [
+            "",
+            ".",
+            "..",
+            "peer id",
+            " 123456789",
+            "peer\nid",
+            "peer/id",
+            "peer\\id",
+            "peer?id",
+            "peer*id",
+            "peer\"id",
+            too_long.as_str(),
+        ];
+
+        for bad_id in invalid_ids {
+            let alias_res = call_ffi(
+                &backend,
+                "set_alias",
+                Some(&json!({ "id": bad_id, "alias": "Valid" }).to_string()),
+            );
+            assert!(alias_res.get("error").is_some(), "set_alias accepted {bad_id:?}");
+
+            let fav_res = call_ffi(
+                &backend,
+                "set_favorite",
+                Some(&json!({ "id": bad_id, "favorite": true }).to_string()),
+            );
+            assert!(fav_res.get("error").is_some(), "set_favorite accepted {bad_id:?}");
+
+            let rm_res = call_ffi(
+                &backend,
+                "remove_peer",
+                Some(&json!({ "id": bad_id }).to_string()),
+            );
+            assert!(rm_res.get("error").is_some(), "remove_peer accepted {bad_id:?}");
+        }
+
+        // Wrong argument shapes are rejected before hitting the backend.
+        assert!(call_ffi(&backend, "set_alias", Some(r#"{"id":"111222333"}"#)).get("error").is_some());
+        assert!(call_ffi(&backend, "set_favorite", Some(r#"{"id":"111222333","favorite":"yes"}"#)).get("error").is_some());
+        assert!(call_ffi(&backend, "remove_peer", Some(r#"{}"#)).get("error").is_some());
+
+        md_bridge_set_callback(None, ptr::null_mut());
+
+        assert!(backend.alias_calls.lock().unwrap().is_empty());
+        assert!(backend.fav_calls.lock().unwrap().is_empty());
+        assert!(backend.remove_calls.lock().unwrap().is_empty());
+        assert!(events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_alias_trims_enforces_length_cap_and_emits_event() {
+        let _serial = EVENT_TEST_GUARD.lock().unwrap();
+        let backend = MockBackend::default();
+        let events: Box<Mutex<Vec<Value>>> = Box::new(Mutex::new(Vec::new()));
+        let ctx = (&*events as *const Mutex<Vec<Value>>) as *mut c_void;
+        md_bridge_set_callback(Some(collect_test_event), ctx);
+
+        assert_eq!(
+            call_ffi(
+                &backend,
+                "set_alias",
+                Some(r#"{"id":"444555666","alias":"  Lab Windows  "}"#)
+            ),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            backend.alias_calls.lock().unwrap().as_slice(),
+            &[("444555666".to_owned(), "Lab Windows".to_owned())]
+        );
+
+        // Exact 64-char UTF-8 alias succeeds (whitespace around it is trimmed first).
+        let exact_max = "名".repeat(MAX_PEER_ALIAS_CHARS);
+        let padded_max = format!("  {exact_max}  ");
+        assert_eq!(
+            call_ffi(
+                &backend,
+                "set_alias",
+                Some(&json!({ "id": "444555666", "alias": padded_max }).to_string())
+            ),
+            json!({ "ok": true })
+        );
+
+        // Whitespace-only clears alias to empty string.
+        assert_eq!(
+            call_ffi(
+                &backend,
+                "set_alias",
+                Some(r#"{"id":"444555666","alias":"   "}"#)
+            ),
+            json!({ "ok": true })
+        );
+
+        // Over length cap or containing control characters is rejected with no backend write.
+        let calls_before = backend.alias_calls.lock().unwrap().len();
+        let events_before = events.lock().unwrap().len();
+        let too_long = "名".repeat(MAX_PEER_ALIAS_CHARS + 1);
+        assert!(call_ffi(
+            &backend,
+            "set_alias",
+            Some(&json!({ "id": "444555666", "alias": too_long }).to_string())
+        )
+        .get("error")
+        .is_some());
+        assert!(call_ffi(
+            &backend,
+            "set_alias",
+            Some(&json!({ "id": "444555666", "alias": "bad\nline" }).to_string())
+        )
+        .get("error")
+        .is_some());
+        assert_eq!(backend.alias_calls.lock().unwrap().len(), calls_before);
+        assert_eq!(events.lock().unwrap().len(), events_before);
+
+        md_bridge_set_callback(None, ptr::null_mut());
+
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                json!({ "type": "peers_changed" }),
+                json!({ "type": "peers_changed" }),
+                json!({ "type": "peers_changed" }),
+            ]
+        );
+    }
+
+    #[test]
+    fn set_favorite_preserves_order_and_emits_event() {
+        let _serial = EVENT_TEST_GUARD.lock().unwrap();
+        let backend = MockBackend::default();
+        let events: Box<Mutex<Vec<Value>>> = Box::new(Mutex::new(Vec::new()));
+        let ctx = (&*events as *const Mutex<Vec<Value>>) as *mut c_void;
+        md_bridge_set_callback(Some(collect_test_event), ctx);
+
+        // Add second favorite -> appended, preserving existing order.
+        assert_eq!(
+            call_ffi(
+                &backend,
+                "set_favorite",
+                Some(r#"{"id":"444555666","favorite":true}"#)
+            ),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            backend.fav_ids.lock().unwrap().as_slice(),
+            &["111222333".to_owned(), "444555666".to_owned()]
+        );
+
+        // Re-adding existing favorite keeps order unchanged.
+        assert_eq!(
+            call_ffi(
+                &backend,
+                "set_favorite",
+                Some(r#"{"id":"111222333","favorite":true}"#)
+            ),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            backend.fav_ids.lock().unwrap().as_slice(),
+            &["111222333".to_owned(), "444555666".to_owned()]
+        );
+
+        // Removing first favorite preserves remaining order and updates recent.favorite.
+        assert_eq!(
+            call_ffi(
+                &backend,
+                "set_favorite",
+                Some(r#"{"id":"111222333","favorite":false}"#)
+            ),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            backend.fav_ids.lock().unwrap().as_slice(),
+            &["444555666".to_owned()]
+        );
+
+        let snapshot = call_ffi(&backend, "peers", None);
+        let recent = snapshot["ok"]["recent"].as_array().unwrap();
+        assert_eq!(recent[0]["id"], "111222333");
+        assert_eq!(recent[0]["favorite"], false);
+        assert_eq!(recent[1]["id"], "444555666");
+        assert_eq!(recent[1]["favorite"], true);
+        let favs = snapshot["ok"]["favorites"].as_array().unwrap();
+        assert_eq!(favs.len(), 1);
+        assert_eq!(favs[0]["id"], "444555666");
+        assert_eq!(favs[0]["favorite"], true);
+
+        md_bridge_set_callback(None, ptr::null_mut());
+        assert_eq!(events.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn remove_peer_only_removes_recent_and_emits_event() {
+        let _serial = EVENT_TEST_GUARD.lock().unwrap();
+        let backend = MockBackend::default();
+        let events: Box<Mutex<Vec<Value>>> = Box::new(Mutex::new(Vec::new()));
+        let ctx = (&*events as *const Mutex<Vec<Value>>) as *mut c_void;
+        md_bridge_set_callback(Some(collect_test_event), ctx);
+
+        assert_eq!(
+            call_ffi(&backend, "remove_peer", Some(r#"{"id":"111222333"}"#)),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            backend.remove_calls.lock().unwrap().as_slice(),
+            &["111222333".to_owned()]
+        );
+        // Must only remove from recent, not touch favorites or other stored data.
+        assert_eq!(
+            backend.fav_ids.lock().unwrap().as_slice(),
+            &["111222333".to_owned()]
+        );
+        let snapshot = call_ffi(&backend, "peers", None);
+        let recent = snapshot["ok"]["recent"].as_array().unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0]["id"], "444555666");
+
+        md_bridge_set_callback(None, ptr::null_mut());
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![json!({ "type": "peers_changed" })]
         );
     }
 }

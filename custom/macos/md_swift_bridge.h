@@ -32,13 +32,23 @@ uint32_t md_bridge_version(void);
  *               is treated as `{}` for methods without required arguments.
  *
  * Supported methods (prototype):
- *   - "my_id"            args: none              -> {"ok": "<id>"}
- *   - "app_version"      args: none              -> {"ok": "<version>"}
- *   - "peers"            args: none              -> {"ok": {"recent": [...], "favorites": [...]}}
- *                                                   each peer: {"id", "alias", "platform", "online"?}
- *   - "get_option"       args: {"key": "..."}    -> {"ok": "<value>"}
- *   - "get_local_option" args: {"key": "..."}    -> {"ok": "<value>"}
- *   - "set_local_option" args: {"key", "value"}  -> {"ok": true}
+ *   - "my_id"            args: none                         -> {"ok": "<id>"}
+ *   - "app_version"      args: none                         -> {"ok": "<version>"}
+ *   - "peers"            args: none                         -> {"ok": {"recent": [...], "favorites": [...]}}
+ *                                                              each peer: {
+ *                                                                "id", "alias", "platform",
+ *                                                                "hostname", "username", "favorite",
+ *                                                                "online"?
+ *                                                              }
+ *                                                              (PeerConfig stores no last-connected
+ *                                                               timestamp; `recent` is ordered
+ *                                                               newest-first by peer config mtime.)
+ *   - "set_alias"        args: {"id": "...", "alias": "..."} -> {"ok": true}
+ *   - "set_favorite"     args: {"id": "...", "favorite": bool} -> {"ok": true}
+ *   - "remove_peer"      args: {"id": "..."}                -> {"ok": true}
+ *   - "get_option"       args: {"key": "..."}               -> {"ok": "<value>"}
+ *   - "get_local_option" args: {"key": "..."}               -> {"ok": "<value>"}
+ *   - "set_local_option" args: {"key", "value"}             -> {"ok": true}
  *
  * Security & persistence notes:
  *   - Option keys containing password/passwd/token/key/secret/pk/salt/2fa/totp
@@ -49,6 +59,22 @@ uint32_t md_bridge_version(void);
  *   - set_local_option uses fallible persistence and reads back the stored
  *     value after writing; it returns {"error": "..."} if the option is fixed /
  *     overridden, disk persistence fails, or the read-back value differs.
+ *   - peers excludes password hashes, trusted-device tokens, and raw option
+ *     maps. New display fields (hostname, username, favorite) are additive and
+ *     keep ABI version 1 backward-compatible.
+ *   - set_alias, set_favorite, and remove_peer validate `id` using upstream's
+ *     peer ID rule (non-empty, <=253 bytes, no control/whitespace/forbidden
+ *     path characters, not "." or "..") and return {"error": "..."} on failure.
+ *   - set_alias trims whitespace, allows "" to clear the alias, rejects control
+ *     characters, enforces a 64-character cap, and delegates to upstream's
+ *     main_set_peer_alias / set_peer_option.
+ *   - set_favorite preserves existing favorite order (appends when adding,
+ *     removes in place when clearing) and delegates to upstream's store_fav.
+ *   - remove_peer removes only the peer's recent config entry (same as the UI's
+ *     remove from recent via main_remove_peer / PeerConfig::remove); it does
+ *     not delete favorites or other records.
+ *   - Successful set_alias, set_favorite, and remove_peer calls emit
+ *     {"type":"peers_changed"} to the registered event callback.
  *   - No connection-starting methods are exposed in this prototype.
  *
  * Blocking, timeouts & panic behavior:
@@ -56,16 +82,17 @@ uint32_t md_bridge_version(void);
  *   - get_option / get_local_option: in-memory lock read (first call in a
  *     process may perform a synchronous local config file load, typically
  *     <10ms).
- *   - peers / set_local_option: synchronous local config disk I/O (typically
- *     milliseconds; bounded by filesystem I/O).
+ *   - peers / set_local_option / set_alias / set_favorite / remove_peer:
+ *     synchronous local config disk I/O (typically milliseconds; bounded by
+ *     filesystem I/O).
  *   - my_id: runs on a dedicated non-Tokio bridge worker thread so calling it
  *     from inside an active Tokio runtime never triggers a nested-runtime
  *     panic. It performs up to two local IPC requests (~2s internal timeout
  *     each) with local config fallback, bounded by a 5-second worker timeout
  *     (returns {"error": "...timed out..."} on timeout).
  *   - Callers on the macOS main thread should dispatch blocking methods
- *     (my_id, peers, set_local_option, and first-call option reads) onto a
- *     background queue.
+ *     (my_id, peers, set_local_option, set_alias, set_favorite, remove_peer,
+ *     and first-call option reads) onto a background queue.
  *   - Release builds compile with panic = 'abort', so panics cannot be caught
  *     across FFI in release; unwind profiles (debug/test) catch panics and
  *     return {"error": "internal panic"}.
@@ -208,6 +235,9 @@ void md_bridge_set_callback(md_bridge_event_cb cb, void *ctx);
  * // let lang = try MdRustBridge.shared.call("get_local_option", args: ["key": "lang"]) as? String
  * // _ = try MdRustBridge.shared.call("set_local_option", args: ["key": "md-sidebar-width", "value": "240"])
  * // let peers = try MdRustBridge.shared.call("peers") as? [String: Any]
+ * // _ = try MdRustBridge.shared.call("set_alias", args: ["id": "123456789", "alias": "Office Mac"])
+ * // _ = try MdRustBridge.shared.call("set_favorite", args: ["id": "123456789", "favorite": true])
+ * // _ = try MdRustBridge.shared.call("remove_peer", args: ["id": "123456789"])
  */
 
 #endif /* MD_SWIFT_BRIDGE_H */

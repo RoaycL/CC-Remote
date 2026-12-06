@@ -52,9 +52,32 @@ do {
 
 do {
     let peers = try bridge.peers()
+    guard peers.recent.allSatisfy({ $0.hostname != nil && $0.username != nil && $0.favorite != nil }),
+          peers.favorites.allSatisfy({ $0.hostname != nil && $0.username != nil && $0.favorite == true }) else {
+        fail("peers() returned entries missing expected display fields")
+    }
     print("peers: recent=\(peers.recent.count) favorites=\(peers.favorites.count)")
 } catch {
     fail("peers() threw unexpected error: \(error)")
+}
+
+// Verify backward-compatible MdBridgePeer JSON decoding (old and new payloads) in memory.
+do {
+    let decoder = JSONDecoder()
+    let legacyJSON = Data("{\"id\":\"111222333\",\"alias\":\"a\",\"platform\":\"Mac OS\"}".utf8)
+    let legacyPeer = try decoder.decode(MdBridgePeer.self, from: legacyJSON)
+    guard legacyPeer.hostname == nil, legacyPeer.username == nil, legacyPeer.favorite == nil, legacyPeer.online == nil else {
+        fail("legacy MdBridgePeer decode unexpectedly populated optional fields")
+    }
+
+    let extendedJSON = Data("{\"id\":\"111222333\",\"alias\":\"a\",\"platform\":\"Mac OS\",\"hostname\":\"h\",\"username\":\"u\",\"favorite\":true,\"online\":false}".utf8)
+    let extendedPeer = try decoder.decode(MdBridgePeer.self, from: extendedJSON)
+    guard extendedPeer.hostname == "h", extendedPeer.username == "u", extendedPeer.favorite == true, extendedPeer.online == false else {
+        fail("extended MdBridgePeer decode mismatch")
+    }
+    print("peer_decode_compat: ok (legacy + extended)")
+} catch {
+    fail("MdBridgePeer compatibility decode failed: \(error)")
 }
 
 do {
@@ -88,6 +111,43 @@ do {
     print("locked_local_option(md-virtual-display): refused (\(message))")
 } catch {
     fail("setLocalOption(\"md-virtual-display\", \"Y\") threw unexpected error kind: \(error)")
+}
+
+// Verify peer write methods reject invalid inputs before touching any real config.
+do {
+    try bridge.setAlias("../bad", "Valid")
+    fail("setAlias with invalid peer id unexpectedly succeeded")
+} catch MdBridgeError.bridge(let message) {
+    print("set_alias(invalid_id): refused (\(message))")
+} catch {
+    fail("setAlias(invalid_id) threw unexpected error kind: \(error)")
+}
+
+do {
+    try bridge.setAlias("123456789", String(repeating: "a", count: 65))
+    fail("setAlias with over-long alias unexpectedly succeeded")
+} catch MdBridgeError.bridge(let message) {
+    print("set_alias(overlong): refused (\(message))")
+} catch {
+    fail("setAlias(overlong) threw unexpected error kind: \(error)")
+}
+
+do {
+    try bridge.setFavorite("bad id", true)
+    fail("setFavorite with invalid peer id unexpectedly succeeded")
+} catch MdBridgeError.bridge(let message) {
+    print("set_favorite(invalid_id): refused (\(message))")
+} catch {
+    fail("setFavorite(invalid_id) threw unexpected error kind: \(error)")
+}
+
+do {
+    try bridge.removePeer("../bad")
+    fail("removePeer with invalid peer id unexpectedly succeeded")
+} catch MdBridgeError.bridge(let message) {
+    print("remove_peer(invalid_id): refused (\(message))")
+} catch {
+    fail("removePeer(invalid_id) threw unexpected error kind: \(error)")
 }
 
 print("bridge_smoke: PASS")

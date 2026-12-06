@@ -22,12 +22,26 @@ public struct MdBridgePeer: Codable, Equatable, Hashable {
     public let alias: String
     public let platform: String
     public let online: Bool?
+    public let hostname: String?
+    public let username: String?
+    public let favorite: Bool?
 
-    public init(id: String, alias: String, platform: String, online: Bool? = nil) {
+    public init(
+        id: String,
+        alias: String,
+        platform: String,
+        online: Bool? = nil,
+        hostname: String? = nil,
+        username: String? = nil,
+        favorite: Bool? = nil
+    ) {
         self.id = id
         self.alias = alias
         self.platform = platform
         self.online = online
+        self.hostname = hostname
+        self.username = username
+        self.favorite = favorite
     }
 }
 
@@ -87,7 +101,8 @@ public enum MdBridgeEvent: Equatable {
 /// callback thread).
 ///
 /// Blocking note: `myId()` runs IPC on Rust's dedicated bridge worker with a 5s
-/// timeout; `peers()` and `setLocalOption(_:_:)` perform synchronous local disk
+/// timeout; `peers()`, `setLocalOption(_:_:)`, `setAlias(_:_:)`,
+/// `setFavorite(_:_:)`, and `removePeer(_:)` perform synchronous local disk
 /// I/O; first-call `option(_:)` / `localOption(_:)` may load local config from
 /// disk. Dispatch these off the main thread in UI code.
 public final class MdBridge {
@@ -149,6 +164,34 @@ public final class MdBridge {
         try call("peers")
     }
 
+    /// Sets or clears (`""`) a peer's local alias (trimmed, up to 64
+    /// characters, no control characters). Emits `.peersChanged` on success.
+    public func setAlias(_ id: String, _ alias: String) throws {
+        let ok: Bool = try call("set_alias", args: SetAliasArgs(id: id, alias: alias))
+        if !ok {
+            throw MdBridgeError.decode("set_alias returned ok=false")
+        }
+    }
+
+    /// Adds or removes a peer from the local favorites list while preserving
+    /// existing order. Emits `.peersChanged` on success.
+    public func setFavorite(_ id: String, _ favorite: Bool) throws {
+        let ok: Bool = try call("set_favorite", args: SetFavoriteArgs(id: id, favorite: favorite))
+        if !ok {
+            throw MdBridgeError.decode("set_favorite returned ok=false")
+        }
+    }
+
+    /// Removes a peer from the local recent list (matching the UI's remove from
+    /// recent; does not delete favorites or other records). Emits
+    /// `.peersChanged` on success.
+    public func removePeer(_ id: String) throws {
+        let ok: Bool = try call("remove_peer", args: PeerIdArgs(id: id))
+        if !ok {
+            throw MdBridgeError.decode("remove_peer returned ok=false")
+        }
+    }
+
     public func option(_ key: String) throws -> String {
         try call("get_option", args: KeyArgs(key: key))
     }
@@ -175,6 +218,20 @@ public final class MdBridge {
     private struct SetLocalOptionArgs: Encodable {
         let key: String
         let value: String
+    }
+
+    private struct PeerIdArgs: Encodable {
+        let id: String
+    }
+
+    private struct SetAliasArgs: Encodable {
+        let id: String
+        let alias: String
+    }
+
+    private struct SetFavoriteArgs: Encodable {
+        let id: String
+        let favorite: Bool
     }
 
     private struct ResponseEnvelope<T: Decodable>: Decodable {
