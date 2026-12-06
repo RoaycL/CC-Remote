@@ -1,10 +1,12 @@
 import 'dart:convert';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import 'i18n/i18n.dart';
+import 'widgets/md_dialog.dart';
 
 Future<void> openMdAccountCenter({bool register = false}) async {
   try {
@@ -50,4 +52,12 @@ Future<String> fetchMdAccountEmail(String username) async {
     throw StateError('Account session changed');
   }
   return (body['email'] as String?)?.trim() ?? '';
+}
+
+/// Sign-out with a native confirmation on macOS (upstream's
+/// logOutConfirmDialog is a Flutter dialog).
+Future<void> mdConfirmLogOut(BuildContext context) async {
+  final ok = await showMdConfirm(context,
+      title: translate('logout_tip'), message: '', confirmLabel: tr('退出登录'));
+  if (ok) await gFFI.userModel.logOut();
 }

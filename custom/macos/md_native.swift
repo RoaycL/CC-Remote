@@ -80,6 +80,15 @@ enum MdNative {
             case "sheetClose":
                 MdFormSheet.close((call.arguments as? [String: Any])?["sheet"], channel: channel)
                 result(true)
+            case "toast":
+                guard let args = call.arguments as? [String: Any],
+                      let window = registrar.view?.window, window.isVisible else {
+                    result(false)
+                    return
+                }
+                MdToast.show(args["text"] as? String ?? "",
+                             seconds: (args["seconds"] as? NSNumber)?.doubleValue ?? 3, on: window)
+                result(true)
             case "mainWindowFront":
                 registrar.view?.window?.makeKeyAndOrderFront(nil)
                 result(nil)
@@ -290,6 +299,65 @@ final class MdNativeMenu: NSObject {
         ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 }
+/// A short message near the bottom of a window (Flutter's showToast):
+/// a HUD child window that ignores the mouse and fades out by itself.
+final class MdToast {
+    private static var current: NSWindow?
+    private static var hideWork: DispatchWorkItem?
+
+    static func show(_ text: String, seconds: Double, on parent: NSWindow) {
+        guard !text.isEmpty else { return }
+        hideWork?.cancel()
+        if let old = current { old.parent?.removeChildWindow(old); old.orderOut(nil) }
+
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = .systemFont(ofSize: 13)
+        label.textColor = .white
+        label.alignment = .center
+        label.preferredMaxLayoutWidth = 320
+        let size = label.fittingSize
+        let width = ceil(min(size.width, 320)) + 32
+        let height = ceil(label.fittingSize.height) + 20
+        label.frame = NSRect(x: 16, y: 10, width: width - 32, height: height - 20)
+
+        let hud = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        hud.material = .hudWindow
+        hud.appearance = NSAppearance(named: .vibrantDark)
+        hud.state = .active
+        hud.wantsLayer = true
+        hud.layer?.cornerRadius = 8
+        hud.layer?.masksToBounds = true
+        hud.addSubview(label)
+
+        let frame = parent.frame
+        // Flutter's default alignment (0, 0.8): 90 % down the window.
+        let origin = NSPoint(x: frame.midX - width / 2, y: frame.minY + frame.height * 0.1 - height / 2)
+        let toast = NSWindow(contentRect: NSRect(origin: origin, size: hud.frame.size),
+                             styleMask: .borderless, backing: .buffered, defer: false)
+        toast.isOpaque = false
+        toast.backgroundColor = .clear
+        toast.hasShadow = true
+        toast.ignoresMouseEvents = true
+        toast.isReleasedWhenClosed = false
+        toast.contentView = hud
+        toast.alphaValue = 0
+        parent.addChildWindow(toast, ordered: .above)
+        current = toast
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.15; toast.animator().alphaValue = 1 }
+
+        let work = DispatchWorkItem { [weak toast] in
+            guard let toast = toast else { return }
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; toast.animator().alphaValue = 0 }) {
+                toast.parent?.removeChildWindow(toast)
+                toast.orderOut(nil)
+                if current === toast { current = nil }
+            }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(1, seconds), execute: work)
+    }
+}
+
 /// A window-modal NSAlert sheet: buttons (first = default/Return), optional
 /// checkbox, text field and a countdown on one button. Replies
 /// {"button": index (-1 when dismissed programmatically), "text", "checked"}.

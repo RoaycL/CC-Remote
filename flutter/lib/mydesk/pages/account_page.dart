@@ -139,7 +139,7 @@ Future<void> mdAccountNativeEvent(BuildContext context, String? id,
     case 'nickname':
       await showMdNicknameDialog(context);
     case 'signOut':
-      logOutConfirmDialog();
+      await mdConfirmLogOut(context);
     case 'retry':
       state._load();
     case 'row':

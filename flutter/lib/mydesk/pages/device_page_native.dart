@@ -2,6 +2,7 @@
 // (MdDevicePage in custom/macos/md_shell.swift). Mirrors device_page.dart and
 // remote_sessions_panel.dart; Flutter keeps running every action.
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart' show showToast;
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../connect.dart';
@@ -242,16 +243,11 @@ Future<void> _disconnect(
     BuildContext context, String device, String? session) async {
   final pending = MdDeviceNative.instance;
   pending._set(device, session, true);
-  final messenger = ScaffoldMessenger.maybeOf(context);
   final ok =
       await MdRemoteSessions.instance.disconnect(device, sessionId: session);
   if (!ok) {
     pending._set(device, session, false);
-    messenger?.showSnackBar(SnackBar(
-      behavior: SnackBarBehavior.floating,
-      width: 280,
-      content: Text(tr('断开失败，请稍后重试')),
-    ));
+    showToast(tr('断开失败，请稍后重试')); // the native HUD on macOS
     return;
   }
   // The device confirms through its next report; stop waiting after a while

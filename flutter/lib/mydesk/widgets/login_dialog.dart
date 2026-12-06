@@ -1,8 +1,3 @@
-// Account login dialog in MyDesk chrome. All state and behaviour (validation,
-// login request, 2FA hand-off, OIDC polling) stay in upstream
-// common/widgets/login.dart; the overlay passes them in here and only the
-// presentation is ours. OIDC provider buttons keep upstream WidgetOP for the
-// auth flow and are restyled through [MdOidcStyle].
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -11,6 +6,7 @@ import 'package:flutter_hbb/common.dart'
     show CustomAlertDialog, gFFI, showToast;
 import 'package:flutter_hbb/common/widgets/login.dart' show loginDialog;
 
+import '../account/md_login_controller.dart';
 import '../account/register_model.dart';
 import '../brand.dart';
 import '../i18n/i18n.dart';
@@ -468,8 +464,7 @@ class _CloseButton extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// Native registration (the server checks its own image captcha, so the web
-// page cannot be used). Data and validation live in MdRegisterModel.
+// Registration uses the API server's image captcha.
 
 const _kRegisterTag = 'md-register';
 
@@ -492,22 +487,19 @@ class _RegisterForm extends StatefulWidget {
 }
 
 class _RegisterFormState extends State<_RegisterForm> {
-  final _model = MdRegisterModel();
+  final _controller = MdLoginController(mode: MdLoginMode.register);
   final _username = TextEditingController();
   final _email = TextEditingController();
   final _password = TextEditingController();
   final _confirm = TextEditingController();
   final _captcha = TextEditingController();
   final _userFocus = FocusNode();
-  MdRegisterField? _errorField;
-  String? _fieldError;
-  String? _formError;
 
   @override
   void initState() {
     super.initState();
-    _model.addListener(_changed);
-    _model.loadCaptcha();
+    _controller.addListener(_changed);
+    _controller.loadCaptcha();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _userFocus.requestFocus();
     });
@@ -519,8 +511,7 @@ class _RegisterFormState extends State<_RegisterForm> {
 
   @override
   void dispose() {
-    _model.removeListener(_changed);
-    _model.dispose();
+    _controller.dispose();
     for (final c in [_username, _email, _password, _confirm, _captcha]) {
       c.dispose();
     }
@@ -528,104 +519,28 @@ class _RegisterFormState extends State<_RegisterForm> {
     super.dispose();
   }
 
-  String? _errorFor(MdRegisterField field) =>
-      _errorField == field ? _fieldError : null;
-
-  String _fieldText(MdRegisterField field) {
-    switch (field) {
-      case MdRegisterField.username:
-        return tr('用户名需为 2–32 个字符');
-      case MdRegisterField.email:
-        return _model.emailRequired ? tr('请填写正确的邮箱') : tr('邮箱格式不正确，不填也可以');
-      case MdRegisterField.password:
-        return tr('密码需为 {0}–32 位', ['${_model.minPasswordLength}']);
-      case MdRegisterField.confirm:
-        return tr('两次输入的密码不一致');
-      case MdRegisterField.captchaAnswer:
-        return tr('请输入图中的验证码');
-    }
-  }
-
   Future<void> _submit() async {
-    if (_model.busy) return;
-    setState(() {
-      _errorField = null;
-      _fieldError = null;
-      _formError = null;
-    });
-    final result = await _model.register(
-      username: _username.text,
-      email: _email.text,
-      password: _password.text,
-      confirm: _confirm.text,
-      captchaAnswer: _captcha.text,
-    );
+    if (_controller.busy) return;
+    _controller.setField('username', _username.text);
+    _controller.setField('email', _email.text);
+    _controller.setField('password', _password.text);
+    _controller.setField('confirm', _confirm.text);
+    _controller.setField('captchaAnswer', _captcha.text);
+    await _controller.submit();
     if (!mounted) return;
-    switch (result.status) {
-      case MdRegisterStatus.success:
-        widget.close();
-        showToast(tr('注册成功，请登录'));
-        loginDialog();
-        return;
-      case MdRegisterStatus.invalidInput:
-        final field = result.field;
-        setState(() {
-          if (field == null) {
-            _formError = tr('填写的信息有误，请检查后重试');
-          } else {
-            _errorField = field;
-            _fieldError = _fieldText(field);
-          }
-        });
-        return;
-      case MdRegisterStatus.captchaWrong:
-        _captcha.clear();
-        setState(() {
-          _errorField = MdRegisterField.captchaAnswer;
-          _fieldError = tr('验证码不正确或已过期，已换一张');
-        });
-        return;
-      case MdRegisterStatus.disabled:
-        setState(() => _formError = tr('服务器暂未开放注册，请联系管理员'));
-        return;
-      case MdRegisterStatus.rateLimited:
-        final wait = result.retryAfter;
-        setState(() => _formError = wait == null || wait.inSeconds <= 0
-            ? tr('操作太频繁了，请稍等片刻再试')
-            : tr('操作太频繁了，请 {0} 分钟后再试', ['${(wait.inSeconds / 60).ceil()}']));
-        return;
-      case MdRegisterStatus.unavailable:
-        _captcha.clear();
-        setState(() => _formError = tr('暂时连不上账号服务器，请检查网络后重试'));
-        return;
-      case MdRegisterStatus.failed:
-        _captcha.clear();
-        setState(() => _formError = tr('注册没有成功，用户名可能已被占用，换一个试试'));
-        return;
-      case MdRegisterStatus.unsupported:
-        setState(() => _formError = tr('当前服务器不支持在客户端内注册'));
-        return;
-    }
-  }
-
-  // Problems the captcha request already revealed, before any submit.
-  String? _policyError() {
-    switch (_model.captchaResult?.status) {
-      case MdRegisterStatus.disabled:
-        return tr('服务器暂未开放注册，请联系管理员');
-      case MdRegisterStatus.unsupported:
-        return tr('当前服务器不支持在客户端内注册');
-      case MdRegisterStatus.rateLimited:
-        return tr('操作太频繁了，请稍等片刻再试');
-      default:
-        return null;
+    if (_controller.registered) {
+      widget.close();
+      showToast(tr('注册成功，请登录'));
+      loginDialog();
+    } else if (_controller.captchaAnswer.isEmpty) {
+      _captcha.clear();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final busy = _model.busy;
-    final formError = _formError ?? _policyError();
+    final busy = _controller.busy;
+    final formError = _controller.registrationFormError;
     return MdDialogFrame(
       width: 360,
       padding: const EdgeInsets.fromLTRB(24, 20, 24, 18),
@@ -641,25 +556,25 @@ class _RegisterFormState extends State<_RegisterForm> {
               focusNode: _userFocus,
               hint: tr('用户名'),
               icon: Icons.person_outline_rounded,
-              error: _errorFor(MdRegisterField.username),
+              error: _controller.errorFor('username'),
               action: TextInputAction.next,
               onSubmitted: _submit,
             ),
             const SizedBox(height: 10),
             _LoginField(
               controller: _email,
-              hint: _model.emailRequired ? tr('邮箱') : tr('邮箱（选填）'),
+              hint: _controller.emailRequired ? tr('邮箱') : tr('邮箱（选填）'),
               icon: Icons.mail_outline_rounded,
-              error: _errorFor(MdRegisterField.email),
+              error: _controller.errorFor('email'),
               action: TextInputAction.next,
               onSubmitted: _submit,
             ),
             const SizedBox(height: 10),
             _LoginField(
               controller: _password,
-              hint: tr('密码（{0}–32 位）', ['${_model.minPasswordLength}']),
+              hint: tr('密码（{0}–32 位）', ['${_controller.minPasswordLength}']),
               icon: Icons.lock_outline_rounded,
-              error: _errorFor(MdRegisterField.password),
+              error: _controller.errorFor('password'),
               obscure: true,
               action: TextInputAction.next,
               onSubmitted: _submit,
@@ -669,7 +584,7 @@ class _RegisterFormState extends State<_RegisterForm> {
               controller: _confirm,
               hint: tr('确认密码'),
               icon: Icons.lock_outline_rounded,
-              error: _errorFor(MdRegisterField.confirm),
+              error: _controller.errorFor('confirm'),
               obscure: true,
               action: TextInputAction.next,
               onSubmitted: _submit,
@@ -683,12 +598,12 @@ class _RegisterFormState extends State<_RegisterForm> {
                     controller: _captcha,
                     hint: tr('验证码'),
                     icon: Icons.verified_user_outlined,
-                    error: _errorFor(MdRegisterField.captchaAnswer),
+                    error: _controller.errorFor('captchaAnswer'),
                     onSubmitted: _submit,
                   ),
                 ),
                 const SizedBox(width: 8),
-                _CaptchaImage(model: _model),
+                _CaptchaImage(controller: _controller),
               ],
             ),
             if (formError != null)
@@ -739,16 +654,16 @@ String _flutterSafeSvg(String svg) {
 }
 
 class _CaptchaImage extends StatelessWidget {
-  final MdRegisterModel model;
-  const _CaptchaImage({required this.model});
+  final MdLoginController controller;
+  const _CaptchaImage({required this.controller});
 
   @override
   Widget build(BuildContext context) {
-    final captcha = model.captcha;
+    final captcha = controller.captcha;
     final failed = captcha == null &&
-        !model.busy &&
-        model.captchaResult != null &&
-        model.captchaResult!.status != MdRegisterStatus.success;
+        !controller.busy &&
+        controller.captchaStatus != null &&
+        controller.captchaStatus != MdRegisterStatus.success;
     Widget content;
     if (captcha != null) {
       content = SvgPicture.string(
@@ -773,7 +688,7 @@ class _CaptchaImage extends StatelessWidget {
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
-          onTap: model.busy ? null : () => model.loadCaptcha(),
+          onTap: controller.busy ? null : controller.loadCaptcha,
           child: Container(
             width: 112,
             height: 40,

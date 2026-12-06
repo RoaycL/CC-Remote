@@ -1,6 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_hbb/common.dart' show isMacOS, isWeb;
+import 'package:flutter_hbb/common.dart' show isMacOS, isWeb, showToast;
 import 'package:flutter_hbb/models/platform_model.dart';
 
 /// Native AppKit pieces behind the "mydesk/native" channel (macOS only; see
@@ -32,6 +32,30 @@ Future<T?> mdNativeCall<T>(String method, [Object? arguments]) async {
     return null;
   }
 }
+
+/// macOS main window with the native shell: [showToast] as a native HUD
+/// (the window's Flutter view may be hidden). Returns false to let Flutter
+/// draw it; a failed native call falls back to Flutter too.
+bool mdNativeToast(String text, Duration timeout) {
+  if (_toastFallback || !mdNativeAvailable || !mdNativeToasts) return false;
+  mdNativeCall<bool>('toast', {
+    'text': text,
+    'seconds': timeout.inMilliseconds / 1000,
+  }).then((ok) {
+    if (ok == true) return;
+    _toastFallback = true;
+    try {
+      showToast(text, timeout: timeout);
+    } finally {
+      _toastFallback = false;
+    }
+  });
+  return true;
+}
+
+/// Set by the main window once its native shell is on (MdShell.probe).
+bool mdNativeToasts = false;
+var _toastFallback = false;
 
 /// macOS: a double click on our custom title bar does what System Settings >
 /// Desktop & Dock > "Double-click a window's title bar to" says (zoom, fill,

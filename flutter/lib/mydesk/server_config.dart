@@ -7,9 +7,9 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 
-import 'theme.dart';
 import 'relay/relay_sync.dart';
 import 'i18n/i18n.dart';
+import 'widgets/md_dialog.dart';
 
 const _publicServerOption = 'mydesk-use-public-server';
 const _configPath = '/api/mydesk/server-config';
@@ -485,7 +485,9 @@ class MdServerSettings extends ChangeNotifier {
       local?.idServer.isNotEmpty == true || usePublicServer;
 
   void start() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // runApp queues root attachment first, so startup sync can use the
+    // navigator for confirmations without waiting for a rendered frame.
+    Timer.run(() {
       if (_started) return;
       _started = true;
       _readGate();
@@ -708,24 +710,9 @@ class MdServerSettings extends ChangeNotifier {
   Future<bool> _confirm(String title, String detail, String label) async {
     final context = globalKey.currentContext;
     if (context == null) return false;
-    return await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            backgroundColor: MdColors.contentBg,
-            title: Text(title, style: MdText.h2),
-            content: Text(detail, style: MdText.body),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: Text(tr('取消')),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: Text(label),
-              ),
-            ],
-          ),
-        ) ??
-        false;
+    // macOS: a native alert sheet; elsewhere the shared MyDesk dialog.
+    return showMdConfirm(context,
+        title: title, message: detail, confirmLabel: label);
   }
+
 }

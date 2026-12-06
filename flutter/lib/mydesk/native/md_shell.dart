@@ -10,6 +10,7 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 
+import 'md_coalesced_callback.dart';
 import 'md_native.dart';
 
 /// SF Symbol of [p]'s system for native tiles.
@@ -47,6 +48,10 @@ class MdShell {
   /// True once the shell is on: the main window's Scaffold goes transparent
   /// (patched in desktop_tab_page.dart by custom/apply.py).
   static final active = false.obs;
+
+  /// Whether the main window's attached Flutter view is hidden.
+  static final flutterHidden = ValueNotifier<bool>(false);
+
   static Future<bool>? _probe;
   static MdShellEvent? _onEvent;
   static String? _sent;
@@ -61,6 +66,7 @@ class MdShell {
         }
         available = ok;
         active.value = ok;
+        mdNativeToasts = ok;
         if (ok) {
           // The main window's engine has no other handler on this channel.
           mdNativeChannel.setMethodCallHandler(_handle);
@@ -125,6 +131,7 @@ class MdShell {
     _sent = null;
     available = false;
     active.value = false;
+    mdNativeToasts = false;
   }
 
   static void off() => update(const {'on': false});
@@ -153,8 +160,9 @@ class MdShellRouteObserver extends NavigatorObserver {
 
   final _routes = <Route<dynamic>>[];
 
-  /// Bumped after every route change.
+  /// Bumped after a burst of route changes.
   final revision = ValueNotifier<int>(0);
+  late final _revisionUpdate = MdCoalescedCallback(() => revision.value++);
 
   /// Something sits above the home route.
   bool get blocked => _routes.length > 1;
@@ -172,12 +180,7 @@ class MdShellRouteObserver extends NavigatorObserver {
     return 0;
   }
 
-  void _changed() {
-    // Route changes happen mid-build; tell listeners after the frame.
-    WidgetsBinding.instance
-      ..addPostFrameCallback((_) => revision.value++)
-      ..ensureVisualUpdate();
-  }
+  void _changed() => _revisionUpdate.schedule();
 
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {

@@ -6,15 +6,17 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show gFFI;
 import 'package:flutter_hbb/common/widgets/login.dart'
-    show loginDialog, logOutConfirmDialog;
+    show loginDialog;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
+import 'account.dart';
 import 'devices.dart';
 import 'devices/device_groups.dart' show MdDevicePrefs;
 import 'devices/device_actions.dart' show MdDeviceActions, mdPeerOnline;
 import 'home.dart';
 import 'i18n/i18n.dart';
+import 'native/md_coalesced_callback.dart';
 import 'native/md_native.dart';
 import 'native/md_shell.dart';
 import 'pages/all_devices_page.dart'
@@ -140,7 +142,9 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     if (page == MdNav.account) MdAccountNative.instance.enter(username);
   }
 
-  bool _scheduled = false;
+  late final _reportUpdate = MdCoalescedCallback(() {
+    if (mounted) _report();
+  });
   List<MdNativeMenuItem> _peerItems = const [];
 
   void shellInit() {
@@ -180,16 +184,9 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     MdShell.off();
   }
 
-  /// Re-sends the state after the current frame (coalesced).
+  /// Re-sends the state after the current burst of changes.
   void shellChanged() {
-    if (!shellOn || _scheduled) return;
-    _scheduled = true;
-    WidgetsBinding.instance
-      ..addPostFrameCallback((_) {
-        _scheduled = false;
-        if (mounted) _report();
-      })
-      ..ensureVisualUpdate();
+    if (shellOn) _reportUpdate.schedule();
   }
 
   void _report() {
@@ -428,7 +425,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         await MdDevices.instance.refreshAccount();
       case 'account':
         if (value == 1) shellGo(const MdNavState(MdNav.account));
-        if (value == 2) logOutConfirmDialog();
+        if (value == 2) await mdConfirmLogOut(context);
       case 'menu':
         if (value != null) mdSettingsMenuRun(context, value, shellOpenSettings);
     }
