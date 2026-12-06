@@ -481,6 +481,7 @@ const Map<String, String> mdEn = {
       'Device is offline. It will show as online once it starts up',
   '正在开机…': 'Powering on…',
   '更多工具': 'More tools',
+  '请先设置解锁 PIN': 'Set an unlock PIN first',
   '安全锁定': 'Lock',
   '检查更新': 'Check for updates',
   '新版本': 'New version',

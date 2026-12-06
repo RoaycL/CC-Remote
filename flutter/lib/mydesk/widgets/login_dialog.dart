@@ -646,7 +646,7 @@ class _RegisterFormState extends State<_RegisterForm> {
 
 // flutter_svg cannot parse percentage lengths (e.g. a background
 // <rect width="100%">); swap them for the viewBox size.
-String _flutterSafeSvg(String svg) {
+String mdFlutterSafeSvg(String svg) {
   final box = RegExp(
           r'viewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*"')
       .firstMatch(svg);
@@ -670,7 +670,7 @@ class _CaptchaImage extends StatelessWidget {
     Widget content;
     if (captcha != null) {
       content = SvgPicture.string(
-        _flutterSafeSvg(captcha.svg),
+        mdFlutterSafeSvg(captcha.svg),
         fit: BoxFit.contain,
         errorBuilder: (_, __, ___) => Text(tr('点击重试'),
             style: const TextStyle(fontSize: 12, color: MdColors.accent)),
@@ -714,4 +714,4 @@ class _CaptchaImage extends StatelessWidget {
 Widget mdRegisterFormForTest(VoidCallback close) => _RegisterForm(close: close);
 
 @visibleForTesting
-String mdFlutterSafeSvgForTest(String svg) => _flutterSafeSvg(svg);
+String mdFlutterSafeSvgForTest(String svg) => mdFlutterSafeSvg(svg);
