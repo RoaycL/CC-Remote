@@ -21,6 +21,7 @@ import '../remote/auto_unlock_ui.dart';
 import '../i18n/i18n.dart';
 import '../native/md_native.dart';
 import 'remote_config_guard.dart';
+import '../account/md_login_sheet.dart';
 
 class MdTopBar extends StatelessWidget {
   final String title;
@@ -390,7 +391,7 @@ class _AccountButton extends StatelessWidget {
           icon: Icons.account_circle_outlined,
           tooltip: tr('登录'),
           onTap: () async {
-            await loginDialog();
+            await mdLogin();
             await MdDevices.instance.refreshAccount();
           },
         );

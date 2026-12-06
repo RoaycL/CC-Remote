@@ -4,7 +4,6 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:flutter_hbb/common.dart'
     show CustomAlertDialog, gFFI, showToast;
-import 'package:flutter_hbb/common/widgets/login.dart' show loginDialog;
 
 import '../account/md_login_controller.dart';
 import '../account/register_model.dart';
@@ -13,6 +12,7 @@ import '../i18n/i18n.dart';
 import '../theme.dart';
 import 'md_dialog.dart';
 import 'md_overlay_dialog.dart';
+import '../account/md_login_sheet.dart';
 
 // Extends CustomAlertDialog only because upstream DialogBuilder must return
 // one; build() is fully replaced.
@@ -531,7 +531,7 @@ class _RegisterFormState extends State<_RegisterForm> {
     if (_controller.registered) {
       widget.close();
       showToast(tr('注册成功，请登录'));
-      loginDialog();
+      mdLogin();
     } else if (_controller.captchaAnswer.isEmpty) {
       _captcha.clear();
     }
@@ -630,7 +630,7 @@ class _RegisterFormState extends State<_RegisterForm> {
                     label: tr('去登录'),
                     onTap: () {
                       widget.close();
-                      loginDialog();
+                      mdLogin();
                     }),
               ]),
             ),

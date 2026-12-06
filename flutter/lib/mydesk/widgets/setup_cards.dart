@@ -5,7 +5,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
-import 'package:flutter_hbb/common/widgets/login.dart' show loginDialog;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
@@ -15,6 +14,7 @@ import 'package:window_manager/window_manager.dart';
 import '../server_config.dart';
 import '../theme.dart';
 import '../i18n/i18n.dart';
+import '../account/md_login_sheet.dart';
 
 const _warnAccent = Color(0xFFD97706);
 const _warnBg = Color(0xFFFEF3C7);
@@ -124,7 +124,7 @@ class MdSetupState extends ChangeNotifier with WindowListener {
         title: tr('登录后才能被远程'),
         description: tr('登录 {0} 账号后，其他人才能通过设备 ID 连接这台电脑', [tr('CC远程')]),
         actionLabel: tr('登录'),
-        onAction: () => loginDialog(),
+        onAction: () => mdLogin(),
       ));
     }
     if (isMacOS) cards.addAll(_macCards());

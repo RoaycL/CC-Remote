@@ -5,8 +5,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show gFFI;
-import 'package:flutter_hbb/common/widgets/login.dart'
-    show loginDialog;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
@@ -42,6 +40,7 @@ import 'wallpaper/wallpaper_service.dart' show MdWallpapers;
 import 'widgets/incoming_banner.dart' show MdIncomingState;
 import 'widgets/service_reload_notice.dart' show MdServiceReload;
 import 'widgets/top_bar.dart' show mdPeerMenuItems, mdPeerMenuRun;
+import 'account/md_login_sheet.dart';
 
 /// The page shown for [s] (account falls back to assist when logged out),
 /// its peer and its top-bar title. Shared with the Flutter top bar.
@@ -421,7 +420,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     if (await mdRemoteBlocked() || !mounted) return;
     switch (id) {
       case 'login':
-        await loginDialog();
+        await mdLogin();
         await MdDevices.instance.refreshAccount();
       case 'account':
         if (value == 1) shellGo(const MdNavState(MdNav.account));
