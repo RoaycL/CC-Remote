@@ -70,6 +70,10 @@ Future<void> mdLogOut({String? apiServer}) async {
   if (!MdSheet.available) {
     return gFFI.userModel.logOut(apiServer: apiServer);
   }
+  // Never replace a form the user is working in (e.g. in Settings).
+  if (MdSheet.busy) {
+    return gFFI.userModel.logOut(apiServer: apiServer, showWaiting: false);
+  }
   MdSheet? sheet;
   final showing = MdSheet.show(
     build: () => {

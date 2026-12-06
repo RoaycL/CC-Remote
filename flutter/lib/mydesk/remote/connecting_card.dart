@@ -1,0 +1,195 @@
+// Session window while connecting (UU Remote): a light frosted veil over the
+// whole window and a small white card with a spinner and the current step.
+// Replaces upstream's 「Connecting...」 loading dialog and the
+// 「Connected, waiting for image...」 dialog (custom/apply.py patches
+// OverlayDialogManager.showLoading and showConnectedWaitingForImage).
+//
+// RustDesk reports only two steps (connecting, connected-waiting-for-image);
+// the labels in between follow UU's wording and advance on a timer, never
+// past 同步连接信息 until the connection is really up.
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart'
+    show CustomAlertDialog, OverlayDialogManager, isDesktop;
+
+import '../i18n/i18n.dart';
+
+enum MdConnectingStage { connecting, screen }
+
+/// Shows the card in place of upstream's loading dialog for
+/// 「Connecting...」. False: not a connecting dialog (or not desktop).
+bool mdShowConnectingCard(OverlayDialogManager dialogManager, String text,
+    VoidCallback? onCancel, String tag) {
+  if (!isDesktop || text != 'Connecting...') return false;
+  dialogManager.show(
+    (setState, close, context) =>
+        _CardDialog(MdConnectingStage.connecting, onCancel),
+    tag: tag,
+  );
+  return true;
+}
+
+/// The builder for 「Connected, waiting for image...」, or null to keep the
+/// upstream dialog.
+CustomAlertDialog? mdConnectingCardFor(
+        MdConnectingStage stage, VoidCallback onCancel) =>
+    isDesktop ? _CardDialog(stage, onCancel) : null;
+
+/// OverlayDialogManager builders must return a CustomAlertDialog: this one
+/// draws only the card (no dialog frame or buttons).
+class _CardDialog extends CustomAlertDialog {
+  _CardDialog(MdConnectingStage stage, VoidCallback? onCancel)
+      : super(
+            content: MdConnectingCard(stage: stage, onCancel: onCancel),
+            onCancel: onCancel);
+
+  @override
+  Widget build(BuildContext context) => content;
+}
+
+class MdConnectingCard extends StatefulWidget {
+  const MdConnectingCard({super.key, required this.stage, this.onCancel});
+
+  final MdConnectingStage stage;
+
+  /// Esc closes the connection (upstream's Cancel button).
+  final VoidCallback? onCancel;
+
+  @override
+  State<MdConnectingCard> createState() => _MdConnectingCardState();
+}
+
+class _MdConnectingCardState extends State<MdConnectingCard>
+    with SingleTickerProviderStateMixin {
+  // UU ConnectState.* wording, and when each label shows (ms).
+  static const _connecting = [
+    ('初始化连接', 0),
+    ('建立服务器连接', 500),
+    ('设置远程会话', 1400),
+    ('同步连接信息', 2600),
+  ];
+  static const _screen = [
+    ('连接成功', 0),
+    ('正在传输画面', 450),
+  ];
+
+  late final AnimationController _spin = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 900))
+    ..repeat();
+  final _timers = <Timer>[];
+  final _focus = FocusNode();
+  int _step = 0;
+
+  List<(String, int)> get _steps =>
+      widget.stage == MdConnectingStage.connecting ? _connecting : _screen;
+
+  @override
+  void initState() {
+    super.initState();
+    for (var i = 1; i < _steps.length; i++) {
+      _timers.add(Timer(Duration(milliseconds: _steps[i].$2), () {
+        if (mounted) setState(() => _step = i);
+      }));
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final t in _timers) {
+      t.cancel();
+    }
+    _spin.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = tr(_steps[_step].$1);
+    return KeyboardListener(
+      focusNode: _focus,
+      autofocus: true,
+      onKeyEvent: (e) {
+        if (e is KeyDownEvent &&
+            e.logicalKey == LogicalKeyboardKey.escape &&
+            widget.onCancel != null) {
+          widget.onCancel!();
+        }
+      },
+      child: Semantics(
+        label: label,
+        liveRegion: true,
+        child: ColoredBox(
+          // UU: the last frame, blurred under a white veil; with nothing to
+          // blur, the veil alone.
+          color: const Color(0xFFDCDCDE),
+          child: Center(
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 156),
+              height: 80,
+              padding: const EdgeInsets.symmetric(horizontal: 22),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                boxShadow: const [
+                  BoxShadow(
+                      color: Color(0x0F000000),
+                      blurRadius: 12,
+                      offset: Offset(0, 2)),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  RotationTransition(
+                    turns: _spin,
+                    child: const CustomPaint(
+                        size: Size(20, 20), painter: _RingPainter()),
+                  ),
+                  const SizedBox(height: 9),
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    child: Text(
+                      label,
+                      key: ValueKey(label),
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: Color(0xFF333333),
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// UU's spinner: a thin grey ring with a short gap.
+class _RingPainter extends CustomPainter {
+  const _RingPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFF555555)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round;
+    final rect = Offset.zero & size;
+    canvas.drawArc(rect.deflate(1), -math.pi / 2 + 0.35, math.pi * 2 - 0.9,
+        false, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _RingPainter oldDelegate) => false;
+}

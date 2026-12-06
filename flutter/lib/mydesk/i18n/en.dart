@@ -1028,4 +1028,10 @@ const Map<String, String> mdEn = {
       'If your browser didn’t open, copy the link and open it in your browser.',
   '更新内容': 'What’s new',
   '正在退出登录…': 'Signing out…',
+  '初始化连接': 'Initializing connection',
+  '建立服务器连接': 'Connecting to server',
+  '设置远程会话': 'Setting up remote session',
+  '同步连接信息': 'Syncing connection info',
+  '连接成功': 'Connected',
+  '正在传输画面': 'Receiving screen',
 };
