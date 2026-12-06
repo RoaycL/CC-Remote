@@ -7,10 +7,27 @@ import '../theme.dart';
 import '../wake_setup/wake_setup.dart';
 import 'md_dialog.dart';
 import '../i18n/i18n.dart';
+import '../native/md_sheet.dart';
 
-Future<void> showMdWakeSetup(BuildContext context) {
+Future<void> showMdWakeSetup(BuildContext context) async {
   final r = MdWakeReadiness.instance;
   r.refresh();
+  // macOS: a native sheet.
+  final native = await MdSheet.show(
+    listen: [r],
+    build: () => _nativeSheet(r),
+    onEvent: (sheet, id, _) async {
+      switch (id) {
+        case 'recheck':
+          r.refresh();
+        case 'fix':
+          await _fixAll(r);
+        case 'done':
+          sheet.close();
+      }
+    },
+  );
+  if (native || !context.mounted) return;
   return showMdDialog<void>(
     context,
     builder: (ctx) => AnimatedBuilder(
@@ -20,18 +37,85 @@ Future<void> showMdWakeSetup(BuildContext context) {
   );
 }
 
+List<MdWakeCheck> _visible(List<MdWakeCheck> l) =>
+    l.where((c) => c.status != MdCheckStatus.notApplicable).toList();
+
+Future<void> _fixAll(MdWakeReadiness r) async {
+  final ok = await r.fixAll();
+  showToast(ok ? tr('已完成可自动修复的项目') : tr('修复未完成，可能是授权被取消'),
+      timeout: const Duration(seconds: 4));
+}
+
+Map<String, Object?> _nativeSheet(MdWakeReadiness r) {
+  final target = _visible(r.targetChecks);
+  final agent = _visible(r.agentChecks);
+  final steps = r.manualSteps;
+  Map<String, Object?> check(MdWakeCheck c) => {
+        't': 'button',
+        'title': c.title,
+        if (c.detail.isNotEmpty) 'desc': c.detail,
+        'symbol': switch (c.status) {
+          MdCheckStatus.ok => 'checkmark.circle.fill',
+          MdCheckStatus.problem => 'exclamationmark.circle.fill',
+          _ => 'questionmark.circle.fill',
+        },
+        'symbolColor': switch (c.status) {
+          MdCheckStatus.ok => 'ok',
+          MdCheckStatus.problem => 'warn',
+          _ => 'muted',
+        },
+        if (c.fixable && c.status != MdCheckStatus.ok) 'badge': tr('可自动修复'),
+      };
+  return {
+    'title': tr('远程开机准备'),
+    'width': 480,
+    'busy': r.checking,
+    if (target.isEmpty && agent.isEmpty)
+      'message': r.checking ? tr('正在检查…') : tr('这台设备没有需要检查的项目。'),
+    'groups': [
+      if (target.isNotEmpty)
+        {
+          'header': tr('让这台电脑可以被远程开机'),
+          'rows': target.map(check).toList(),
+        },
+      if (agent.isNotEmpty)
+        {
+          'header': tr('让这台设备为其他电脑开机（唤醒代理）'),
+          'rows': agent.map(check).toList(),
+        },
+      if (steps.isNotEmpty)
+        {
+          'header': tr('还需要手动完成'),
+          'rows': [
+            for (var i = 0; i < steps.length; i++)
+              {'t': 'button', 'title': '${i + 1}. ${steps[i]}', 'muted': true},
+          ],
+        },
+    ],
+    'buttons': [
+      {
+        'id': 'recheck',
+        'label': tr('重新检查'),
+        'leading': true,
+        'enabled': !r.checking,
+      },
+      if (r.hasFixable)
+        {
+          'id': 'fix',
+          'label': tr('一键修复'),
+          'primary': true,
+          'enabled': !r.checking,
+        },
+      {'id': 'done', 'label': tr('完成'), 'primary': !r.hasFixable},
+    ],
+  };
+}
+
 class _WakeSetupSheet extends StatelessWidget {
   final MdWakeReadiness readiness;
   const _WakeSetupSheet({required this.readiness});
 
-  List<MdWakeCheck> _visible(List<MdWakeCheck> l) =>
-      l.where((c) => c.status != MdCheckStatus.notApplicable).toList();
-
-  Future<void> _fix() async {
-    final ok = await readiness.fixAll();
-    showToast(ok ? tr('已完成可自动修复的项目') : tr('修复未完成，可能是授权被取消'),
-        timeout: const Duration(seconds: 4));
-  }
+  Future<void> _fix() => _fixAll(readiness);
 
   @override
   Widget build(BuildContext context) {

@@ -2793,8 +2793,19 @@ final class MdForm: NSObject {
         default:
             trailing = buttons(row["buttons"] as? [[String: Any]] ?? [])
         }
+        if let badge = row["badge"] as? String, !badge.isEmpty { trailing.insert(Self.badge(badge), at: 0) }
         let x = place(trailing, in: view, right: width - 10)
-        let textWidth = x - 10 - 8
+        // Optional status icon before the title (wake checks).
+        var icon: NSImageView?
+        var textX: CGFloat = 10
+        if let symbol = row["symbol"] as? String {
+            let image = NSImageView(frame: NSRect(x: 12, y: 0, width: 17, height: 17))
+            image.image = MdShellStyle.symbol(symbol, 14)
+            image.contentTintColor = Self.statusColor(row["symbolColor"] as? String)
+            icon = image
+            textX = 40
+        }
+        let textWidth = x - textX - 8
         let muted = row["muted"] as? Bool == true
         let title = NSTextField(wrappingLabelWithString: row["title"] as? String ?? "")
         title.font = .systemFont(ofSize: 13, weight: muted ? .regular : .medium)
@@ -2815,16 +2826,42 @@ final class MdForm: NSObject {
         }
         let height = max(40, textHeight + 16)
         var ty = (height - textHeight) / 2
-        title.frame = NSRect(x: 10, y: ty, width: textWidth, height: titleHeight)
+        title.frame = NSRect(x: textX, y: ty, width: textWidth, height: titleHeight)
         view.addSubview(title)
+        if let icon = icon {
+            icon.frame.origin.y = ty + round((min(titleHeight, 18) - 17) / 2)
+            view.addSubview(icon)
+        }
         if let desc = desc {
             ty += titleHeight + 3
-            desc.frame = NSRect(x: 10, y: ty, width: textWidth, height: ceil(desc.fittingSize.height))
+            desc.frame = NSRect(x: textX, y: ty, width: textWidth, height: ceil(desc.fittingSize.height))
             view.addSubview(desc)
         }
         center(trailing, height: height)
         view.frame.size = NSSize(width: width, height: height)
         return view
+    }
+
+    private static func statusColor(_ name: String?) -> NSColor {
+        switch name {
+        case "ok": return NSColor(md: 0x2E9F5B)
+        case "warn": return NSColor(md: 0xE08A1E)
+        default: return MdShellStyle.textMuted
+        }
+    }
+
+    /// A small accent chip (e.g. 可自动修复).
+    private static func badge(_ text: String) -> NSView {
+        let label = MdShellStyle.label(text, .systemFont(ofSize: 10.5), MdShellStyle.accent)
+        let width = ceil(label.fittingSize.width) + 10
+        let chip = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 18))
+        chip.wantsLayer = true
+        chip.layer?.cornerRadius = 4
+        chip.layer?.backgroundColor = MdShellStyle.accentSoft.cgColor
+        label.alignment = .center
+        label.frame = NSRect(x: 0, y: 2, width: width, height: 14)
+        chip.addSubview(label)
+        return chip
     }
 
     /// Adds [controls] right to left ending at [right], 8 apart (4 between
@@ -3073,6 +3110,7 @@ final class MdFormSheet: NSObject {
     private let panel: NSWindow
     private let content = MdFlippedView()
     private let form = MdForm()
+    private let scroll = NSScrollView()
     private var state: [String: Any] = [:]
     private var token: Any = 0
 
@@ -3106,6 +3144,9 @@ final class MdFormSheet: NSObject {
         panel.backgroundColor = .white
         super.init()
         panel.contentView = content
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
         form.send = { [weak self] id, value in self?.send(id, value) }
     }
 
@@ -3130,8 +3171,16 @@ final class MdFormSheet: NSObject {
         var y: CGFloat = 20
         if let title = state["title"] as? String, !title.isEmpty {
             let label = MdShellStyle.label(title, .systemFont(ofSize: 15, weight: .semibold), MdShellStyle.text)
-            label.frame = NSRect(x: 20, y: y, width: inner, height: 20)
+            let titleWidth = min(ceil(label.fittingSize.width) + 2, inner - 24)
+            label.frame = NSRect(x: 20, y: y, width: titleWidth, height: 20)
             content.addSubview(label)
+            if state["busy"] as? Bool == true {
+                let spinner = NSProgressIndicator(frame: NSRect(x: 20 + titleWidth + 8, y: y + 2, width: 16, height: 16))
+                spinner.style = .spinning
+                spinner.controlSize = .small
+                spinner.startAnimation(nil)
+                content.addSubview(spinner)
+            }
             y += 32
         }
         if let message = state["message"] as? String, !message.isEmpty {
@@ -3144,8 +3193,24 @@ final class MdFormSheet: NSObject {
             content.addSubview(label)
             y += height + 12
         }
-        y = form.render(state["groups"] as? [[String: Any]] ?? [], lock: nil, in: content,
-                        x: 20, y: y, width: inner) - 10
+        // The groups scroll when taller than "maxHeight" (keeping the position).
+        let body = MdFlippedView()
+        let bodyHeight = max(0, form.render(state["groups"] as? [[String: Any]] ?? [], lock: nil, in: body,
+                                            x: 0, y: 0, width: inner) - 10)
+        body.frame = NSRect(x: 0, y: 0, width: inner, height: bodyHeight)
+        let maxBody = CGFloat(state["maxHeight"] as? Double ?? 480)
+        if bodyHeight > maxBody {
+            let offset = scroll.documentView == nil ? .zero : scroll.contentView.bounds.origin
+            scroll.frame = NSRect(x: 20, y: y, width: inner, height: maxBody)
+            scroll.documentView = body
+            body.scroll(offset)
+            content.addSubview(scroll)
+            y += maxBody
+        } else {
+            body.frame.origin = NSPoint(x: 20, y: y)
+            content.addSubview(body)
+            y += bodyHeight
+        }
         if let error = state["error"] as? String, !error.isEmpty {
             let label = NSTextField(wrappingLabelWithString: error)
             label.font = .systemFont(ofSize: 12)
