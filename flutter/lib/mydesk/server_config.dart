@@ -485,7 +485,9 @@ class MdServerSettings extends ChangeNotifier {
       local?.idServer.isNotEmpty == true || usePublicServer;
 
   void start() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // runApp queues root attachment first, so startup sync can use the
+    // navigator for confirmations without waiting for a rendered frame.
+    Timer.run(() {
       if (_started) return;
       _started = true;
       _readGate();
