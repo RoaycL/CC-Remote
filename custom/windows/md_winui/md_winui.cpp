@@ -311,7 +311,7 @@ void ResolveContentPreTranslate() {
   }
 }
 
-std::wstring LoadXamlResource(int resource_id) {
+std::wstring LoadXamlResourceImpl(int resource_id) {
   if (!g_state.dll_module) {
     return {};
   }
@@ -1584,6 +1584,7 @@ void LayoutOneSource(MUXH::DesktopWindowXamlSource const& source,
 }
 
 void DetachIslands() {
+  ShutdownSettingsWindow();
   DetachPageHost();
 
   g_state.sidebar_focus_revoker.revoke();
@@ -1872,6 +1873,33 @@ bool IsShellBlocked() {
   return g_state.blocked;
 }
 
+HMODULE GetDllModule() {
+  return g_state.dll_module;
+}
+
+HWND GetHostHwnd() {
+  return g_state.host_hwnd;
+}
+
+std::wstring LoadXamlResource(int resource_id) {
+  return LoadXamlResourceImpl(resource_id);
+}
+
+void EmitSettingsEvent(std::string_view id, std::string_view raw_json_value) {
+  if (id.empty()) {
+    return;
+  }
+  std::string json = "{\"id\":\"";
+  json += MdJsonEscape(id);
+  json.push_back('"');
+  if (!raw_json_value.empty()) {
+    json += ",\"value\":";
+    json += raw_json_value;
+  }
+  json.push_back('}');
+  EmitEvent("settingsEvent", json);
+}
+
 }  // namespace md_winui_internal
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID /*reserved*/) {
@@ -1969,7 +1997,7 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     sidebar_source.Initialize(host_id);
 
     MUX::FrameworkElement sidebar_fe{nullptr};
-    std::wstring sidebar_xaml = LoadXamlResource(IDR_SIDEBAR_XAML);
+    std::wstring sidebar_xaml = LoadXamlResourceImpl(IDR_SIDEBAR_XAML);
     if (!sidebar_xaml.empty()) {
       try {
         sidebar_fe =
@@ -2040,7 +2068,7 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     topbar_source.Initialize(host_id);
 
     MUX::FrameworkElement topbar_fe{nullptr};
-    std::wstring topbar_xaml = LoadXamlResource(IDR_TOPBAR_XAML);
+    std::wstring topbar_xaml = LoadXamlResourceImpl(IDR_TOPBAR_XAML);
     if (!topbar_xaml.empty()) {
       try {
         topbar_fe =
@@ -2174,7 +2202,7 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     page_source.Initialize(host_id);
 
     MUX::FrameworkElement page_fe{nullptr};
-    std::wstring page_xaml = LoadXamlResource(IDR_PAGEHOST_XAML);
+    std::wstring page_xaml = LoadXamlResourceImpl(IDR_PAGEHOST_XAML);
     if (!page_xaml.empty()) {
       try {
         page_fe =
@@ -2395,13 +2423,42 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
         UpdateNativePage(MdJsonValue{});
       }
       UpdateDimOverlays();
+      OnMainShellBlockingChanged(g_state.shell_on, g_state.blocked);
 
       return AllocUtf8(enable ? "{\"ok\":true,\"on\":true}"
                               : "{\"ok\":true,\"on\":false}");
     }
 
+    if (name == "settingsShow") {
+      if (!g_state.initialized || !g_state.host_hwnd) {
+        return AllocUtf8("false");
+      }
+      MdJsonValue state;
+      if (!json_args || !MdJsonParse(json_args, &state) || !state.IsObject()) {
+        return AllocUtf8("false");
+      }
+      return AllocUtf8(ShowSettingsWindow(state) ? "true" : "false");
+    }
+
+    if (name == "settingsUpdate") {
+      if (!g_state.initialized) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"not_initialized\"}");
+      }
+      MdJsonValue state;
+      if (!json_args || !MdJsonParse(json_args, &state) || !state.IsObject()) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      UpdateSettingsWindow(state);
+      return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "settingsClose") {
+      bool closed = CloseSettingsWindow(/*emit_closed=*/true);
+      return AllocUtf8(closed ? "true" : "false");
+    }
+
     if (name == "ping") {
-      std::string reply = "{\"ok\":true,\"phase\":\"W2\",\"attached\":";
+      std::string reply = "{\"ok\":true,\"phase\":\"W3\",\"attached\":";
       reply += (g_state.sidebar_hwnd && g_state.topbar_hwnd && g_state.page_hwnd)
                    ? "true"
                    : "false";
@@ -2409,6 +2466,8 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       reply += (g_state.mica_sidebar || g_state.mica_topbar) ? "true" : "false";
       reply += ",\"on\":";
       reply += g_state.shell_on ? "true" : "false";
+      reply += ",\"settingsOpen\":";
+      reply += IsSettingsWindowOpen() ? "true" : "false";
       reply += "}";
       return AllocUtf8(reply);
     }
@@ -2459,6 +2518,9 @@ MD_WINUI_API void md_winui_free(void* ptr) {
 
 MD_WINUI_API int md_winui_pretranslate(MSG* msg) {
   if (!msg || !g_state.initialized || !g_state.content_pretranslate) {
+    return 0;
+  }
+  if (!g_state.shell_on && !IsSettingsWindowOpen()) {
     return 0;
   }
   try {

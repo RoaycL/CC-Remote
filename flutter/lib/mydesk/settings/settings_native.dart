@@ -137,8 +137,9 @@ class _Form {
 class MdNativeSettings {
   MdNativeSettings._();
 
-  /// The native window needs the native main-window shell (macOS 11+).
-  static bool get available => Platform.isMacOS && MdShell.available == true;
+  /// The native window needs the native main-window shell (macOS 11+ / Windows).
+  static bool get available =>
+      (Platform.isMacOS || Platform.isWindows) && MdShell.available == true;
 
   /// Whether the window is showing (sheets can attach to it).
   static bool get isOpen => _open;
@@ -295,7 +296,10 @@ class MdNativeSettings {
       });
     }
     f.group(rows: () {
-      f.toggle('awakeIn', tr('被控时保持这台 Mac 唤醒'), s.keepAwakeIncoming,
+      f.toggle(
+          'awakeIn',
+          Platform.isMacOS ? tr('被控时保持这台 Mac 唤醒') : tr('被控时防止电脑休眠'),
+          s.keepAwakeIncoming,
           (v) => s.setKeepAwakeIncoming(v == true),
           desc: tr('有人远程协助本机时，屏幕不会自动熄灭或进入睡眠。'));
       f.toggle('awakeOut', tr('远控他人时保持唤醒'), s.keepAwakeOutgoing,

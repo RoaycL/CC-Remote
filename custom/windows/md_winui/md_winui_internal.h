@@ -114,6 +114,11 @@ MUXImaging::BitmapImage FindCachedImage(std::string_view key_or_name);
 MUD::DispatcherQueue GetDispatcherQueue();
 std::shared_ptr<std::atomic<bool>> GetLifetime();
 bool IsShellBlocked();
+HMODULE GetDllModule();
+HWND GetHostHwnd();
+std::wstring LoadXamlResource(int resource_id);
+void EmitSettingsEvent(std::string_view id,
+                       std::string_view raw_json_value = {});
 
 // Page island hooks implemented in md_pages.cpp.
 MUXC::Grid BuildFallbackPageHost();
@@ -121,5 +126,13 @@ void InitPageHost(MUX::FrameworkElement const& page_fe);
 void UpdateNativePage(const MdJsonValue& full_shell_state);
 void OnPageImageUpdated(std::string_view name, std::string_view key);
 void DetachPageHost();
+
+// Settings window hooks implemented in md_settings.cpp.
+bool ShowSettingsWindow(const MdJsonValue& state);
+void UpdateSettingsWindow(const MdJsonValue& state);
+bool CloseSettingsWindow(bool emit_closed);
+bool IsSettingsWindowOpen();
+void OnMainShellBlockingChanged(bool shell_on, bool blocked);
+void ShutdownSettingsWindow();
 
 }  // namespace md_winui_internal

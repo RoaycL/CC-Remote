@@ -8471,9 +8471,7 @@ def patch_windows_native(overlay, brand):
         '  SetChildContent(flutter_controller_->view()->GetNativeWindow());\n'
         '  UpdateContentLayout();\n'
     )
-    overlay.literal(
-        cpp, "register mydesk/native channel and lay out island beside Flutter",
-        '  SetChildContent(flutter_controller_->view()->GetNativeWindow());\n',
+    w2_channel = (
         '  native_channel_ = std::make_unique<flutter::MethodChannel<>>(\n'
         '      flutter_controller_->engine()->messenger(),\n'
         '      "mydesk/native",\n'
@@ -8569,8 +8567,88 @@ def patch_windows_native(overlay, brand):
         '    });\n'
         '  }\n'
         '  SetChildContent(flutter_controller_->view()->GetNativeWindow());\n'
-        '  UpdateContentLayout();\n',
-        previous=w1_channel,
+        '  UpdateContentLayout();\n'
+    )
+    w3_channel = (
+        w2_channel.replace(
+            '        result->NotImplemented();\n',
+            '        if (method == "settingsShow") {\n'
+            '          if (!winui_host_ || !winui_host_->IsAttached()) {\n'
+            '            result->Success(flutter::EncodableValue(false));\n'
+            '            return;\n'
+            '          }\n'
+            '          std::string json = call.arguments()\n'
+            '                                 ? MdWinuiHost::EncodableToJson(*call.arguments())\n'
+            '                                 : "{}";\n'
+            '          std::string reply;\n'
+            '          bool called = winui_host_->Call("settingsShow", json, &reply);\n'
+            '          bool ok = called && (reply == "true" ||\n'
+            '                               reply.find("\\"ok\\":true") != std::string::npos);\n'
+            '          result->Success(flutter::EncodableValue(ok));\n'
+            '          return;\n'
+            '        }\n'
+            '        if (method == "settingsUpdate") {\n'
+            '          if (winui_host_ && winui_host_->IsAttached() && call.arguments()) {\n'
+            '            std::string json = MdWinuiHost::EncodableToJson(*call.arguments());\n'
+            '            winui_host_->Call("settingsUpdate", json);\n'
+            '          }\n'
+            '          result->Success();\n'
+            '          return;\n'
+            '        }\n'
+            '        if (method == "settingsClose") {\n'
+            '          bool ok = false;\n'
+            '          if (winui_host_ && winui_host_->IsAttached()) {\n'
+            '            std::string reply;\n'
+            '            bool called = winui_host_->Call("settingsClose", "{}", &reply);\n'
+            '            ok = called && (reply == "true" ||\n'
+            '                            reply.find("\\"ok\\":true") != std::string::npos);\n'
+            '          }\n'
+            '          result->Success(flutter::EncodableValue(ok));\n'
+            '          return;\n'
+            '        }\n'
+            '        if (method == "mainWindowFront") {\n'
+            '          HWND hwnd = GetHandle();\n'
+            '          if (hwnd && IsWindow(hwnd)) {\n'
+            '            if (IsIconic(hwnd)) {\n'
+            '              ShowWindow(hwnd, SW_RESTORE);\n'
+            '            } else if (!IsWindowVisible(hwnd)) {\n'
+            '              ShowWindow(hwnd, SW_SHOW);\n'
+            '            }\n'
+            '            SetForegroundWindow(hwnd);\n'
+            '          }\n'
+            '          result->Success();\n'
+            '          return;\n'
+            '        }\n'
+            '        result->NotImplemented();\n',
+        ).replace(
+            '    winui_host_->SetShellEventHandler([this](flutter::EncodableValue payload) {\n'
+            '      if (native_channel_) {\n'
+            '        native_channel_->InvokeMethod(\n'
+            '            "shellEvent",\n'
+            '            std::make_unique<flutter::EncodableValue>(std::move(payload)));\n'
+            '      }\n'
+            '    });\n',
+            '    winui_host_->SetShellEventHandler([this](flutter::EncodableValue payload) {\n'
+            '      if (native_channel_) {\n'
+            '        native_channel_->InvokeMethod(\n'
+            '            "shellEvent",\n'
+            '            std::make_unique<flutter::EncodableValue>(std::move(payload)));\n'
+            '      }\n'
+            '    });\n'
+            '    winui_host_->SetSettingsEventHandler([this](flutter::EncodableValue payload) {\n'
+            '      if (native_channel_) {\n'
+            '        native_channel_->InvokeMethod(\n'
+            '            "settingsEvent",\n'
+            '            std::make_unique<flutter::EncodableValue>(std::move(payload)));\n'
+            '      }\n'
+            '    });\n',
+        )
+    )
+    overlay.literal(
+        cpp, "register mydesk/native channel and lay out island beside Flutter",
+        '  SetChildContent(flutter_controller_->view()->GetNativeWindow());\n',
+        w3_channel,
+        previous=(w1_channel, w2_channel),
     )
     overlay.literal(
         cpp, "tear down mydesk/native channel and island in OnDestroy",

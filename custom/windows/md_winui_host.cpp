@@ -897,7 +897,7 @@ bool MdWinuiHost::Call(const char* method,
 }
 
 bool MdWinuiHost::PreTranslateMessage(MSG* msg) const {
-  if (!IsAttached() || !shell_active_ || !pretranslate_fn_ || !msg) {
+  if (!IsAttached() || !pretranslate_fn_ || !msg) {
     return false;
   }
   return pretranslate_fn_(msg) != 0;
@@ -906,6 +906,7 @@ bool MdWinuiHost::PreTranslateMessage(MSG* msg) const {
 void MdWinuiHost::Shutdown() {
   take_focus_handler_ = nullptr;
   shell_event_handler_ = nullptr;
+  settings_event_handler_ = nullptr;
   {
     std::lock_guard<std::mutex> lock(events_mutex_);
     pending_events_.clear();
@@ -979,6 +980,11 @@ void MdWinuiHost::SetShellEventHandler(
   shell_event_handler_ = std::move(handler);
 }
 
+void MdWinuiHost::SetSettingsEventHandler(
+    std::function<void(flutter::EncodableValue)> handler) {
+  settings_event_handler_ = std::move(handler);
+}
+
 void MdWinuiHost::DrainEvents() {
   std::vector<PendingEvent> batch;
   {
@@ -995,6 +1001,13 @@ void MdWinuiHost::DrainEvents() {
         flutter::EncodableValue value;
         if (JsonToEncodable(ev.payload, &value)) {
           shell_event_handler_(std::move(value));
+        }
+      }
+    } else if (ev.name == "settingsEvent") {
+      if (settings_event_handler_) {
+        flutter::EncodableValue value;
+        if (JsonToEncodable(ev.payload, &value)) {
+          settings_event_handler_(std::move(value));
         }
       }
     }

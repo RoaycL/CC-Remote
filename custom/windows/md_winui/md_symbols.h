@@ -48,6 +48,9 @@ inline const wchar_t* MdMapSfSymbol(std::string_view name,
     if (key == "arrow.down.circle") return L"\uE896";   // Download
     if (key == "info.circle") return L"\uE946";         // Info
     if (key == "info.circle.fill") return L"\uE946";    // Info
+    if (key == "checkmark.circle.fill") return L"\uE930";  // Completed
+    if (key == "exclamationmark.circle.fill") return L"\uE783";  // Error
+    if (key == "questionmark.circle.fill") return L"\uE9CE";  // Unknown
     if (key == "exclamationmark.triangle.fill") return L"\uE7BA";  // Warning
     if (key == "xmark") return L"\uE711";               // Cancel
     if (key == "pencil") return L"\uE70F";              // Edit

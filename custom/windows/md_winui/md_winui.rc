@@ -3,3 +3,4 @@
 IDR_SIDEBAR_XAML RCDATA "Sidebar.xaml"
 IDR_TOPBAR_XAML RCDATA "TopBar.xaml"
 IDR_PAGEHOST_XAML RCDATA "PageHost.xaml"
+IDR_SETTINGS_XAML RCDATA "SettingsWindow.xaml"

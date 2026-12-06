@@ -13,6 +13,7 @@ import '../i18n/i18n.dart';
 import '../native/md_native.dart' show mdNativeAlert;
 import '../native/md_sheet.dart';
 import '../pages/server_settings_page.dart';
+import '../settings/settings_native.dart' show MdNativeSettings;
 import '../settings/settings_page.dart';
 import '../theme.dart';
 import 'md_dialog.dart';
@@ -40,6 +41,10 @@ const kMdOpenRelaySettings = 'md_open_relay_settings';
 void openMdRelaySettings(BuildContext context) {
   if (Platform.isMacOS) {
     showMdSettings(context, tab: MdSettingsTab.network);
+  } else if (MdNativeSettings.available) {
+    MdNativeSettings.open(context, MdSettingsTab.network).then((ok) {
+      if (!ok && context.mounted) showMdServerSettings(context);
+    });
   } else {
     showMdServerSettings(context);
   }

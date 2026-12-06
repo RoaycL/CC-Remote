@@ -83,6 +83,8 @@ class MdWinuiHost {
   void SetTakeFocusHandler(std::function<void()> handler);
   void SetShellEventHandler(
       std::function<void(flutter::EncodableValue)> handler);
+  void SetSettingsEventHandler(
+      std::function<void(flutter::EncodableValue)> handler);
 
   // Dispatches queued events on the Win32 platform thread (invoked on kWmEvent).
   void DrainEvents();
@@ -123,6 +125,7 @@ class MdWinuiHost {
 
   std::function<void()> take_focus_handler_;
   std::function<void(flutter::EncodableValue)> shell_event_handler_;
+  std::function<void(flutter::EncodableValue)> settings_event_handler_;
 };
 
 #endif  // MYDESK_MD_WINUI_HOST_H_

@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../server_config.dart';
-import '../settings/settings_page.dart';
 import '../theme.dart';
 import '../widgets/relay_guide.dart';
 import '../update.dart';
@@ -51,9 +50,7 @@ class MdSettingsMenu extends StatelessWidget {
               MdMenuItem(
                 icon: Icons.dns_outlined,
                 label: tr('服务器设置'),
-                onTap: () => run(() => Platform.isMacOS
-                    ? showMdSettings(context, tab: MdSettingsTab.network)
-                    : showMdServerSettings(context)),
+                onTap: () => run(() => openMdRelaySettings(context)),
               ),
               if (MdAppLock.instance.available)
                 MdMenuItem(
@@ -109,9 +106,7 @@ void mdSettingsMenuRun(BuildContext context, int id, VoidCallback onSettings) {
     case 1:
       onSettings();
     case 2:
-      Platform.isMacOS
-          ? showMdSettings(context, tab: MdSettingsTab.network)
-          : showMdServerSettings(context);
+      openMdRelaySettings(context);
     case 3:
       MdAppLock.instance.lock();
     case 4:
