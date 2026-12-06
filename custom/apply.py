@@ -5985,6 +5985,104 @@ def patch_macos_service_recovery(overlay):
     }''')
 
 
+def patch_macos_virtual_display(overlay):
+    vd = "crate::platform::macos::virtual_display"
+    anchor = '    b.flag("-std=c++17").file(file).compile("macos");'
+    overlay.literal("build.rs", "compile the macOS virtual display bridge", anchor,
+                    anchor + '''
+    let virtual_display = "custom/macos_virtual_display.m";
+    cc::Build::new()
+        .flag("-fobjc-arc")
+        .flag("-fobjc-arc-exceptions")
+        .file(virtual_display)
+        .compile("macos_virtual_display");
+    println!("cargo:rerun-if-changed={virtual_display}");''')
+
+    anchor = "mod verified_dmg;"
+    overlay.literal("src/platform/macos.rs", "include the macOS virtual display module", anchor,
+                    '''pub(crate) mod virtual_display {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/macos_virtual_display.rs"));
+}
+
+''' + anchor)
+
+    display = "src/server/display_service.rs"
+    anchor = '''    #[cfg(not(windows))]
+    let displays = display_service::try_get_displays();'''
+    overlay.literal(display, "allow virtual display creation during macOS remote login", anchor,
+                    f'''    #[cfg(target_os = "macos")]
+    let displays = {vd}::displays_on_login().await;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let displays = display_service::try_get_displays();''')
+    anchor = '''    #[cfg(not(windows))]
+    check_update_displays(&try_get_displays().ok()?);'''
+    overlay.literal(display, "retire the virtual display when another usable display appears", anchor,
+                    f'''    #[cfg(target_os = "macos")]
+    check_update_displays(&{vd}::displays_on_poll().ok()?);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    check_update_displays(&try_get_displays().ok()?);''')
+    anchor = '''#[cfg(not(windows))]
+pub fn try_get_displays() -> ResultType<Vec<Display>> {
+    Ok(Display::all()?)
+}'''
+    overlay.literal(display, "use the macOS virtual display ordering consistently", anchor,
+                    f'''#[cfg(target_os = "macos")]
+pub fn try_get_displays() -> ResultType<Vec<Display>> {{
+    Ok({vd}::displays()?)
+}}
+
+#[inline]
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn try_get_displays() -> ResultType<Vec<Display>> {{
+    Ok(Display::all()?)
+}}''')
+    anchor = '''pub fn set_last_changed_resolution(display_name: &str, original: (i32, i32), changed: (i32, i32)) {'''
+    overlay.literal(display, "skip saving the macOS virtual display's original resolution", anchor,
+                    anchor + f'''
+    #[cfg(target_os = "macos")]
+    if {vd}::is_ours(display_name) {{
+        return;
+    }}''')
+    anchor = '''    #[cfg(not(windows))]
+    let is_rustdesk_virtual_display = false;'''
+    overlay.literal(display, "skip the resolution cache lookup for the macOS virtual display", anchor,
+                    f'''    #[cfg(target_os = "macos")]
+    let is_rustdesk_virtual_display = {vd}::is_ours(display_name);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let is_rustdesk_virtual_display = false;''')
+    anchor = "#[cfg(any(windows, test))]\nmod headless_backoff {"
+    overlay.literal(display, "run the pure macOS virtual display tests on other platforms", anchor,
+                    '''#[cfg(all(test, not(target_os = "macos")))]
+mod macos_virtual_display_policy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/custom/macos_virtual_display_policy.rs"
+    ));
+}
+
+''' + anchor)
+
+    anchor = "    let mut displays = Display::all()?;\n    let ndisplay = displays.len();"
+    overlay.literal("src/server/video_service.rs", "capture the advertised macOS display index", anchor,
+                    '''    #[cfg(target_os = "macos")]
+    let mut displays = super::display_service::try_get_displays()?;
+    #[cfg(not(target_os = "macos"))]
+''' + anchor)
+    anchor = '''            if remote_count == 0 {
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                {
+                    *WALLPAPER_REMOVER.lock().unwrap() = None;'''
+    overlay.literal("src/server/connection.rs", "release the virtual display after the last remote", anchor,
+                    f'''            if remote_count == 0 {{
+                #[cfg(target_os = "macos")]
+                if self.1 == AuthConnType::Remote {{
+                    {vd}::request_cleanup();
+                }}
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                {{
+                    *WALLPAPER_REMOVER.lock().unwrap() = None;''')
+
+
 def patch_macos_silent_update(overlay, brand):
     macos = "src/platform/macos.rs"
     module = "crate::platform::macos::silent_update"
@@ -7181,6 +7279,7 @@ def main():
         patch_updater(overlay)
         patch_windows_silent_update(overlay)
         patch_macos_silent_update(overlay, brand)
+        patch_macos_virtual_display(overlay)
         patch_wake(overlay, brand)
         patch_wallpaper(overlay)
         patch_verification_method(overlay)
