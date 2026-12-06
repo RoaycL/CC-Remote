@@ -34,6 +34,9 @@ Future<void> showMdCheckUpdate(BuildContext context) {
 /// instance is open at a time.
 Future<void> showMdUpdateDialog(BuildContext context) async {
   if (_dialogOpen) return;
+  // Never replace a form the user is working in (the automatic 「新版本已
+  // 准备好」 prompt); the menu's red dot still points at the update.
+  if (MdSheet.available && MdSheet.busy) return;
   _dialogOpen = true;
   try {
     if (await _showNative()) return;
@@ -114,7 +117,7 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
         'title': tr('已是最新版本'),
         'width': 380,
         'message': '$mdAppName ${m.currentVersion}',
-        'buttons': [button('close', tr('好的'), primary: true, cancel: true)],
+        'buttons': [button('close', tr('好的'), primary: true)],
       };
     case MdUpdatePhase.failed:
       return {
@@ -150,8 +153,10 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
           tr('正在安装更新，完成后会自动重启…'),
       ].join('\n');
       final String? warning = m.phase == MdUpdatePhase.ready
-          ? (m.error ??
-              (m.hasActiveSessions ? tr('当前有远程会话，更新时连接会短暂中断') : null))
+          ? [
+              if (m.error != null) m.error!,
+              if (m.hasActiveSessions) tr('当前有远程会话，更新时连接会短暂中断'),
+            ].join('\n')
           : null;
       return {
         'title': ready ? tr('新版本已准备好！') : tr('有新版本发布！'),
@@ -163,7 +168,7 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
         'groups': [
           {'rows': _notesRows(m.notes)},
         ],
-        if (warning != null) 'error': warning,
+        if (warning != null && warning.isNotEmpty) 'error': warning,
         'buttons': switch (m.phase) {
           MdUpdatePhase.available => [
               button('close', tr('稍后再说'), cancel: true),
@@ -177,7 +182,11 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
             ],
           MdUpdatePhase.ready => [
               button('close', tr('稍后再说'), cancel: true),
-              button('install', tr('重启更新'), primary: true),
+              // Only a click on the warned sheet consents to dropping the
+              // sessions; otherwise the model re-checks and warns first.
+              button(m.hasActiveSessions ? 'installWarned' : 'install',
+                  tr('重启更新'),
+                  primary: true),
             ],
           _ => const <Map<String, Object?>>[],
         },
@@ -208,8 +217,9 @@ Future<bool> _showNative() async {
           unawaited(launchUrl(Uri.parse(_kReleasesPage),
               mode: LaunchMode.externalApplication));
         case 'install':
-          unawaited(
-              m.installAndRestart(confirmActiveSessions: m.hasActiveSessions));
+        case 'installWarned':
+          unawaited(m.installAndRestart(
+              confirmActiveSessions: id == 'installWarned'));
       }
     },
   );

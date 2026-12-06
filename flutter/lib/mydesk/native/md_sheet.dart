@@ -34,6 +34,10 @@ class MdSheet {
 
   bool get closed => _done.isCompleted;
 
+  /// A sheet is up (here or on another window): an unprompted sheet should
+  /// wait rather than replace it.
+  static bool get busy => _open != null;
+
   /// Shows a sheet; completes when it closes. Returns false (and shows
   /// nothing) when sheets are unavailable, so callers fall back to Flutter.
   /// [build] runs again on [refresh] and whenever one of [listen] changes.
