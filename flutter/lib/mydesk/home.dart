@@ -142,6 +142,9 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
               return _opaque(const MdLockView());
             }
             if (incoming.expanded && incoming.count > 0) {
+              if (shellOn && MdLockNative.supported) {
+                return const SizedBox.expand();
+              }
               return _opaque(const BeingControlledView());
             }
             // macOS: the native sidebar and top bar sit beside this view

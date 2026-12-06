@@ -38,7 +38,7 @@ import 'update.dart' show mdUpdatePending;
 import 'updater/update_model.dart';
 import 'wake/wake_model.dart' show MdWake;
 import 'wallpaper/wallpaper_service.dart' show MdWallpapers;
-import 'widgets/incoming_banner.dart' show MdIncomingState;
+import 'widgets/incoming_banner.dart' show MdIncomingNative, MdIncomingState;
 import 'widgets/service_reload_notice.dart' show MdServiceReload;
 import 'widgets/top_bar.dart' show mdPeerMenuItems, mdPeerMenuRun;
 import 'account/md_login_sheet.dart';
@@ -156,6 +156,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       for (final source in _sources) {
         source.addListener(shellChanged);
       }
+      MdIncomingState.instance.ticker.addListener(_incomingTick);
       MdRemoteSessions.instance.watch();
       MdServiceReload.instance.start();
       final user = gFFI.userModel;
@@ -177,12 +178,24 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     for (final source in _sources) {
       source.removeListener(shellChanged);
     }
+    MdIncomingState.instance.ticker.removeListener(_incomingTick);
     for (final sub in _subs) {
       unawaited(sub.cancel());
     }
     MdRemoteSessions.instance.unwatch();
     _showNative(null);
     MdShell.off();
+  }
+
+  /// The expanded being-controlled page shows running timers.
+  void _incomingTick() {
+    if (_incomingNative) shellChanged();
+  }
+
+  /// macOS: the expanded being-controlled view is a native page.
+  bool get _incomingNative {
+    final incoming = MdIncomingState.instance;
+    return MdLockNative.supported && incoming.expanded && incoming.count > 0;
   }
 
   /// Re-sends the state after the current burst of changes.
@@ -201,6 +214,15 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         'blocked': routes.blocked,
         'dim': routes.dim,
         'full': MdLockNative.instance.state(),
+      });
+      return;
+    }
+    if (_incomingNative) {
+      MdShell.update({
+        'on': true,
+        'blocked': routes.blocked,
+        'dim': routes.dim,
+        'full': MdIncomingState.instance.nativePage(),
       });
       return;
     }
@@ -373,6 +395,12 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     if (!mounted) return;
     if (MdLockNative.showing) {
       if (type == 'page') await MdLockNative.instance.onEvent(context, id);
+      return;
+    }
+    if (_incomingNative) {
+      if (type == 'page') {
+        await MdIncomingState.instance.nativeEvent(id, value, mdRemoteBlocked);
+      }
       return;
     }
     switch (type) {

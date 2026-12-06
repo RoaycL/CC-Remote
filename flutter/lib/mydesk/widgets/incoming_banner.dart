@@ -760,3 +760,75 @@ class _HeroIconButtonState extends State<_HeroIconButton> {
     );
   }
 }
+
+// ------------------------------------------------------------------ native
+//
+// macOS: the expanded view as a native full-window page (kind "incoming",
+// MdIncomingPage in custom/macos/md_shell.swift). Same texts and actions as
+// BeingControlledView above, which stays the fallback.
+
+extension MdIncomingNative on MdIncomingState {
+  /// Ticks every second while sessions run (for the timers).
+  Listenable get ticker => _elapsed;
+
+  Map<String, Object?> nativePage() {
+    final sessions = _sessions;
+    final disconnecting = _disconnecting != null;
+    final error = _disconnectError?.message;
+    final elapsed = _elapsed.value;
+    return {
+      'kind': 'incoming',
+      'title': '${tr('本机被控中')} ${MdIncomingState._formatDuration(elapsed)}',
+      'subtitle': tr('当前有 {0} 台设备正在控制此电脑', [count]),
+      'collapse': tr('收起'),
+      if (sessions != null && sessions.isNotEmpty)
+        'disconnectAll': tr('断开所有远控'),
+      'busy': disconnecting,
+      'heading': tr('当前远控连接'),
+      if (error != null || disconnecting)
+        'notice': error ?? tr('正在断开远控…'),
+      'sessions': [
+        if (sessions != null)
+          for (final s in sessions)
+            {
+              'id': s.id,
+              'symbol': s.peerId.startsWith('web-') ? 'globe' : 'desktopcomputer',
+              'title': s.name.trim().isEmpty ? s.peerId : s.name,
+              'kind': s.type == 'remote' ? tr('远程控制') : s.type,
+              'duration': tr('连接时长 {0}', [
+                MdIncomingState._formatDuration(_since[s.id] == null
+                    ? elapsed
+                    : DateTime.now().difference(_since[s.id]!))
+              ]),
+              'disconnect': tr('断开远控'),
+            }
+        else
+          {
+            'id': -1,
+            'symbol': 'desktopcomputer',
+            'title': tr('{0} 台远程设备正在控制此电脑', [count]),
+            'kind': tr('远程控制'),
+            'duration': tr('连接时长 {0}',
+                [MdIncomingState._formatDuration(elapsed)]),
+            'trailing': tr('请在连接管理窗口中管理连接'),
+          },
+      ],
+    };
+  }
+
+  /// [blocked] is the remote-configuration guard (a controller may not
+  /// disconnect sessions).
+  Future<void> nativeEvent(
+      String? id, Object? value, Future<bool> Function() blocked) async {
+    switch (id) {
+      case 'collapse':
+        collapse();
+      case 'disconnectAll':
+        if (_disconnecting != null || await blocked()) return;
+        await _disconnect();
+      case 'disconnect':
+        if (value is! int || _disconnecting != null || await blocked()) return;
+        await _disconnect(value);
+    }
+  }
+}
