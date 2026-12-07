@@ -14,7 +14,8 @@ typedef MdSheetEvent = FutureOr<void> Function(
     MdSheet sheet, String id, Object? value);
 
 class MdSheet {
-  MdSheet._(this._token, this._build, this._onEvent, this._listen);
+  MdSheet._(this._token, this._build, this._onEvent, this._listen,
+      this._replaceExisting);
 
   /// Whether sheets can be tried: on macOS, or on Windows when md_winui.dll
   /// reports sheet support, unless the main window's shell was turned off.
@@ -31,7 +32,8 @@ class MdSheet {
   final Map<String, Object?> Function() _build;
   final MdSheetEvent _onEvent;
   final List<Listenable> _listen;
-  final _done = Completer<void>();
+  final bool _replaceExisting;
+  final _done = Completer<bool>();
   Completer<void>? _event;
 
   bool get closed => _done.isCompleted;
@@ -40,9 +42,19 @@ class MdSheet {
   /// wait rather than replace it.
   static bool get busy => _open != null;
 
+  /// Wait until a Flutter fallback can be reached behind the current sheet.
+  static Future<void> waitUntilIdle() async {
+    var sheet = _open;
+    while (sheet != null) {
+      await sheet._done.future;
+      sheet = _open;
+    }
+  }
+
   /// Shows a sheet; completes when it closes. Returns false (and shows
   /// nothing) when sheets are unavailable, so callers fall back to Flutter.
   /// [build] runs again on [refresh] and whenever one of [listen] changes.
+  /// With [replaceExisting] off, a busy window declines the presentation.
   /// [waitForEventOnClose] lets an in-flight write finish before disposal.
   /// [onCreate] gets the sheet right away, e.g. to close it when work that
   /// runs meanwhile is done.
@@ -51,10 +63,12 @@ class MdSheet {
     required MdSheetEvent onEvent,
     List<Listenable> listen = const [],
     bool waitForEventOnClose = false,
+    bool replaceExisting = true,
     void Function(MdSheet sheet)? onCreate,
   }) async {
-    if (!available) return false;
-    final sheet = MdSheet._('$_salt-${++_next}', build, onEvent, listen);
+    if (!available || (!replaceExisting && busy)) return false;
+    final sheet = MdSheet._(
+        '$_salt-${++_next}', build, onEvent, listen, replaceExisting);
     onCreate?.call(sheet);
     MdShell.listen();
     MdShell.onSheetEvent = _dispatch;
@@ -68,18 +82,21 @@ class MdSheet {
     for (final l in listen) {
       l.addListener(sheet.refresh);
     }
-    final shown =
-        await mdNativeCall<bool>('sheetShow', sheet._state()) ?? false;
-    if (!shown) {
-      sheet._finish();
+    final shown = await mdNativeCall<Object?>('sheetShow', sheet._state());
+    if (shown != true) {
+      sheet._finish(shown: false);
       return false;
     }
-    await sheet._done.future;
+    final opened = await sheet._done.future;
     if (waitForEventOnClose) await sheet._event?.future;
-    return true;
+    return opened;
   }
 
-  Map<String, Object?> _state() => {..._build(), 'sheet': _token};
+  Map<String, Object?> _state() => {
+        ..._build(),
+        'sheet': _token,
+        if (!_replaceExisting) 'replaceExisting': false,
+      };
 
   void refresh() {
     if (closed) return;
@@ -108,20 +125,20 @@ class MdSheet {
     return sheet.closed;
   }
 
-  void _finish() {
+  void _finish({bool shown = true}) {
     if (closed) return;
     for (final l in _listen) {
       l.removeListener(refresh);
     }
     if (identical(_open, this)) _open = null;
-    _done.complete();
+    _done.complete(shown);
   }
 
   static void _dispatch(Object? token, String id, Object? value) async {
     final sheet = _open;
     if (sheet == null || token != sheet._token) return;
-    if (id == '_closed') {
-      sheet._finish();
+    if (id == '_closed' || id == '_failed') {
+      sheet._finish(shown: id == '_closed');
       return;
     }
     // One click at a time (a save that is still running ignores repeats).

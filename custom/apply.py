@@ -3039,11 +3039,15 @@ def patch_ui(overlay, brand):
     )
     imp = "import 'package:flutter_hbb/models/user_model.dart';\n"
     previous_import = imp + "import 'package:flutter_hbb/mydesk/widgets/login_dialog.dart'; // MYDESK_UI\n"
+    controller_import = (
+        previous_import
+        + "import 'package:flutter_hbb/mydesk/account/md_login_controller.dart'; // MYDESK_UI\n"
+    )
     overlay.literal(
         login, "MyDesk login dialog import", imp,
-        previous_import
-        + "import 'package:flutter_hbb/mydesk/account/md_login_controller.dart'; // MYDESK_UI\n",
-        previous=previous_import,
+        controller_import
+        + "import 'package:flutter_hbb/mydesk/account/md_login_sheet.dart' show mdPresentLogin; // MYDESK_UI\n",
+        previous=(previous_import, controller_import),
     )
     anchor = (
         "    final title = Row(\n"
@@ -8266,13 +8270,8 @@ def patch_native_bot_toasts(overlay):
                         "mdBotToast(", count=count)
 
 
-def patch_shared_login_and_password_dialogs(overlay):
-    # The native login sheet (flutter/lib/mydesk/account/md_login_sheet.dart)
-    # shares the in-flight login with upstream callers of loginDialog().
-    overlay.literal(
-        "flutter/lib/common/widgets/login.dart",
-        "share one in-flight login between Flutter and native presenters",
-        """// call this directly
+def patch_shared_login_and_password_dialogs(overlay, brand):
+    upstream = """// call this directly
 Future<bool?> loginDialog() {
   final activeDialog = _activeLoginDialog;
   if (activeDialog != null) {
@@ -8286,8 +8285,8 @@ Future<bool?> loginDialog() {
 Future<bool?> _openLoginDialogOnce() async {
   try {
     return await _openLoginDialog();
-  } finally {""",
-        """/// Shares one in-flight login between Flutter and native presenters.
+  } finally {"""
+    previous = """/// Shares one in-flight login between Flutter and native presenters.
 Future<bool?> loginDialog({
   Future<bool?> Function(Future<bool?> Function())? present,
 }) {
@@ -8304,7 +8303,22 @@ Future<bool?> _openLoginDialogOnce(
     Future<bool?> Function(Future<bool?> Function())? present) async {
   try {
     return await (present?.call(_openLoginDialog) ?? _openLoginDialog());
-  } finally {""")
+  } finally {"""
+    replacement = previous
+    if brand.get("ui", "mydesk") == "mydesk":
+        replacement = previous.replace(
+            "    return await (present?.call(_openLoginDialog) ?? _openLoginDialog());",
+            """    final presenter = present ??
+        (isDesktop && desktopType == DesktopType.main && !bind.isIncomingOnly()
+            ? mdPresentLogin
+            : null);
+    return await (presenter?.call(_openLoginDialog) ?? _openLoginDialog());""",
+        )
+    overlay.literal(
+        "flutter/lib/common/widgets/login.dart",
+        "share one in-flight login between Flutter and native presenters",
+        upstream, replacement, previous=previous,
+    )
     # Callers can wait until the dialog is open (it was fire-and-forget).
     overlay.literal(
         "flutter/lib/desktop/pages/desktop_home_page.dart",
@@ -10395,7 +10409,7 @@ def main():
         patch_macos_sysinfo(overlay)
         patch_macos_quartz_capturer(overlay)
         patch_macos_clipboard(overlay)
-        patch_shared_login_and_password_dialogs(overlay)
+        patch_shared_login_and_password_dialogs(overlay, brand)
         patch_native_bot_toasts(overlay)
         patch_overlay_dialog_tracking(overlay)
         patch_connecting_card(overlay)

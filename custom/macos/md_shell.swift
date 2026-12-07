@@ -4162,6 +4162,7 @@ final class MdFormSheet: NSObject {
             parent = window
         }
         guard let parent = parent else { return false }
+        if state["replaceExisting"] as? Bool == false, parent.attachedSheet != nil { return false }
         // A newer sheet on the same window replaces the old one.
         close(in: parent)
         let sheet = MdFormSheet(channel: channel, parent: parent)

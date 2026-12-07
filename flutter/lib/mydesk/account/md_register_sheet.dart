@@ -1,4 +1,4 @@
-// macOS: 注册 as a native sheet (MdSheet → custom/macos/md_shell.swift),
+// macOS and Windows: 注册 as a native sheet,
 // driven by MdLoginController in register mode. The server's SVG captcha is
 // drawn to a PNG here and shown as a clickable picture after its field.
 // [mdRegister] falls back to the Flutter form when sheets are unavailable.
@@ -9,6 +9,7 @@ import 'dart:ui' as ui;
 import 'package:flutter_hbb/common.dart' show showToast;
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../account.dart' show openMdAccountCenter;
 import '../brand.dart';
 import '../i18n/i18n.dart';
 import '../native/md_sheet.dart';
@@ -20,7 +21,9 @@ import 'register_model.dart';
 
 /// Opens the register form; on success asks the user to log in.
 Future<void> mdRegister() async {
-  if (!MdSheet.available || !await _nativeRegister()) showMdRegisterDialog();
+  if (MdSheet.available && !MdSheet.busy && await _nativeRegister()) return;
+  await MdSheet.waitUntilIdle();
+  await showMdRegisterDialog();
 }
 
 /// The captcha as base64 PNG at 2x of the 96×28 picture, or null.
@@ -88,7 +91,7 @@ Future<bool> _nativeRegister() async {
         'id': id,
         'label': '',
         'placeholder': placeholder,
-        'value': c.field(id),
+        if (id != 'captchaAnswer') 'value': c.field(id),
         'secure': secure,
         if (maxLength != null) 'maxLength': maxLength,
         'rev': rev,
@@ -123,6 +126,18 @@ Future<bool> _nativeRegister() async {
                 'image': png
               else
                 'imageText': failed || drawFailed ? tr('点击重试') : '…',
+            },
+          ],
+        },
+        {
+          'plain': true,
+          'rows': [
+            {
+              't': 'button',
+              'title': tr('网页账号中心'),
+              'buttons': [
+                {'id': 'web', 'label': tr('在浏览器中注册'), 'enabled': !busy},
+              ],
             },
           ],
         },
@@ -163,6 +178,7 @@ Future<bool> _nativeRegister() async {
   }
 
   final shown = await MdSheet.show(
+    replaceExisting: false,
     listen: [c],
     build: build,
     onCreate: (sheet) => open = sheet,
@@ -176,6 +192,9 @@ Future<bool> _nativeRegister() async {
           return sheet.close();
         case 'captcha':
           if (!c.busy) unawaited(c.loadCaptcha());
+          return;
+        case 'web':
+          if (!c.busy) await openMdAccountCenter(register: true);
           return;
         case 'register':
           if (pendingSubmit != null || c.busy) return;

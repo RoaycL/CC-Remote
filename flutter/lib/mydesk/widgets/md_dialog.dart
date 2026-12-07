@@ -186,17 +186,19 @@ Future<bool> showMdConfirm(
   required String message,
   String? confirmLabel,
   bool destructive = false,
+  bool tryNative = true,
 }) async {
-  // macOS: a native alert sheet on this window.
-  final native = await mdNativeAlert(
-    title: title,
-    message: message,
-    buttons: [confirmLabel ?? tr('确定'), tr('取消')],
-    style: destructive ? 'warning' : 'info',
-    cancel: 1,
-    destructive: destructive ? 0 : null,
-  );
-  if (native != null) return native.button == 0;
+  if (tryNative) {
+    final native = await mdNativeAlert(
+      title: title,
+      message: message,
+      buttons: [confirmLabel ?? tr('确定'), tr('取消')],
+      style: destructive ? 'warning' : 'info',
+      cancel: 1,
+      destructive: destructive ? 0 : null,
+    );
+    if (native != null) return native.button == 0;
+  }
   // A native form sheet would cover the Flutter dialog.
   if (!await MdSheet.closeOpen() || !context.mounted) return false;
   final ok = await showMdDialog<bool>(

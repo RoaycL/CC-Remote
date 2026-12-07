@@ -5,7 +5,9 @@ import 'package:get/get.dart';
 import 'package:flutter_hbb/common.dart'
     show CustomAlertDialog, gFFI, showToast;
 
+import '../account.dart' show openMdAccountCenter;
 import '../account/md_login_controller.dart';
+import '../account/md_register_sheet.dart' show mdRegister;
 import '../account/register_model.dart';
 import '../brand.dart';
 import '../i18n/i18n.dart';
@@ -83,7 +85,7 @@ class MdLoginDialog extends CustomAlertDialog {
                         label: tr('注册'),
                         onTap: () {
                           onClose();
-                          showMdRegisterDialog();
+                          mdRegister();
                         }),
                   ]),
                 ),
@@ -469,9 +471,9 @@ class _CloseButton extends StatelessWidget {
 
 const _kRegisterTag = 'md-register';
 
-void showMdRegisterDialog() {
-  MdShellRouteObserver.instance.withFormOverlay(
-    () => gFFI.dialogManager.show(
+Future<void> showMdRegisterDialog() async {
+  await MdShellRouteObserver.instance.withFormOverlay(
+    () => gFFI.dialogManager.show<void>(
       (setState, close, context) => MdOverlayDialog(
         onEscape: () => close(),
         child: _RegisterForm(close: () => close()),
@@ -637,6 +639,13 @@ class _RegisterFormState extends State<_RegisterForm> {
                     }),
               ]),
             ),
+            if (!busy)
+              Center(
+                child: _Link(
+                  label: tr('在浏览器中注册'),
+                  onTap: () => openMdAccountCenter(register: true),
+                ),
+              ),
           ],
         ),
       ),

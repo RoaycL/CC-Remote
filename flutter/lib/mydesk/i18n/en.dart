@@ -1061,4 +1061,9 @@ const Map<String, String> mdEn = {
   '只能包含数字和字母': 'Use letters and digits only',
   '设置自定义验证码': 'Set custom code',
   '修改自定义验证码': 'Change custom code',
+  '请输入验证码': 'Enter the verification code',
+  '在浏览器中注册': 'Sign up in browser',
+  '请在网页账号中心修改密码。': 'Change your password in the web account center.',
+  '打开浏览器': 'Open browser',
+  '选择图片': 'Choose image',
 };

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show gFFI, showToast;
 import 'package:get/get.dart';
 
+import '../account.dart' show openMdAccountCenter;
 import '../i18n/i18n.dart';
 import '../native/md_native.dart';
 import '../native/md_sheet.dart';
@@ -130,9 +131,45 @@ String mdProfileErrorText(Object e) {
   };
 }
 
+Future<bool?> _profileActionSheet({
+  required String title,
+  String? message,
+  required String confirmLabel,
+}) async {
+  var confirmed = false;
+  final shown = await MdSheet.show(
+    replaceExisting: false,
+    build: () => {
+      'title': title,
+      if (message != null) 'message': message,
+      'width': 360,
+      'buttons': [
+        {'id': 'cancel', 'label': tr('取消'), 'cancel': true},
+        {'id': 'confirm', 'label': confirmLabel, 'primary': true},
+      ],
+    },
+    onEvent: (sheet, id, _) async {
+      if (id != 'confirm' && id != 'cancel') return;
+      confirmed = id == 'confirm';
+      await sheet.close();
+    },
+  );
+  if (shown) return confirmed;
+  await MdSheet.waitUntilIdle();
+  return null;
+}
+
+Future<void> showMdPasswordChange(BuildContext context) async {
+  final confirmed = await _profileActionSheet(
+    title: tr('修改密码'),
+    message: tr('请在网页账号中心修改密码。'),
+    confirmLabel: tr('打开浏览器'),
+  );
+  if (confirmed != false && context.mounted) await openMdAccountCenter();
+}
+
 /// 修改昵称 dialog. Returns true when saved.
 Future<bool> showMdNicknameDialog(BuildContext context) async {
-  // macOS: a native sheet (the length is checked on 保存).
   final user = gFFI.userModel;
   final username = user.userName.value;
   final current = user.displayName.value.trim();
@@ -140,6 +177,8 @@ Future<bool> showMdNicknameDialog(BuildContext context) async {
   var busy = false, done = false;
   String? error;
   final native = await MdSheet.show(
+    replaceExisting: false,
+    waitForEventOnClose: true,
     build: () => {
       'title': tr('修改昵称'),
       'width': 400,
@@ -185,7 +224,7 @@ Future<bool> showMdNicknameDialog(BuildContext context) async {
       try {
         await MdProfile.setNickname(text);
         done = true;
-        sheet.close();
+        await sheet.close();
         showToast(text.isEmpty ? tr('已恢复为用户名') : tr('昵称已更新'));
       } catch (e) {
         busy = false;
@@ -197,6 +236,7 @@ Future<bool> showMdNicknameDialog(BuildContext context) async {
     },
   );
   if (native) return done;
+  await MdSheet.waitUntilIdle();
   if (!context.mounted) return false;
   final saved = await showMdDialog<bool>(
     context,
@@ -382,11 +422,22 @@ Future<void> mdChangeAvatar(
 /// Runs an avatar menu choice: 'pick' (更换头像…) or 'remove' (移除头像).
 Future<void> mdAvatarAction(
     BuildContext context, String action, ValueChanged<bool> onBusy) async {
-  if (action == 'remove') {
-    if (!context.mounted) return;
-    final ok = await showMdConfirm(context,
-        title: tr('移除头像'), message: tr('移除后将显示昵称的首字。'));
-    if (!ok) return;
+  if (!context.mounted) return;
+  final remove = action == 'remove';
+  final title = tr(remove ? '移除头像' : '更换头像');
+  final message = remove ? tr('移除后将显示昵称的首字。') : '';
+  final confirmed = await _profileActionSheet(
+    title: title,
+    message: remove ? message : null,
+    confirmLabel: tr(remove ? '确定' : '选择图片'),
+  );
+  if (confirmed == false || !context.mounted) return;
+  if (remove) {
+    if (confirmed == null &&
+        !await showMdConfirm(context,
+            title: title, message: message, tryNative: false)) {
+      return;
+    }
     onBusy(true);
     try {
       await MdProfile.removeAvatar();
@@ -398,8 +449,14 @@ Future<void> mdAvatarAction(
     }
     return;
   }
-  final bytes = await mdPickAvatarFile();
-  if (bytes == null) return;
+  Uint8List? bytes;
+  try {
+    bytes = await mdPickAvatarFile();
+  } catch (e) {
+    showToast(mdProfileErrorText(e));
+    return;
+  }
+  if (bytes == null || !context.mounted) return;
   onBusy(true);
   try {
     await MdProfile.setAvatar(bytes);

@@ -143,7 +143,7 @@ Future<void> mdAccountNativeEvent(BuildContext context, String? id,
     case 'retry':
       state._load();
     case 'row':
-      if (value == 'password') await openMdAccountCenter();
+      if (value == 'password') await showMdPasswordChange(context);
   }
 }
 
@@ -199,7 +199,7 @@ class _MdAccountPageState extends State<MdAccountPage> {
                     icon: Icons.lock_outline_rounded,
                     label: tr('修改密码'),
                     value: tr('网页账号中心'),
-                    onTap: openMdAccountCenter,
+                    onTap: () => showMdPasswordChange(context),
                   ),
                 ],
               ),

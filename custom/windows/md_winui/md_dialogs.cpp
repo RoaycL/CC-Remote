@@ -1881,14 +1881,17 @@ bool CreateAndShowSheetDialog(SheetTarget target,
       NotifyMainModalStateChanged();
     }
 
-    op.Completed([target, gen, alive, dq](
+    op.Completed([target, gen, alive, dq,
+                  report_failure = !state.GetBool("replaceExisting", true)](
                      winrt::Windows::Foundation::IAsyncOperation<
                          MUXC::ContentDialogResult> const&,
-                     winrt::Windows::Foundation::AsyncStatus) {
+                     winrt::Windows::Foundation::AsyncStatus status) {
       if (!alive || !alive->load() || !dq) {
         return;
       }
-      dq.TryEnqueue([target, gen, alive]() {
+      const bool failed = report_failure &&
+                          status == winrt::Windows::Foundation::AsyncStatus::Error;
+      dq.TryEnqueue([target, gen, alive, failed]() {
         if (!alive->load()) {
           return;
         }
@@ -1905,7 +1908,7 @@ bool CreateAndShowSheetDialog(SheetTarget target,
         ClearSheetControls(s);
 
         if (should_notify) {
-          EmitSheetEvent(closed_token, "_closed");
+          EmitSheetEvent(closed_token, failed ? "_failed" : "_closed");
         }
         if (target == SheetTarget::Main) {
           NotifyMainModalStateChanged();
@@ -1924,7 +1927,10 @@ bool CreateAndShowSheetDialog(SheetTarget target,
               !CreateAndShowSheetDialog(target, next_root, next)) {
             std::string failed_token = next.GetString("sheet");
             if (!failed_token.empty()) {
-              EmitSheetEvent(failed_token, "_closed");
+              const bool replace_existing =
+                  next.GetBool("replaceExisting", true);
+              EmitSheetEvent(failed_token,
+                             replace_existing ? "_closed" : "_failed");
             }
           }
         }
@@ -3708,6 +3714,10 @@ bool ShowFormSheet(const MdJsonValue& state) {
 
   auto& slot = SlotFor(target);
   if (slot.dialog_showing) {
+    if (!state.GetBool("replaceExisting", true) &&
+        (!slot.token.empty() || slot.has_pending)) {
+      return false;
+    }
     // A previous sheet is still showing or finishing Hide() on this window:
     // notify _closed if still active, hide it, and queue the replacement.
     if (!slot.token.empty()) {

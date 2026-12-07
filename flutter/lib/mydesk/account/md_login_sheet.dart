@@ -1,4 +1,4 @@
-// macOS: 登录 as a native sheet (MdSheet → custom/macos/md_shell.swift),
+// macOS and Windows: 登录 as a native sheet,
 // driven by MdLoginController; 注册 opens md_register_sheet.dart.
 // [mdLogin] falls back to the Flutter dialog when sheets are unavailable.
 import 'dart:async';
@@ -10,20 +10,22 @@ import 'package:flutter_hbb/consts.dart' show kOptionHideAccountPasswordLogin;
 import 'package:flutter_hbb/models/platform_model.dart' show bind;
 import 'package:flutter_hbb/models/user_model.dart' show UserModel;
 
+import '../brand.dart';
 import '../i18n/i18n.dart';
 import '../native/md_sheet.dart';
 import '../native/md_shell.dart';
 import 'md_login_controller.dart';
 import 'md_register_sheet.dart';
 
-/// Opens the login form: native on macOS, else the Flutter dialog.
-/// Completes with true once logged in.
-Future<bool?> mdLogin() => loginDialog(present: _run);
+/// Opens the login form and completes with true once logged in.
+Future<bool?> mdLogin() => loginDialog(present: mdPresentLogin);
 
-Future<bool?> _run(Future<bool?> Function() fallback) async {
-  if (!MdSheet.available) return fallback();
-  final native = await _nativeLogin();
-  if (native.shown) return native.result;
+Future<bool?> mdPresentLogin(Future<bool?> Function() fallback) async {
+  if (MdSheet.available && !MdSheet.busy) {
+    final native = await _nativeLogin();
+    if (native.shown) return native.result;
+  }
+  await MdSheet.waitUntilIdle();
   return MdShellRouteObserver.instance.withFormOverlay(fallback);
 }
 
@@ -65,7 +67,7 @@ Future<({bool shown, bool? result})> _nativeLogin() async {
     final optionsError = c.optionsError != null;
     final canCopy = c.oidcUrl != null;
     return {
-      'title': tr('登录'),
+      'title': tr('登录 {0} 账号', [mdAppName]),
       'width': 400,
       if (oidc != null)
         'message': [
@@ -85,7 +87,7 @@ Future<({bool shown, bool? result})> _nativeLogin() async {
               {
                 't': 'field',
                 'id': 'username',
-                'label': translate('Username'),
+                'label': tr('用户名'),
                 'placeholder': tr('用户名或邮箱'),
                 'value': c.username,
                 'rev': '0',
@@ -93,7 +95,7 @@ Future<({bool shown, bool? result})> _nativeLogin() async {
               {
                 't': 'field',
                 'id': 'password',
-                'label': translate('Password'),
+                'label': tr('密码'),
                 'value': c.password,
                 'secure': true,
                 'rev': '0',
@@ -171,7 +173,7 @@ Future<({bool shown, bool? result})> _nativeLogin() async {
               't': 'field',
               'id': 'code',
               'label': tr('验证码'),
-              'placeholder': '000000',
+              'placeholder': tr('请输入验证码'),
               'value': c.verificationCode,
               'rev': '$codeRevision',
             },
@@ -207,6 +209,7 @@ Future<({bool shown, bool? result})> _nativeLogin() async {
   }
 
   final shown = await MdSheet.show(
+    replaceExisting: false,
     listen: [c],
     build: () =>
         c.pendingStep == null || backRequested ? credentials() : code(),
