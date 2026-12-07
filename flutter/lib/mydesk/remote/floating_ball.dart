@@ -3,6 +3,8 @@
 // 18×44 (left/right) or 44×18 (top/bottom) tab; dragging it off the edge
 // brings the round ball back. ⌃⌥O (macOS) / Ctrl+Alt+G (Windows) hides it.
 import 'package:flutter/material.dart';
+
+import '../widgets/open_icon.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show isMacOS;
 
@@ -77,13 +79,13 @@ class _MdFloatingBallState extends State<MdFloatingBall> {
             },
           );
     final icon = !collapsed
-        ? Icon(Icons.tune_rounded,
+        ? MdOpenIcon(Icons.tune_rounded,
             size: 20,
             color: pressed
                 ? accent
                 : MdColors.adaptive(
                     context, const Color(0xff232933), MdColors.darkText))
-        : Icon(
+        : MdOpenIcon(
             switch (dock) {
               MdBallDock.left => Icons.chevron_right_rounded,
               MdBallDock.right => Icons.chevron_left_rounded,

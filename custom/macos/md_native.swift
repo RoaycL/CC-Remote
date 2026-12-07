@@ -195,6 +195,55 @@ enum MdNative {
 final class MdNativeMenu: NSObject {
     private var chosen: Int?
 
+    // Generated from the same filled outlines as the Windows PathIcon table.
+    private static let openIconShapes: [String: [[[Double]]]] = {
+        guard let framework = Bundle.main.privateFrameworksURL?
+                .appendingPathComponent("App.framework"),
+              let resources = Bundle(url: framework)?.resourceURL,
+              let data = try? Data(contentsOf: resources.appendingPathComponent(
+                "flutter_assets/assets/mydesk_icons/native-session-paths.json")),
+              let shapes = try? JSONDecoder().decode([String: [[[Double]]]].self,
+                                                       from: data) else { return [:] }
+        return shapes
+    }()
+
+    private static func setImage(_ item: NSMenuItem, from node: [String: Any]) {
+        if let name = node["openIcon"] as? String, let contours = openIconShapes[name] {
+            let size = NSSize(width: 16, height: 16)
+            let destructive = node["destructive"] as? Bool == true
+            let icon = NSImage(size: size, flipped: true) { rect in
+                guard let context = NSGraphicsContext.current?.cgContext else { return false }
+                let path = CGMutablePath()
+                for contour in contours {
+                    let points = contour.compactMap { point -> CGPoint? in
+                        guard point.count == 2, point.allSatisfy({ $0.isFinite }) else { return nil }
+                        return CGPoint(x: rect.minX + CGFloat(point[0]) * rect.width / 24,
+                                       y: rect.minY + CGFloat(point[1]) * rect.height / 24)
+                    }
+                    guard points.count >= 3 else { continue }
+                    path.addLines(between: points)
+                    path.closeSubpath()
+                }
+                context.saveGState()
+                context.setFillColor((destructive ? NSColor.systemRed : NSColor.black).cgColor)
+                context.addPath(path)
+                context.fillPath(using: .evenOdd)
+                context.restoreGState()
+                return true
+            }
+            icon.isTemplate = !destructive
+            item.image = icon
+        } else if let symbol = node["symbol"] as? String, #available(macOS 11.0, *) {
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+        }
+        // macOS 27 defaults to automatic visibility. Keep older SDKs building.
+        let visibility = Selector(("setPreferredImageVisibility:"))
+        if item.image != nil && item.responds(to: visibility) {
+            item.setValue(1, forKey: "preferredImageVisibility")
+        }
+    }
+
     static func popUp(_ args: [String: Any], in view: NSView) -> Int? {
         guard let items = args["items"] as? [[String: Any]],
               let rect = args["anchor"] as? [Double], rect.count == 4 else {
@@ -268,6 +317,7 @@ final class MdNativeMenu: NSObject {
                 }
             case "sub":
                 let item = NSMenuItem(title: node["label"] as? String ?? "", action: nil, keyEquivalent: "")
+                if node["openIcon"] != nil { Self.setImage(item, from: node) }
                 item.submenu = build(node["children"] as? [[String: Any]] ?? [])
                 menu.addItem(item)
             default:
@@ -284,16 +334,7 @@ final class MdNativeMenu: NSObject {
         item.tag = node["id"] as? Int ?? -1
         item.isEnabled = node["enabled"] as? Bool ?? true
         if node["checked"] as? Bool == true { item.state = .on }
-        if let symbol = node["symbol"] as? String, #available(macOS 11.0, *) {
-            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
-            // macOS 27 hides menu images unless asked (UU Mac shows them).
-            // KVC keeps this building with SDKs that predate the property.
-            let visibility = Selector(("setPreferredImageVisibility:"))
-            if item.responds(to: visibility) {
-                item.setValue(1, forKey: "preferredImageVisibility")
-            }
-        }
+        Self.setImage(item, from: node)
         var hint = node["hint"] as? String
         // Shortcuts use the native key-equivalent column (display only: the
         // menu is not in the main menu, so they fire nothing on their own).

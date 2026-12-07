@@ -204,7 +204,7 @@ private struct MdSwiftFavoriteRow: View, Equatable {
 private struct MdSwiftDetailView: View {
     @ObservedObject var page: MdSwiftPageState
     let send: (String, Any?) -> Void
-    let image: (String?, Bool) -> NSImage?
+    let image: (String?) -> NSImage?
 
     var body: some View {
         GeometryReader { viewport in
@@ -219,8 +219,7 @@ private struct MdSwiftDetailView: View {
                     }
                     VStack(spacing: 0) {
                         MdSwiftDeviceHero(hero: hero, send: send,
-                                          wallpaper: image(hero["wallpaper"] as? String,
-                                                           hero["connected"] as? Bool == true))
+                                          wallpaper: image(hero["wallpaper"] as? String))
                             .frame(width: width, height: round(width / 2.5))
                         Color(NSColor(md: 0xEBEBEB)).frame(height: 1)
                         tools(state, width: width)
@@ -301,7 +300,7 @@ private struct MdSwiftDeviceHero: View {
                     enterButton
                 }
                 if connected {
-                    Color.black.opacity(0.42)
+                    Color(MdPalette.connectedWallpaperMask)
                     connectedOverlay
                 }
                 if canWake {
@@ -524,7 +523,7 @@ private struct MdSwiftSessionElapsed: View {
 private struct MdSwiftAccountView: View {
     @ObservedObject var page: MdSwiftPageState
     let send: (String, Any?) -> Void
-    let image: (String?, Bool) -> NSImage?
+    let image: (String?) -> NSImage?
 
     var body: some View {
         GeometryReader { viewport in
@@ -564,7 +563,7 @@ private struct MdSwiftAccountView: View {
         let change = state["avatarChange"] as? String ?? ""
         let menu = state["avatarMenu"] as? [[String: Any]]
         return MdSwiftControl(make: {
-            MdAvatarView(image: image(key, false), initial: initial, busy: busy, change: change)
+            MdAvatarView(image: image(key), initial: initial, busy: busy, change: change)
         }, tip: state["avatarTip"] as? String, click: busy ? nil : { avatar in
             if let menu = menu {
                 if let choice = MdNativeMenu.popUp(menu, below: avatar, alignLeft: true) { send("avatar", choice) }

@@ -6,6 +6,7 @@
 
 #define MD_WINUI_EXPORTS
 #include "md_json.h"
+#include "md_open_session_icon.h"
 #include "md_symbols.h"
 #include "md_winui.h"
 #include "md_winui_internal.h"
@@ -1824,6 +1825,18 @@ void PopulateMenuItems(WFC::IVector<MUXC::MenuFlyoutItemBase> const& target,
     }
   };
 
+  auto menu_icon = [](auto const& node) -> MUXC::IconElement {
+    if (auto custom = MakeOpenSessionIcon(node.GetString("openIcon"))) {
+      return custom;
+    }
+    const auto symbol = node.GetString("symbol");
+    if (symbol.empty()) return nullptr;
+    MUXC::FontIcon icon;
+    icon.FontFamily(IconFont());
+    icon.Glyph(MdMapSfSymbol(symbol, node.GetString("fallback")));
+    return icon;
+  };
+
   for (const auto& node : nodes.array_val) {
     if (!node.IsObject()) {
       continue;
@@ -1849,13 +1862,7 @@ void PopulateMenuItems(WFC::IVector<MUXC::MenuFlyoutItemBase> const& target,
       sub.Text(Utf8ToWide(node.GetString("label")));
       sub.FontFamily(UiFont());
       sub.FontSize(13.0);
-      std::string sym = node.GetString("symbol");
-      if (!sym.empty()) {
-        MUXC::FontIcon icon;
-        icon.FontFamily(IconFont());
-        icon.Glyph(MdMapSfSymbol(sym, node.GetString("fallback")));
-        sub.Icon(icon);
-      }
+      if (auto icon = menu_icon(node)) sub.Icon(icon);
       if (const MdJsonValue* children = node.Find("children")) {
         PopulateMenuItems(sub.Items(), *children, on_pick);
       }
@@ -1874,7 +1881,6 @@ void PopulateMenuItems(WFC::IVector<MUXC::MenuFlyoutItemBase> const& target,
     bool enabled = node.GetBool("enabled", true);
     bool checked = node.GetBool("checked", false);
     bool destructive = node.GetBool("destructive", false);
-    std::string sym = node.GetString("symbol");
     std::string hint = node.GetString("hint");
 
     if (checked) {
@@ -1883,12 +1889,7 @@ void PopulateMenuItems(WFC::IVector<MUXC::MenuFlyoutItemBase> const& target,
       item.IsEnabled(enabled);
       item.IsChecked(true);
       style_item(item, destructive);
-      if (!sym.empty()) {
-        MUXC::FontIcon icon;
-        icon.FontFamily(IconFont());
-        icon.Glyph(MdMapSfSymbol(sym, node.GetString("fallback")));
-        item.Icon(icon);
-      }
+      if (auto icon = menu_icon(node)) item.Icon(icon);
       if (!hint.empty()) {
         item.KeyboardAcceleratorTextOverride(Utf8ToWide(hint));
       }
@@ -1902,12 +1903,7 @@ void PopulateMenuItems(WFC::IVector<MUXC::MenuFlyoutItemBase> const& target,
       item.Text(Utf8ToWide(label));
       item.IsEnabled(enabled);
       style_item(item, destructive);
-      if (!sym.empty()) {
-        MUXC::FontIcon icon;
-        icon.FontFamily(IconFont());
-        icon.Glyph(MdMapSfSymbol(sym, node.GetString("fallback")));
-        item.Icon(icon);
-      }
+      if (auto icon = menu_icon(node)) item.Icon(icon);
       if (!hint.empty()) {
         item.KeyboardAcceleratorTextOverride(Utf8ToWide(hint));
       }

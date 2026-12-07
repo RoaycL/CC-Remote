@@ -1,0 +1,4 @@
+Lucide (lucide-static 1.88.0): https://lucide.dev/license
+Tabler (@tabler/icons 3.55.0): https://github.com/tabler/tabler-icons/blob/main/LICENSE
+SVG assets copied unchanged from these upstream packages.
+Native menu geometry (WinUI and AppKit) is generated from those same SVGs by custom/windows/md_winui/generate_open_session_paths.py.

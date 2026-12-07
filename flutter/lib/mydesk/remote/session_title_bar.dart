@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+
+import '../widgets/open_icon.dart';
 import 'package:flutter_hbb/common.dart' show isMacOS, isWindows, loadIcon;
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -85,7 +87,15 @@ class MyDeskSessionTitleBar extends StatelessWidget {
                 children: [
                   if (ffi != null)
                     Flexible(child: _MonitorTabs(key: ValueKey(ffi), ffi: ffi)),
-                  GestureDetector(onPanStart: (_) {}, child: const AddButton()),
+                  GestureDetector(
+                    onPanStart: (_) {},
+                    child: AddButton(
+                      glyphBuilder: isWindows
+                          ? (size, color) =>
+                              MdOpenIcon(Icons.add, size: size, color: color)
+                          : null,
+                    ),
+                  ),
                   _SessionStatus(session: session, ffi: ffi),
                 ],
               ),
@@ -137,7 +147,7 @@ class _SecurityShield extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
+                      MdOpenIcon(
                         security.trusted
                             ? Icons.verified_user_outlined
                             : Icons.gpp_maybe_outlined,
@@ -260,7 +270,7 @@ class _MonitorTabsState extends State<_MonitorTabs> {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Row(
                     children: [
-                      Icon(Icons.monitor_outlined,
+                      MdOpenIcon(Icons.monitor_outlined,
                           size: 18, color: _titleColor),
                       const SizedBox(width: 6),
                       Text(
@@ -457,13 +467,19 @@ class _SignalBars extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               for (var i = 0; i < 4; i++)
-                Container(
-                  margin: const EdgeInsets.only(right: 1.5, bottom: 1),
-                  width: isWindows ? 3 : 2.5,
-                  height: isWindows ? 5 + i * 3 : 4 + i * 2.5,
-                  decoration: BoxDecoration(
-                    color: i < bars ? color : const Color(0xffa7afbb),
-                    borderRadius: BorderRadius.circular(1),
+                SizedBox(
+                  width: isWindows ? 4.5 : 4,
+                  child: Align(
+                    alignment: Alignment.bottomLeft,
+                    child: Container(
+                      margin: const EdgeInsets.only(bottom: 1),
+                      width: isWindows ? 1.8 : 2.5,
+                      height: isWindows ? 4 + i * 3 : 4 + i * 2.5,
+                      decoration: BoxDecoration(
+                        color: i < bars ? color : const Color(0xffa7afbb),
+                        borderRadius: BorderRadius.circular(1),
+                      ),
+                    ),
                   ),
                 ),
             ],

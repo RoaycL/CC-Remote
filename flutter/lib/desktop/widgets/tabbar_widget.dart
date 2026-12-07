@@ -1269,6 +1269,7 @@ class ActionIcon extends StatefulWidget {
   final bool isClose;
   final double iconSize;
   final double boxSize;
+  final Widget Function(double size, Color? color)? glyphBuilder;
 
   const ActionIcon(
       {Key? key,
@@ -1278,6 +1279,7 @@ class ActionIcon extends StatefulWidget {
       this.onTapDown,
       this.isClose = false,
       this.iconSize = _kActionIconSize,
+      this.glyphBuilder,
       this.boxSize = _kTabBarHeight - 1})
       : super(key: key);
 
@@ -1287,6 +1289,10 @@ class ActionIcon extends StatefulWidget {
 
 class _ActionIconState extends State<ActionIcon> {
   final hover = false.obs;
+
+  Widget _glyph(Color? color) =>
+      widget.glyphBuilder?.call(widget.iconSize, color) ??
+      Icon(widget.icon, color: color, size: widget.iconSize);
 
   @override
   Widget build(BuildContext context) {
@@ -1304,19 +1310,11 @@ class _ActionIconState extends State<ActionIcon> {
           height: widget.boxSize,
           width: widget.boxSize,
           child: widget.onTap == null
-              ? Icon(
-                  widget.icon,
-                  color: Colors.grey,
-                  size: widget.iconSize,
-                )
+              ? _glyph(Colors.grey)
               : Obx(
-                  () => Icon(
-                    widget.icon,
-                    color: hover.value && widget.isClose
-                        ? Colors.white
-                        : MyTheme.tabbar(context).unSelectedIconColor,
-                    size: widget.iconSize,
-                  ),
+                  () => _glyph(hover.value && widget.isClose
+                      ? Colors.white
+                      : MyTheme.tabbar(context).unSelectedIconColor),
                 ),
         ),
       ),
@@ -1325,15 +1323,16 @@ class _ActionIconState extends State<ActionIcon> {
 }
 
 class AddButton extends StatelessWidget {
-  const AddButton({
-    Key? key,
-  }) : super(key: key);
+  const AddButton({Key? key, this.glyphBuilder}) : super(key: key);
+
+  final Widget Function(double size, Color? color)? glyphBuilder;
 
   @override
   Widget build(BuildContext context) {
     return ActionIcon(
         message: 'New Connection',
         icon: IconFont.add,
+        glyphBuilder: glyphBuilder,
         onTap: () => rustDeskWinManager.call(
             WindowType.Main, kWindowMainWindowOnTop, ""),
         isClose: false);

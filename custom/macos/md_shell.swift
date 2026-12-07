@@ -170,9 +170,6 @@ final class MdShellController: NSViewController {
                 let ready = NSImage(cgImage: rendered, size: current.image.size)
                 self.blurred[key] = ready
                 (self.page as? MdDevicePage)?.wallpaperDidBlur(key, image: ready)
-                if #available(macOS 11, *) {
-                    (self.page as? MdSwiftPage)?.wallpaperDidBlur(key)
-                }
             }
         }
     }
@@ -2325,9 +2322,8 @@ private final class MdDevicePage: MdScrollPage {
         let background: CALayer
         if let wallpaper = wallpaper {
             background = CALayer()
-            background.contents = connected ? (shell?.blurredImage(key) ?? wallpaper) : wallpaper
+            background.contents = wallpaper
             background.contentsGravity = .resizeAspectFill
-            if connected { wallpaperBlurLayer = background }
         } else {
             background = Self.gradient(hero["platform"] as? String ?? "")
         }
@@ -2406,7 +2402,7 @@ private final class MdDevicePage: MdScrollPage {
             view.onClick = { [weak self] in self?.send("enter") }
         }
         if connected {
-            _ = overlay(NSColor.black.withAlphaComponent(0.42))
+            _ = overlay(MdPalette.connectedWallpaperMask)
             let box = connectedOverlay(hero)
             box.frame.origin = NSPoint(x: (size.width - box.frame.width) / 2, y: (size.height - box.frame.height) / 2)
             view.addSubview(box)

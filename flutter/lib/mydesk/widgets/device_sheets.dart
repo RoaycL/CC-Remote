@@ -1,6 +1,8 @@
 // Device dialogs: 更多工具 (with 调整顺序), 设备信息, rename, delete and wake.
 // Logic lives in devices/device_actions.dart; this file is presentation.
 import 'package:flutter/material.dart';
+
+import 'open_icon.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
@@ -739,7 +741,7 @@ class _MoreToolsState extends State<_MoreTools> {
                         }
                       }),
                     ),
-                    Icon(mdToolIcon(t),
+                    MdOpenIcon(mdToolIcon(t),
                         size: 17,
                         color: on || !full
                             ? MdColors.textPrimary
@@ -815,7 +817,7 @@ class _ToolRowState extends State<_ToolRow> {
             borderRadius: BorderRadius.circular(8),
           ),
           child: Row(children: [
-            Icon(mdToolIcon(widget.tool), size: 18, color: fg),
+            MdOpenIcon(mdToolIcon(widget.tool), size: 18, color: fg),
             const SizedBox(width: 12),
             Expanded(
               child: Text(mdToolLabel(widget.tool),
@@ -826,7 +828,7 @@ class _ToolRowState extends State<_ToolRow> {
                   style: const TextStyle(
                       fontSize: 11.5, color: MdColors.textTertiary))
             else
-              const Icon(Icons.chevron_right_rounded,
+              const MdOpenIcon(Icons.chevron_right_rounded,
                   size: 18, color: MdColors.textTertiary),
           ]),
         ),

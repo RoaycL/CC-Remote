@@ -1,6 +1,7 @@
 #include "pch.h"
 
 #include "md_json.h"
+#include "md_open_session_icon.h"
 #include "md_symbols.h"
 #include "md_winui_internal.h"
 #include "resource.h"
@@ -529,14 +530,15 @@ MUXC::Grid BuildFallbackRemoteChromeTree() {
   bars.Orientation(MUXC::Orientation::Horizontal);
   bars.VerticalAlignment(MUX::VerticalAlignment::Center);
   bars.Height(15.0);
-  bars.Spacing(1.5);
+  bars.Width(16.5);
+  bars.Spacing(3.0);
   const wchar_t* bar_names[4] = {L"SignalBar0", L"SignalBar1", L"SignalBar2",
                                  L"SignalBar3"};
   for (int i = 0; i < 4; ++i) {
     MUXC::Border b;
     b.Name(bar_names[i]);
-    b.Width(3.0);
-    b.Height(5.0 + i * 3.0);
+    b.Width(1.8);
+    b.Height(4.0 + i * 3.0);
     b.CornerRadius(UniformRadius(1.0));
     b.VerticalAlignment(MUX::VerticalAlignment::Bottom);
     b.Background(Brush(kSignalInactiveBar));
@@ -710,10 +712,14 @@ void RebuildTabs(RemoteChromeInstance& c) {
       content.VerticalAlignment(MUX::VerticalAlignment::Center);
       content.Spacing(6.0);
 
-      MUXC::FontIcon mon_icon;
-      mon_icon.FontFamily(IconFont());
-      mon_icon.Glyph(L"\uE7F4");
-      mon_icon.FontSize(14.0);
+      MUXC::IconElement mon_icon = MakeOpenSessionIcon("lucide-monitor", 14.0);
+      if (!mon_icon) {
+        MUXC::FontIcon fallback;
+        fallback.FontFamily(IconFont());
+        fallback.Glyph(L"\uE7F4");
+        fallback.FontSize(14.0);
+        mon_icon = fallback;
+      }
       mon_icon.Foreground(Brush(is_selected ? kTabText : kTabTextInactive));
       mon_icon.VerticalAlignment(MUX::VerticalAlignment::Center);
       content.Children().Append(mon_icon);
@@ -864,10 +870,22 @@ void BuildSessionToolButtons(RemoteChromeInstance& c) {
                               kToolDisabledFg);
     }
 
-    MUXC::FontIcon icon;
-    icon.FontFamily(IconFont());
-    icon.Glyph(MdMapSfSymbol(def.symbol));
-    icon.FontSize(14.0);
+    MUXC::IconElement icon{nullptr};
+    const std::string_view action(def.action);
+    if (action == "display") {
+      icon = MakeOpenSessionIcon("lucide-monitor", 14.0);
+    } else if (action == "control") {
+      icon = MakeOpenSessionIcon("lucide-sliders-horizontal", 14.0);
+    } else if (action == "more") {
+      icon = MakeOpenSessionIcon("lucide-layout-grid", 14.0);
+    }
+    if (!icon) {
+      MUXC::FontIcon fallback;
+      fallback.FontFamily(IconFont());
+      fallback.Glyph(MdMapSfSymbol(def.symbol));
+      fallback.FontSize(14.0);
+      icon = fallback;
+    }
     btn.Content(icon);
 
     std::string action_name(def.action);

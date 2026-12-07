@@ -1,6 +1,8 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+
+import 'open_icon.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../devices.dart';
@@ -174,7 +176,7 @@ class _SectionHeaderState extends State<_SectionHeader> {
           child: Row(
             children: [
               SizedBox(width: MdWin.on ? 13 : 8),
-              Icon(widget.icon,
+              MdOpenIcon(widget.icon,
                   size: MdWin.on ? 18 : 16, color: MdColors.textPrimary),
               SizedBox(width: MdWin.on ? 9 : 8),
               Expanded(
@@ -182,7 +184,7 @@ class _SectionHeaderState extends State<_SectionHeader> {
                     style: mdWindowsUiWeight(MdText.section)),
               ),
               if (widget.chevron)
-                Icon(
+                MdOpenIcon(
                   widget.open
                       ? Icons.keyboard_arrow_up_rounded
                       : Icons.keyboard_arrow_down_rounded,
@@ -307,7 +309,7 @@ class _TileIcon extends StatelessWidget {
         color: multi ? null : MdColors.accent,
         borderRadius: BorderRadius.circular(5),
       ),
-      child: Icon(icon,
+      child: MdOpenIcon(icon,
           size: multi ? 19 : 13, color: multi ? MdColors.accent : Colors.white),
     );
   }
@@ -327,7 +329,7 @@ class _DeviceIcon extends StatelessWidget {
         color: peer.online ? MdColors.accent : MdColors.offlineTile,
         borderRadius: BorderRadius.circular(5),
       ),
-      child: Icon(mdPlatformIcon(peer), size: 13, color: Colors.white),
+      child: MdOpenIcon(mdPlatformIcon(peer), size: 13, color: Colors.white),
     );
   }
 }
@@ -354,7 +356,7 @@ class _ControlledBadge extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.screen_share_outlined,
+            const MdOpenIcon(Icons.screen_share_outlined,
                 size: 11, color: MdColors.accent),
             const SizedBox(width: 3),
             Text('$count',

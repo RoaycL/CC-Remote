@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import 'open_icon.dart';
 import 'tool_target.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
@@ -323,7 +325,7 @@ class _PeerMoreButtonState extends State<_PeerMoreButton> {
                 color: active ? Colors.black.mdAlpha(0.06) : Colors.transparent,
                 borderRadius: BorderRadius.circular(7),
               ),
-              child: Icon(
+              child: MdOpenIcon(
                 Icons.more_vert_rounded,
                 size: 18,
                 color: active ? MdColors.textPrimary : MdColors.textSecondary,
@@ -474,7 +476,7 @@ class _ToolButtonState extends State<_ToolButton> {
           child: MdToolTarget(
             hover: _hover,
             // UU draws its Windows title-bar icons near-black.
-            child: Icon(widget.icon,
+            child: MdOpenIcon(widget.icon,
                 size: 18,
                 color:
                     isWindows ? MdColors.textPrimary : MdColors.textSecondary),

@@ -45,6 +45,7 @@ enum MdPalette {
     static let danger = color(0xE63E2A, 0xFA4B5A)
     static let hoverOverlay = color(0x000000, 0xFFFFFF, alpha: 0.06, darkAlpha: 0.08)
     static let wallpaperMask = color(0xFFFFFF, 0x000000, alpha: 0.22)
+    static let connectedWallpaperMask = NSColor(md: 0x222222).withAlphaComponent(0.60)
     static let powerSurface = color(0xFFFFFF, 0x454752, alpha: 0.92, darkAlpha: 1)
     static let powerHover = color(0xFFFFFF, 0x515461)
 

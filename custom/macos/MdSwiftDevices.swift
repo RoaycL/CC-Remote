@@ -51,17 +51,8 @@ private final class MdSwiftPage: MdNativePage {
         }
     }
 
-    func wallpaperDidBlur(_ key: String) {
-        guard kind == "device", let hero = state.values["hero"] as? [String: Any],
-              hero["connected"] as? Bool == true, hero["wallpaper"] as? String == key else { return }
-        state.objectWillChange.send()
-    }
-
-    var images: (String?, Bool) -> NSImage? {
-        { [weak self] key, blurred in
-            if blurred, let image = self?.shell?.blurredImage(key) { return image }
-            return self?.shell?.image(key)
-        }
+    var images: (String?) -> NSImage? {
+        { [weak self] key in self?.shell?.image(key) }
     }
 }
 

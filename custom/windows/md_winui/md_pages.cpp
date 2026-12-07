@@ -1403,7 +1403,7 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero) {
 
   if (connected) {
     MUXC::Border dark;
-    dark.Background(Brush(WUI::Color{0x8C, 0x00, 0x00, 0x00}));
+    dark.Background(Brush(WUI::Color{0x99, 0x22, 0x22, 0x22}));
     stack.Children().Append(dark);
 
     MUXC::StackPanel col;

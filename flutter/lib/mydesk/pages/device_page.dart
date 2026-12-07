@@ -1,8 +1,8 @@
 // Device detail: preview card (进入桌面 / 远程开机) with the pinned tool strip.
-import 'dart:ui' show ImageFilter;
-
 import '../wake/wake_model.dart';
 import 'package:flutter/material.dart';
+
+import '../widgets/open_icon.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../connect.dart';
@@ -201,7 +201,7 @@ class _HeroState extends State<_Hero> {
                       child: ColoredBox(color: Colors.white.mdAlpha(0.22))),
                 if (!canWake && wallpaper == null)
                   Center(
-                    child: Icon(
+                    child: MdOpenIcon(
                       mdPlatformIcon(p),
                       size: 64,
                       color: Colors.white.mdAlpha(0.45),
@@ -237,7 +237,7 @@ class _HeroState extends State<_Hero> {
                                   ],
                                 )),
                             SizedBox(width: 8),
-                            Icon(Icons.arrow_forward_rounded,
+                            MdOpenIcon(Icons.arrow_forward_rounded,
                                 size: 20, color: Colors.white),
                           ],
                         ),
@@ -245,13 +245,8 @@ class _HeroState extends State<_Hero> {
                     ),
                   ),
                 if (connected) ...[
-                  Positioned.fill(
-                    child: ClipRect(
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                        child: ColoredBox(color: Colors.black.mdAlpha(0.42)),
-                      ),
-                    ),
+                  const Positioned.fill(
+                    child: ColoredBox(color: Color(0x99222222)),
                   ),
                   Center(
                     child: _ConnectedOverlay(
@@ -315,7 +310,7 @@ class _ConnectedOverlay extends StatelessWidget {
           child: Stack(alignment: Alignment.topCenter, children: [
             Positioned(
               top: 6,
-              child: Icon(Icons.wifi_rounded,
+              child: MdOpenIcon(Icons.wifi_rounded,
                   size: 32, color: Colors.white.mdAlpha(0.82)),
             ),
             Positioned(
@@ -493,7 +488,7 @@ class _PowerButtonState extends State<_PowerButton> {
                     child: CircularProgressIndicator(
                         strokeWidth: 2.5, color: MdColors.accent),
                   ),
-                Icon(Icons.power_settings_new_rounded,
+                MdOpenIcon(Icons.power_settings_new_rounded,
                     size: 32,
                     color: widget.busy
                         ? MdColors.accent.mdAlpha(0.55)
@@ -549,7 +544,7 @@ class _ActionState extends State<_Action> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(widget.icon, size: MdWin.on ? 18 : 20, color: color),
+                MdOpenIcon(widget.icon, size: MdWin.on ? 18 : 20, color: color),
                 SizedBox(width: MdWin.on ? 10 : 6),
                 Flexible(
                   child: Text(widget.label,
@@ -590,7 +585,7 @@ class _GridButtonState extends State<_GridButton> {
               width: 52,
               height: double.infinity,
               color: _hover ? MdColors.sidebarBg : Colors.transparent,
-              child: Icon(Icons.grid_view_outlined,
+              child: MdOpenIcon(Icons.grid_view_outlined,
                   size: MdWin.on ? 18 : 20,
                   color:
                       _hover ? MdColors.textPrimary : MdColors.textSecondary),

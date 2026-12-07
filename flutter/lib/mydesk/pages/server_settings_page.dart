@@ -3,6 +3,8 @@ import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+
+import '../widgets/open_icon.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../server_config.dart';
@@ -144,7 +146,7 @@ class _MenuIconButtonState extends State<_MenuIconButton> {
             child: Stack(
               alignment: Alignment.center,
               children: [
-                Icon(Icons.menu_rounded,
+                MdOpenIcon(Icons.menu_rounded,
                     size: 18,
                     color: Platform.isWindows
                         ? MdColors.textPrimary

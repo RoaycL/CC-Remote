@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+
+import '../widgets/open_icon.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
@@ -35,9 +37,9 @@ import '../native/md_remote_panels.dart';
 // text inset 6 px with 6 px corners, ✓ 8 px and text 25 px into the
 // highlight, 11 px separator rows with a black 10% line from the text column
 // to 17 px before the edge, 6x9 chevron and shortcuts in black 50%, 12 px
-// panel corners, no item icons.
+// panel corners. Both platforms use the same item artwork.
 final bool _mac = isMacOS;
-final double _menuIcon = _mac ? 0 : 20;
+final double _menuIcon = _mac ? 16 : 20;
 final Color _menuText =
     _mac ? const Color(0xd9000000) : const Color(0xff040b18);
 final Color _menuHint =
@@ -177,21 +179,12 @@ Widget _row(Widget child) => Padding(
         : const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
     child: child);
 
-/// Leading slot. Windows: a 20 px icon box plus 2 px, so the 12 px label gap
-/// lands the text 42 px into the band. macOS: the ✓ column, 5 px wide so the
-/// text lands 25 px into the highlight.
-Widget _lead(Widget? child) => _mac
-    ? SizedBox(
-        width: 5,
-        height: 16,
-        child: OverflowBox(
-            alignment: Alignment.centerLeft, maxWidth: 14, child: child),
-      )
-    : SizedBox(
-        width: _menuIcon + 2,
-        height: _menuIcon,
-        child: Align(alignment: Alignment.centerLeft, child: child),
-      );
+/// Align the icon and selection-mark columns in the fallback menu.
+Widget _lead(Widget? child) => SizedBox(
+      width: _menuIcon + 2,
+      height: _menuIcon,
+      child: Align(alignment: Alignment.centerLeft, child: child),
+    );
 
 /// Secondary-coloured text that turns white with the macOS highlight.
 class _Hint extends StatelessWidget {
@@ -466,7 +459,7 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (flat) ...[
-            const Icon(Icons.tune_rounded, size: 16),
+            const MdOpenIcon(Icons.tune_rounded, size: 16),
             const SizedBox(width: 6),
           ],
           Text(tr('控制中心')),
@@ -518,7 +511,7 @@ Widget _widget(_Node node, bool dark) => switch (node) {
           menuStyle: _menuStyleFor(dark),
           alignmentOffset: _mac ? const Offset(6, -4) : const Offset(4, -3),
           leadingIcon: _lead(
-              _mac ? null : Icon(icon, size: _menuIcon, color: _menuText)),
+              MdOpenIcon(icon, size: _menuIcon, color: _mac ? null : _menuText)),
           trailingIcon: const _Chevron(),
           menuChildren: children.map((node) => _widget(node, dark)).toList(),
           child: Text(label),
@@ -567,13 +560,15 @@ Widget _widget(_Node node, bool dark) => switch (node) {
                   foregroundColor: WidgetStateProperty.resolveWith(
                       (states) => _active(states) ? Colors.white : color)),
           // UU: Windows marks the chosen option with a bullet, macOS with a
-          // check; only Windows shows item icons.
+          // check. Both use the same action glyphs.
           leadingIcon: _lead(checked == true
               ? Text(_mac ? '✓' : '•',
                   textAlign: _mac ? TextAlign.left : TextAlign.center,
                   style: TextStyle(fontSize: _mac ? 13 : 14))
-              : checked == null && icon != null && !_mac
-                  ? Icon(icon, size: _menuIcon, color: color ?? _menuText)
+              : checked == null && icon != null
+                  ? MdOpenIcon(icon,
+                      size: _menuIcon,
+                      color: _mac ? null : color ?? _menuText)
                   : null),
           trailingIcon: hint == null ? null : _Hint(hint),
           onPressed: onPressed,
@@ -620,6 +615,8 @@ List<Map<String, Object?>> _native(
               'label': label,
               if (isWindows && _winMenuSymbol(icon) != null)
                 'symbol': _winMenuSymbol(icon),
+              if ((isWindows || isMacOS) && MdOpenIcon.assetNameFor(icon) != null)
+                'openIcon': MdOpenIcon.assetNameFor(icon),
               'children': _native(children, actions)
             },
           _Item() => {
@@ -633,6 +630,10 @@ List<Map<String, Object?>> _native(
                   node.checked == null &&
                   _winMenuSymbol(node.icon) != null)
                 'symbol': _winMenuSymbol(node.icon),
+              if ((isWindows || isMacOS) &&
+                  node.checked == null &&
+                  MdOpenIcon.assetNameFor(node.icon) != null)
+                'openIcon': MdOpenIcon.assetNameFor(node.icon),
               if (node.checked == true) 'checked': true,
               if (node.hint != null) 'hint': node.hint,
               if (node.subtitle != null) 'subtitle': node.subtitle,
@@ -671,7 +672,7 @@ Future<void> showMdRemoteControlMenu(
       if (panel != null && node is _Sub)
         _item(
           node.label,
-          icon: isWindows ? node.icon : null,
+          icon: node.icon,
           onPressed: () => selectedPanel = node,
         )
       else

@@ -73,32 +73,33 @@
               Orientation="Horizontal"
               VerticalAlignment="Center"
               Height="15"
-              Spacing="1.5">
+              Width="16.5"
+              Spacing="3">
             <Border
                 x:Name="SignalBar0"
-                Width="3"
-                Height="5"
+                Width="1.8"
+                Height="4"
                 CornerRadius="1"
                 VerticalAlignment="Bottom"
                 Background="#1A000000"/>
             <Border
                 x:Name="SignalBar1"
-                Width="3"
-                Height="8"
+                Width="1.8"
+                Height="7"
                 CornerRadius="1"
                 VerticalAlignment="Bottom"
                 Background="#1A000000"/>
             <Border
                 x:Name="SignalBar2"
-                Width="3"
-                Height="11"
+                Width="1.8"
+                Height="10"
                 CornerRadius="1"
                 VerticalAlignment="Bottom"
                 Background="#1A000000"/>
             <Border
                 x:Name="SignalBar3"
-                Width="3"
-                Height="14"
+                Width="1.8"
+                Height="13"
                 CornerRadius="1"
                 VerticalAlignment="Bottom"
                 Background="#1A000000"/>
