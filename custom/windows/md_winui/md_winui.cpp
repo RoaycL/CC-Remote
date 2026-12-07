@@ -1463,6 +1463,19 @@ void UpdateTopBar(const MdJsonValue& state) {
   g_state.last_topbar_sig = std::move(sig);
 
   const MdJsonValue* bar = state.Find("bar");
+  if (bar && bar->IsObject()) {
+    for (const auto& [button, key] : {
+             std::pair{g_state.min_button, "minimize"},
+             std::pair{g_state.close_button, "close"}}) {
+      if (!button) continue;
+      const auto label = bar->GetString(key);
+      if (!label.empty()) {
+        SetTooltipIfNonEmpty(button, label);
+        winrt::Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(
+            button, Utf8ToWide(label));
+      }
+    }
+  }
   if (bar && bar->IsObject() && !is_device_page) {
     const MdJsonValue* status = bar->Find("status");
     bool has_status = status && status->IsString() && !status->string_val.empty();
@@ -2894,6 +2907,13 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       if (enable) {
         if (prev_hide_flutter && !hide_flutter) {
           OnMainShellDeactivated();
+        }
+        auto app_name = state.GetString("appName");
+        if (!app_name.empty() && g_state.brand_name != app_name) {
+          g_state.brand_name = std::move(app_name);
+          if (g_state.brand_title_text) {
+            g_state.brand_title_text.Text(Utf8ToWide(g_state.brand_name));
+          }
         }
         UpdateSidebar(state);
         UpdateTopBar(state);

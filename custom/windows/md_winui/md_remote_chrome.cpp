@@ -369,6 +369,9 @@ void UpdateMaximizeVisual(RemoteChromeInstance& c) {
     if (c.max_glyph) {
       c.max_glyph.Glyph(c.maximized ? L"\uE923" : L"\uE922");
     }
+    const auto label = c.last_tool_labels.GetString(c.maximized ? "restore" : "maximize");
+    SetTooltipIfNonEmpty(c.max_btn, label);
+    SetAccessibilityName(c.max_btn, label);
     if (c.max_nc_pressed) {
       c.max_btn.Background(Brush(kCaptionPressedBg));
       c.max_btn.Foreground(Brush(kCaptionPressedFg));
@@ -1444,7 +1447,20 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
     bool enabled = has_selection && (ready || action == "close" || action == "more");
     if (btn.IsEnabled() != enabled) btn.IsEnabled(enabled);
   }
-  if (labels_changed) c.last_tool_labels = tool_labels;
+  if (labels_changed) {
+    c.last_tool_labels = tool_labels;
+    if (c.min_btn) {
+      const auto label = get_label("minimize");
+      SetTooltipIfNonEmpty(c.min_btn, label);
+      SetAccessibilityName(c.min_btn, label);
+    }
+    if (c.close_btn) {
+      const auto label = get_label("closeWindow");
+      SetTooltipIfNonEmpty(c.close_btn, label);
+      SetAccessibilityName(c.close_btn, label);
+    }
+    UpdateMaximizeVisual(c);
+  }
   if (c.panels_enabled) {
     if (!ready || (c.pending_active && c.pending_session_id != c.selected)) {
       CloseRemotePanel(owner_hwnd);
@@ -1494,7 +1510,9 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
     if (relative) {
       txt = L"Ctrl+Alt";
     } else if (has_delay) {
-      txt = std::to_wstring(delay_ms) + L" ms";
+      const auto translated_delay = args.GetString("delayText");
+      txt = translated_delay.empty() ? std::to_wstring(delay_ms) + L" ms"
+                                     : Utf8ToWide(translated_delay);
     } else {
       txt = L"\u2014";
     }

@@ -225,7 +225,7 @@ class _ConnectionInfoState extends State<_ConnectionInfo> {
       if (data.receivedFps != null) tr('接收 {0}', [n(data.receivedFps)]),
       if (data.targetFps != null) tr('目标 {0}', [data.targetFps!]),
     ].join(' · ');
-    return detail.isEmpty ? '$shown fps' : '$shown fps（$detail）';
+    return detail.isEmpty ? '$shown fps' : tr('{0} fps（{1}）', [shown, detail]);
   }
 
   /// 「近 1 分钟 2 次，最长 1.2 秒」; stalls of 0.5 s or more count.

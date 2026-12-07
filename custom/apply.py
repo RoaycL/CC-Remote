@@ -1378,11 +1378,23 @@ def patch_windows(overlay, brand):
     dart_display = display.replace("'", "\\'")
     overlay.literal("flutter/lib/mydesk/brand.dart", "Dart display name",
                     "const kMdDisplayName = 'CC远程';", f"const kMdDisplayName = '{dart_display}';")
+    branded_import = "import '../consts.dart';\nimport 'mydesk/brand.dart';"
     overlay.literal(common, "display name import", "import '../consts.dart';",
-                    "import '../consts.dart';\nimport 'mydesk/brand.dart';")
+                    branded_import + "\nimport 'mydesk/i18n/i18n.dart';",
+                    previous=branded_import)
     overlay.literal(common, "Windows Flutter window title", "  final name = bind.mainGetAppNameSync();\n  switch (overrideType ?? kWindowType) {",
                     "  final name = isWindows ? kMdDisplayName : bind.mainGetAppNameSync();\n"
                     "  switch (overrideType ?? kWindowType) {")
+    for old, source in (
+        ("File Transfer", "文件传输"),
+        ("View Camera", "查看摄像头"),
+        ("Port Forward", "端口转发"),
+        ("Remote Desktop", "远程桌面"),
+    ):
+        overlay.literal(common, f"localize {old} window title",
+                        f'      return "{old} - $name";',
+                        f"""      return "${{tr('{source}')}} - "\n"""
+                        '          "${MdI18n.current == MdLang.zhCN ? name : mdAppName}";')
     overlay.literal("src/core_main.rs", "Windows URI dispatch window title",
                     "&crate::get_app_name(),\n            (WM_USER + 2)",
                     f'{json.dumps(display, ensure_ascii=False)},\n            (WM_USER + 2)')

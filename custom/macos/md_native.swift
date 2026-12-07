@@ -596,18 +596,22 @@ final class MdNativeAlert: NSObject {
            let seconds = countdown["seconds"] as? Int, seconds > 0 {
             let button = alert.buttons[index]
             let auto = countdown["auto"] as? Bool == true
-            button.title = "\(titles[index]) (\(seconds)s)"
-            startCountdown = { [weak self] in self?.runCountdown(button, titles[index], seconds, auto) }
+            let suffix = countdown["suffix"] as? String ?? " ({0}s)"
+            button.title = titles[index] + suffix.replacingOccurrences(of: "{0}", with: String(seconds))
+            startCountdown = { [weak self] in
+                self?.runCountdown(button, titles[index], seconds, auto, suffix)
+            }
         }
     }
 
-    private func runCountdown(_ button: NSButton, _ title: String, _ start: Int, _ auto: Bool) {
+    private func runCountdown(_ button: NSButton, _ title: String, _ start: Int, _ auto: Bool,
+                              _ suffix: String) {
         var seconds = start
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self, weak button] timer in
             guard let button = button else { timer.invalidate(); return }
             seconds -= 1
             if seconds > 0 {
-                button.title = "\(title) (\(seconds)s)"
+                button.title = title + suffix.replacingOccurrences(of: "{0}", with: String(seconds))
                 return
             }
             timer.invalidate()

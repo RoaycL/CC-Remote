@@ -200,7 +200,9 @@ final class MdFileTransferWindowController {
             send(side)
         case let .job(job):
             invoke(job.resume ? "resume" : "cancel", ["actionID": job.id]) { [weak self] value in
-                if value is FlutterError { self?.model.connection = self?.model.label("error") ?? "" }
+                if let self = self, value is FlutterError {
+                    self.model.connection = self.model.label("jobActionError", fallback: self.model.label("error"))
+                }
             }
         }
     }
@@ -251,7 +253,9 @@ final class MdFileTransferWindowController {
                     windowID: sessionID
                 )
             } catch {
-                failed(side, message: String(describing: error))
+                let detail = String(describing: error)
+                NSLog("Native local directory read: %@", detail)
+                failed(side, message: model.label("directoryReadError", fallback: detail))
             }
         }
     }
@@ -263,7 +267,8 @@ final class MdFileTransferWindowController {
                 directory.entries.map(MdTransferRow.init)
             }
         case let .fileTransferLocalDirectoryError(id, message) where id == model.local.pending?.id:
-            failed(.local, message: message)
+            NSLog("Native local directory read: %@", message)
+            failed(.local, message: model.label("directoryReadError", fallback: message))
         default:
             break
         }
@@ -335,7 +340,7 @@ final class MdFileTransferWindowController {
             guard let self = self else { return }
             self.model.sending = false
             if value is FlutterError {
-                self.model[side].error = self.model.label("error")
+                self.model[side].error = self.model.label("sendError", fallback: self.model.label("error"))
             } else {
                 self.model[side].selection = []
             }

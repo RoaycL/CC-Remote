@@ -332,8 +332,8 @@ final class MdRemoteChrome: NSVisualEffectView {
             info.setAccessibilityLabel(labels["info"])
         }
         let delay = args["delay"] as? Int
-        let signalText = args["relative"] as? Bool == true
-            ? "⌘G" : (delay.map { "\($0) ms" } ?? "—")
+        let delayText = args["delayText"] as? String ?? delay.map { "\($0) ms" } ?? "—"
+        let signalText = args["relative"] as? Bool == true ? "⌘G" : delayText
         if signal.stringValue != signalText { signal.stringValue = signalText }
         signal.toolTip = args["status"] as? String
         signal.setAccessibilityLabel(signal.toolTip)

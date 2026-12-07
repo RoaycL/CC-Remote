@@ -173,6 +173,7 @@ struct FileTransferInstance
   std::string title;
   std::string local_name;
   std::string remote_name;
+  std::wstring locale;
   std::unordered_map<std::string, std::string> labels;
 
   std::string connection;
@@ -371,7 +372,7 @@ std::string FormatFileSize(uint64_t bytes) {
   return buf;
 }
 
-std::string FormatTimestamp(uint64_t epoch_seconds) {
+std::string FormatTimestamp(uint64_t epoch_seconds, const std::wstring& locale) {
   if (epoch_seconds == 0) {
     return {};
   }
@@ -379,6 +380,22 @@ std::string FormatTimestamp(uint64_t epoch_seconds) {
   std::tm local_tm{};
   if (localtime_s(&local_tm, &tt) != 0) {
     return {};
+  }
+  if (!locale.empty() && locale != L"zh-CN") {
+    SYSTEMTIME local{};
+    local.wYear = static_cast<WORD>(local_tm.tm_year + 1900);
+    local.wMonth = static_cast<WORD>(local_tm.tm_mon + 1);
+    local.wDay = static_cast<WORD>(local_tm.tm_mday);
+    local.wDayOfWeek = static_cast<WORD>(local_tm.tm_wday);
+    local.wHour = static_cast<WORD>(local_tm.tm_hour);
+    local.wMinute = static_cast<WORD>(local_tm.tm_min);
+    wchar_t date[64], time[64];
+    if (GetDateFormatEx(locale.c_str(), DATE_SHORTDATE | LOCALE_NOUSEROVERRIDE,
+                        &local, nullptr, date, ARRAYSIZE(date), nullptr) &&
+        GetTimeFormatEx(locale.c_str(), TIME_NOSECONDS | LOCALE_NOUSEROVERRIDE,
+                        &local, nullptr, time, ARRAYSIZE(time))) {
+      return WideToUtf8(std::wstring(date) + L" " + time);
+    }
   }
   char buf[32];
   std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d",
@@ -575,9 +592,12 @@ void RefreshPaneChrome(FileTransferInstance& inst, FtSide side) {
       }
     }
     if (count > 0) {
-      std::string text = inst.Label("selected", "\xE5\xB7\xB2\xE9\x80\x89") +
-                         " " + std::to_string(count) + " " +
-                         inst.Label("items", "\xE9\xA1\xB9");
+      const auto number = std::to_string(count);
+      auto text = inst.Label(
+          "selectedCount", inst.Label("selected", "\xE5\xB7\xB2\xE9\x80\x89") +
+                               " " + number + " " + inst.Label("items", "\xE9\xA1\xB9"));
+      const auto pos = text.find("{0}");
+      if (pos != std::string::npos) text.replace(pos, 3, number);
       ui.selected_text.Text(Utf8ToWide(text));
     } else {
       ui.selected_text.Text(L"");
@@ -803,7 +823,7 @@ void BindPaneRows(FileTransferInstance& instance, FtSide side) {
 
     // Col 2: modified time.
     MUXC::TextBlock mod_tb;
-    mod_tb.Text(Utf8ToWide(FormatTimestamp(row.modified)));
+    mod_tb.Text(Utf8ToWide(FormatTimestamp(row.modified, inst.locale)));
     mod_tb.FontFamily(UiFont());
     mod_tb.FontSize(12.0);
     mod_tb.Foreground(Brush(kColorTextSecondary));
@@ -1940,6 +1960,11 @@ void BindPaneControls(FileTransferInstance& inst,
   SetA11yName(ui.drives_btn, inst.Label("drives", "This PC"));
   SetA11yName(ui.refresh_btn, inst.Label("refresh"));
   SetA11yName(ui.hidden_btn, inst.Label("hidden"));
+  if (ui.select_all_box && inst.labels.count("selectAll")) {
+    const auto label = inst.Label("selectAll");
+    SetTooltipIfNonEmpty(ui.select_all_box, label);
+    SetA11yName(ui.select_all_box, label);
+  }
 
   HWND owner = inst.owner_hwnd;
   if (ui.send_btn) {
@@ -2158,6 +2183,9 @@ void BindControls(FileTransferInstance& inst, MUXC::Grid const& root) {
   SetTooltipIfNonEmpty(inst.min_btn, inst.Label("minimize", "Minimize"));
   SetTooltipIfNonEmpty(inst.max_btn, inst.Label("maximize", "Maximize"));
   SetTooltipIfNonEmpty(inst.close_btn, inst.Label("close", "Close"));
+  SetA11yName(inst.min_btn, inst.Label("minimize", "Minimize"));
+  SetA11yName(inst.max_btn, inst.Label("maximize", "Maximize"));
+  SetA11yName(inst.close_btn, inst.Label("close", "Close"));
 
   if (inst.queue_title_text) {
     inst.queue_title_text.Text(
@@ -2359,6 +2387,7 @@ bool AttachFileTransfer(HWND owner_hwnd,
   inst->title = args.GetString("title");
   inst->local_name = args.GetString("localName");
   inst->remote_name = args.GetString("remoteName");
+  inst->locale = Utf8ToWide(args.GetString("locale"));
   if (const MdJsonValue* lbls = args.Find("labels"); lbls && lbls->IsObject()) {
     for (const auto& kv : lbls->object_val) {
       if (kv.second.IsString()) {
@@ -2461,6 +2490,12 @@ bool LayoutFileTransfer(HWND owner_hwnd,
   auto transfer = it->second;
   auto& inst = *transfer;
   inst.title_only = title_only;
+  if (inst.maximized != maximized && inst.max_btn) {
+    auto label = inst.Label(maximized ? "restore" : "maximize",
+                            inst.Label("maximize", "Maximize"));
+    SetTooltipIfNonEmpty(inst.max_btn, label);
+    SetA11yName(inst.max_btn, label);
+  }
   inst.maximized = maximized;
   if (inst.body_grid) {
     inst.body_grid.Visibility(title_only ? MUX::Visibility::Collapsed
@@ -2679,7 +2714,10 @@ void OnFileTransferDirResult(HWND owner_hwnd, const MdJsonValue& args) {
       BrowsePane(inst, side, req.fallback, "path", &req.hidden,
                  next_fallback.empty() ? nullptr : &next_fallback);
     } else {
-      pane.error = err.empty() ? inst.Label("error", "Error") : err;
+      const auto legacy = err.empty() ? inst.Label("error", "Error") : err;
+      const bool channel_error = args.GetBool("channelError", false);
+      if (channel_error && !err.empty()) LogDebug(err.c_str());
+      pane.error = channel_error ? inst.Label("directoryReadError", legacy) : legacy;
       RefreshAllChrome(inst);
     }
   }
@@ -2699,7 +2737,9 @@ void OnFileTransferSendDone(HWND owner_hwnd, const MdJsonValue& args) {
     UpdateRowVisualSelection(inst, side);
   } else {
     std::string err = args.GetString("error");
-    inst.Pane(side).error = err.empty() ? inst.Label("error", "Error") : err;
+    if (!err.empty()) LogDebug(err.c_str());
+    inst.Pane(side).error = inst.Label(
+        "sendError", err.empty() ? inst.Label("error", "Error") : err);
     RefreshAllChrome(inst);
   }
 }
@@ -2712,7 +2752,9 @@ void OnFileTransferActionError(HWND owner_hwnd, const MdJsonValue& args) {
   auto transfer = it->second;
   auto& inst = *transfer;
   std::string msg = args.GetString("message");
-  inst.connection = msg.empty() ? inst.Label("error", "Error") : msg;
+  if (!msg.empty()) LogDebug(msg.c_str());
+  inst.connection = inst.Label(
+      "jobActionError", msg.empty() ? inst.Label("error", "Error") : msg);
   UpdateConnectionUi(inst);
 }
 

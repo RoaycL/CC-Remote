@@ -1572,7 +1572,7 @@ void DeliverFileTransferDirResult(
   json += ",\"requestID\":";
   AppendJsonEscaped(request_id, &json);
   if (error_message && !error_message->empty()) {
-    json += ",\"error\":";
+    json += ",\"channelError\":true,\"error\":";
     AppendJsonEscaped(*error_message, &json);
   }
   json.push_back('}');

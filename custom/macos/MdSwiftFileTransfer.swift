@@ -78,6 +78,7 @@ struct MdTransferPane {
 final class MdFileTransferViewModel: ObservableObject {
     let localName: String
     private let labels: [String: String]
+    let locale: Locale?
     @Published var remoteName: String
     @Published var connection: String
     @Published var allowed = false
@@ -91,12 +92,15 @@ final class MdFileTransferViewModel: ObservableObject {
 
     init(_ args: [String: Any]) {
         labels = args["labels"] as? [String: String] ?? [:]
+        locale = (args["locale"] as? String).map { Locale(identifier: $0) }
         localName = args["localName"] as? String ?? ""
         remoteName = args["remoteName"] as? String ?? ""
         connection = labels["connecting"] ?? ""
     }
 
     func label(_ key: String) -> String { labels[key] ?? key }
+
+    func label(_ key: String, fallback: String) -> String { labels[key] ?? fallback }
 
     subscript(_ side: MdTransferSide) -> MdTransferPane {
         get { side == .local ? local : remote }
@@ -222,6 +226,7 @@ struct MdSwiftFileTransfer: View {
             MdTransferTable(
                 rows: pane.rows, selection: pane.selection,
                 headers: ["name", "modified", "size"].map(model.label),
+                locale: model.locale,
                 select: { send(.select(side, $0)) },
                 open: { send(.open(side, $0)) }
             )
@@ -332,10 +337,11 @@ private struct MdTransferTable: NSViewRepresentable {
     let rows: [MdTransferRow]
     let selection: Set<String>
     let headers: [String]
+    let locale: Locale?
     let select: (Set<String>) -> Void
     let open: (String) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(locale: locale) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let table = NSTableView()
@@ -394,6 +400,41 @@ private struct MdTransferTable: NSViewRepresentable {
         var open: ((String) -> Void)?
         var updating = false
 
+        private let locale: Locale?
+        private let dateFormatter = DateFormatter()
+        private lazy var byteFormatter: MeasurementFormatter = {
+            let formatter = MeasurementFormatter()
+            if let locale = locale { formatter.locale = locale }
+            formatter.unitOptions = .providedUnit
+            formatter.unitStyle = .short
+            formatter.numberFormatter.maximumFractionDigits = 2
+            return formatter
+        }()
+
+        init(locale: Locale?) {
+            self.locale = locale
+            super.init()
+            if let locale = locale { dateFormatter.locale = locale }
+            dateFormatter.dateStyle = .short
+            dateFormatter.timeStyle = .short
+        }
+
+        private func formatSize(_ size: UInt64) -> String {
+            let count = Int64(clamping: size)
+            guard let locale = locale else {
+                return ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+            }
+            if #available(macOS 12, *) {
+                return count.formatted(.byteCount(style: .file).locale(locale))
+            }
+            let units: [UnitInformationStorage] = [
+                .bytes, .kilobytes, .megabytes, .gigabytes, .terabytes, .petabytes, .exabytes,
+            ]
+            let bytes = Measurement(value: Double(count), unit: UnitInformationStorage.bytes)
+            let unit = units.last { bytes.converted(to: $0).value >= 1 } ?? .bytes
+            return byteFormatter.string(from: bytes.converted(to: unit))
+        }
+
         private static let icons = ["internaldrive", "folder", "doc"].reduce(into: [String: NSImage]()) {
             $0[$1] = NSImage(systemSymbolName: $1, accessibilityDescription: nil)
         }
@@ -415,15 +456,11 @@ private struct MdTransferTable: NSViewRepresentable {
             switch id.rawValue {
             case "1":
                 if entry.modified > 0 {
-                    value = DateFormatter.localizedString(
-                        from: Date(timeIntervalSince1970: Double(entry.modified)),
-                        dateStyle: .short, timeStyle: .short
-                    )
+                    value = dateFormatter.string(from: Date(timeIntervalSince1970: Double(entry.modified)))
                 }
             case "2":
                 if !entry.directory {
-                    value = ByteCountFormatter.string(fromByteCount: Int64(clamping: entry.size),
-                                                      countStyle: .file)
+                    value = formatSize(entry.size)
                 }
             default: break
             }

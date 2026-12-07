@@ -117,6 +117,11 @@ class MdFileTransferScreen extends StatefulWidget {
         'localName':
             Platform.localHostname.replaceFirst(RegExp(r'\.local$'), ''),
         'remoteName': peer,
+        'locale': switch (MdI18n.current) {
+          MdLang.zhCN => 'zh-CN',
+          MdLang.zhTW => 'zh-TW',
+          MdLang.en => 'en-US',
+        },
         'labels': {
           'local': tr('本机'),
           'remote': tr('远端'),
@@ -139,12 +144,20 @@ class MdFileTransferScreen extends StatefulWidget {
           'connecting': translate('Connecting...'),
           'disconnected': translate('Disconnected'),
           'error': translate('Error'),
+          'directoryReadError': tr('无法读取目录'),
+          'sendError': MdI18n.current == MdLang.zhCN
+              ? translate('Error')
+              : tr('发送失败，请稍后重试'),
+          'jobActionError': MdI18n.current == MdLang.zhCN
+              ? translate('Error')
+              : tr('操作失败'),
           'action': tr('操作'),
           'resumeAll': tr('全部开始'),
           'cancelAll': tr('全部取消'),
           'clearFinished': tr('清除完结任务'),
           'selected': tr('已选'),
           'items': tr('项'),
+          'selectedCount': tr('已选 {0} 项'),
           'empty': tr('暂无文件'),
           'emptyJobs': tr('暂无传输任务'),
           'fileTransfer': tr('文件传输'),
@@ -155,6 +168,7 @@ class MdFileTransferScreen extends StatefulWidget {
           'maximize': translate('Maximize'),
           'restore': translate('Restore'),
           'close': translate('Close'),
+          'selectAll': translate('Select All'),
         },
       });
       if (attached == true) return MdFileTransferScreen._(params, ffi);
@@ -453,7 +467,11 @@ class _FileTransferAdapter {
       final result =
           await _model.fileFetcher.fetchDirectory(target, true, hidden);
       if (_closed) {
-        throw StateError(translate('Disconnected'));
+        return {
+          'sessionID': _session,
+          'requestID': request,
+          'error': translate('Disconnected'),
+        };
       }
       return {
         'sessionID': _session,
@@ -470,8 +488,12 @@ class _FileTransferAdapter {
         ],
       };
     } catch (error) {
-      final message = error is FormatException ? tr('无法读取目录') : '$error';
-      return {'sessionID': _session, 'requestID': request, 'error': message};
+      debugPrint('Native local directory read: $error');
+      return {
+        'sessionID': _session,
+        'requestID': request,
+        'error': tr('无法读取目录'),
+      };
     }
   }
 
@@ -483,11 +505,21 @@ class _FileTransferAdapter {
     final windows = remote.options.value.isWindows;
     final hidden = args['includeHidden'] as bool;
     try {
-      if (!_allowed) throw StateError(translate('Disconnected'));
+      if (!_allowed) {
+        return {
+          'sessionID': _session,
+          'requestID': request,
+          'error': translate('Disconnected'),
+        };
+      }
       final result = await _model.fileFetcher
           .fetchDirectory(_resolvePath(args, windows), false, hidden);
       if (!_allowed || generation != _generation) {
-        throw StateError(translate('Disconnected'));
+        return {
+          'sessionID': _session,
+          'requestID': request,
+          'error': translate('Disconnected'),
+        };
       }
       // Swift only commits the result for its current request. Send and close
       // use the committed directory, never an earlier in-flight read.
@@ -506,7 +538,14 @@ class _FileTransferAdapter {
         ],
       };
     } catch (error) {
-      return {'sessionID': _session, 'requestID': request, 'error': '$error'};
+      debugPrint('Native remote directory read: $error');
+      return {
+        'sessionID': _session,
+        'requestID': request,
+        'error': !_allowed || generation != _generation
+            ? translate('Disconnected')
+            : tr('无法读取目录'),
+      };
     }
   }
 
@@ -559,7 +598,6 @@ class _FileTransferAdapter {
                 JobState.paused => tr('已暂停'),
                 JobState.inProgress =>
                   '${job.percentText} ${readableFileSize(job.speed)}/s',
-                JobState.error => '${job.display()} ${job.err}',
                 _ => job.display(),
               },
               'percent': job.percent.clamp(0.0, 1.0),

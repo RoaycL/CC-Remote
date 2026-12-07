@@ -378,6 +378,10 @@ final class MdShellController: NSViewController {
             }
         }
         if enable && !full && !incomingExpanded {
+            if let title = state["windowTitle"] as? String, let window = view.window,
+               window.title != title {
+                window.title = title
+            }
             sidebar.update(state)
             bar.update(state["bar"] as? [String: Any] ?? [:], tools: state["tools"] as? [[String: Any]] ?? [])
         }

@@ -1,5 +1,20 @@
 // Simplified Chinese source -> English.
 const Map<String, String> mdEn = {
+  'Key': 'Key',
+  ' ({0}s)': ' ({0}s)',
+  '{0} ms': '{0} ms',
+  '远程桌面': 'Remote Desktop',
+  '操作失败': 'Operation failed',
+  '允许远程协助': 'Allow remote assistance',
+  '关闭远程协助': 'Turn off remote assistance',
+  '开启后，其他设备可以凭本机 ID 和验证码向本机发起远程协助。':
+      'Other devices can use this device’s ID and verification code to request remote assistance.',
+  '关闭后，正在进行的远程连接会全部断开。':
+      'Turning this off ends all active remote connections.',
+  '开启': 'Turn on',
+  '无法读取目录': 'Could not read the folder',
+  '已选 {0} 项': 'Selected: {0}',
+  '{0} fps（{1}）': '{0} fps ({1})',
   '请先在设置中配置账号 API 服务器': 'Set the account API server in Settings first',
   '无法打开网页账号中心': 'Couldn\'t open the account center',
   '本机': 'This device',

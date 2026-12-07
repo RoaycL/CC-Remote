@@ -194,7 +194,10 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                   'ready': ready,
                   'relative': relative,
                   if (isWindows) 'fullscreen': fullscreen,
-                  if (delay != null && delay >= 0) 'delay': delay,
+                  if (delay != null && delay >= 0) ...{
+                    'delay': delay,
+                    'delayText': tr('{0} ms', [delay]),
+                  },
                   'status': status.isEmpty ? tr('等待延迟数据') : status.join(' · '),
                   'labels': {
                     'display': translate('Select Monitor'),
@@ -204,6 +207,12 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                     'chat': translate('Chat'),
                     'more': tr('更多'),
                     'close': tr('退出远控'),
+                    if (isWindows) ...{
+                      'minimize': tr('最小化'),
+                      'maximize': tr('最大化'),
+                      'restore': tr('向下还原'),
+                      'closeWindow': tr('关闭'),
+                    },
                   },
                 };
                 final encoded = jsonEncode(snapshot);

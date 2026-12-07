@@ -50,6 +50,22 @@ void main() {
     expect(MdI18n.resolve('ja', 'zh_CN'), MdLang.en);
   });
 
+  test('native selection and countdown text follow the app language', () {
+    addTearDown(() => MdI18n.override = null);
+
+    MdI18n.override = MdLang.en;
+    expect(tr('已选 {0} 项', [2]), 'Selected: 2');
+    expect(tr(' ({0}s)', [5]), ' (5s)');
+
+    MdI18n.override = MdLang.zhTW;
+    expect(tr('已选 {0} 项', [2]), '已選 2 個項目');
+    expect(tr(' ({0}s)', [5]), '（5 秒）');
+
+    MdI18n.override = MdLang.zhCN;
+    expect(tr('已选 {0} 项', [2]), '已选 2 项');
+    expect(tr(' ({0}s)', [5]), ' (5s)');
+  });
+
   test('tr formats placeholders', () {
     MdI18n.override = MdLang.en;
     expect(tr('关于 {0}', ['CC远程']), 'About CC远程');

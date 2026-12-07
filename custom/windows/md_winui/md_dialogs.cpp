@@ -1973,6 +1973,14 @@ struct AlertRequest {
   int countdown_index = -1;
   int countdown_seconds = 0;
   bool countdown_auto = false;
+  std::string countdown_suffix = " ({0}s)";
+
+  std::string CountdownSuffix(int seconds) const {
+    auto suffix = countdown_suffix;
+    const auto pos = suffix.find("{0}");
+    if (pos != std::string::npos) suffix.replace(pos, 3, std::to_string(seconds));
+    return suffix;
+  }
 };
 
 struct ActiveAlert {
@@ -2281,8 +2289,7 @@ void StartAlertCountdown(ActiveAlert& active) {
           const std::string& base =
               cur.req.buttons[static_cast<size_t>(cur.req.countdown_index)];
           if (cur.countdown_remaining > 0) {
-            std::string label = base + " (" +
-                                std::to_string(cur.countdown_remaining) + "s)";
+            std::string label = base + cur.req.CountdownSuffix(cur.countdown_remaining);
             try {
               if (cur.countdown_label) {
                 cur.countdown_label.Text(Utf8ToWide(label));
@@ -2441,7 +2448,7 @@ MUXC::StackPanel BuildAlertContent(ActiveAlert& active, double inner_width) {
     bool is_countdown_btn =
         req.has_countdown && req.countdown_index == i && req.countdown_seconds > 0;
     if (is_countdown_btn) {
-      label += " (" + std::to_string(req.countdown_seconds) + "s)";
+      label += req.CountdownSuffix(req.countdown_seconds);
     }
 
     MUXC::Button btn;
@@ -3846,6 +3853,7 @@ bool ShowNativeAlert(HWND owner_hwnd, const MdJsonValue& args) {
       req.countdown_index = idx;
       req.countdown_seconds = secs;
       req.countdown_auto = cd->GetBool("auto", false);
+      req.countdown_suffix = cd->GetString("suffix", req.countdown_suffix);
     }
   }
 

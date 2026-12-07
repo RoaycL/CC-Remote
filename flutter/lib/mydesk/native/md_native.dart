@@ -2,9 +2,10 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/common.dart'
-    show isMacOS, isWeb, isWindows, showToast;
+    show isMacOS, isWeb, isWindows, showToast, translate;
 import 'package:flutter_hbb/models/platform_model.dart';
 
+import '../i18n/i18n.dart';
 import 'md_shell.dart' show MdShell, MdShellRouteObserver;
 
 /// Native AppKit pieces behind the "mydesk/native" channel (macOS only; see
@@ -239,7 +240,7 @@ Future<MdAlertReply?> _alertCall(
     'id': id,
     'title': title,
     'message': message,
-    'buttons': buttons,
+    'buttons': buttons.isEmpty ? [translate('OK')] : buttons,
     'style': style,
     if (cancel != null) 'cancel': cancel,
     if (destructive != null) 'destructive': destructive,
@@ -255,6 +256,7 @@ Future<MdAlertReply?> _alertCall(
       'countdown': {
         'index': countdown.index,
         'seconds': countdown.seconds,
+        'suffix': tr(' ({0}s)'),
         'auto': countdown.auto,
       },
   });

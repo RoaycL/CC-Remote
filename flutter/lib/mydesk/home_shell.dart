@@ -5,12 +5,13 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show gFFI, isMacOS, isWindows;
+import 'package:flutter_hbb/common.dart' show getWindowName, gFFI, isMacOS, isWindows;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import 'account.dart';
 import 'account/profile.dart' show mdAvatarImage;
+import 'brand.dart';
 import 'devices.dart';
 import 'devices/device_groups.dart' show MdDevicePrefs;
 import 'devices/device_actions.dart' show MdDeviceActions, mdPeerOnline;
@@ -300,7 +301,14 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
           'busy': reload.busy,
         },
       'sections': _sections(),
+      if (isWindows) 'appName': mdAppName,
+      if (isMacOS)
+        'windowTitle': MdI18n.current == MdLang.zhCN ? getWindowName() : mdAppName,
       'bar': {
+        if (isWindows) ...{
+          'minimize': tr('最小化'),
+          'close': tr('关闭'),
+        },
         'title': isWindows && !native && current.page == MdNav.device
             ? ''
             : current.title,
