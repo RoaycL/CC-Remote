@@ -18,6 +18,7 @@ import 'control_center_menu.dart';
 import 'floating_ball.dart';
 import 'security_panel.dart';
 import 'session_state.dart';
+import 'session_tab_surface.dart';
 import '../i18n/i18n.dart';
 import '../theme.dart';
 
@@ -25,11 +26,11 @@ Color myDeskSessionBarColor(BuildContext context) =>
     MdColors.adaptive(context, const Color(0xffe9ecf1), MdColors.darkRaised);
 const _titleColor = Color(0xff28313d);
 
-// UU 4.50's session bar is 40 high on Windows and macOS (measured; see
-// kDesktopRemoteTabBarHeight), with 32-high tabs sitting flush on the canvas.
+// The selected surface joins the canvas, but all interactive content is
+// centered on the full title bar height.
 final double _font = isWindows ? 14 : 13;
 const double _smallFont = 12;
-const double _tabHeight = 32;
+const double _addGlyphSize = 12;
 
 class MyDeskSessionTitleBar extends StatelessWidget {
   const MyDeskSessionTitleBar({
@@ -63,7 +64,7 @@ class MyDeskSessionTitleBar extends StatelessWidget {
                 child: Center(child: loadIcon(isWindows ? 20 : 16)),
               ),
             if (tabs.length > 1)
-              Expanded(flex: 2, child: peerTabs)
+              Flexible(flex: 2, child: peerTabs)
             else ...[
               Flexible(
                 flex: 2,
@@ -71,7 +72,7 @@ class MyDeskSessionTitleBar extends StatelessWidget {
                   constraints: const BoxConstraints(maxWidth: 160),
                   margin: const EdgeInsets.only(left: 8, right: 6),
                   child: Text(
-                    myDeskDeviceName(page.id, ffi),
+                    myDeskDeviceName(page.id, ffi, showId: false),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w500),
@@ -81,19 +82,23 @@ class MyDeskSessionTitleBar extends StatelessWidget {
               _SecurityShield(id: page.id, ffi: ffi),
               const SizedBox(width: 8),
             ],
-            Expanded(
+            Flexible(
               flex: 3,
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   if (ffi != null)
                     Flexible(child: _MonitorTabs(key: ValueKey(ffi), ffi: ffi)),
                   GestureDetector(
                     onPanStart: (_) {},
                     child: AddButton(
-                      glyphBuilder: isWindows
-                          ? (size, color) =>
-                              MdOpenIcon(Icons.add, size: size, color: color)
-                          : null,
+                      boxSize: 32,
+                      glyphBuilder: (_, color) => Center(
+                        child: SizedBox.square(
+                          dimension: _addGlyphSize,
+                          child: MdOpenIcon(Icons.add, color: color),
+                        ),
+                      ),
                     ),
                   ),
                   _SessionStatus(session: session, ffi: ffi),
@@ -200,7 +205,7 @@ class _MonitorTabsState extends State<_MonitorTabs> {
   @override
   Widget build(BuildContext context) {
     return Align(
-      alignment: Alignment.bottomLeft,
+      alignment: Alignment.centerLeft,
       widthFactor: 1,
       child: Listener(
         onPointerSignal: (event) {
@@ -224,7 +229,7 @@ class _MonitorTabsState extends State<_MonitorTabs> {
             final canSwitch = myDeskCanSwitchDisplay(ffi);
             return Row(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 if (active == kAllDisplayValue && displays.isNotEmpty)
                   _monitor(tr('全部显示屏'), selected: true),
@@ -245,41 +250,40 @@ class _MonitorTabsState extends State<_MonitorTabs> {
   }
 
   Widget _monitor(String label, {required bool selected, VoidCallback? onTap}) {
-    const radius = BorderRadius.vertical(top: Radius.circular(8));
-    final tab = Padding(
-      padding: const EdgeInsets.only(right: 3),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        excludeFromSemantics: true,
-        onTap: onTap == null ? () {} : null,
-        onPanStart: (_) {},
-        child: Semantics(
-          selected: selected,
-          button: true,
+    final dark = MdColors.isMacDark(context);
+    final background = selected
+        ? (dark ? MdColors.darkControl : Colors.white)
+        : Colors.transparent;
+    final foreground = dark ? MdColors.darkText : _titleColor;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onTap: onTap == null ? () {} : null,
+      onPanStart: (_) {},
+      child: Semantics(
+        selected: selected,
+        button: true,
+        child: MdSessionTabSurface(
+          color: background,
           child: Material(
-            color: MdColors.isMacDark(context)
-                ? (selected ? MdColors.darkControl : MdColors.darkRaised)
-                : (selected ? Colors.white : const Color(0xffe0e4eb)),
-            borderRadius: radius,
+            type: MaterialType.transparency,
             child: InkWell(
               onTap: onTap,
-              borderRadius: radius,
+              borderRadius: BorderRadius.circular(8),
               child: SizedBox(
-                height: _tabHeight,
+                height: kDesktopRemoteTabBarHeight,
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
                     children: [
-                      MdOpenIcon(Icons.monitor_outlined,
-                          size: 18, color: _titleColor),
+                      MdOpenIcon(Icons.monitor_outlined, size: 14, color: foreground),
                       const SizedBox(width: 6),
                       Text(
                         label,
                         style: TextStyle(
                           fontSize: _smallFont,
-                          color: _titleColor,
-                          fontWeight:
-                              selected ? FontWeight.w600 : FontWeight.w400,
+                          color: foreground,
+                          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                         ),
                       ),
                     ],
@@ -291,8 +295,6 @@ class _MonitorTabsState extends State<_MonitorTabs> {
         ),
       ),
     );
-    // Tabs hang from the bottom edge so the selected one joins the canvas.
-    return Align(alignment: Alignment.bottomCenter, child: tab);
   }
 }
 

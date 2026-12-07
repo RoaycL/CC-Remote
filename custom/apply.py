@@ -3276,6 +3276,20 @@ def patch_ui(overlay, brand):
         + "        ),\n",
     )
     overlay.literal(
+        remote_tab, "MyDesk remote tabs show device names only",
+        "        labelGetter: DesktopTab.tablabelGetter,\n",
+        """        labelGetter: (id) {
+          final tab = tabController.state.value.tabs.firstWhereOrNull(
+            (tab) => tab.key == id,
+          );
+          final page = tab?.page as RemotePage?;
+          final session = page?.toolbarState as MyDeskSessionState?;
+          return myDeskDeviceName(id, session?.connected.value, showId: false).obs;
+        },
+        maxLabelWidth: 128,
+""",
+    )
+    overlay.literal(
         remote_tab, "MyDesk UI session control center",
         "            const AddButton(),",
         "            MyDeskSessionControls(controller: tabController), // MYDESK_UI",

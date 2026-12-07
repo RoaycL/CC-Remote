@@ -246,7 +246,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
     final ffi = _session(page).connected.value;
     return {
       'sessionID': page.sessionId.toString(),
-      'name': myDeskDeviceName(tab.key, ffi),
+      'name': myDeskDeviceName(tab.key, ffi, showId: false),
       'unread': UnreadChatCountState.find(tab.key).value,
     };
   }

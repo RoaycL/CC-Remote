@@ -6,6 +6,7 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide TabBarTheme;
+import '../../mydesk/remote/session_tab_surface.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
@@ -1159,6 +1160,48 @@ class _TabState extends State<_Tab> with RestorationMixin {
     bool showDivider =
         widget.index != widget.selected - 1 && widget.index != widget.selected;
     RxBool hover = restoreHover.value.obs;
+    if (widget.tabType == DesktopTabType.remoteScreen) {
+      final dark = Theme.of(context).brightness == Brightness.dark;
+      return Obx(() {
+        final hovered = hover.value;
+        return MdSessionTabSurface(
+            color: isSelected
+                ? (dark ? const Color(0xff353943) : Colors.white)
+                : (hovered ? const Color(0x15000000) : Colors.transparent),
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                hoverColor: Colors.transparent,
+                onHover: (value) {
+                  hover.value = value;
+                  restoreHover.value = value;
+                },
+                onTap: widget.onTap,
+                child: SizedBox(
+                  height: _kTabBarHeight,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: Row(
+                      children: [
+                        _buildTabContent(),
+                        if (widget.closable)
+                          SizedBox(
+                            width: 24,
+                            child: _CloseButton(
+                              visible: isSelected || hovered,
+                              tabSelected: isSelected,
+                              onClose: widget.onClose,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+      });
+    }
     return Ink(
       child: InkWell(
         onHover: (value) {
@@ -1215,7 +1258,7 @@ class _TabState extends State<_Tab> with RestorationMixin {
   }
 
   @override
-  String? get restorationId => "_Tab${widget.label.value}";
+  String? get restorationId => "_Tab${widget.tabInfoKey}";
 
   @override
   void restoreState(RestorationBucket? oldBucket, bool initialRestore) {
@@ -1323,9 +1366,10 @@ class _ActionIconState extends State<ActionIcon> {
 }
 
 class AddButton extends StatelessWidget {
-  const AddButton({Key? key, this.glyphBuilder}) : super(key: key);
+  const AddButton({Key? key, this.glyphBuilder, this.boxSize = -1}) : super(key: key);
 
   final Widget Function(double size, Color? color)? glyphBuilder;
+  final double boxSize;
 
   @override
   Widget build(BuildContext context) {
@@ -1333,6 +1377,7 @@ class AddButton extends StatelessWidget {
         message: 'New Connection',
         icon: IconFont.add,
         glyphBuilder: glyphBuilder,
+        boxSize: boxSize,
         onTap: () => rustDeskWinManager.call(
             WindowType.Main, kWindowMainWindowOnTop, ""),
         isClose: false);

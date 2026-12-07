@@ -52,21 +52,27 @@ class MyDeskSessionState extends ToolbarState {
   }
 }
 
-String myDeskDeviceName(String id, FFI? ffi) {
-  final alias = bind.mainGetPeerOptionSync(id: id, key: 'alias');
+String myDeskDeviceName(String id, FFI? ffi, {bool showId = true}) {
+  final rawId = id.split('@').first;
+  String deviceName(String value) {
+    final name = value.trim();
+    return !showId && name.split('@').first.replaceAll(' ', '') == rawId
+        ? ''
+        : name;
+  }
+
+  final alias = deviceName(bind.mainGetPeerOptionSync(id: id, key: 'alias'));
   if (alias.isNotEmpty) return alias;
-  final hostname = ffi?.ffiModel.pi.hostname ?? '';
+  final hostname = deviceName(ffi?.ffiModel.pi.hostname ?? '');
   if (hostname.isNotEmpty) return hostname;
-  // Before the peer info arrives: the name the main window showed, then the
-  // hostname remembered from an earlier session, and only then the ID.
-  final hint = bind.mainGetPeerOptionSync(id: id, key: mdNameHintKey);
+  final hint = deviceName(bind.mainGetPeerOptionSync(id: id, key: mdNameHintKey));
   if (hint.isNotEmpty) return hint;
   try {
     final info = (jsonDecode(bind.mainGetPeerSync(id: id)) as Map)['info'];
-    final stored = info is Map ? '${info['hostname'] ?? ''}'.trim() : '';
+    final stored = info is Map ? deviceName('${info['hostname'] ?? ''}') : '';
     if (stored.isNotEmpty) return stored;
   } catch (_) {}
-  return formatID(id);
+  return showId ? formatID(id) : tr('远程设备');
 }
 
 String myDeskDisplayLabel(int index, Display display) =>

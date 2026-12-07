@@ -19,6 +19,7 @@ const Map<String, String> mdEn = {
   '无法打开网页账号中心': 'Couldn\'t open the account center',
   '本机': 'This device',
   '全部设备': 'All devices',
+  '远程设备': 'Remote device',
   '远程协助': 'Remote assistance',
   '收藏设备': 'Favorites',
   '我的': 'Me',
