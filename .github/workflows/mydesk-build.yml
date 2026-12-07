@@ -260,6 +260,9 @@ jobs:
           echo "Signing $APP_PATH as ${MYDESK_SIGN_IDENTITY:-ad-hoc}"
           security find-identity -p codesigning ${MYDESK_SIGN_KEYCHAIN:+"$MYDESK_SIGN_KEYCHAIN"} | sed -E 's/[0-9A-F]{40}/<fingerprint>/' || true
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${CC_REMOTE_VERSION##*+}" "$APP_PATH/Contents/Info.plist"
+          # The updater installs the app as root:wheel; GUI agents run as users.
+          chmod -R a+rX,go-w "$APP_PATH"
+          python3 custom/check-macos-bundle-modes.py "$APP_PATH"
           bash custom/sign-macos-app.sh "$APP_PATH" flutter/macos/Runner/Release.entitlements
           create_dmg=$(readlink -f "$(command -v create-dmg)")
           sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$create_dmg"
@@ -272,6 +275,7 @@ jobs:
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$RUNNER_TEMP/mydesk-artifact/$stem.dmg"
           test -f "$mount/CC-Remote.app/Contents/Info.plist"
           test -f "$mount/CC-Remote.app/Contents/MacOS/service"
+          python3 custom/check-macos-bundle-modes.py "$mount/CC-Remote.app"
           echo "stem=$stem" >> "$GITHUB_OUTPUT"
 
       - name: Remove the temporary signing keychain
