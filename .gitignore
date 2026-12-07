@@ -16,6 +16,7 @@ cert.pfx
 *.bak
 *png
 *svg
+!/flutter/assets/mydesk_icons/*.svg
 *jpg
 sciter.dll
 **pdb
