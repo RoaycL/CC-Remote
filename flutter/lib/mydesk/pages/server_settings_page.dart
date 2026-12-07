@@ -7,6 +7,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../server_config.dart';
 import '../theme.dart';
+import '../windows_ui_font.dart';
 import '../widgets/relay_guide.dart';
 import '../update.dart';
 import '../widgets/popover.dart';
@@ -396,7 +397,7 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
   @override
   Widget build(BuildContext context) {
     final enabled = !_settings.busy && _settings.local != null;
-    final light = ThemeData.light();
+    final light = mdWindowsUiTheme(ThemeData.light());
     return Theme(
       data: light.copyWith(
         colorScheme: light.colorScheme.copyWith(primary: MdColors.accent),

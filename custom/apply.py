@@ -4894,21 +4894,35 @@ def patch_relay(overlay):
         "                        let relay_failure = Mutex::new(None);\n" + race,
     )
     overlay.literal(
-        client, "Preserve an early relay failure even if a direct transport fails later",
+        client, "Keep the relay attempt separate from direct transports",
         '''                        connect_futures.push(
                             async move {
                                 let conn = fut.await?;
-                                Ok((''',
+                                Ok((
+                                    conn,
+                                    None,
+                                    if use_ws() { "WebSocket" } else { "Relay" },
+                                    false,
+                                ))
+                            }
+                            .boxed(),
+                        );''',
         '''                        let failure_slot = &relay_failure;
-                        connect_futures.push(
-                            async move {
-                                let conn = fut.await.map_err(|err| {
-                                    if let Some(failure) = err.downcast_ref::<crate::md_relay::RelayFailure>() {
-                                        *failure_slot.lock().unwrap() = Some(*failure);
-                                    }
-                                    err
-                                })?;
-                                Ok((''',
+                        let relay_fut = async move {
+                            let conn = fut.await.map_err(|err| {
+                                if let Some(failure) = err.downcast_ref::<crate::md_relay::RelayFailure>() {
+                                    *failure_slot.lock().unwrap() = Some(*failure);
+                                }
+                                err
+                            })?;
+                            Ok((
+                                conn,
+                                None,
+                                if use_ws() { "WebSocket" } else { "Relay" },
+                                false,
+                            ))
+                        }
+                        .boxed();''',
     )
     overlay.literal(
         client, "Return early relay classification after the full race fails",
@@ -4964,25 +4978,6 @@ def patch_relay(overlay):
         '                        None if webrtc_fut',
         '                                return Err(crate::md_relay::prefer_failure(we, e));\n'
         '                            }\n                        },\n                        None if webrtc_fut',
-    )
-    overlay.literal(
-        client, "Keep relay codes when TCP and UDP rounds both fail",
-        '''        let connect_futures = vec![preferred_fut, fallback_fut];
-        match select_ok(connect_futures).await {
-            Ok(conn) => Ok((conn.0 .0, conn.0 .1, conn.0 .2)),
-            Err(e) => Err(e),
-        }''',
-        '''        let (first, remaining) =
-            match hbb_common::futures::future::select(preferred_fut, fallback_fut).await {
-                hbb_common::futures::future::Either::Left(result)
-                | hbb_common::futures::future::Either::Right(result) => result,
-            };
-        match first {
-            Ok(conn) => Ok(conn),
-            Err(first) => remaining
-                .await
-                .map_err(|last| crate::md_relay::prefer_failure(first, last)),
-        }''',
     )
     event = '        // relay-hint\n        if cfg!(feature = "flutter") && relay_hint {'
     overlay.literal(
@@ -7423,37 +7418,28 @@ pub(crate) mod md_quality_stats {
             token.to_owned(),
             conn_type,
             interface,'''
-    overlay.literal(client, "Track per-leg timeline marks on the fallback punch attempt", anchor,
-                    '''            || !tcp_punch_allowed()
-        {
+    # TCP needs its own signaling request when the preferred request carries UDP or ICE.
+    anchor = "        if interface.is_force_relay()\n            || (udp.0.is_none() && !has_webrtc_offerer)\n" + anchor
+    overlay.literal(
+        client, "Track the automatic TCP fallback leg", anchor,
+        '''        if interface.is_force_relay() || (udp.0.is_none() && !has_webrtc_offerer) {
             let res = fut.await;
             if res.is_ok() {
                 interface.md_timeline_commit_leg(*preferred_leg.lock().unwrap());
             }
             return res;
         }
-        let preferred_iface = interface.clone();
-        let preferred_leg_done = preferred_leg.clone();
-        let preferred_fut = async move {
-            let res = fut.await;
-            if res.is_ok() && !has_webrtc_offerer {
-                preferred_iface.md_timeline_commit_leg(*preferred_leg_done.lock().unwrap());
-            }
-            res
-        }
-        .boxed();
         let fallback_leg = Arc::new(Mutex::new(md_quality_stats::LegMarks::default()));
-        // This is deliberately a pure TCP punch request: its WebRTC argument must stay `None`.
-        // TCP punching closes the rendezvous socket before binding a new connection to the same
-        // local address; a WebRTC ICE bridge would retain that socket and break the port reuse.
-        // The preferred request retains its own socket for WebRTC signaling.
+        // TCP punching closes the rendezvous socket and reuses its local address.
+        // The preferred request keeps its socket open for WebRTC signaling.
         let fallback_fut = Self::_start_inner(
             peer.to_owned(),
             fallback_leg.clone(),
             key.to_owned(),
             token.to_owned(),
             conn_type,
-            interface.clone(),''')
+            interface.clone(),''',
+    )
     anchor = '''        if has_webrtc_offerer {
             return race_transports_prefer_webrtc(
                 preferred_fut,
@@ -7462,31 +7448,26 @@ pub(crate) mod md_quality_stats {
                 |result| result.0 .1,
             )
             .await;
-        }'''
-    overlay.literal(client, "Commit winning leg timeline marks after transport race", anchor,
-                    '''        let fallback_iface = interface.clone();
-        let fallback_leg_done = fallback_leg.clone();
-        let fallback_fut = async move {
-            let res = fallback_fut.await;
-            if res.is_ok() && !has_webrtc_offerer {
-                fallback_iface.md_timeline_commit_leg(*fallback_leg_done.lock().unwrap());
-            }
-            res
         }
-        .boxed();
-        if has_webrtc_offerer {
-            let res = race_transports_prefer_webrtc(
-                async move { preferred_fut.await.map(|r| (r, preferred_leg)) }.boxed(),
-                vec![async move { fallback_fut.await.map(|r| (r, fallback_leg)) }.boxed()],
-                Self::relay_fallback_delay_ms(),
-                |result| result.0 .0 .1,
-            )
-            .await;
-            return res.map(|(conn, leg)| {
-                interface.md_timeline_commit_leg(*leg.lock().unwrap());
-                conn
-            });
-        }''')
+        let connect_futures = vec![preferred_fut, fallback_fut];
+        match select_ok(connect_futures).await {
+            Ok(conn) => Ok((conn.0 .0, conn.0 .1, conn.0 .2)),
+            Err(e) => Err(e),
+        }'''
+    overlay.literal(
+        client, "Commit the direct-first transport race winner", anchor,
+        '''        let result = race_transports_prefer_direct(
+            async move { fut.await.map(|conn| (conn, preferred_leg)) }.boxed(),
+            vec![async move { fallback_fut.await.map(|conn| (conn, fallback_leg)) }.boxed()],
+            Self::relay_fallback_delay_ms(),
+            |result| result.0 .0 .1,
+        )
+        .await;
+        result.map(|(conn, leg)| {
+            interface.md_timeline_commit_leg(*leg.lock().unwrap());
+            conn
+        })''',
+    )
     anchor = '''    async fn _start_inner(
         peer: String,
         key: String,'''
@@ -9320,7 +9301,12 @@ install(FILES
                     anchor + "import 'package:flutter_hbb/mydesk/windows_ui_font.dart'; // MYDESK_UI\n")
     anchor = "  WidgetsFlutterBinding.ensureInitialized();\n"
     overlay.literal(main, "load Windows UI font before the first frame", anchor,
-                    anchor + "  if (isWindows) await mdLoadWindowsUiFont(); // MYDESK_UI\n")
+                    anchor + "  if (isWindows) { // MYDESK_UI\n"
+                    "    await mdLoadWindowsUiFont();\n"
+                    "    MyTheme.lightTheme = mdWindowsUiTheme(MyTheme.lightTheme);\n"
+                    "    MyTheme.darkTheme = mdWindowsUiTheme(MyTheme.darkTheme);\n"
+                    "  }\n",
+                    previous=anchor + "  if (isWindows) await mdLoadWindowsUiFont(); // MYDESK_UI\n")
 
 
 def patch_windows_native(overlay, brand):
@@ -10414,6 +10400,154 @@ def patch_windows_native(overlay, brand):
     )
 
 
+def patch_automatic_transports(overlay):
+    common = "src/common.rs"
+    client = "src/client.rs"
+    transport_getters = "".join(
+        f"pub fn get_{transport}_enabled() -> bool {{\n"
+        f"    config::option2bool(\n        keys::OPTION_ENABLE_{transport.upper()},\n"
+        f"        &get_local_option(keys::OPTION_ENABLE_{transport.upper()}),\n    )\n}}\n\n"
+        for transport in ("tcp_punch", "udp_punch", "ipv6_punch", "webrtc")
+    )
+    local_option = "pub fn get_local_option(key: &str) -> String {\n    let v = LocalConfig::get_option(key);\n"
+    overlay.literal(
+        common, "Retire user-selected transport defaults",
+        transport_getters + local_option + '''    if key == keys::OPTION_ENABLE_UDP_PUNCH
+        || key == keys::OPTION_ENABLE_IPV6_PUNCH
+        || key == keys::OPTION_ENABLE_WEBRTC
+    {
+        if v.is_empty() {
+            if !is_public(&Config::get_rendezvous_server()) {
+                return "N".to_owned();
+            }
+        }
+    }
+''',
+        local_option,
+    )
+    anchor = 'impl Client {\n    const CLIENT_CLIPBOARD_NAME'
+    overlay.literal(
+        client, "TCP hole punching is automatic",
+        '''/// TCP punch is a user option like the other direct transports, but it is also the backstop:
+/// with every direct transport switched off there would be nothing left to punch with, so it
+/// runs regardless. Only the switches decide that — a transport that is enabled but fails to
+/// materialize (no public v6 address, offerer setup error) leaves this alone, because the
+/// relay fallback already covers a round that ends up with no usable direct transport.
+fn tcp_punch_allowed() -> bool {
+    crate::get_tcp_punch_enabled()
+        || !(crate::get_udp_punch_enabled()
+            || crate::get_ipv6_punch_enabled()
+            || crate::get_webrtc_enabled())
+}
+
+''' + anchor, anchor,
+    )
+    for name, old, new in (
+        ("IPv6 probe",
+         "if crate::get_ipv6_punch_enabled() && !interface.is_force_relay() {\n            crate::test_ipv6()",
+         "if !interface.is_force_relay() {\n            crate::test_ipv6()"),
+        ("IPv6 socket",
+         "let ipv6 = if crate::get_ipv6_punch_enabled() && !interface.is_force_relay() {",
+         "let ipv6 = if !interface.is_force_relay() {"),
+        ("UDP probe",
+         "if crate::get_udp_punch_enabled() && !interface.is_force_relay() {\n            if let Ok((socket, addr))",
+         "if !interface.is_force_relay() {\n            if let Ok((socket, addr))"),
+        ("TCP eligibility",
+         "let allow_tcp_punch = tcp_punch_allowed() && request_allows_tcp_punch(&webrtc_sdp_offer);",
+         "let allow_tcp_punch = request_allows_tcp_punch(&webrtc_sdp_offer);"),
+        ("WebRTC offer",
+         """    fn should_create_webrtc_offerer(interface: &impl Interface) -> bool {
+        if !crate::get_webrtc_enabled() {
+            return false;
+        }
+        if Config::is_proxy() {""",
+         """    fn should_create_webrtc_offerer(interface: &impl Interface) -> bool {
+        if Config::is_proxy() {"""),
+    ):
+        overlay.literal(client, "Attempt " + name + " automatically", old, new)
+
+    overlay.literal(
+        client, "Fixed preference window for direct connections",
+        '''    /// The delay as the user configured it, falling back to `RELAY_FALLBACK_DELAY_MS`. The
+    /// settings field holds seconds, which is what a user reasons about; everything here is
+    /// milliseconds. Unparseable, zero or negative all mean "unset", so clearing the field
+    /// restores the default instead of collapsing the delay and handing every race to the
+    /// relay.
+    fn relay_fallback_delay_ms() -> u64 {
+        match LocalConfig::get_option(keys::OPTION_RELAY_FALLBACK_DELAY)
+            .trim()
+            .parse::<f64>()
+        {
+            Ok(secs) if secs.is_finite() && secs > 0.0 => (secs * 1000.0).round() as u64,
+            _ => Self::RELAY_FALLBACK_DELAY_MS,
+        }
+    }
+''',
+        '''    const fn relay_fallback_delay_ms() -> u64 {
+        Self::RELAY_FALLBACK_DELAY_MS
+    }
+''',
+    )
+    overlay.literal(
+        client, "Race WebRTC and relay alongside any other available direct path",
+        "                        let race_result = if let Some(webrtc) = webrtc_for_connect {\n"
+        "                            webrtc_guard = Some(OffererGuard::new(webrtc.clone()));",
+        "                        let race_result = if let Some(webrtc) = webrtc_for_connect {\n"
+        "                            connect_futures.push(relay_fut);\n"
+        "                            webrtc_guard = Some(OffererGuard::new(webrtc.clone()));",
+    )
+    overlay.literal(
+        client, "Give IPv6 direct a chance before using relay without WebRTC",
+        '''                        } else {
+                            // Run all connection attempts concurrently, take the first success.
+                            select_ok(connect_futures).await.map(|r| r.0)
+                        };''',
+        '''                        } else if connect_futures.is_empty() {
+                            relay_fut.await
+                        } else {
+                            race_transports_prefer_direct(
+                                relay_fut,
+                                connect_futures,
+                                Self::relay_fallback_delay_ms(),
+                                |result| result.3,
+                            )
+                            .await
+                        };''',
+    )
+    overlay.literal(
+        client, "Preserve connection errors for races without WebRTC",
+        'None if others_fut.is_none() => bail!("WebRTC failed: {}", e),',
+        'None if others_fut.is_none() => return Err(e),',
+    )
+    test_anchor = "    #[tokio::test]\n    async fn webrtc_preferred_over_faster_relay_within_window() {"
+    overlay.literal(
+        client, "Regression coverage for a direct path without WebRTC", test_anchor,
+        '''    #[tokio::test]
+    async fn udp_direct_wins_over_a_ready_relay_without_webrtc() {
+        let relay = async { Ok(("relay", false)) }.boxed();
+        let udp = async {
+            tokio::task::yield_now().await;
+            Ok(("udp", true))
+        }
+        .boxed();
+        let winner = race_transports_prefer_direct(relay, vec![udp], 2500, |result| result.1)
+            .await
+            .unwrap();
+        assert_eq!(winner, ("udp", true));
+    }
+
+''' + test_anchor,
+    )
+    # New calls and the regression test already use this name.
+    source = overlay.read(client)
+    old = b"race_transports_prefer_webrtc"
+    new = b"race_transports_prefer_direct"
+    if source.count(old) == 16 and source.count(new) == 3:
+        overlay.outputs[client] = source.replace(old, new)
+    elif source.count(old) != 0 or source.count(new) != 19:
+        raise PatchError(f"{client}: unexpected set of direct transport race calls")
+
+
 def main():
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -10491,6 +10625,7 @@ def main():
             patch_macos_file_transfer_bridge(overlay)
             patch_macos_file_transfer_window(overlay)
             patch_macos_remote_chrome(overlay)
+            patch_automatic_transports(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

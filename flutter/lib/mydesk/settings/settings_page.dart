@@ -15,6 +15,7 @@ import '../brand.dart';
 import '../server_config.dart';
 import '../wake/wake_model.dart';
 import '../theme.dart';
+import '../windows_ui_font.dart';
 import '../widgets/relay_guide.dart';
 import '../widgets/popover.dart';
 import '../widgets/wake_setup_sheet.dart';
@@ -357,10 +358,10 @@ class _MdSettingsPageState extends State<MdSettingsPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(tr('设置'),
-                style: TextStyle(
+                style: mdWindowsUiWeight(const TextStyle(
                     fontSize: 26,
                     fontWeight: FontWeight.w700,
-                    color: MdColors.textPrimary)),
+                    color: MdColors.textPrimary))),
             const SizedBox(height: 22),
             Row(
               children: [
@@ -409,12 +410,12 @@ class _WinTabState extends State<_WinTab> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(widget.tab.label,
-                  style: TextStyle(
+                  style: mdWindowsUiWeight(TextStyle(
                       fontSize: 15,
                       color: sel || _hover
                           ? MdColors.textPrimary
                           : MdColors.textSecondary,
-                      fontWeight: sel ? FontWeight.w600 : FontWeight.w400)),
+                      fontWeight: sel ? FontWeight.w600 : FontWeight.w400))),
               const SizedBox(height: 7),
               AnimatedContainer(
                 duration: const Duration(milliseconds: 150),
@@ -1043,10 +1044,10 @@ class _Group extends StatelessWidget {
             child: Row(children: [
               if (header != null)
                 Text(header!,
-                    style: TextStyle(
+                    style: mdWindowsUiWeight(TextStyle(
                         fontSize: _mac ? 13 : 14,
                         fontWeight: FontWeight.w600,
-                        color: MdColors.textPrimary)),
+                        color: MdColors.textPrimary))),
               const Spacer(),
               if (trailingAction != null) trailingAction!,
             ]),
@@ -1098,19 +1099,21 @@ class _Row extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(title,
-                      style: TextStyle(
+                      style: mdWindowsUiWeight(TextStyle(
                         fontSize: _mac ? 13 : 14.5,
-                        fontWeight: muted ? FontWeight.w400 : FontWeight.w500,
+                        fontWeight: muted && !MdWin.on
+                            ? FontWeight.w400
+                            : FontWeight.w500,
                         color:
                             muted ? MdColors.textMuted : MdColors.textPrimary,
-                      )),
+                      ))),
                   if (desc != null && desc!.isNotEmpty) ...[
                     const SizedBox(height: 3),
                     Text(desc!,
-                        style: TextStyle(
+                        style: mdWindowsUiWeight(TextStyle(
                             fontSize: _mac ? 11 : 12.5,
                             color: MdColors.textMuted,
-                            height: 1.35)),
+                            height: 1.35))),
                   ],
                 ],
               ),

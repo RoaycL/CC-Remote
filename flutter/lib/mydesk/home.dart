@@ -14,6 +14,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'devices.dart';
 import 'theme.dart';
+import 'windows_ui_font.dart';
 import 'pages/account_page.dart';
 import 'pages/all_devices_page.dart';
 import 'pages/assist_page.dart';
@@ -340,7 +341,10 @@ class _WinBrand extends StatelessWidget {
         Image.asset('assets/icon.png', width: 16, height: 16),
         const SizedBox(width: 11),
         Text(mdAppName,
-            style: const TextStyle(fontSize: 12, color: MdColors.textPrimary)),
+            style: mdWindowsUiWeight(const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: MdColors.textPrimary))),
       ]),
     );
   }

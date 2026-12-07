@@ -1,6 +1,7 @@
 import 'package:auto_size_text/auto_size_text.dart';
 import 'package:debounce_throttle/debounce_throttle.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/mydesk/windows_ui_font.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
@@ -84,9 +85,9 @@ class DraggableChatWindow extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 15),
               child: Text(
                 translate("Chat"),
-                style: const TextStyle(
+                style: TextStyle(
                     color: Colors.white,
-                    fontFamily: 'WorkSans',
+                    fontFamily: mdWindowsUiFontFamily ?? 'WorkSans',
                     fontWeight: FontWeight.bold,
                     fontSize: 20),
               )),

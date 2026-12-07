@@ -91,6 +91,7 @@ void LogHresult(const char* context, HRESULT hr);
 std::wstring Utf8ToWide(std::string_view utf8);
 std::string WideToUtf8(std::wstring_view wide);
 MUXMedia::FontFamily UiFont();
+const wchar_t* GdiUiFontName();
 MUXMedia::FontFamily IconFont();
 MUXMedia::SolidColorBrush Brush(WUI::Color c);
 MUX::CornerRadius UniformRadius(double r);

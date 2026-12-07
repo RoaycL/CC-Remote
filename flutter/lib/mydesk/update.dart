@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import 'windows_ui_font.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'brand.dart';
@@ -826,7 +827,7 @@ class _Changelog extends StatelessWidget {
           : TextSpan(
               text: mm.group(2),
               style: TextStyle(
-                  fontFamily: 'monospace',
+                  fontFamily: mdWindowsUiFontFamily ?? 'monospace',
                   backgroundColor: Colors.black.mdAlpha(0.05))));
       i = mm.end;
     }

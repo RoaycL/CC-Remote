@@ -4,6 +4,7 @@
 // protocol (T114). Nothing is sent to the peer — not even the password —
 // until the user decides.
 import 'package:flutter/material.dart';
+import '../windows_ui_font.dart';
 import 'package:flutter_hbb/common.dart';
 
 import '../i18n/i18n.dart';
@@ -138,10 +139,10 @@ void _showFlutter(
                                     fontSize: 11.5, color: MdColors.textMuted)),
                             const SizedBox(height: 3),
                             SelectableText(fingerprint,
-                                style: const TextStyle(
+                                style: TextStyle(
                                     fontSize: 12.5,
                                     height: 1.4,
-                                    fontFamily: 'Menlo',
+                                    fontFamily: mdWindowsUiFontFamily ?? 'Menlo',
                                     fontFamilyFallback: [
                                       'Consolas',
                                       'monospace'

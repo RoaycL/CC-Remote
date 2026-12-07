@@ -1081,7 +1081,7 @@ MUX::UIElement BuildSheetStepRow(SheetTarget target,
 
     MUXC::TextBlock code_tb;
     code_tb.Text(Utf8ToWide(code));
-    code_tb.FontFamily(MUXMedia::FontFamily(L"Consolas, Cascadia Mono"));
+    code_tb.FontFamily(UiFont());
     code_tb.FontSize(12.0);
     code_tb.Foreground(Brush(kColorTextPrimary));
     code_tb.TextWrapping(MUX::TextWrapping::Wrap);
@@ -3546,7 +3546,7 @@ bool ShowSessionToast(HWND owner_hwnd, std::string_view text, double seconds) {
   HFONT font = CreateFontW(font_h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                           DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+                           DEFAULT_PITCH | FF_SWISS, GdiUiFontName());
   if (!font) {
     return false;
   }

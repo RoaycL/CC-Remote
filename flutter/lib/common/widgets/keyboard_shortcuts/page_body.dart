@@ -25,6 +25,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/mydesk/windows_ui_font.dart';
 
 import '../../../common.dart';
 import '../../../consts.dart';
@@ -387,7 +388,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
               shortcut ?? '—',
               style: TextStyle(
                 fontFamily: defaultTargetPlatform == TargetPlatform.windows
-                    ? 'Consolas'
+                    ? mdWindowsUiFontFamily ?? 'Consolas'
                     : 'monospace',
                 color: hasBinding ? null : Theme.of(context).hintColor,
               ),
@@ -426,7 +427,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
         shortcut ?? '—',
         style: TextStyle(
           fontFamily: defaultTargetPlatform == TargetPlatform.windows
-              ? 'Consolas'
+              ? mdWindowsUiFontFamily ?? 'Consolas'
               : 'monospace',
           color: hasBinding ? null : Theme.of(context).hintColor,
         ),

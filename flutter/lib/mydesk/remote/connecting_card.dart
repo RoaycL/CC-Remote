@@ -17,6 +17,7 @@ import 'package:flutter_hbb/common.dart'
 
 import '../i18n/i18n.dart';
 import '../theme.dart';
+import '../windows_ui_font.dart';
 
 enum MdConnectingStage { connecting, screen }
 
@@ -114,6 +115,19 @@ class _MdConnectingCardState extends State<MdConnectingCard>
   Widget build(BuildContext context) {
     final label = tr(_steps[_step].$1);
     final dark = MdColors.isMacDark(context);
+    final windows = MdWin.on;
+    final labelStyle = TextStyle(
+      fontFamily: windows ? 'Microsoft YaHei UI' : null,
+      fontSize: 13,
+      fontWeight: FontWeight.w500,
+      color: dark ? MdColors.darkText : const Color(0xFF333333),
+      decoration: TextDecoration.none,
+    );
+    final statusText = Text(
+      label,
+      key: ValueKey(label),
+      style: windows ? mdWindowsUiWeight(labelStyle) : labelStyle,
+    );
     return KeyboardListener(
       focusNode: _focus,
       autofocus: true,
@@ -160,20 +174,13 @@ class _MdConnectingCardState extends State<MdConnectingCard>
                     ),
                   ),
                   const SizedBox(height: 9),
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 180),
-                    child: Text(
-                      label,
-                      key: ValueKey(label),
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color:
-                            dark ? MdColors.darkText : const Color(0xFF333333),
-                        decoration: TextDecoration.none,
-                      ),
+                  if (windows)
+                    statusText
+                  else
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 180),
+                      child: statusText,
                     ),
-                  ),
                 ],
               ),
             ),

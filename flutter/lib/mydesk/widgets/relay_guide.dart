@@ -4,6 +4,7 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import '../windows_ui_font.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -500,8 +501,8 @@ class _CodeBlock extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(12, 10, 44, 10),
             child: SelectableText(
               code,
-              style: const TextStyle(
-                fontFamily: 'Menlo',
+              style: TextStyle(
+                fontFamily: mdWindowsUiFontFamily ?? 'Menlo',
                 fontFamilyFallback: ['Consolas', 'monospace'],
                 fontSize: 12,
                 height: 1.5,

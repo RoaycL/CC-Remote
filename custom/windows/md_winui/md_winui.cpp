@@ -358,7 +358,7 @@ const wchar_t* IconFontName() {
 }
 
 constexpr wchar_t kUiFontFamily[] =
-    L"ms-appx:///data/fonts/MiSansVF.ttf#MiSans VF, Microsoft YaHei UI";
+    L"ms-appx:///data/fonts/MiSansVF.ttf#MiSans VF";
 
 std::wstring LoadXamlResourceImpl(int resource_id) {
   if (!g_state.dll_module) {
@@ -1743,6 +1743,26 @@ MUXMedia::FontFamily UiFont() {
   return MUXMedia::FontFamily(kUiFontFamily);
 }
 
+const wchar_t* GdiUiFontName() {
+  static const bool registered = [] {
+    std::wstring path(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(
+        nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (length == 0 || length >= path.size()) {
+      return false;
+    }
+    path.resize(length);
+    const size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+      return false;
+    }
+    path.resize(slash + 1);
+    path += L"data\\fonts\\MiSansVF.ttf";
+    return AddFontResourceExW(path.c_str(), FR_PRIVATE, nullptr) > 0;
+  }();
+  return registered ? L"MiSans VF" : L"Microsoft YaHei UI";
+}
+
 MUXMedia::FontFamily IconFont() {
   return MUXMedia::FontFamily(IconFontName());
 }
@@ -2542,6 +2562,8 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
     }
     if (g_state.brand_title_text) {
       g_state.brand_title_text.Text(Utf8ToWide(g_state.brand_name));
+      g_state.brand_title_text.FontFamily(UiFont());
+      g_state.brand_title_text.FontWeight(kWeightMedium);
     }
     if (g_state.brand_drag_area) {
       g_state.brand_drag_revoker = g_state.brand_drag_area.PointerPressed(

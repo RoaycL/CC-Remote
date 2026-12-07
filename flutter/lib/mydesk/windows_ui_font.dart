@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
 
@@ -23,6 +23,18 @@ Future<void> mdLoadWindowsUiFont() async {
 }
 
 String? get mdWindowsUiFontFamily => _loaded ? _family : null;
+
+ThemeData mdWindowsUiTheme(ThemeData theme) {
+  if (!_loaded) return theme;
+  final tooltip = theme.tooltipTheme.textStyle;
+  return theme.copyWith(
+    textTheme: theme.textTheme.apply(fontFamily: _family),
+    primaryTextTheme: theme.primaryTextTheme.apply(fontFamily: _family),
+    tooltipTheme: tooltip == null
+        ? theme.tooltipTheme
+        : theme.tooltipTheme.copyWith(textStyle: mdWindowsUiWeight(tooltip)),
+  );
+}
 
 // Flutter 3.24 selects a face with FontWeight, but needs the variable axis set
 // explicitly to render different weights from the single bundled face.

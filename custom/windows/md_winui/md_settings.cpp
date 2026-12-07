@@ -628,8 +628,7 @@ MUX::UIElement BuildStandardRow(const MdJsonValue& row, bool locked) {
 
   if (!title.empty()) {
     auto title_tb = MakeText(
-        title, muted ? 12.5 : 14.0,
-        muted ? kWeightNormal : kWeightMedium,
+        title, 14.0, kWeightMedium,
         muted ? kColorTextMuted : kColorTextPrimary, true);
     text_stack.Children().Append(title_tb);
   }
