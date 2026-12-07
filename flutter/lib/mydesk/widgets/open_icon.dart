@@ -9,7 +9,8 @@ class MdOpenIcon extends StatelessWidget {
   final double? size;
   final Color? color;
 
-  static const _assets = <IconData, String>{
+  // IconData has value equality, so Dart rejects it as a const map key.
+  static final _assets = Map<IconData, String>.unmodifiable({
     Icons.devices_other_outlined: 'tabler-devices-pc',
     Icons.grid_view_rounded: 'lucide-layout-grid',
     Icons.grid_view_outlined: 'lucide-layout-grid',
@@ -66,7 +67,7 @@ class MdOpenIcon extends StatelessWidget {
     Icons.lock_open_rounded: 'lucide-lock-open',
     Icons.password_rounded: 'lucide-key-round',
     Icons.visibility_off_outlined: 'lucide-eye-off',
-  };
+  });
 
   static String? assetNameFor(IconData? icon) => _assets[icon];
 
