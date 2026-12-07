@@ -54,7 +54,7 @@
       x:Name="CardsHost"
       Grid.Row="1"
       Spacing="6"
-      Margin="10,4,10,4"
+      Margin="6,4,6,4"
       Visibility="Collapsed"/>
 
   <!-- Scrollable device groups & remote assist sections -->

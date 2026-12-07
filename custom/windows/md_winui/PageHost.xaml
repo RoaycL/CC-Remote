@@ -11,4 +11,9 @@
       HorizontalScrollBarVisibility="Disabled">
     <Grid x:Name="PageContentHost"/>
   </ScrollViewer>
+  <Grid
+      x:Name="IncomingOverlayHost"
+      Background="#FFF8FBFD"
+      Visibility="Collapsed"
+      IsHitTestVisible="False"/>
 </Grid>
