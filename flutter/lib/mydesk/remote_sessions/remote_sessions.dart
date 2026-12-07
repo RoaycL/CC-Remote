@@ -52,6 +52,8 @@ class MdRemoteSessions extends ChangeNotifier {
 
   static const _pollInterval = Duration(seconds: 5);
   static const _timeout = Duration(seconds: 8);
+  static const _watchTimeout = Duration(seconds: 15);
+  static const _watchRetryFloor = Duration(milliseconds: 250);
   // One keep-alive client: a fresh TLS handshake per poll costs ~1 s on
   // cross-border paths and made polls time out.
   static final _client =
@@ -63,6 +65,8 @@ class MdRemoteSessions extends ChangeNotifier {
   bool _polling = false;
   _Account? _cacheAccount;
   String? _lastBody;
+  String? _etag;
+  bool _supportsWatch = false;
   Map<String, List<MdRemoteSession>> _sessions = const {};
 
   String get _token => bind.mainGetLocalOption(key: 'access_token');
@@ -78,7 +82,6 @@ class MdRemoteSessions extends ChangeNotifier {
 
   void watch() {
     if (!_available || ++_watchers != 1) return;
-    _timer = Timer.periodic(_pollInterval, (_) => unawaited(_poll()));
     unawaited(_poll());
   }
 
@@ -93,6 +96,8 @@ class MdRemoteSessions extends ChangeNotifier {
     _generation++;
     _cacheAccount = null;
     _lastBody = null;
+    _etag = null;
+    _supportsWatch = false;
     if (_sessions.isEmpty) return;
     _sessions = const {};
     notifyListeners();
@@ -114,13 +119,18 @@ class MdRemoteSessions extends ChangeNotifier {
     List<String> path,
     _Account account, {
     Map<String, Object>? body,
+    String? watchEtag,
   }) async {
     final endpoint = account.server.replace(
       pathSegments: [...account.server.pathSegments, 'api', 'mydesk', ...path],
+      queryParameters: watchEtag == null ? null : const {'wait': '1'},
     );
     final request = http.Request(method, endpoint)..followRedirects = false;
     request.headers[HttpHeaders.authorizationHeader] =
         'Bearer ${account.token}';
+    if (watchEtag != null) {
+      request.headers[HttpHeaders.ifNoneMatchHeader] = watchEtag;
+    }
     if (body != null) {
       request.headers[HttpHeaders.contentTypeHeader] = 'application/json';
       request.body = jsonEncode(body);
@@ -128,13 +138,14 @@ class MdRemoteSessions extends ChangeNotifier {
     final response = await _client
         .send(request)
         .then(http.Response.fromStream)
-        .timeout(_timeout);
+        .timeout(watchEtag == null ? _timeout : _watchTimeout);
     return account == await _account() ? response : null;
   }
 
   Future<void> _poll() async {
     if (_watchers == 0 || _polling) return;
     _polling = true;
+    var nextPoll = _pollInterval;
     try {
       final start = _generation;
       final account = await _account();
@@ -143,7 +154,13 @@ class MdRemoteSessions extends ChangeNotifier {
       if (account == null || _watchers == 0 || account.token != _token) return;
       _cacheAccount = account;
       final generation = _generation;
-      final response = await _request('GET', const ['sessions'], account);
+      final watch = Stopwatch()..start();
+      final response = await _request(
+        'GET',
+        const ['sessions'],
+        account,
+        watchEtag: _supportsWatch ? _etag : null,
+      );
       if (generation != _generation ||
           account.token != _token ||
           _watchers == 0) {
@@ -153,24 +170,40 @@ class MdRemoteSessions extends ChangeNotifier {
         resetAccount();
         return;
       }
-      if (response?.statusCode != 200) return;
-      final body = utf8.decode(response!.bodyBytes);
-      if (body == _lastBody) return;
-      final index = jsonDecode(body) as Map<String, dynamic>;
-      _sessions = {
-        for (final entry in index.entries)
-          entry.key: List.unmodifiable(
-            (entry.value as List).map(
-              (item) => MdRemoteSession.fromJson(item as Map<String, dynamic>),
+      if (response?.statusCode != 200 && response?.statusCode != 304) return;
+      final body =
+          response!.statusCode == 200 ? utf8.decode(response.bodyBytes) : null;
+      if (body != null && body != _lastBody) {
+        final index = jsonDecode(body) as Map<String, dynamic>;
+        _sessions = {
+          for (final entry in index.entries)
+            entry.key: List.unmodifiable(
+              (entry.value as List).map(
+                (item) =>
+                    MdRemoteSession.fromJson(item as Map<String, dynamic>),
+              ),
             ),
-          ),
-      };
+        };
+      }
+      _etag = response.headers[HttpHeaders.etagHeader];
+      _supportsWatch =
+          response.headers['x-cc-sessions-watch'] == '1' && _etag != null;
+      if (_supportsWatch) {
+        nextPoll = watch.elapsed >= _watchRetryFloor
+            ? Duration.zero
+            : _watchRetryFloor - watch.elapsed;
+      }
+      if (body == null || body == _lastBody) return;
       _lastBody = body;
       notifyListeners();
     } catch (_) {
       // Keep the last successful snapshot for transient network failures.
     } finally {
       _polling = false;
+      if (_watchers > 0) {
+        _timer?.cancel();
+        _timer = Timer(nextPoll, () => unawaited(_poll()));
+      }
     }
   }
 

@@ -5,7 +5,7 @@ use std::{
     io::{self, Read},
     os::unix::{
         ffi::OsStrExt,
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         io::{AsRawFd, FromRawFd, IntoRawFd},
     },
     path::{Component, Path, PathBuf},
@@ -43,21 +43,27 @@ pub(super) fn require_newer(installed: Version, candidate: Version) -> ResultTyp
     Ok(())
 }
 
-pub(super) fn team_id(display: &str) -> ResultType<&str> {
+pub(super) fn signing_team(display: &str) -> ResultType<Option<&str>> {
     let mut teams = display
         .lines()
         .filter_map(|line| line.strip_prefix("TeamIdentifier="));
     let team = teams.next().unwrap_or_default();
     ensure!(
-        team.len() == 10
-            && team
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-            && teams.next().is_none()
-            && !display.lines().any(|line| line == "Signature=adhoc"),
-        "A certificate-backed Team ID is required for automatic installation"
+        teams.next().is_none() && !display.lines().any(|line| line == "Signature=adhoc"),
+        "Automatic installation requires a certificate-backed signature"
     );
-    Ok(team)
+    // The installed custom signing certificate may have no Apple Team ID.
+    // The installer still pins the exact leaf and verifies its designated requirement.
+    if team == "not set" && display.lines().any(|line| {
+        line.strip_prefix("Authority=").is_some_and(|authority| !authority.trim().is_empty())
+    }) {
+        return Ok(None);
+    }
+    ensure!(
+        team.len() == 10 && team.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit()),
+        "Invalid signing Team ID"
+    );
+    Ok(Some(team))
 }
 
 pub(super) fn designated_requirement(display: &str) -> ResultType<&str> {
@@ -164,6 +170,7 @@ fn copy_dir(
 ) -> ResultType<()> {
     ensure!(depth <= 32, "Update bundle is nested too deeply");
     DirBuilder::new().mode(0o755).create(target)?;
+    std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o755))?;
     let mut dir = Directory::entries(source)?;
     while let Some(name) = dir.next()? {
         if matches!(name.to_bytes(), b"." | b"..") {
@@ -212,13 +219,19 @@ fn copy_dir(
                 let mut new_file = OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .mode(0o644 | (metadata.mode() & 0o111))
+                    .mode(0o600)
                     .open(dest)?;
                 let bytes = io::copy(&mut child.take(metadata.len() + 1), &mut new_file)?;
                 ensure!(
                     bytes == metadata.len(),
                     "Update file changed size during copy"
                 );
+                let mode = if metadata.mode() & 0o111 != 0 {
+                    0o755
+                } else {
+                    0o644
+                };
+                new_file.set_permissions(std::fs::Permissions::from_mode(mode))?;
                 budget.bytes -= bytes;
             }
             _ => hbb_common::bail!("Unsupported entry in update bundle"),
@@ -281,10 +294,13 @@ mod tests {
         let target = directory.0.join("copy.app");
         fs::create_dir(&source)?;
         fs::write(source.join("file"), b"bundle")?;
+        fs::write(source.join("service"), b"executable")?;
+        fs::set_permissions(source.join("service"), fs::Permissions::from_mode(0o700))?;
         let path = staged_path(source.to_str().unwrap(), "CC-Remote")?;
         let uid = fs::metadata(&source)?.uid();
         copy_bundle(&path, &target, uid)?;
         assert_eq!(fs::read(target.join("file"))?, b"bundle");
+        assert_eq!(fs::metadata(target.join("service"))?.mode() & 0o777, 0o755);
         fs::remove_dir_all(&target)?;
         fs::rename(&source, directory.0.join("original.app"))?;
         std::os::unix::fs::symlink(directory.0.join("original.app"), &source)?;
@@ -317,8 +333,10 @@ mod tests {
         );
         assert!(designated_requirement("host => anchor apple").is_err());
         assert!(designated_requirement("designated => one\ndesignated => two").is_err());
-        assert_eq!(team_id("TeamIdentifier=AB01234567\n")?, "AB01234567");
-        assert!(team_id("Signature=adhoc\nTeamIdentifier=not set\n").is_err());
+        assert_eq!(signing_team("TeamIdentifier=AB01234567\n")?, Some("AB01234567"));
+        assert_eq!(signing_team("Authority=CC-Test\nTeamIdentifier=not set\n")?, None);
+        assert!(signing_team("Signature=adhoc\nTeamIdentifier=not set\n").is_err());
+        assert!(signing_team("TeamIdentifier=not set\n").is_err());
         Ok(())
     }
 }

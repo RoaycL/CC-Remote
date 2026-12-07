@@ -2,7 +2,7 @@
 // (MdDevicePage in custom/macos/md_shell.swift). Mirrors device_page.dart and
 // remote_sessions_panel.dart; Flutter keeps running every action.
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show showToast;
+import 'package:flutter_hbb/common.dart' show isWindows, showToast;
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../connect.dart';
@@ -91,9 +91,10 @@ Map<String, Object?> mdDeviceNative(Peer p) {
   final wallpaperName = 'wp-${p.id}';
   final wallpaper =
       image is MemoryImage ? MdShell.image(wallpaperName, image.bytes) : null;
-  final wallpaperPreview = online && wallpaper != null && image is MemoryImage
-      ? MdShell.wallpaperPreview(wallpaperName, wallpaper, image.bytes)
-      : null;
+  final wallpaperPreview =
+      isWindows && online && wallpaper != null && image is MemoryImage
+          ? MdShell.wallpaperPreview(wallpaperName, wallpaper, image.bytes)
+          : null;
   final tools = MdDeviceActions.instance.pinned
       .where((t) => mdToolVisible(p, t))
       .map((t) => {

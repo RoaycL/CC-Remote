@@ -596,10 +596,12 @@ class _GridButtonState extends State<_GridButton> {
               width: 52,
               height: double.infinity,
               color: _hover ? MdColors.sidebarBg : Colors.transparent,
-              child: MdOpenIcon(Icons.grid_view_outlined,
-                  size: MdWin.on ? 18 : 20,
-                  color:
-                      _hover ? MdColors.textPrimary : MdColors.textSecondary),
+              child: Center(
+                child: MdOpenIcon(Icons.grid_view_outlined,
+                    size: MdWin.on ? 18 : 20,
+                    color:
+                        _hover ? MdColors.textPrimary : MdColors.textSecondary),
+              ),
             ),
           ),
         ),

@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     future::Future,
     sync::{Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::md_lan::{RendezvousIdentity, StartResult};
@@ -36,6 +36,7 @@ type Key = [u8; sign::PUBLICKEYBYTES];
 type Nonce = [u8; 32];
 
 static USED_NONCES: OnceLock<Mutex<HashMap<Nonce, u64>>> = OnceLock::new();
+static HTTPS_CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
 
 struct VerifiedGrant {
     key: Key,
@@ -206,11 +207,15 @@ async fn fetch(
     target: &str,
 ) -> Option<(Bytes, VerifiedGrant)> {
     let root = crate::md_account_gate::public_key()?;
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .ok()?;
+    let client = HTTPS_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok()
+        })
+        .as_ref()?;
     let mut response = client
         .post(format!("{api}/api/mydesk/same-account-grant"))
         .bearer_auth(token)
@@ -256,18 +261,17 @@ pub(crate) async fn dial(
         status.https_requested = true;
     });
     let lookup = async {
-        let grant =
+        let started = Instant::now();
+        let (grant, outcome) =
             match timeout(FETCH_TIMEOUT, fetch(api, &token, &controller, target)).await {
-                Ok(Some(grant)) => Some(grant),
-                Ok(None) => {
-                    hbb_common::log::trace!("No usable HTTPS same-account grant for this session");
-                    None
-                }
-                Err(_) => {
-                    hbb_common::log::trace!("HTTPS same-account grant lookup timed out");
-                    None
-                }
+                Ok(Some(grant)) => (Some(grant), "verified"),
+                Ok(None) => (None, "unavailable"),
+                Err(_) => (None, "timeout"),
             };
+        hbb_common::log::info!(
+            "Same-account HTTPS grant: outcome={outcome} elapsed_ms={}",
+            started.elapsed().as_millis()
+        );
         identity.send_modify(|status| {
             status.https_pending = false;
             status.https_key = grant.as_ref().map(|(_, grant)| grant.key);

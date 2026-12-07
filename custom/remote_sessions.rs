@@ -56,6 +56,23 @@ fn exchange(client: &Client, config: &AgentConfig, data: Value) -> RequestBuilde
         .json(&data)
 }
 
+async fn account_snapshot(
+    local: &mut ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>,
+    device: &str,
+    token: [u8; 32],
+) -> hbb_common::ResultType<Option<Snapshot>> {
+    local
+        .send(&Data::MyDeskAccountSessionsRequest(
+            device.to_owned(),
+            token,
+        ))
+        .await?;
+    Ok(match local.next_timeout(500).await? {
+        Some(Data::MyDeskIncomingSessions(snapshot)) => Some(snapshot),
+        _ => None,
+    })
+}
+
 struct Reporter {
     config: AgentConfig,
     reported_instance: Option<String>,
@@ -98,24 +115,19 @@ impl Reporter {
         }
     }
 
-    async fn step(&mut self, client: &Client) -> hbb_common::ResultType<()> {
+    async fn step(&mut self, client: &Client) -> hbb_common::ResultType<bool> {
         if Instant::now() < self.retry_at {
-            return Ok(());
+            return Ok(false);
         }
         let mut local = ipc::connect(500, "").await?;
         let token = Sha256::digest(self.config.token.as_bytes()).into();
-        local
-            .send(&Data::MyDeskAccountSessionsRequest(
-                self.config.device_id.clone(),
-                token,
-            ))
-            .await?;
-        let Some(Data::MyDeskIncomingSessions(snapshot)) = local.next_timeout(500).await? else {
-            return Ok(());
+        let Some(snapshot) = account_snapshot(&mut local, &self.config.device_id, token).await?
+        else {
+            return Ok(false);
         };
         let instance = if snapshot.sessions.is_empty() {
             let Some(previous) = self.reported_instance.clone() else {
-                return Ok(());
+                return Ok(false);
             };
             previous
         } else {
@@ -138,11 +150,14 @@ impl Reporter {
             );
         }
         let sent_at = Instant::now();
-        let response = exchange(client, &self.config, data).send().await?;
+        let response = exchange(client, &self.config, data)
+            .query(&[("wait", "1")])
+            .send()
+            .await?;
         match response.status() {
             StatusCode::CONFLICT => {
                 self.last_snapshot = None;
-                return Ok(());
+                return Ok(false);
             }
             StatusCode::TOO_MANY_REQUESTS | StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED => {
                 let secs = response
@@ -153,13 +168,18 @@ impl Reporter {
                     .unwrap_or(30)
                     .clamp(2, 90);
                 self.retry_at = Instant::now() + Duration::from_secs(secs);
-                return Ok(());
+                return Ok(false);
             }
             _ => {}
         }
-        let reply: Reply = response.error_for_status()?.json().await?;
+        let response = response.error_for_status()?;
+        let can_watch = response
+            .headers()
+            .get("x-cc-sessions-watch")
+            .is_some_and(|value| value == "1");
+        let reply: Reply = response.json().await?;
         if reply.device_id != self.config.device_id || reply.instance != instance {
-            return Ok(());
+            return Ok(false);
         }
         if !reply.disconnect.is_empty() && self.config.current_preferences().await.is_some() {
             let ids: Vec<_> = snapshot
@@ -182,9 +202,31 @@ impl Reporter {
                     .send(&Data::MyDeskAccountSessionsDisconnect(
                         self.config.device_id.clone(),
                         snapshot.instance.clone(),
-                        ids,
+                        ids.clone(),
                     ))
                     .await?;
+                if let Some(updated) =
+                    wait_for_removal(&mut local, &self.config.device_id, token, &snapshot, &ids)
+                        .await?
+                {
+                    let sessions: Vec<_> = updated
+                        .sessions
+                        .iter()
+                        .map(|session| session_row(&updated.instance, session))
+                        .collect();
+                    let active = !sessions.is_empty();
+                    let report = json!({"instance": instance, "sessions": sessions});
+                    if self.config.current_preferences().await.is_some() {
+                        exchange(client, &self.config, report)
+                            .send()
+                            .await?
+                            .error_for_status()?;
+                        self.last_report = Instant::now();
+                        self.reported_instance = active.then_some(instance);
+                        self.last_snapshot = active.then_some(updated);
+                        return Ok(active && can_watch);
+                    }
+                }
             }
         }
         if report {
@@ -192,8 +234,38 @@ impl Reporter {
             self.reported_instance = (!snapshot.sessions.is_empty()).then_some(instance);
             self.last_snapshot = (!snapshot.sessions.is_empty()).then_some(snapshot);
         }
-        Ok(())
+        Ok(false)
     }
+}
+
+/// Confirm the addressed sessions actually disappeared from the host.
+async fn wait_for_removal(
+    local: &mut ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>,
+    device: &str,
+    token: [u8; 32],
+    previous: &Snapshot,
+    ids: &[i32],
+) -> hbb_common::ResultType<Option<Snapshot>> {
+    let result = time::timeout(Duration::from_secs(1), async {
+        loop {
+            let Some(snapshot) = account_snapshot(local, device, token).await? else {
+                return Ok(None);
+            };
+            if snapshot.instance != previous.instance {
+                return Ok(None);
+            }
+            if snapshot
+                .sessions
+                .iter()
+                .all(|session| !ids.contains(&session.id))
+            {
+                return Ok(Some(snapshot));
+            }
+            time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    result.unwrap_or(Ok(None))
 }
 
 pub(super) async fn run() {
@@ -236,8 +308,10 @@ pub(super) async fn run() {
         }
         if let Some(next) = next_config {
             let reporter = reporter.get_or_insert_with(|| Reporter::new(next));
-            if let Err(err) = reporter.step(client(&reporter.config)).await {
-                log::trace!("MyDesk remote sessions exchange failed: {err}");
+            match reporter.step(client(&reporter.config)).await {
+                Ok(true) => interval.reset_immediately(),
+                Ok(false) => {}
+                Err(err) => log::trace!("MyDesk remote sessions exchange failed: {err}"),
             }
         }
     }

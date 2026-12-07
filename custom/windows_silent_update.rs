@@ -5,7 +5,7 @@ use super::{
 use crate::{
     ipc::{self, Data},
     updater::cc::{
-        current_version, download_windows_asset,
+        current_version, download_windows_asset, CACHE_PREFIX,
         windows_validation::{safe_quoted_path, validate_request, MsiIdentity, Reply, Request},
     },
 };
@@ -34,7 +34,7 @@ use windows::{
             Authorization::{
                 ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
             },
-            PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+            ImpersonateLoggedOnUser, RevertToSelf, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
         },
         Storage::FileSystem::{
             CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
@@ -42,6 +42,7 @@ use windows::{
         },
         System::{
             ApplicationInstallationAndServicing::*,
+            Com::CoTaskMemFree,
             Diagnostics::Debug::{ImageEnumerateCertificates, CERT_SECTION_TYPE_ANY},
             Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
             RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken},
@@ -51,6 +52,7 @@ use windows::{
                 CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
             },
         },
+        UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
     },
 };
 
@@ -228,7 +230,9 @@ fn prepare(
     sweep_stale_stages(&root, 1, Duration::from_secs(60 * 60));
     let stage = Stage::new(&root)?;
     let package = stage.path.join(PACKAGE);
-    download_windows_asset(version, &package)?;
+    download_windows_asset(version, &package, |filename, size| {
+        open_cached_msi(console, peer, filename, size)
+    })?;
     let candidate = read_identity(&package)?;
     candidate.verify_upgrade(&installed, version)?;
     let shell = system.join(POWERSHELL);
@@ -297,6 +301,64 @@ fn prepare(
         prepared.stage.path.join(RESULT).display()
     );
     Ok(prepared)
+}
+
+fn open_cached_msi(console: u32, peer: u32, filename: &str, size: u64) -> Option<File> {
+    struct Impersonation;
+    impl Drop for Impersonation {
+        fn drop(&mut self) {
+            if unsafe { RevertToSelf() }.is_err() {
+                log::error!("Windows update could not end user impersonation");
+                std::process::abort();
+            }
+        }
+    }
+
+    let mut token = HANDLE::default();
+    unsafe { WTSQueryUserToken(console, &mut token) }.ok()?;
+    let _token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    // Open the console user's cache with that user's rights. Only the verified
+    // copy in the private SYSTEM staging directory will be passed to MSI.
+    unsafe { ImpersonateLoggedOnUser(token) }.ok()?;
+    let _impersonation = Impersonation;
+    let roaming = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, Some(token))
+    }
+    .ok()?;
+    let home = unsafe { roaming.to_string() };
+    unsafe { CoTaskMemFree(Some(roaming.0.cast())) };
+    let root = PathBuf::from(home.ok()?)
+        .join(crate::get_app_name())
+        .join("config")
+        .join("mydesk-update-cache");
+    let prefix = format!("{CACHE_PREFIX}{peer}-");
+    for entry in fs::read_dir(root).ok()?.take(128).flatten() {
+        let name = entry.file_name();
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            || !name
+                .to_str()
+                .and_then(|name| name.strip_prefix(&prefix))
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        {
+            continue;
+        }
+        let Ok(file) = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(entry.path().join(filename))
+        else {
+            continue;
+        };
+        if file.metadata().is_ok_and(|metadata| {
+            metadata.is_file()
+                && metadata.len() == size
+                && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+        }) {
+            return Some(file);
+        }
+    }
+    None
 }
 
 fn printer_installed() -> bool {
@@ -941,8 +1003,8 @@ if ($old) { $null = $old.Handle }
 if (!$done.WaitOne(1200000)) { exit 1 }
 if ($old -and !$old.WaitForExit(15000)) { exit 1 }
 $directory = [IO.Path]::GetDirectoryName($exe)
-Start-Process -FilePath $exe -WorkingDirectory $directory -ArgumentList '--tray'
 Start-Process -FilePath $exe -WorkingDirectory $directory
+Start-Process -FilePath $exe -WorkingDirectory $directory -ArgumentList '--tray'
 "#;
 
 #[cfg(test)]

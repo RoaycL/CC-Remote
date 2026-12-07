@@ -164,7 +164,7 @@ async fn capability() -> bool {
         *CAPABLE.get_or_init(|| {
             installed_service()
                 .and_then(|_| codesign(&["--display", "--verbose=4"], &installed()))
-                .and_then(|signature| validation::team_id(&signature).map(|_| ()))
+                .and_then(|signature| validation::signing_team(&signature).map(|_| ()))
                 .is_ok()
         })
     })
@@ -422,7 +422,7 @@ fn verify_candidate(
     let old_details = codesign(&["--display", "--verbose=4"], &old)?;
     let new_details = codesign(&["--display", "--verbose=4"], &candidate)?;
     ensure!(
-        validation::team_id(&new_details)? == validation::team_id(&old_details)?,
+        validation::signing_team(&new_details)? == validation::signing_team(&old_details)?,
         "Update signing Team ID changed"
     );
     let requirement = codesign(&["--display", "-r-"], &old)?;
@@ -523,16 +523,12 @@ async fn restart_jobs(agent: &str, daemon: &str, uid: u32) -> ResultType<()> {
     let (agent_pid, daemon_pid) = (agent_pid?, daemon_pid?);
     timeout(RESTART_WAIT, async {
         loop {
-            if ipc::connect_for_uid(IPC_MS, uid, "")
-                .await
-                .ok()
-                .and_then(|conn| conn.macos_peer_process())
-                == Some((uid, agent_pid))
-                && ipc::connect_service(IPC_MS)
-                    .await
-                    .ok()
-                    .and_then(|conn| conn.macos_peer_process())
-                    == Some((0, daemon_pid))
+            let (agent, daemon) = tokio::join!(
+                ipc::connect_for_uid(IPC_MS, uid, ""),
+                ipc::connect_service(IPC_MS),
+            );
+            if agent.ok().and_then(|conn| conn.macos_peer_process()) == Some((uid, agent_pid))
+                && daemon.ok().and_then(|conn| conn.macos_peer_process()) == Some((0, daemon_pid))
             {
                 break;
             }

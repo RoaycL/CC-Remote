@@ -142,7 +142,7 @@ private final class MdSwiftBridgeStore: ObservableObject {
                 break
             }
         }
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             DispatchQueue.main.async { [weak self] in self?.queryVisible() }
         }
         self.timer = timer
@@ -194,7 +194,7 @@ private final class MdSwiftBridgeStore: ObservableObject {
 
     private func queryVisible() {
         let now = ProcessInfo.processInfo.systemUptime
-        guard timer != nil, rendezvousOnline, now - lastBatch >= 5 else { return }
+        guard timer != nil, rendezvousOnline, now - lastBatch >= 0.5 else { return }
         var ids: Set<String> = []
         for page in pages.allObjects where page.tracksPeers {
             guard let window = page.window, window.isVisible, !window.isMiniaturized else { continue }

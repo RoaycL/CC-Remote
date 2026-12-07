@@ -80,11 +80,11 @@ class MdDevices extends ChangeNotifier {
     if (!isWeb && !isTest) bind.mainLoadLanPeers();
     _queryOnlines();
     unawaited(refreshAccount());
-    // Online state every 5 s (UU-like latency); the account list every 20 s.
+    // The native worker holds the last presence snapshot open on supported servers.
     var ticks = 0;
-    _onlineTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+    _onlineTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
       _queryOnlines();
-      if (++ticks % 4 == 0) unawaited(refreshAccount());
+      if (++ticks % 40 == 0) unawaited(refreshAccount());
     });
   }
 
@@ -200,7 +200,7 @@ class MdDevices extends ChangeNotifier {
   }
 
   void _queryOnlines() {
-    final ids = all.map((e) => e.id).toSet().toList(growable: false);
+    final ids = all.map((e) => e.id).toSet().toList(growable: false)..sort();
     if (ids.isNotEmpty) bind.queryOnlines(ids: ids);
   }
 

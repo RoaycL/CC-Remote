@@ -1,120 +1,112 @@
-// MyDesk (UU Remote): the Windows tray's 退出 ends this run only. The service
-// is stopped, never removed, and its `stop-service` option is left alone, so
-// it is still an automatic service: the next boot, or opening the app again
-// (start_stopped_service), brings the device back online.
+use crate::ipc::{self, Data};
+use hbb_common::{bail, log, tokio, ResultType};
+use std::time::Duration;
 
-use hbb_common::config::{Config, LocalConfig};
-use windows_service::{
-    service::{ServiceAccess, ServiceState},
-    service_manager::{ServiceManager, ServiceManagerAccess},
-};
-
-/// Set (user config) once 退出 stopped the service; only then does the next
-/// launch start it again. Cleared when the service is back.
-const PAUSED_FOR_RUN: &str = "md-paused-for-run";
-
-fn set_paused_for_run(paused: bool) {
-    LocalConfig::set_option(
-        PAUSED_FOR_RUN.to_owned(),
-        if paused { "Y" } else { "" }.to_owned(),
-    );
+#[tokio::main(flavor = "current_thread")]
+async fn set_host_paused(paused: bool) -> ResultType<()> {
+    const CONNECT_TIMEOUT_MS: u64 = 1_000;
+    const REPLY_TIMEOUT_MS: u64 = 6_000;
+    let mut service = ipc::connect_service(CONNECT_TIMEOUT_MS).await?;
+    service.send(&Data::MyDeskHostPause(paused)).await?;
+    if !matches!(
+        service.next_timeout(REPLY_TIMEOUT_MS).await?,
+        Some(Data::MyDeskHostPauseReply(true))
+    ) {
+        bail!("The CC-Remote service did not acknowledge the hosting change");
+    }
+    Ok(())
 }
 
-fn service_state() -> Option<ServiceState> {
-    ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .and_then(|manager| {
-            manager.open_service(crate::get_app_name(), ServiceAccess::QUERY_STATUS)
-        })
-        .and_then(|service| service.query_status())
-        .ok()
-        .map(|status| status.current_state)
-}
-
-/// Batch lines that wait (up to ~30 s) until `sc query` reports [state],
-/// failing the elevated script otherwise. State names are not localized.
-fn wait_for(app_name: &str, state: &str) -> String {
-    format!(
-        "set \"MD_WAIT=0\"\r\n\
-         :md_wait_{state}\r\n\
-         sc query {app_name} | find \"{state}\" > nul && goto :md_done_{state}\r\n\
-         set /a MD_WAIT+=1\r\n\
-         if %MD_WAIT% GEQ 30 exit /b 1\r\n\
-         ping -n 2 127.0.0.1 > nul\r\n\
-         goto :md_wait_{state}\r\n\
-         :md_done_{state}\r\n"
-    )
-}
-
-/// Stops the service, waits until it has stopped (so it can finish its own
-/// cleanup), then closes the other CC-Remote processes of this session (UI
-/// windows, sessions, helpers), all behind one UAC prompt. False when the
-/// prompt was cancelled or the service did not stop; the tray then stays.
 pub fn quit_for_now() -> bool {
-    if !super::is_installed_daemon() {
+    if super::is_self_service_running() {
+        if let Err(err) = set_host_paused(true) {
+            log::warn!("Could not pause hosting on tray quit: {err:#}");
+            return false;
+        }
+    }
+    close_session_apps();
+    true
+}
+
+pub fn resume_hosting() {
+    if super::is_cur_exe_the_installed() && super::is_self_service_running() {
+        if let Err(err) = set_host_paused(false) {
+            log::warn!("Could not resume hosting on launch: {err:#}");
+        }
+    }
+}
+
+/// The tray is a separate process. Close only the same user's application
+/// processes from the installed executable in this session.
+fn close_session_apps() {
+    let Some(session) = super::get_current_process_session_id() else {
+        log::warn!("Tray quit: cannot identify this session");
+        return;
+    };
+    let pid = super::get_current_pid();
+    let system = super::System::new_all();
+    let Some(tray) = system.process((pid as usize).into()) else {
+        return;
+    };
+    let Some(user) = tray.user_id() else {
+        return;
+    };
+    let exe = tray.exe();
+    if exe.as_os_str().is_empty() {
+        return;
+    }
+    for process in system.processes().values() {
+        if process.pid().as_u32() != pid
+            && process.exe() == exe
+            && process.user_id() == Some(user)
+            && super::get_session_id_of_process(process.pid().as_u32()) == Some(session)
+            && !process.kill()
+        {
+            log::warn!("Could not close CC-Remote process {}", process.pid());
+        }
+    }
+}
+
+/// Use the existing worker shutdown path, then wait for its handle to be
+/// signaled before allowing the tray to disappear.
+pub(super) async fn stop_host(process: super::HANDLE) -> bool {
+    use super::{GetExitCodeProcess, STILL_ACTIVE, TRUE};
+    let stopped = || {
+        let mut code = 0;
+        unsafe { GetExitCodeProcess(process, &mut code) == TRUE && code != STILL_ACTIVE }
+    };
+    if process.is_null() || stopped() {
         return true;
     }
-    let Some(session) = super::get_current_process_session_id() else {
-        hbb_common::log::warn!("Tray quit: cannot identify this session");
-        return false;
+    let send = async {
+        ipc::connect(1000, "")
+            .await?
+            .send(&Data::MyDeskHostQuit)
+            .await
     };
-    let app_name = crate::get_app_name();
-    let cmds = format!(
-        "sc stop {app_name} > nul 2>&1\r\n\
-         {wait}\
-         taskkill /F /IM {broker} /FI \"SESSION eq {session}\" > nul 2>&1\r\n\
-         taskkill /F /IM {app_name}.exe /FI \"PID ne {pid}\" /FI \"SESSION eq {session}\" > nul 2>&1",
-        wait = wait_for(&app_name, "STOPPED"),
-        broker = super::WIN_TOPMOST_INJECTED_PROCESS_EXE,
-        pid = super::get_current_pid(),
-    );
-    match super::run_cmds(cmds, false, "quit") {
-        Ok(()) => {
-            set_paused_for_run(true);
-            true
-        }
-        Err(err) => {
-            hbb_common::log::warn!("Tray quit did not stop the service: {err:#}");
-            false
-        }
+    if let Err(err) = send.await {
+        log::warn!("Could not request Windows worker shutdown: {err:#}");
+        return stopped();
     }
-}
-
-/// On a main-window launch: starts the service again when the tray's 退出
-/// stopped it, and waits until it runs (so this window connects to it rather
-/// than serving on its own). Only a pause the tray recorded is undone;
-/// Settings' switch (`stop-service` = Y) keeps it off, and only the installed
-/// app does this. A cancelled prompt keeps the mark, so the next launch asks
-/// again.
-pub fn start_stopped_service() {
-    if LocalConfig::get_option(PAUSED_FOR_RUN) != "Y" {
-        return;
-    }
-    if Config::get_option("stop-service") == "Y"
-        || !crate::platform::is_cur_exe_the_installed()
-        || !super::is_installed_daemon()
+    let wait = || async {
+        while !stopped() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    if tokio::time::timeout(Duration::from_millis(1200), wait())
+        .await
+        .is_ok()
     {
-        set_paused_for_run(false);
-        return;
+        return true;
     }
-    match service_state() {
-        Some(ServiceState::Stopped) => {}
-        // Back already (the next boot started it).
-        Some(ServiceState::Running) | Some(ServiceState::StartPending) => {
-            set_paused_for_run(false);
-            return;
-        }
-        // Stopping, paused or unknown (an installer may be at work): leave it.
-        _ => return,
+    // A mixed-version worker may still understand only the old close command.
+    if let Err(err) = super::send_close_async("").await {
+        log::warn!("Could not request legacy Windows worker shutdown: {err:#}");
+        return stopped();
     }
-    let app_name = crate::get_app_name();
-    let cmds = format!(
-        "sc start {app_name} > nul 2>&1\r\n{}",
-        wait_for(&app_name, "RUNNING")
-    );
-    match super::run_cmds(cmds, false, "start service") {
-        Ok(()) => set_paused_for_run(false),
-        Err(err) => hbb_common::log::warn!("Could not start the stopped service: {err:#}"),
-    }
+    tokio::time::timeout(Duration::from_secs(2), wait())
+        .await
+        .is_ok()
 }
 
 /// Asks this session's main window to run a tray action

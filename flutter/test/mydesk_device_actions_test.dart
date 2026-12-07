@@ -9,7 +9,11 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/mydesk/devices/device_actions.dart';
 import 'package:flutter_hbb/mydesk/home.dart';
+import 'package:flutter_hbb/mydesk/pages/assist_page.dart';
+import 'package:flutter_hbb/mydesk/pages/device_page.dart';
+import 'package:flutter_hbb/mydesk/widgets/open_icon.dart';
 import 'package:flutter_hbb/mydesk/widgets/sidebar.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _ActionsBinding extends Fake implements RustdeskImpl {
@@ -29,6 +33,28 @@ class _ActionsBinding extends Fake implements RustdeskImpl {
 
   @override
   bool isOutgoingOnly({dynamic hint}) => false;
+
+  @override
+  bool mainIsInstalled({dynamic hint}) => false;
+
+  @override
+  String mainGetBuildinOption({required String key, dynamic hint}) => 'Y';
+
+  @override
+  Future<String> mainGetOption({required String key, dynamic hint}) async => '';
+
+  @override
+  String mainGetOptionSync({required String key, dynamic hint}) => '';
+
+  @override
+  Future<String> mainGetLangs({dynamic hint}) async => '[]';
+
+  @override
+  Future<List<String>> mainGetSocks({dynamic hint}) async => [];
+
+  @override
+  Future<String> mainGetCommon({required String key, dynamic hint}) async =>
+      key == 'is-remote-modify-enabled-by-control-permissions' ? 'true' : '';
 
   @override
   bool isDisableAb({dynamic hint}) => true;
@@ -187,6 +213,36 @@ void main() {
     expect(offline.fontWeight, online.fontWeight);
     expect(offline.color, isNot(online.color));
   }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+  testWidgets('showing the verification code keeps the controls in place',
+      (tester) async {
+    gFFI.serverModel.serverPasswd.text = 'w2yuV7ANB4';
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: AssistPage())),
+    );
+    await tester.pump(const Duration(milliseconds: 1));
+    final share = find.text('复制并分享');
+    final initial = tester.getTopLeft(share);
+    await tester.tap(find.byIcon(Icons.visibility_outlined));
+    await tester.pump();
+    expect(find.text('••••••'), findsOneWidget);
+    expect(tester.getTopLeft(share), initial);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
+  });
+
+  testWidgets('the more tools glyph uses the same size as the other tools',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: DevicePage(peer: _peer('101'))),
+    ));
+    Size iconSize(IconData icon) => tester.getSize(find.descendant(
+          of: find.byWidgetPredicate((w) => w is MdOpenIcon && w.icon == icon),
+          matching: find.byType(SvgPicture),
+        ));
+    expect(iconSize(Icons.grid_view_outlined),
+        iconSize(Icons.drive_folder_upload_outlined));
+  });
 
   test('tool support matrix across host and peer platforms', () {
     final winPeer = _peer('101', platform: kPeerPlatformWindows, online: true);

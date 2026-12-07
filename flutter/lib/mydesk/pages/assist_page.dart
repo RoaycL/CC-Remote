@@ -367,10 +367,15 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
           Row(
             children: [
               Flexible(
-                child: Text(shownCode,
-                    softWrap: false,
-                    overflow: TextOverflow.fade,
-                    style: MdText.big),
+                child: SizedBox(
+                  width: 146,
+                  height: 30,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text(shownCode, maxLines: 1, style: MdText.big),
+                  ),
+                ),
               ),
               const SizedBox(width: 8),
               _IconBtn(

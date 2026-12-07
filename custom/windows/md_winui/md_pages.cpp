@@ -1971,12 +1971,19 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
       std::string hide_tip = dev->GetString("hide");
       auto code_tb = MakeText(g_pages.assist_show_code ? raw_code : kMaskDots,
                               24.0, kWeightBold, kColorTextPrimary);
-      code_tb.MaxWidth(175.0);
       code_tb.MaxLines(1);
-      code_tb.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
       code_tb.IsTextSelectionEnabled(g_pages.assist_show_code);
-      code_tb.Margin(MUX::Thickness{0, 0, 8, 0});
-      val_row.Children().Append(code_tb);
+      MUXC::Viewbox code_fit;
+      code_fit.Stretch(MUXMedia::Stretch::Uniform);
+      code_fit.StretchDirection(MUXC::StretchDirection::DownOnly);
+      code_fit.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+      code_fit.Child(code_tb);
+      MUXC::Grid code_slot;
+      code_slot.Width(146.0);
+      code_slot.Height(30.0);
+      code_slot.Margin(MUX::Thickness{0, 0, 8, 0});
+      code_slot.Children().Append(code_fit);
+      val_row.Children().Append(code_slot);
 
       MUXC::Button eye_btn;
       eye_btn.Width(28.0);

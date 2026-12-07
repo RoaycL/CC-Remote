@@ -180,7 +180,7 @@ class MdShell {
 
   /// Prepares each Windows preview variant once per wallpaper revision.
   static String? wallpaperPreview(String name, String key, Uint8List bytes) {
-    if (available != true || !isWindows) return null;
+    if (available != true) return null;
     final previewName = '$name-preview';
     final previewKey = '$key-preview';
     if (_previewKeys[previewName] != previewKey) {
@@ -199,11 +199,14 @@ class MdShell {
         _previewKeys.remove(name);
         return;
       }
-      await mdNativeCall('shellImage', {
+      final accepted = await mdNativeCall<bool>('shellImage', {
         'key': key,
         'name': name,
         'bytes': preview,
       });
+      if (accepted != true && _previewKeys[name] == key) {
+        _previewKeys.remove(name);
+      }
     } catch (error) {
       if (_previewKeys[name] == key) _previewKeys.remove(name);
       debugPrint('Unable to blur the device preview: $error');

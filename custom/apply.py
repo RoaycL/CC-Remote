@@ -3711,10 +3711,21 @@ def patch_updater(overlay):
                     "    Ok(())\n}\n\nfn update_from_verified_dmg(")
     # The update's own quit never asks to pause the service (MdQuit).
     quit_update = "    extern \"C\" { fn QuitCcUpdateGuiOnMainThread(); }\n"
+    cc_update_with_fallback = cc_update.replace(
+        quit_update, "    service_recovery::mark_programmatic_quit(); // MYDESK\n" + quit_update)
+    silent_only = cc_update_with_fallback.replace(
+        '    let source = verified_dmg_update_source(&verified)?;\n'
+        '    if silent_update::try_dmg(verified_dmg_path(&verified)?, confirmed)? {\n'
+        '        silent_update::open_updated_app();\n'
+        '    } else {\n'
+        '        update_me_from_source_with_policy(source, Some(confirmed))?;\n'
+        '    }\n',
+        '    if !silent_update::try_dmg(verified_dmg_path(&verified)?, confirmed)? {\n'
+        '        bail!("Silent macOS update is unavailable");\n'
+        '    }\n'
+        '    silent_update::open_updated_app();\n')
     overlay.literal(macos, "explicit macOS release update", "fn update_from_verified_dmg(",
-                    cc_update.replace(quit_update,
-                                      "    service_recovery::mark_programmatic_quit(); // MYDESK\n" + quit_update),
-                    previous=cc_update)
+                    silent_only, previous=(cc_update_with_fallback, cc_update))
     overlay.literal("src/platform/macos.mm", "terminate CC update GUI on AppKit thread",
                     'extern "C" bool MacCheckAdminAuthorization() {',
                     'extern "C" void QuitCcUpdateGuiOnMainThread() {\n'
@@ -4024,10 +4035,72 @@ def patch_windows_tray(overlay):
     core = "src/core_main.rs"
     anchor = ("        #[cfg(target_os = \"windows\")]\n"
               "        let should_check_start_tray = crate::platform::is_self_service_running()\n")
-    overlay.literal(core, "restart a service the tray's quit stopped", anchor,
-        "        // MYDESK: opening the app again undoes the tray's 退出.\n"
-        "        #[cfg(target_os = \"windows\")]\n"
-        "        crate::platform::windows::md_tray::start_stopped_service();\n" + anchor)
+    resume = ("        // MYDESK: opening the app again undoes the tray's 退出.\n"
+              "        #[cfg(target_os = \"windows\")]\n")
+    overlay.literal(core, "Resume remote control on Windows launch", anchor,
+        resume + "        crate::platform::windows::md_tray::resume_hosting();\n" + anchor,
+        previous=resume + "        crate::platform::windows::md_tray::start_stopped_service();\n" + anchor)
+    ipc = "src/ipc.rs"
+    anchor = "    OnlineStatus(Option<(i64, bool)>),"
+    # Run after the macOS recovery patch, whose first line is the same anchor.
+    overlay.literal(ipc, "Windows service hosting control", anchor,
+                    '    #[cfg(windows)]\n    MyDeskHostPause(bool),\n'
+                    '    #[cfg(windows)]\n    MyDeskHostPauseReply(bool),\n' + anchor)
+    anchor = '    let mut stored_usid = None;'
+    overlay.literal(windows, "Track tray pause in the Windows service", anchor,
+                    '    let mut host_paused = false;\n' + anchor)
+    anchor = '        if !sids.contains(&session_id) || !is_share_rdp() {'
+    overlay.literal(windows, "Skip session migration while hosting is paused", anchor,
+                    '        if !host_paused && (!sids.contains(&session_id) || !is_share_rdp()) {')
+    anchor = '                            ipc::Data::SAS => {'
+    overlay.literal(windows, "Pause and resume the authorized Windows worker", anchor,
+                    '''                            ipc::Data::MyDeskHostPause(pause) => {
+                                let ok = if pause == host_paused {
+                                    true
+                                } else if pause {
+                                    if md_tray::stop_host(h_process).await {
+                                        if !h_process.is_null() {
+                                            unsafe { CloseHandle(h_process) };
+                                            h_process = NULL;
+                                        }
+                                        host_paused = true;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else if let Some(target) = expected_active_session_id {
+                                    match launch_server(target, false).await {
+                                        Ok(process) if !process.is_null() => {
+                                            h_process = process;
+                                            session_id = target;
+                                            stored_usid = None;
+                                            host_paused = false;
+                                            true
+                                        }
+                                        Ok(_) => false,
+                                        Err(err) => {
+                                            log::warn!("Could not resume remote control: {err:#}");
+                                            false
+                                        }
+                                    }
+                                } else {
+                                    false
+                                };
+                                if let Err(err) = stream.send(&ipc::Data::MyDeskHostPauseReply(ok)).await {
+                                    log::trace!("Could not acknowledge tray hosting change: {err}");
+                                }
+                            }
+''' + anchor)
+    anchor = '                            ipc::Data::UserSid(usid) => {'
+    overlay.literal(windows, "Skip explicit session migration while hosting is paused",
+                    anchor, '                            ipc::Data::UserSid(usid) if !host_paused => {')
+    anchor = '            Err(_) => {\n                // timeout\n                unsafe {'
+    overlay.literal(windows, "Skip worker restart while hosting is paused", anchor,
+                    '            Err(_) if host_paused => {}\n' + anchor)
+    anchor = "            hbb_common::config::PeerConfig::preload_peers();"
+    overlay.literal(core, "Let the installed Windows service own hosting during reopen",
+                    anchor, anchor + '\n            no_server |= crate::platform::is_self_service_running()'
+                    '\n                && crate::platform::is_cur_exe_the_installed();')
     for path, rows in (
         ("src/lang/cn.rs", ('("Show main window", "显示主界面"),', '("Lock now", "安全锁定"),',
                             '("Check for updates", "检查更新"),')),
@@ -4166,10 +4239,7 @@ def patch_macos_appearance(overlay):
 
 
 def patch_macos_quit_for_run(overlay):
-    """⌘Q / Dock quit on macOS ends this run only, like the Windows tray's
-    退出: custom/macos_service_recovery.rs boots the daemon and agent out
-    (MdQuit in custom/macos/md_native.swift asks it), and opening the app
-    again loads them. Quits the app makes itself (quit_gui) are left alone."""
+    """Stop the macOS remote-control worker on a user-initiated quit."""
     mac = "src/platform/macos.rs"
     anchor = ("    unsafe {\n        let () = msg_send!(NSApp(), terminate: nil);\n    };\n}\n\n"
               "pub fn update_me() -> ResultType<()> {\n")
@@ -7005,6 +7075,9 @@ def patch_macos_service_recovery(overlay):
                     f'            let build = {mac}::started_build().map(str::to_owned);\n'
                     '            allow_err!(stream.send(&Data::Config((name, build))).await);\n'
                     '        }\n' + anchor)
+    anchor = '    Config((String, Option<String>)),'
+    overlay.literal(ipc, "macOS user worker quit request and acknowledgement", anchor,
+                    '    #[cfg(target_os = "macos")]\n    MyDeskAgentQuit,\n' + anchor)
     anchor = ('                                    #[cfg(any(target_os = "linux", target_os = "macos"))]\n'
               '                                    if postfix == crate::POSTFIX_SERVICE {')
     overlay.literal(ipc, "Limit the restart reservation to main IPC", anchor,
@@ -7014,6 +7087,14 @@ def patch_macos_service_recovery(overlay):
                     '                                        break;\n'
                     '                                    }\n'
                     + anchor)
+    anchor = ('                                    #[cfg(target_os = "macos")]\n'
+              '                                    if postfix.is_empty() && matches!(&data, Data::MyDeskAgentRestart(None)) {')
+    overlay.literal(ipc, "Limit user worker quit to macOS main IPC", anchor,
+                    '                                    #[cfg(target_os = "macos")]\n'
+                    '                                    if postfix.is_empty() && matches!(&data, Data::MyDeskAgentQuit) {\n'
+                    f'                                        {mac}::quit_agent(&mut stream).await;\n'
+                    '                                        break;\n'
+                    '                                    }\n' + anchor)
     anchor = '    pub(super) fn peer_pid(&self) -> Option<u32> {\n        peer_pid_from_fd(self.inner.get_ref().as_raw_fd())\n    }'
     overlay.literal("src/ipc/auth.rs", "macOS recovery reads kernel peer credentials", anchor,
                     anchor + '''
@@ -8451,6 +8532,86 @@ def patch_crash_restart(overlay):
                     "            callback()\n        }\n    }\n    exit(1);")
 
 
+def patch_graceful_presence(overlay):
+    proto = "libs/hbb_common/protos/rendezvous.proto"
+    anchor = "  repeated string peers = 2;"
+    overlay.literal(proto, "Remember the previous online bitmap", anchor,
+                    anchor + "\n  bytes previous_presence = 100;")
+    anchor = "message OnlineResponse {\n  bytes states = 1;\n}"
+    overlay.literal(proto, "Presence watch capability and quit request", anchor, """message OnlineResponse {
+  bytes states = 1;
+  bool presence_watch = 100;
+}
+
+message PresenceOffline {
+  string id = 1;
+  bytes proof = 2;
+  bool accepted = 3;
+}""")
+    anchor = "    OnlineResponse online_response = 24;"
+    overlay.literal(proto, "Presence offline message", anchor,
+                    anchor + "\n    PresenceOffline presence_offline = 101;")
+    anchor = "mod rendezvous_mediator;"
+    overlay.literal("src/lib.rs", "Add graceful host presence module", anchor,
+                    anchor + '''
+mod md_presence {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/presence.rs"));
+}''')
+    med = "src/rendezvous_mediator.rs"
+    anchor = '                && !crate::platform::installing_service()'
+    overlay.literal(med, "Keep rendezvous registration stopped during quit", anchor,
+                    anchor + '\n                && !crate::md_presence::quitting()')
+    for anchor in (
+        "        // Throttle register_pk when the device is awaiting deployment:",
+        "        let solving = SOLVING_PK_MISMATCH.lock().await;\n        if !(solving.is_empty()",
+    ):
+        overlay.literal(med, "Stop sending authenticated heartbeats on quit", anchor,
+                        """        if crate::md_presence::quitting() {
+            return Ok(());
+        }
+""" + anchor)
+    server = "src/server.rs"
+    anchor = "    let addr = hbb_common::try_into_v4(addr);"
+    overlay.literal(server, "Reject new inputs while the worker quits", anchor,
+                    '''    if crate::md_presence::quitting() {
+        bail!("The remote-control host is quitting");
+    }
+''' + anchor)
+    ipc = "src/ipc.rs"
+    anchor = "    UserSid(Option<u32>),"
+    overlay.literal(ipc, "Windows quit differs from a service restart", anchor,
+                    '    #[cfg(windows)]\n    MyDeskHostQuit,\n' + anchor)
+    anchor = ('                                    #[cfg(target_os = "macos")]\n'
+              '                                    if postfix.is_empty() && matches!(&data, Data::MyDeskAgentQuit) {')
+    overlay.literal(ipc, "Announce offline only on a user-requested Windows quit", anchor,
+                    """                                    #[cfg(windows)]
+                                    if postfix.is_empty() && is_server() && matches!(&data, Data::MyDeskHostQuit) {
+                                        crate::md_presence::announce_quit().await;
+                                        crate::server::input_service::fix_key_down_timeout_at_exit();
+                                        let _ = privacy_mode::turn_off_privacy(0, Some(PrivacyModeState::OffByPeer));
+                                        std::process::exit(0);
+                                    }
+""" + anchor)
+    path = "src/client.rs"
+    anchor = "pub mod peer_online {"
+    overlay.literal(path, "Cache the last presence bitmap for long polling", anchor,
+                    anchor + '''
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/presence_query.rs"));
+''')
+    anchor = "        msg_out.set_online_request(OnlineRequest {\n            id: Config::get_id(),\n            peers: ids.clone(),"
+    overlay.literal(path, "Ask the server to wake when the bitmap changes", anchor,
+                    '''        let query_scope = Config::get_rendezvous_server();
+        let previous_presence = previous_presence(&query_scope, ids).await;
+''' + anchor + "\n            previous_presence,")
+    anchor = "                        let mut onlines = Vec::new();\n                        let mut offlines = Vec::new();"
+    overlay.literal(path, "Store successful presence updates", anchor,
+                    '''                        save_presence(&query_scope, ids, &states, online_response.presence_watch);
+''' + anchor)
+    anchor = "            let query_timeout = std::time::Duration::from_millis(3_000);"
+    overlay.literal(path, "Allow the bounded presence watch to return", anchor,
+                    "            let query_timeout = std::time::Duration::from_millis(4_500);")
+
+
 def patch_fast_presence(overlay):
     # hbbs reports a peer online while its last registration is under 30 s
     # old. Registering every 5 s instead of 15 s makes 上线 appear sooner and,
@@ -8461,6 +8622,14 @@ def patch_fast_presence(overlay):
 
 
 def patch_mydesk_themes(overlay):
+    overlay.literal(
+        CONFIG,
+        "MyDesk desktop view defaults to adaptive scaling",
+        '            #[cfg(not(any(target_os = "android", target_os = "ios")))]\n'
+        '            keys::OPTION_VIEW_STYLE => self.get_string(key, "original", vec!["adaptive"]),',
+        '            #[cfg(not(any(target_os = "android", target_os = "ios")))]\n'
+        '            keys::OPTION_VIEW_STYLE => self.get_string(key, "adaptive", vec!["original"]),',
+    )
     main = "flutter/lib/main.dart"
     anchor = "import 'package:flutter_hbb/common/widgets/overlay.dart';\n"
     overlay.literal(main, "macOS MyDesk theme import", anchor,
@@ -10614,6 +10783,7 @@ def main():
             patch_relay(overlay)
             patch_relay_sync(overlay)
             patch_account_gate(overlay)
+            patch_graceful_presence(overlay)
             patch_relay_handoff(overlay)
             patch_lan(overlay)
             patch_rendezvous_lan(overlay)

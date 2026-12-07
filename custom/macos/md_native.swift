@@ -668,15 +668,8 @@ final class MdNativeAlert: NSObject {
     }
 }
 
-/// ⌘Q / Dock quit ends this run only (UU Remote, like the Windows tray's
-/// 退出): the background service is paused behind one administrator prompt
-/// (custom/macos_service_recovery.rs) and comes back at the next boot or
-/// launch. Logout / restart / shutdown and quits the app makes itself
-/// (updates, uninstall, Flutter's terminate) quit straight away; a cancelled
-/// prompt keeps the app.
-///
-/// The user's quit is cancelled while the prompt is up (no AppKit quit
-/// transaction stays pending), and a fresh one follows once it succeeded.
+/// ⌘Q and Dock Quit wait for the remote-control worker to stop. System
+/// shutdown and app-initiated quits (including updates) use normal termination.
 enum MdQuit {
     private static var pausing = false
     private static var allowsTermination = false

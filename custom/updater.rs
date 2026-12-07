@@ -240,7 +240,11 @@ fn write_windows_asset(reader: impl Read, asset: &Asset, path: &Path) -> ResultT
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn download_windows_asset(requested: &str, path: &Path) -> ResultType<()> {
+pub(crate) fn download_windows_asset(
+    requested: &str,
+    path: &Path,
+    open_cached: impl FnOnce(&str, u64) -> Option<fs::File>,
+) -> ResultType<()> {
     struct TimedDownload(reqwest::blocking::Response, std::time::Instant);
 
     impl Read for TimedDownload {
@@ -260,7 +264,20 @@ pub(crate) fn download_windows_asset(requested: &str, path: &Path) -> ResultType
     if release.version != requested || !release.is_newer_than(current_version())? {
         bail!("The requested release is no longer the latest newer build");
     }
-    let (asset, _) = release.asset("windows", "x86_64")?;
+    let (asset, filename) = release.asset("windows", "x86_64")?;
+    if let Some(cached) = open_cached(filename, asset.size) {
+        match write_windows_asset(cached, asset, path) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                log::debug!("Windows update cache could not be reused: {error:#}");
+                match fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        }
+    }
     let response = client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(30))
@@ -323,7 +340,7 @@ fn remove_download(path: &Path) {
     }
 }
 
-const CACHE_PREFIX: &str = "mydesk-update-";
+pub(crate) const CACHE_PREFIX: &str = "mydesk-update-";
 const OPERATION_LOCK: &str = "mydesk-update-operation.lock";
 
 fn cache_root() -> io::Result<PathBuf> {
@@ -621,27 +638,27 @@ fn install(state: &State, confirmed: bool) -> ResultType<()> {
     if !confirmed && has_active_sessions() {
         bail!("An active session was detected or its state could not be checked");
     }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
         let (asset, _) = release.asset(std::env::consts::OS, std::env::consts::ARCH)?;
         let path = path
             .to_str()
             .ok_or_else(|| hbb_common::anyhow::anyhow!("Invalid update file path"))?;
-        #[cfg(target_os = "macos")]
         return crate::platform::macos::install_cc_update(
             path,
             &asset.sha256,
             asset.size,
             confirmed,
         );
-        #[cfg(target_os = "windows")]
-        {
-            if crate::platform::silent_update::try_install(&release.version, confirmed)? {
-                crate::platform::quit_gui();
-                return Ok(());
-            }
-            return crate::platform::install_cc_update(path, &asset.sha256, confirmed);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = path;
+        if !crate::platform::silent_update::try_install(&release.version, confirmed)? {
+            bail!("Silent Windows update is unavailable");
         }
+        crate::platform::quit_gui();
+        return Ok(());
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -772,7 +789,8 @@ fn run_command(command: &str, background: bool) -> String {
                         .asset(std::env::consts::OS, std::env::consts::ARCH)
                         .ok()
                 });
-                let can_install = newer && asset.is_some() && in_place;
+                let eligible = newer && asset.is_some() && in_place;
+                let can_install = eligible && silent_available();
                 let same_release =
                     state
                         .release
@@ -781,7 +799,7 @@ fn run_command(command: &str, background: bool) -> String {
                         .is_some_and(|(old, next)| {
                             old.version == next.version && old.assets == next.assets
                         });
-                if !can_install || (state.release.is_some() && !same_release) {
+                if !eligible || (state.release.is_some() && !same_release) {
                     state.discard_cache();
                 }
                 let ready = match root.as_ref().zip(asset) {
@@ -809,7 +827,7 @@ fn run_command(command: &str, background: bool) -> String {
                     "publishedAt": release.as_ref().map(|r| &r.published_at),
                     "total": asset.as_ref().map(|(asset, _)| asset.size),
                     "canInstall": can_install,
-                    "silent": can_install && silent_available(),
+                    "silent": can_install,
                 });
                 state.release = release;
                 Ok(result)

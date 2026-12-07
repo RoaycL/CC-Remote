@@ -2881,9 +2881,9 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     private static let h2 = NSFont.systemFont(ofSize: 16, weight: .semibold)
     private static let caption = NSFont.systemFont(ofSize: 12)
 
-    private static func big(_ text: String) -> NSTextField {
+    private static func big(_ text: String, size: CGFloat = 24) -> NSTextField {
         let field = NSTextField(labelWithAttributedString: NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: 24, weight: .bold),
+            .font: NSFont.systemFont(ofSize: size, weight: .bold),
             .foregroundColor: MdShellStyle.text,
             .kern: 0.5,
         ]))
@@ -2977,9 +2977,14 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
         var x = x0
         let rowY: CGFloat = 94
         if device["temp"] as? Bool == true {
-            let code = Self.big(showCode ? device["code"] as? String ?? "" : "••••••")
-            let codeWidth = min(ceil(code.fittingSize.width) + 2, width - 20 - x0 - 150)
-            code.frame = NSRect(x: x, y: rowY, width: max(0, codeWidth), height: 30)
+            let rawCode = device["code"] as? String ?? ""
+            let mask = "••••••"
+            let codeWidth = max(0, min(146, width - 20 - x0 - 150))
+            let naturalWidth = max(Self.big(rawCode).fittingSize.width, Self.big(mask).fittingSize.width)
+            let size = max(10, min(24, 24 * (codeWidth - 2) / naturalWidth))
+            let code = Self.big(showCode ? rawCode : mask, size: size)
+            code.lineBreakMode = .byTruncatingTail
+            code.frame = NSRect(x: x, y: rowY, width: codeWidth, height: 30)
             card.addSubview(code)
             x = code.frame.maxX + 8
             let eye = MdIconButton(symbol: showCode ? "eye" : "eye.slash", size: 14, tint: MdShellStyle.textSecondary,
