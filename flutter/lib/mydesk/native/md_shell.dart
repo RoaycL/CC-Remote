@@ -207,7 +207,7 @@ class MdShellRouteObserver extends NavigatorObserver {
 
   /// Overlay entries do not produce navigator route callbacks.
   Future<T> withFormOverlay<T>(Future<T> Function() show) async {
-    if (!MdShell.active.value) return show();
+    if (MdShell.available == false) return show();
     _formOverlays++;
     _changed();
     try {
@@ -220,9 +220,7 @@ class MdShellRouteObserver extends NavigatorObserver {
 
   /// An overlay dialog (OverlayDialogManager) is up until [done] completes.
   void trackOverlay(Future<Object?> done) {
-    if (!MdShell.active.value && (!isWindows || MdShell.available == false)) {
-      return;
-    }
+    if (MdShell.available == false) return;
     _formOverlays++;
     _changed();
     done.then<void>((_) {}, onError: (_) {}).whenComplete(() {

@@ -3457,6 +3457,7 @@ def patch_ui(overlay, brand):
     # windows 40 pt, every 20 pt). Same container trick as Tauri's
     # traffic-light positioning; reapplied whenever AppKit lays the bar out.
     MAIN_WINDOW_SWIFT = "flutter/macos/Runner/MainFlutterWindow.swift"
+    macos_26_guard = "        if #available(macOS 26, *) { return }\n"
     traffic_lights = (
         "// MYDESK_UI: traffic lights centred in the custom title bars.\n"
         "enum MdTrafficLights {\n"
@@ -3476,7 +3477,7 @@ def patch_ui(overlay, brand):
         "    }\n"
         "\n"
         "    static func layout(_ window: NSWindow) {\n"
-        "        if #available(macOS 26, *) { return }\n"
+        f"{macos_26_guard}"
         "        guard window.styleMask.contains(.fullSizeContentView),\n"
         "              !window.styleMask.contains(.fullScreen),\n"
         "              let close = window.standardWindowButton(.closeButton),\n"
@@ -3503,13 +3504,16 @@ def patch_ui(overlay, brand):
     )
     # A window with a toolbar (the main window's empty unified toolbar,
     # custom/macos/md_shell.swift) has AppKit place the buttons itself.
+    traffic_lights_with_toolbar = traffic_lights.replace(
+        "        guard window.styleMask.contains(.fullSizeContentView),\n",
+        "        guard window.toolbar == nil, // MYDESK_UI\n"
+        "              window.styleMask.contains(.fullSizeContentView),\n",
+    )
     overlay.literal(MAIN_WINDOW_SWIFT, "MyDesk UI traffic lights",
                     "class MainFlutterWindow: NSWindow {\n",
-                    traffic_lights.replace(
-                        "        guard window.styleMask.contains(.fullSizeContentView),\n",
-                        "        guard window.toolbar == nil, // MYDESK_UI\n"
-                        "              window.styleMask.contains(.fullSizeContentView),\n"),
-                    previous=traffic_lights)
+                    traffic_lights_with_toolbar,
+                    previous=(traffic_lights, traffic_lights.replace(macos_26_guard, ""),
+                              traffic_lights_with_toolbar.replace(macos_26_guard, "")))
     overlay.literal(
         MAIN_WINDOW_SWIFT, "MyDesk UI traffic lights observer",
         "        _ = MainFlutterWindow.fullscreenObserver\n",
@@ -4479,13 +4483,20 @@ def patch_macos_native(overlay):
     anchor = "    public func setMethodHandler(registrar: FlutterPluginRegistrar) {\n"
     host_channel = ('        let channel = FlutterMethodChannel(name: '
                     '"org.rustdesk.rustdesk/host", binaryMessenger: registrar.messenger)\n')
+    previous_registration = anchor + host_channel + """        MdNative.register(registrar) { [weak self] in // MYDESK_UI
+            if RelativeMouseState.shared.deltaChannel === channel {
+                self?.disableNativeRelativeMouseMode()
+            }
+        }
+"""
     overlay.literal(swift, "MyDesk native bridge registration", anchor + host_channel,
                     anchor + host_channel + """        MdNative.register(registrar, hostChannel: channel) { [weak self, weak channel] in // MYDESK_UI
             if let channel = channel, RelativeMouseState.shared.deltaChannel === channel {
                 self?.disableNativeRelativeMouseMode()
             }
         }
-""", previous=anchor + "        MdNative.register(registrar) // MYDESK_UI\n" + host_channel)
+""", previous=(anchor + "        MdNative.register(registrar) // MYDESK_UI\n" + host_channel,
+               previous_registration))
     overlay.literal(swift, "avoid retaining windows in host handlers",
                     """        channel.setMethodCallHandler({
             (call, result) -> Void in

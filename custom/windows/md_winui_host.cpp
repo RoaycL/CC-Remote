@@ -3180,6 +3180,7 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
   if (!host_hwnd || !IsWindow(host_hwnd)) {
     return false;
   }
+  const ULONGLONG started = GetTickCount64();
   if (!EnsureRuntimeLoaded(app_name, &MdWinuiHost::OnRuntimeEvent)) {
     return false;
   }
@@ -3192,7 +3193,10 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
     rt.main_hwnd = host_hwnd;
   }
 
-  ULONGLONG started = GetTickCount64();
+  if (GetTickCount64() - started >= kNativeAttachBudgetMs) {
+    Shutdown();
+    return false;
+  }
   sidebar_hwnd_ = rt.attach_fn(host_hwnd);
   topbar_hwnd_ = rt.topbar_hwnd_fn();
   page_hwnd_ = rt.page_hwnd_fn();
@@ -3263,6 +3267,7 @@ bool MdWinuiHost::LayoutShell(HWND host_hwnd,
     ShowWindow(sidebar, SW_HIDE);
     ShowWindow(topbar_hwnd_, SW_HIDE);
     ShowWindow(page_hwnd_, SW_HIDE);
+    RuntimeCall("shellUpdate", "{\"on\":false}");
     return false;
   };
   if (!IsWindow(sidebar_hwnd_) || !IsWindow(topbar_hwnd_) ||
