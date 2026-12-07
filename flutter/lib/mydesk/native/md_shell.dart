@@ -76,7 +76,7 @@ class MdShell {
               (await mdNativeCall<bool>('shellSwiftUIAvailable')) ?? false;
         }
         available = ok;
-        active.value = ok;
+        active.value = ok && !isWindows;
         mdNativeToasts = ok && mdNativeToastsAvailable;
         if (ok) {
           // The main window's engine has no other handler on this channel.
@@ -93,6 +93,10 @@ class MdShell {
 
   static Future<Object?> _handle(MethodCall call) async {
     final args = (call.arguments as Map?) ?? const {};
+    if (call.method == 'shellFallback' && isWindows) {
+      _fallBack();
+      return null;
+    }
     if (call.method == 'sheetEvent') {
       _onSheetEvent?.call(
           args['sheet'], args['id'] as String? ?? '', args['value']);
@@ -131,7 +135,12 @@ class MdShell {
     if (encoded == _sent) return;
     _sent = encoded;
     mdNativeCall<bool>('shellUpdate', state).then((ok) {
-      if (ok != true) _fallBack();
+      if (ok != true) {
+        _fallBack();
+      } else if (isWindows && available == true && _sent == encoded) {
+        flutterHidden.value = state['hideFlutter'] == true;
+        if (state['on'] == true) active.value = true;
+      }
     });
   }
 
@@ -145,6 +154,7 @@ class MdShell {
     if (available != true) return;
     _sent = null;
     available = false;
+    flutterHidden.value = false;
     active.value = false;
     mdNativeToasts = false;
     mdNativeResetCapabilities();
