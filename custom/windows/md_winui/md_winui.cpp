@@ -2919,7 +2919,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
         UpdateTopBar(state);
         UpdateNativePage(state);
       } else {
-        OnMainShellDeactivated();
+        OnMainShellDeactivated(state.GetBool("layoutFailed", false));
         UpdateNativePage(MdJsonValue{});
       }
       UpdateDimOverlays();

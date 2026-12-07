@@ -72,4 +72,30 @@ void main() {
     );
     expect(await showing, isFalse);
   }, skip: !Platform.isMacOS);
+
+  test('a sheet that requests fallback reports a shell layout failure',
+      () async {
+    final token = Completer<Object?>();
+    messenger.setMockMethodCallHandler(mdNativeChannel, (call) async {
+      if (call.method == 'sheetShow') {
+        token.complete((call.arguments as Map)['sheet']);
+      }
+      return true;
+    });
+    final showing = MdSheet.show(
+      fallbackOnShellFailure: true,
+      build: () => {},
+      onEvent: (_, __, ___) {},
+    );
+    await messenger.handlePlatformMessage(
+      mdNativeChannel.name,
+      const StandardMethodCodec().encodeMethodCall(MethodCall('sheetEvent', {
+        'sheet': await token.future,
+        'id': '_closed',
+        'value': 'shellLayoutFailed',
+      })),
+      (_) {},
+    );
+    expect(await showing, isFalse);
+  }, skip: !Platform.isMacOS);
 }

@@ -224,7 +224,7 @@ bool IsWindowModalAlertOpen(HWND owner_hwnd);
 bool IsAnyDialogWindowOpen();
 void CleanupWindowDialogs(HWND owner_hwnd);
 void OnSettingsWindowClosing();
-void OnMainShellDeactivated();
+void OnMainShellDeactivated(bool layout_failed = false);
 void ShutdownDialogs();
 
 // Session-window remote chrome hooks implemented in md_remote_chrome.cpp.

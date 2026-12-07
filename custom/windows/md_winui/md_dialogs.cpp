@@ -4298,7 +4298,8 @@ void OnSettingsWindowClosing() {
   }
 }
 
-void OnMainShellDeactivated() {
+void OnMainShellDeactivated(bool layout_failed) {
+  const char* close_reason = layout_failed ? "\"shellLayoutFailed\"" : "";
   HWND main_hwnd = GetHostHwnd();
   if (!g_toast.on_settings) {
     HideActiveToast();
@@ -4317,7 +4318,7 @@ void OnMainShellDeactivated() {
     slot.has_pending = false;
     slot.pending_state.Clear();
     if (!pending_token.empty()) {
-      EmitSheetEvent(pending_token, "_closed");
+      EmitSheetEvent(pending_token, "_closed", close_reason);
     }
   }
   if (!slot.token.empty() || slot.dialog_showing) {
@@ -4335,7 +4336,7 @@ void OnMainShellDeactivated() {
     }
     ClearSheetControls(slot);
     if (!old_token.empty()) {
-      EmitSheetEvent(old_token, "_closed");
+      EmitSheetEvent(old_token, "_closed", close_reason);
     }
   }
   if (main_hwnd) {

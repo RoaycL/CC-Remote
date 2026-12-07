@@ -19,6 +19,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -781,7 +782,9 @@ bool IsCompatibleWinui(const WinuiRuntime& rt) {
   return ready && *ready && version && *version == MD_WINUI_ABI;
 }
 
-bool EnsureRuntimeLoaded(const wchar_t* app_name, md_winui_event_cb event_cb) {
+bool EnsureRuntimeLoaded(const wchar_t* app_name,
+                         md_winui_event_cb event_cb,
+                         std::optional<ULONGLONG> attach_started = std::nullopt) {
   auto& rt = Runtime();
   if (rt.shutting_down) {
     return false;
@@ -820,7 +823,10 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name, md_winui_event_cb event_cb) {
     }
   }
 
-  ULONGLONG started = GetTickCount64();
+  const ULONGLONG started = attach_started.value_or(GetTickCount64());
+  if (attach_started && GetTickCount64() - started >= kNativeAttachBudgetMs) {
+    return false;
+  }
   rt.module = LoadLibraryExW(dll_path.c_str(), nullptr,
                              LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
                                  LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -857,7 +863,9 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name, md_winui_event_cb event_cb) {
   if (!rt.init_fn || !rt.attach_fn || !rt.topbar_hwnd_fn || !rt.page_hwnd_fn ||
       !rt.layout_fn || !rt.layout_shell_fn || !rt.layout_page_fn ||
       !rt.set_event_callback_fn || !rt.call_fn || !rt.free_fn ||
-      !rt.pretranslate_fn || !rt.shutdown_fn || !IsCompatibleWinui(rt) ||
+      !rt.pretranslate_fn || !rt.shutdown_fn ||
+      (attach_started && GetTickCount64() - started >= kNativeAttachBudgetMs) ||
+      !IsCompatibleWinui(rt) ||
       GetTickCount64() - started >= kNativeAttachBudgetMs) {
     OutputDebugStringA("mydesk: md_winui.dll handshake failed; using Flutter UI.\n");
     FreeLibrary(rt.module);
@@ -3181,7 +3189,7 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
     return false;
   }
   const ULONGLONG started = GetTickCount64();
-  if (!EnsureRuntimeLoaded(app_name, &MdWinuiHost::OnRuntimeEvent)) {
+  if (!EnsureRuntimeLoaded(app_name, &MdWinuiHost::OnRuntimeEvent, started)) {
     return false;
   }
 
@@ -3213,6 +3221,12 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
     AppendJsonEscaped(display_name_utf8, &cfg);
     cfg.push_back('}');
     Call("shellConfig", cfg);
+  }
+  if (GetTickCount64() - started >= kNativeAttachBudgetMs) {
+    OutputDebugStringA(
+        "mydesk: WinUI attach budget exceeded during shell configuration.\n");
+    Shutdown();
+    return false;
   }
 
   shell_active_ = false;
@@ -3267,7 +3281,7 @@ bool MdWinuiHost::LayoutShell(HWND host_hwnd,
     ShowWindow(sidebar, SW_HIDE);
     ShowWindow(topbar_hwnd_, SW_HIDE);
     ShowWindow(page_hwnd_, SW_HIDE);
-    RuntimeCall("shellUpdate", "{\"on\":false}");
+    RuntimeCall("shellUpdate", "{\"on\":false,\"layoutFailed\":true}");
     return false;
   };
   if (!IsWindow(sidebar_hwnd_) || !IsWindow(topbar_hwnd_) ||

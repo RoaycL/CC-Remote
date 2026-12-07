@@ -15,7 +15,7 @@ typedef MdSheetEvent = FutureOr<void> Function(
 
 class MdSheet {
   MdSheet._(this._token, this._build, this._onEvent, this._listen,
-      this._replaceExisting);
+      this._replaceExisting, this._fallbackOnShellFailure);
 
   /// Whether sheets can be tried: on macOS, or on Windows when md_winui.dll
   /// reports sheet support, unless the main window's shell was turned off.
@@ -33,6 +33,7 @@ class MdSheet {
   final MdSheetEvent _onEvent;
   final List<Listenable> _listen;
   final bool _replaceExisting;
+  final bool _fallbackOnShellFailure;
   final _done = Completer<bool>();
   Completer<void>? _event;
 
@@ -64,11 +65,13 @@ class MdSheet {
     List<Listenable> listen = const [],
     bool waitForEventOnClose = false,
     bool replaceExisting = true,
+    bool fallbackOnShellFailure = false,
     void Function(MdSheet sheet)? onCreate,
   }) async {
     if (!available || (!replaceExisting && busy)) return false;
     final sheet = MdSheet._(
-        '$_salt-${++_next}', build, onEvent, listen, replaceExisting);
+        '$_salt-${++_next}', build, onEvent, listen,
+        replaceExisting, fallbackOnShellFailure);
     onCreate?.call(sheet);
     MdShell.listen();
     MdShell.onSheetEvent = _dispatch;
@@ -138,7 +141,9 @@ class MdSheet {
     final sheet = _open;
     if (sheet == null || token != sheet._token) return;
     if (id == '_closed' || id == '_failed') {
-      sheet._finish(shown: id == '_closed');
+      final shellFailed = sheet._fallbackOnShellFailure &&
+          value == 'shellLayoutFailed';
+      sheet._finish(shown: id == '_closed' && !shellFailed);
       return;
     }
     // One click at a time (a save that is still running ignores repeats).

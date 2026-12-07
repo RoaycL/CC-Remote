@@ -23,7 +23,7 @@ Future<bool?> mdLogin() => loginDialog(present: mdPresentLogin);
 Future<bool?> mdPresentLogin(Future<bool?> Function() fallback) async {
   if (MdSheet.available && !MdSheet.busy) {
     final native = await _nativeLogin();
-    if (native.shown) return native.result;
+    if (native.shown || native.result != null) return native.result;
   }
   await MdSheet.waitUntilIdle();
   return MdShellRouteObserver.instance.withFormOverlay(fallback);
@@ -210,6 +210,7 @@ Future<({bool shown, bool? result})> _nativeLogin() async {
 
   final shown = await MdSheet.show(
     replaceExisting: false,
+    fallbackOnShellFailure: true,
     listen: [c],
     build: () =>
         c.pendingStep == null || backRequested ? credentials() : code(),
@@ -279,7 +280,7 @@ Future<({bool shown, bool? result})> _nativeLogin() async {
   );
   try {
     await pendingSubmit;
-    if (shown && result != true) await c.cancel();
+    if (result != true) await c.cancel();
   } finally {
     c.dispose();
   }
