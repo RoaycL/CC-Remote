@@ -308,6 +308,16 @@ def patch_macos_build(overlay, brand):
         project, "PRODUCT_BUNDLE_IDENTIFIER overrides",
         f"PRODUCT_BUNDLE_IDENTIFIER = {PUBLIC_ID};", f"PRODUCT_BUNDLE_IDENTIFIER = {bundle};", 3,
     )
+    weak_frameworks = "-weak_framework SwiftUI -weak_framework Combine"
+    anchor = f"MACOSX_DEPLOYMENT_TARGET = 10.14;\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {bundle};"
+    overlay.literal(project, "weak-link native UI frameworks in Debug and Profile", anchor,
+                    f'MACOSX_DEPLOYMENT_TARGET = 10.14;\n\t\t\t\tOTHER_LDFLAGS = "$(inherited) {weak_frameworks}";\n'
+                    f"\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {bundle};", 2)
+    anchor = f"\t\t\t\t\t/dev/null,\n\t\t\t\t);\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {bundle};"
+    overlay.literal(project, "weak-link native UI frameworks in Release", anchor,
+                    '\t\t\t\t\t/dev/null,\n\t\t\t\t\t"-weak_framework",\n\t\t\t\t\tSwiftUI,\n'
+                    '\t\t\t\t\t"-weak_framework",\n\t\t\t\t\tCombine,\n'
+                    f"\t\t\t\t);\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {bundle};")
     overlay.literal(project, "product reference", "RustDesk.app", f"{name}.app", 4)
     overlay.literal(
         f"{PROJECT}/xcshareddata/xcschemes/Runner.xcscheme", "BuildableName",
@@ -3450,6 +3460,7 @@ def patch_ui(overlay, brand):
         "    }\n"
         "\n"
         "    static func layout(_ window: NSWindow) {\n"
+        "        if #available(macOS 26, *) { return }\n"
         "        guard window.styleMask.contains(.fullSizeContentView),\n"
         "              !window.styleMask.contains(.fullScreen),\n"
         "              let close = window.standardWindowButton(.closeButton),\n"
@@ -4066,6 +4077,18 @@ def patch_macos_appearance(overlay):
                     '''Future<void> updateSystemWindowTheme([ThemeMode? mode]) async {
   if (!isMacOS) return;
   final preference = mode ?? MyTheme.getThemeModePreference();
+  try {
+    MyTheme._macDarkSupported = await RdPlatformChannel.instance
+            .changeSystemWindowTheme(SystemWindowTheme.values.byName(preference.name)) ??
+        false;
+  } on MissingPluginException {
+    MyTheme._macDarkSupported = false;
+  } on PlatformException {
+    MyTheme._macDarkSupported = false;
+  }
+}''', previous='''Future<void> updateSystemWindowTheme([ThemeMode? mode]) async {
+  if (!isMacOS) return;
+  final preference = mode ?? MyTheme.getThemeModePreference();
   MyTheme._macDarkSupported = await RdPlatformChannel.instance
           .changeSystemWindowTheme(SystemWindowTheme.values.byName(preference.name)) ??
       true;
@@ -4400,7 +4423,9 @@ def patch_macos_native(overlay):
     # The main window's content: native sidebar + top bar beside Flutter.
     overlay.literal(swift, "MyDesk native main-window shell",
                     "        self.contentViewController = flutterViewController\n",
-                    "        self.contentViewController = MdShellController.wrap(flutterViewController) // MYDESK_UI\n")
+                    "        MdAppearance.apply()\n"
+                    "        self.contentViewController = MdShellController.wrap(flutterViewController) // MYDESK_UI\n",
+                    previous="        self.contentViewController = MdShellController.wrap(flutterViewController) // MYDESK_UI\n")
     main = "flutter/lib/main.dart"
     # The main window's app (class App), not _runApp's sub-window apps.
     overlay.literal(main, "MyDesk native shell route observer",
@@ -4439,12 +4464,32 @@ def patch_macos_native(overlay):
     host_channel = ('        let channel = FlutterMethodChannel(name: '
                     '"org.rustdesk.rustdesk/host", binaryMessenger: registrar.messenger)\n')
     overlay.literal(swift, "MyDesk native bridge registration", anchor + host_channel,
-                    anchor + host_channel + """        MdNative.register(registrar) { [weak self] in // MYDESK_UI
-            if RelativeMouseState.shared.deltaChannel === channel {
+                    anchor + host_channel + """        MdNative.register(registrar, hostChannel: channel) { [weak self, weak channel] in // MYDESK_UI
+            if let channel = channel, RelativeMouseState.shared.deltaChannel === channel {
                 self?.disableNativeRelativeMouseMode()
             }
         }
 """, previous=anchor + "        MdNative.register(registrar) // MYDESK_UI\n" + host_channel)
+    overlay.literal(swift, "avoid retaining windows in host handlers",
+                    """        channel.setMethodCallHandler({
+            (call, result) -> Void in
+                switch call.method {
+""", """        channel.setMethodCallHandler({ [weak self, weak registrar, weak channel] call, result in
+                guard let self = self, let registrar = registrar, let channel = channel else {
+                    result(FlutterMethodNotImplemented)
+                    return
+                }
+                switch call.method {
+""")
+    anchor = "                    let arg = call.arguments as! [String: Any]\n"
+    overlay.literal(swift, "decode appearance arguments safely", anchor,
+                    '                    let arg = call.arguments as? [String: Any] ?? [:]\n')
+    overlay.literal(swift, "avoid retaining the main window in the multi-window callback",
+                    "        FlutterMultiWindowPlugin.setOnWindowCreatedCallback { controller in\n",
+                    "        FlutterMultiWindowPlugin.setOnWindowCreatedCallback { [weak self] controller in\n")
+    overlay.literal(swift, "register host for each session engine",
+                    '            self.setMethodHandler(registrar: controller.registrar(forPlugin: "RustDeskPlugin"))\n',
+                    '            self?.setMethodHandler(registrar: controller.registrar(forPlugin: "RustDeskPlugin"))\n')
     common = "flutter/lib/common.dart"
     anchor = "import 'package:flutter_hbb/mydesk/widgets/md_legacy_dialog.dart'; // MYDESK_UI\n"
     overlay.literal(common, "MyDesk native dialogs import", anchor,

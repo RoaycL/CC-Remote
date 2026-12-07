@@ -30,7 +30,7 @@ bool _mdNativeFileTransferEnabled() {
         !kUseCompatibleUiMode &&
         bind.mainGetLocalOption(key: _winOption) != 'N';
   }
-  return isMacOS;
+  return isMacOS && mdNativeAvailable;
 }
 
 class MdFileTransferRoutes {

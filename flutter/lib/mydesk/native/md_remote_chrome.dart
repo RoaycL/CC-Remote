@@ -62,7 +62,7 @@ class MdRemoteChrome {
           true;
     } on MissingPluginException {
       // The runner can use the existing Flutter chrome without the channel.
-    } on PlatformException catch (error) {
+    } catch (error) {
       debugPrint('Native remote chrome attach: $error');
     }
     MdRemotePanels.enabled = stateGlobal.nativeRemoteChrome && panels;

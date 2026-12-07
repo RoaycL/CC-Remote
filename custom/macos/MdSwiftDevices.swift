@@ -12,6 +12,7 @@ private final class MdSwiftPage: MdNativePage {
         pageKind = kind
         super.init(frame: .zero)
         let hosting = NSHostingView(rootView: content(self))
+        if #available(macOS 13, *) { hosting.sizingOptions = [] }
         hosting.frame = bounds
         hosting.autoresizingMask = [.width, .height]
         addSubview(hosting)
@@ -91,7 +92,15 @@ private final class MdSwiftBridgeStore: ObservableObject {
     func attach(_ page: MdSwiftPage) {
         guard !pages.contains(page) else { return }
         pages.add(page)
-        if timer == nil { start() }
+        if timer == nil {
+            do {
+                try start()
+            } catch {
+                pages.remove(page)
+                reportFailure(error, to: [page])
+                return
+            }
+        }
         if page.tracksPeers {
             readPeers()
             page.send("reloadLocal")
@@ -109,7 +118,8 @@ private final class MdSwiftBridgeStore: ObservableObject {
         if !statuses.isEmpty { statuses = [:] }
     }
 
-    private func start() {
+    private func start() throws {
+        setOnline(try bridge.onlineState().online)
         bridge.onEvent = { [weak self] event in
             guard let self = self else { return }
             switch event {
@@ -129,12 +139,6 @@ private final class MdSwiftBridgeStore: ObservableObject {
             default:
                 break
             }
-        }
-        do {
-            setOnline(try bridge.onlineState().online)
-        } catch {
-            setOnline(false)
-            NSLog("MyDesk SwiftUI online state: %@", String(describing: error))
         }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             DispatchQueue.main.async { [weak self] in self?.queryVisible() }
@@ -162,7 +166,20 @@ private final class MdSwiftBridgeStore: ObservableObject {
                     if self.favoriteIDs != favoriteIDs { self.favoriteIDs = favoriteIDs }
                 }
             } catch {
-                NSLog("MyDesk SwiftUI peer snapshot: %@", String(describing: error))
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, let timer = self.timer,
+                          ObjectIdentifier(timer) == token else { return }
+                    self.reportFailure(error, to: self.pages.allObjects)
+                }
+            }
+        }
+    }
+
+    private func reportFailure(_ error: Error, to affected: [MdSwiftPage]) {
+        // A page can attach while the shell is applying a Flutter update.
+        DispatchQueue.main.async {
+            for page in affected where page.superview != nil {
+                page.shell?.bridgeFailed(error)
             }
         }
     }

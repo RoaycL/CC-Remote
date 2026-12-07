@@ -77,8 +77,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   void shellOpenSettings();
 
   /// The native sidebar and top bar are on; build only the page body.
-  bool get shellOn => MdShell.available == true &&
-      (!isWindows || MdShell.active.value);
+  bool get shellOn => MdShell.available == true && MdShell.active.value;
 
   /// The page itself is native too (macOS: custom/macos/md_shell.swift;
   /// Windows: custom/windows/md_winui/md_pages.cpp).
@@ -171,8 +170,16 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         _subs.add(value.listen((_) => shellChanged()));
       }
       // The native side rejected the state: rebuild with the Flutter shell.
-      _subs.add(MdShell.active.listen((_) {
-        if (mounted) setState(() {});
+      _subs.add(MdShell.active.listen((on) {
+        if (!mounted) return;
+        if (isMacOS) {
+          if (on) {
+            shellChanged();
+          } else {
+            _showNative(null);
+          }
+        }
+        setState(() {});
       }));
       setState(() {});
       shellChanged();
@@ -202,7 +209,8 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     final hide = native &&
         !routes.blocked &&
         bind.mainGetLocalOption(key: 'md-hide-flutter') != 'N';
-    if (!isWindows) MdShell.flutterHidden.value = hide;
+    // macOS and Windows publish flutterHidden once the native side accepts.
+    if (!isMacOS && !isWindows) MdShell.flutterHidden.value = hide;
     return hide;
   }
 
@@ -225,8 +233,9 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   }
 
   void _report() {
+    if (MdShell.available != true) return;
     final native = shellNativePage(shellNav) && !shellFullWindow;
-    _showNative(native ? mdHomePage(shellNav).page : null);
+    if (shellOn) _showNative(native ? mdHomePage(shellNav).page : null);
     final routes = MdShellRouteObserver.instance;
     if (MdLockNative.showing) {
       // Native lock cover over the whole window (no sidebar or top bar).

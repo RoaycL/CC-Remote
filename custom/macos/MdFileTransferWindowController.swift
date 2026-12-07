@@ -10,9 +10,9 @@ final class MdFileTransferWindowController {
     private let model: MdFileTransferViewModel
     private var host: NSView?
     private var bridgeObserver: UUID?
-    private var closeObserver: NSObjectProtocol?
     private var conflictID: String?
     private var showingFlutter = false
+    private let oldTitle: String
     private let wasMovable: Bool
     private let oldTitleVisibility: NSWindow.TitleVisibility
     private let oldTitlebarTransparency: Bool
@@ -21,25 +21,37 @@ final class MdFileTransferWindowController {
         let channel = FlutterMethodChannel(name: "mydesk/file_transfer",
                                            binaryMessenger: registrar.messenger)
         var controller: MdFileTransferWindowController?
-        channel.setMethodCallHandler { [weak registrar] call, result in
+        let rememberWindow = MdNative.releaseOnClose(registrar) { _ in
+            controller?.detach()
+            controller = nil
+            channel.setMethodCallHandler(nil)
+        }
+        channel.setMethodCallHandler { [weak registrar, weak channel] call, result in
+            guard let channel = channel else { result(nil); return }
+            rememberWindow()
             switch call.method {
             case "available":
                 result((try? MdBridge.shared.fileTransferSessions()) != nil)
             case "attach":
-                guard controller == nil, let view = registrar?.view, let window = view.window,
+                guard controller == nil, let flutterView = registrar?.view, let window = flutterView.window,
+                      let flutter = window.contentViewController as? FlutterViewController,
+                      flutterView === flutter.view || flutterView.isDescendant(of: flutter.view),
                       let args = call.arguments as? [String: Any],
                       let value = args["sessionID"] as? String, let id = UUID(uuidString: value)
                 else { result(false); return }
+                let root = flutter.view
+                guard root.bounds.width > 0, root.bounds.height > 0 else { result(false); return }
                 do {
                     try MdBridge.shared.openFileTransferWindow(id)
                     let made = MdFileTransferWindowController(
                         sessionID: id, window: window, channel: channel, args: args
                     )
-                    controller = made
-                    made.attach(to: view) {
-                        controller?.detach()
-                        controller = nil
+                    guard made.attach(to: root) else {
+                        made.detach()
+                        result(false)
+                        return
                     }
+                    controller = made
                     result(true)
                 } catch {
                     NSLog("Native file transfer initialization: %@", String(describing: error))
@@ -67,6 +79,7 @@ final class MdFileTransferWindowController {
         self.sessionID = sessionID
         self.window = window
         self.channel = channel
+        oldTitle = window.title
         wasMovable = window.isMovable
         oldTitleVisibility = window.titleVisibility
         oldTitlebarTransparency = window.titlebarAppearsTransparent
@@ -74,10 +87,11 @@ final class MdFileTransferWindowController {
         window.title = args["title"] as? String ?? window.title
     }
 
-    private func attach(to view: NSView, close: @escaping () -> Void) {
+    private func attach(to view: NSView) -> Bool {
         let hosted = NSHostingView(rootView: MdSwiftFileTransfer(model: model) {
             [weak self] action in self?.perform(action)
         })
+        if #available(macOS 13, *) { hosted.sizingOptions = [] }
         hosted.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(hosted)
         NSLayoutConstraint.activate([
@@ -87,20 +101,15 @@ final class MdFileTransferWindowController {
             hosted.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
         host = hosted
-        window?.isMovable = true
-        window?.titleVisibility = .visible
-        window?.titlebarAppearsTransparent = false
+        guard let window = window, hosted.window === window else { return false }
+        window.isMovable = true
+        window.titleVisibility = .visible
+        window.titlebarAppearsTransparent = false
         bridgeObserver = MdBridge.shared.addEventObserver { [weak self] in self?.readLocalResult($0) }
-        closeObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification, object: window, queue: .main
-        ) { _ in close() }
+        return true
     }
 
     private func detach() {
-        if let observer = closeObserver {
-            NotificationCenter.default.removeObserver(observer)
-            closeObserver = nil
-        }
         if let observer = bridgeObserver {
             MdBridge.shared.removeEventObserver(observer)
             bridgeObserver = nil
@@ -108,6 +117,7 @@ final class MdFileTransferWindowController {
         dismissConflict()
         host?.removeFromSuperview()
         host = nil
+        window?.title = oldTitle
         window?.isMovable = wasMovable
         window?.titleVisibility = oldTitleVisibility
         window?.titlebarAppearsTransparent = oldTitlebarTransparency
