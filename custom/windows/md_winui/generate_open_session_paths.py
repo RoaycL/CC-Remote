@@ -14,10 +14,11 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE.parents[2] / "flutter/assets/mydesk_icons"
 ICON_NAMES = (
-    "lucide-app-window", "lucide-arrow-right-left", "lucide-box",
+    "cc-platform-apple", "cc-platform-windows",
+    "lucide-app-window", "lucide-arrow-right-left", "lucide-bookmark", "lucide-box",
     "lucide-eye-off", "lucide-image", "lucide-key-round", "lucide-layout-grid",
     "lucide-lock-open", "lucide-log-out", "lucide-maximize", "lucide-minimize",
-    "lucide-monitor", "lucide-sliders-horizontal", "lucide-usb",
+    "lucide-monitor", "lucide-screen-share", "lucide-sliders-horizontal", "lucide-usb",
     "lucide-volume-2", "lucide-zoom-in", "tabler-shield-bolt",
 )
 SCALE = 24

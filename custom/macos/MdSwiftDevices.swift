@@ -399,10 +399,14 @@ private struct MdSwiftDeviceCard: View, Equatable {
     var body: some View {
         HStack(spacing: 6) {
             HStack(spacing: 8) {
-                mdSwiftDeviceGlyph(row.data["symbol"] as? String ?? "desktopcomputer", size: 16, weight: .semibold)
-                    .foregroundColor(.white)
-                    .frame(width: 32, height: 32)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color(MdShellStyle.accent)))
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(Color(online ? MdShellStyle.accent : MdShellStyle.offlineTile))
+                    if let glyph = MdShellStyle.platformGlyph(row.data["symbol"] as? String ?? "desktopcomputer", size: 14) {
+                        Image(nsImage: glyph).renderingMode(.template).foregroundColor(.white)
+                    }
+                }
+                .frame(width: 22, height: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text(name).font(.system(size: 14, weight: .medium))

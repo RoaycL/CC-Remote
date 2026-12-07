@@ -9,6 +9,7 @@ import '../devices/device_actions.dart' show MdTool;
 import '../devices/device_groups.dart'
     show MdDeviceKind, MdDevicePrefs, mdKindOf;
 import '../widgets/device_sheets.dart';
+import '../widgets/device_platform_badge.dart';
 import '../devices.dart';
 import '../theme.dart';
 import '../brand.dart';
@@ -75,6 +76,7 @@ Map<String, Object> mdAllDevicesNative(List<Peer> all) {
                   'name': mdDisplayName(p),
                   'symbol': mdPlatformSymbol(p),
                   'self': p.id == selfId,
+                  'online': p.online || p.id == selfId,
                   if (p.id == selfId) 'tag': tr('本机'),
                   'canConnect': p.id != selfId && p.online,
                   if (swiftUI) ...{
@@ -469,15 +471,7 @@ class _DeviceRowState extends State<_DeviceRow> {
           decoration: mdCard(color: _hover ? MdColors.cardHover : null),
           child: Row(
             children: [
-              Container(
-                width: 32,
-                height: 32,
-                decoration: BoxDecoration(
-                  color: MdColors.accent,
-                  borderRadius: BorderRadius.circular(7),
-                ),
-                child: Icon(mdPlatformIcon(p), size: 18, color: Colors.white),
-              ),
+              MdDevicePlatformBadge(peer: p, inList: true, local: isSelf),
               const SizedBox(width: 8),
               Expanded(
                 child: Row(

@@ -181,15 +181,14 @@ private struct MdSwiftSidebarRow: View {
 
     @ViewBuilder
     private func itemGlyph(kind: String, online: Bool) -> some View {
-        if kind == "grid" {
-            mdSwiftShellGlyph(MdShellStyle.symbol("square.grid.2x2.fill", 17), MdPalette.accentText)
-        } else {
-            let fill = kind == "device" && !online ? MdShellStyle.offlineTile : MdShellStyle.accent
-            let glyph = MdShellStyle.symbol(row.values["symbol"] as? String ?? "desktopcomputer", 11,
-                                            weight: .semibold, fallback: row.values["fallback"] as? String)
+        if kind == "device" {
+            let fill = online ? MdShellStyle.accent : MdShellStyle.offlineTile
+            let glyph = MdShellStyle.platformGlyph(row.values["symbol"] as? String ?? "desktopcomputer", size: 12)
             mdSwiftShellGlyph(glyph, .white)
-                .frame(width: 20, height: 20)
-                .background(RoundedRectangle(cornerRadius: 5).fill(Color(fill)))
+                .frame(width: 18, height: 18)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color(fill)))
+        } else {
+            mdSwiftShellGlyph(MdShellStyle.sidebarActionGlyph(kind, item: row.values), MdPalette.accentText)
         }
     }
 }

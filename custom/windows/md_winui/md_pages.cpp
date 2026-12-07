@@ -1,6 +1,7 @@
 #include "pch.h"
 
 #include "md_winui_internal.h"
+#include "md_open_session_icon.h"
 
 namespace md_winui_internal {
 namespace {
@@ -618,8 +619,15 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
           grid.ColumnDefinitions().Append(gc2);
           grid.ColumnDefinitions().Append(gc3);
 
-          auto tile = MakePlatformTile(
-              row_val.GetString("symbol", "desktopcomputer"), 32.0, 7.0, 16.0);
+          MUXC::Border tile;
+          tile.Width(22.0);
+          tile.Height(22.0);
+          tile.CornerRadius(UniformRadius(5.0));
+          tile.Background(Brush(row_val.GetBool("online", false) ?
+                                kColorAccent : kColorOfflineTile));
+          tile.VerticalAlignment(MUX::VerticalAlignment::Center);
+          tile.Child(MakePlatformGlyph(
+              row_val.GetString("symbol", "desktopcomputer"), 14.0, kColorWhite));
           MUXC::Grid::SetColumn(tile, 0);
 
           MUXC::Grid name_row;

@@ -3,7 +3,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 
 import 'open_icon.dart';
-import 'package:flutter_hbb/models/peer_model.dart';
+import 'device_platform_badge.dart';
 
 import '../devices.dart';
 import '../home.dart';
@@ -64,7 +64,7 @@ class _MdSidebarState extends State<MdSidebar> {
         if (_devicesOpen) ...[
           for (final p in devices.take(_maxSidebarDevices))
             _NavItem(
-              leading: _DeviceIcon(peer: p),
+              leading: MdDevicePlatformBadge(peer: p),
               dot: p.online,
               label: mdDisplayName(p),
               offline: !p.online,
@@ -73,8 +73,7 @@ class _MdSidebarState extends State<MdSidebar> {
               onTap: () => widget.onNavigate(MdNavState(MdNav.device, p.id)),
             ),
           _NavItem(
-            leading:
-                const _TileIcon(icon: Icons.grid_view_rounded, multi: true),
+            leading: const _TileIcon(icon: Icons.grid_view_rounded),
             label: tr('全部设备'),
             selected: s.nav == MdNav.allDevices,
             onTap: () => widget.onNavigate(const MdNavState(MdNav.allDevices)),
@@ -293,43 +292,16 @@ class _NavItemState extends State<_NavItem> {
   }
 }
 
-/// Small rounded blue tile with a white glyph.
+/// Compact, unboxed accent glyph for a sidebar navigation action.
 class _TileIcon extends StatelessWidget {
   final IconData icon;
-  final bool multi;
-  const _TileIcon({required this.icon, this.multi = false});
+  const _TileIcon({required this.icon});
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      // UU: 20 px platform icons.
-      width: 20,
-      height: 20,
-      decoration: BoxDecoration(
-        color: multi ? null : MdColors.accent,
-        borderRadius: BorderRadius.circular(5),
-      ),
-      child: MdOpenIcon(icon,
-          size: multi ? 19 : 13, color: multi ? MdColors.accent : Colors.white),
-    );
-  }
-}
-
-class _DeviceIcon extends StatelessWidget {
-  final Peer peer;
-  const _DeviceIcon({required this.peer});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      // UU: 20 px platform icons.
-      width: 20,
-      height: 20,
-      decoration: BoxDecoration(
-        color: peer.online ? MdColors.accent : MdColors.offlineTile,
-        borderRadius: BorderRadius.circular(5),
-      ),
-      child: MdOpenIcon(mdPlatformIcon(peer), size: 13, color: Colors.white),
+    return SizedBox.square(
+      dimension: 20,
+      child: Center(child: MdOpenIcon(icon, size: 16, color: MdColors.accent)),
     );
   }
 }

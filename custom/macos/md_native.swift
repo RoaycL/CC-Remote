@@ -207,31 +207,35 @@ final class MdNativeMenu: NSObject {
         return shapes
     }()
 
-    private static func setImage(_ item: NSMenuItem, from node: [String: Any]) {
-        if let name = node["openIcon"] as? String, let contours = openIconShapes[name] {
-            let size = NSSize(width: 16, height: 16)
-            let destructive = node["destructive"] as? Bool == true
-            let icon = NSImage(size: size, flipped: true) { rect in
-                guard let context = NSGraphicsContext.current?.cgContext else { return false }
-                let path = CGMutablePath()
-                for contour in contours {
-                    let points = contour.compactMap { point -> CGPoint? in
-                        guard point.count == 2, point.allSatisfy({ $0.isFinite }) else { return nil }
-                        return CGPoint(x: rect.minX + CGFloat(point[0]) * rect.width / 24,
-                                       y: rect.minY + CGFloat(point[1]) * rect.height / 24)
-                    }
-                    guard points.count >= 3 else { continue }
-                    path.addLines(between: points)
-                    path.closeSubpath()
+    static func openIcon(_ name: String, size: CGFloat, destructive: Bool = false) -> NSImage? {
+        guard let contours = openIconShapes[name] else { return nil }
+        let icon = NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let path = CGMutablePath()
+            for contour in contours {
+                let points = contour.compactMap { point -> CGPoint? in
+                    guard point.count == 2, point.allSatisfy({ $0.isFinite }) else { return nil }
+                    return CGPoint(x: rect.minX + CGFloat(point[0]) * rect.width / 24,
+                                   y: rect.minY + CGFloat(point[1]) * rect.height / 24)
                 }
-                context.saveGState()
-                context.setFillColor((destructive ? NSColor.systemRed : NSColor.black).cgColor)
-                context.addPath(path)
-                context.fillPath(using: .evenOdd)
-                context.restoreGState()
-                return true
+                guard points.count >= 3 else { continue }
+                path.addLines(between: points)
+                path.closeSubpath()
             }
-            icon.isTemplate = !destructive
+            context.saveGState()
+            context.setFillColor((destructive ? NSColor.systemRed : NSColor.black).cgColor)
+            context.addPath(path)
+            context.fillPath(using: .evenOdd)
+            context.restoreGState()
+            return true
+        }
+        icon.isTemplate = !destructive
+        return icon
+    }
+
+    private static func setImage(_ item: NSMenuItem, from node: [String: Any]) {
+        if let name = node["openIcon"] as? String,
+           let icon = openIcon(name, size: 16, destructive: node["destructive"] as? Bool == true) {
             item.image = icon
         } else if let symbol = node["symbol"] as? String, #available(macOS 11.0, *) {
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?

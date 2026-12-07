@@ -1085,40 +1085,36 @@ MUX::FrameworkElement BuildSidebarItemIcon(const MdJsonValue& item,
     }
   }
 
-  if (kind == "grid") {
-    MUXC::Border box;
-    box.Width(20.0);
-    box.Height(20.0);
-    box.VerticalAlignment(MUX::VerticalAlignment::Center);
-    MUXC::FontIcon icon;
-    icon.FontFamily(IconFont());
-    icon.Glyph(MdMapSfSymbol("square.grid.2x2.fill"));
-    icon.FontSize(17.0);
-    icon.Foreground(Brush(kColorAccent));
-    icon.HorizontalAlignment(MUX::HorizontalAlignment::Center);
-    icon.VerticalAlignment(MUX::VerticalAlignment::Center);
-    box.Child(icon);
-    return box;
+  MUXC::Grid slot;
+  slot.Width(20.0);
+  slot.Height(20.0);
+  slot.VerticalAlignment(MUX::VerticalAlignment::Center);
+  const auto symbol = item.GetString("symbol", "desktopcomputer");
+  if (kind == "device") {
+    MUXC::Border tile;
+    tile.Width(18.0);
+    tile.Height(18.0);
+    tile.CornerRadius(UniformRadius(4.0));
+    tile.Background(Brush(online ? kColorAccent : kColorOfflineTile));
+    tile.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    tile.VerticalAlignment(MUX::VerticalAlignment::Center);
+    tile.Child(MakePlatformGlyph(symbol, 12.0, kColorWhite));
+    slot.Children().Append(tile);
+  } else {
+    const auto id = item.GetString("id");
+    const auto name = kind == "grid" ? "lucide-layout-grid" :
+        id == "assist" ? "lucide-screen-share" :
+        id == "favorites" ? "lucide-bookmark" : "";
+    if (auto icon = MakeOpenSessionIcon(name, 16.0)) {
+      icon.Foreground(Brush(kColorAccent));
+      icon.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      icon.VerticalAlignment(MUX::VerticalAlignment::Center);
+      slot.Children().Append(icon);
+    } else {
+      slot.Children().Append(MakePlatformGlyph(symbol, 14.0, kColorAccent));
+    }
   }
-
-  MUXC::Border tile;
-  tile.Width(20.0);
-  tile.Height(20.0);
-  tile.CornerRadius(UniformRadius(5.0));
-  tile.Background(
-      Brush((kind == "device" && !online) ? kColorOfflineTile : kColorAccent));
-  tile.VerticalAlignment(MUX::VerticalAlignment::Center);
-
-  MUXC::FontIcon glyph;
-  glyph.FontFamily(IconFont());
-  glyph.Glyph(MdMapSfSymbol(item.GetString("symbol", "desktopcomputer"),
-                            item.GetString("fallback", "desktopcomputer")));
-  glyph.FontSize(12.0);
-  glyph.Foreground(Brush(kColorWhite));
-  glyph.HorizontalAlignment(MUX::HorizontalAlignment::Center);
-  glyph.VerticalAlignment(MUX::VerticalAlignment::Center);
-  tile.Child(glyph);
-  return tile;
+  return slot;
 }
 
 MUX::FrameworkElement BuildControlledBadge(int64_t count,

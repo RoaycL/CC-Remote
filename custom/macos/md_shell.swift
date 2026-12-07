@@ -26,6 +26,29 @@ private enum MdShellStyle {
     static let online = NSColor(md: 0x33DD36)
     static let offlineTile = NSColor(md: 0xB0B3B8)
 
+    static func platformGlyph(_ symbolName: String, size: CGFloat) -> NSImage? {
+        let asset: String?
+        switch symbolName {
+        case "apple.logo": asset = "cc-platform-apple"
+        case "square.grid.2x2.fill": asset = "cc-platform-windows"
+        default: asset = nil
+        }
+        return asset.flatMap { MdNativeMenu.openIcon($0, size: size) }
+            ?? symbol(symbolName, size, weight: .semibold, fallback: "desktopcomputer")
+    }
+
+    static func sidebarActionGlyph(_ kind: String, item: [String: Any]) -> NSImage? {
+        let asset: String?
+        switch item["id"] as? String {
+        case "assist": asset = "lucide-screen-share"
+        case "favorites": asset = "lucide-bookmark"
+        default: asset = kind == "grid" ? "lucide-layout-grid" : nil
+        }
+        let symbolName = item["symbol"] as? String ?? "square.grid.2x2.fill"
+        return asset.flatMap { MdNativeMenu.openIcon($0, size: 16) }
+            ?? symbol(symbolName, 14, weight: .semibold, fallback: item["fallback"] as? String)
+    }
+
     static func symbol(_ name: String, _ size: CGFloat, weight: NSFont.Weight = .regular,
                        fallback: String? = nil) -> NSImage? {
         guard #available(macOS 11.0, *) else { return nil }
@@ -763,29 +786,26 @@ private final class MdItemRow: MdHotView {
         background.paletteBackground = color
     }
 
-    /// UU: 22-point platform tiles at x 42; blue when online, grey when not.
+    /// Keep the leading slot fixed; the compact badge is centered inside.
     private static func icon(_ item: [String: Any], kind: String, online: Bool) -> NSView {
         let frame = NSRect(x: 42, y: 7, width: 22, height: 22)
-        switch kind {
-        case "grid":
+        if kind != "device" {
             let view = NSImageView(frame: frame)
-            view.image = MdShellStyle.symbol("square.grid.2x2.fill", 17)
+            view.image = MdShellStyle.sidebarActionGlyph(kind, item: item)
             view.contentTintColor = MdPalette.accentText
             return view
-        default:
-            let tile = MdPaletteView(frame: frame.insetBy(dx: 1, dy: 1))
-            tile.wantsLayer = true
-            tile.layer?.cornerRadius = 5
-            tile.paletteBackground = (kind == "device" && !online
-                ? MdShellStyle.offlineTile : MdShellStyle.accent)
-            let glyph = NSImageView(frame: NSRect(x: 2, y: 2, width: 16, height: 16))
-            glyph.image = MdShellStyle.symbol(item["symbol"] as? String ?? "desktopcomputer", 11,
-                                              weight: .semibold, fallback: item["fallback"] as? String)
-            glyph.contentTintColor = .white
-            tile.addSubview(glyph)
-            return tile
         }
+        let tile = MdPaletteView(frame: frame.insetBy(dx: 2, dy: 2))
+        tile.wantsLayer = true
+        tile.layer?.cornerRadius = 4
+        tile.paletteBackground = online ? MdShellStyle.accent : MdShellStyle.offlineTile
+        let glyph = NSImageView(frame: NSRect(x: 3, y: 3, width: 12, height: 12))
+        glyph.image = MdShellStyle.platformGlyph(item["symbol"] as? String ?? "desktopcomputer", size: 12)
+        glyph.contentTintColor = .white
+        tile.addSubview(glyph)
+        return tile
     }
+
 }
 
 /// 「被控中」 count next to a device someone is controlling right now.
@@ -1903,13 +1923,12 @@ private final class MdAllDevicesPage: MdScrollPage {
         if row["canConnect"] as? Bool == true {
             card.onDoubleClick = { [weak self] in self?.send("connect", id) }
         }
-        let tile = MdPaletteView(frame: NSRect(x: 16, y: 12, width: 32, height: 32))
+        let tile = MdPaletteView(frame: NSRect(x: 16, y: 17, width: 22, height: 22))
         tile.wantsLayer = true
-        tile.layer?.cornerRadius = 7
-        tile.paletteBackground = MdShellStyle.accent
-        let glyph = NSImageView(frame: NSRect(x: 5, y: 5, width: 22, height: 22))
-        glyph.image = MdShellStyle.symbol(row["symbol"] as? String ?? "desktopcomputer", 16, weight: .semibold,
-                                          fallback: "desktopcomputer")
+        tile.layer?.cornerRadius = 5
+        tile.paletteBackground = row["online"] as? Bool == true ? MdShellStyle.accent : MdShellStyle.offlineTile
+        let glyph = NSImageView(frame: NSRect(x: 4, y: 4, width: 14, height: 14))
+        glyph.image = MdShellStyle.platformGlyph(row["symbol"] as? String ?? "desktopcomputer", size: 14)
         glyph.contentTintColor = .white
         tile.addSubview(glyph)
         card.addSubview(tile)
@@ -1944,7 +1963,7 @@ private final class MdAllDevicesPage: MdScrollPage {
             tagWidth = box.frame.width + 8
         }
         let maxName = width - 68 - 12 - 56 - tagWidth
-        name.frame = NSRect(x: 56, y: 18, width: min(ceil(name.fittingSize.width), maxName), height: 20)
+        name.frame = NSRect(x: 46, y: 18, width: min(ceil(name.fittingSize.width), maxName), height: 20)
         card.addSubview(name)
         if let tag = tag {
             tag.frame.origin.x = name.frame.maxX + 8
