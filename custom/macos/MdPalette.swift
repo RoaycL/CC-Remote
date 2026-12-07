@@ -16,10 +16,10 @@ enum MdAppearance {
             let mode: String
             // Dark is opt-in for now (md-dark-mode=Y): UU ships no dark palette,
             // so ours is unverified against it. Anything else stays light.
-            if try bridge.localOption("md-dark-mode") != "Y" {
-                mode = "light"
+            if let preference = preference {
+                mode = preference
             } else {
-                mode = try preference ?? bridge.localOption("theme")
+                mode = try bridge.localOption("md-dark-mode") == "Y" ? bridge.localOption("theme") : "light"
             }
             switch mode {
             case "light": NSApp.appearance = NSAppearance(named: .aqua)

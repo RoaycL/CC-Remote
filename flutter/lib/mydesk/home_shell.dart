@@ -77,12 +77,12 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   void shellOpenSettings();
 
   /// The native sidebar and top bar are on; build only the page body.
-  bool get shellOn => MdShell.available == true;
+  bool get shellOn => isMacOS ? MdShell.active.value : MdShell.available == true;
 
   /// The page itself is native too (macOS: custom/macos/md_shell.swift;
   /// Windows: custom/windows/md_winui/md_pages.cpp).
   bool shellNativePage(MdNavState s) {
-    if (!shellOn || !(isMacOS || isWindows)) return false;
+    if (MdShell.available != true || !(isMacOS || isWindows)) return false;
     if (isWindows && bind.mainGetLocalOption(key: 'md-hide-flutter') == 'N') {
       return false;
     }
@@ -171,7 +171,14 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       }
       // The native side rejected the state: rebuild with the Flutter shell.
       _subs.add(MdShell.active.listen((on) {
-        if (!on && mounted) setState(() {});
+        if (mounted && (!on || isMacOS)) {
+          if (on) {
+            shellChanged();
+          } else {
+            _showNative(null);
+          }
+          setState(() {});
+        }
       }));
       setState(() {});
       shellChanged();
@@ -201,7 +208,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     final hide = native &&
         !routes.blocked &&
         bind.mainGetLocalOption(key: 'md-hide-flutter') != 'N';
-    MdShell.flutterHidden.value = hide;
+    if (!isMacOS) MdShell.flutterHidden.value = hide;
     return hide;
   }
 
@@ -220,12 +227,13 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
 
   /// Re-sends the state after the current burst of changes.
   void shellChanged() {
-    if (shellOn) _reportUpdate.schedule();
+    if (MdShell.available == true) _reportUpdate.schedule();
   }
 
   void _report() {
+    if (MdShell.available != true) return;
     final native = shellNativePage(shellNav) && !shellFullWindow;
-    _showNative(native ? mdHomePage(shellNav).page : null);
+    if (shellOn) _showNative(native ? mdHomePage(shellNav).page : null);
     final routes = MdShellRouteObserver.instance;
     if (MdLockNative.showing) {
       // Native lock cover over the whole window (no sidebar or top bar).

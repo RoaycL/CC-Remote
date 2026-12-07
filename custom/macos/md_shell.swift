@@ -139,6 +139,9 @@ final class MdShellController: NSViewController {
     fileprivate let pageHost = MdPageHost()
     private var page: MdNativePage?
     private var on = false
+    private var failed = false
+    private weak var shellToolbar: NSToolbar?
+    private let flutterBackground: NSColor?
     /// A full-window native page (lock cover): no sidebar or top bar.
     private var full = false
     private var incomingPage: MdIncomingPage?
@@ -198,11 +201,19 @@ final class MdShellController: NSViewController {
     /// Called from MainFlutterWindow.awakeFromNib in place of using the
     /// FlutterViewController as the window's content directly.
     static func wrap(_ flutter: NSViewController) -> NSViewController {
-        MdShellController(flutter)
+        guard #available(macOS 11, *) else { return flutter }
+        do {
+            guard try MdBridge.shared.localOption("md-native-shell") != "N" else { return flutter }
+            return MdShellController(flutter)
+        } catch {
+            NSLog("MyDesk native shell unavailable: %@", String(describing: error))
+            return flutter
+        }
     }
 
     private init(_ flutter: NSViewController) {
         self.flutter = flutter
+        flutterBackground = (flutter as? FlutterViewController)?.backgroundColor
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -224,6 +235,7 @@ final class MdShellController: NSViewController {
         barLine.paletteBackground = MdShellStyle.divider
         sidebar.shell = self
         bar.shell = self
+        layoutParts()
     }
 
     fileprivate func layoutParts() {
@@ -237,10 +249,11 @@ final class MdShellController: NSViewController {
             pageHost.frame = bounds
             return
         }
-        let side = MdShellStyle.sidebarWidth, top = MdShellStyle.barHeight
+        let side = min(MdShellStyle.sidebarWidth, max(0, bounds.width - 1))
+        let top = min(MdShellStyle.barHeight, max(0, bounds.height - 1))
         sidebar.frame = NSRect(x: 0, y: 0, width: side, height: bounds.height)
-        bar.frame = NSRect(x: side, y: 0, width: bounds.width - side, height: top - 1)
-        barLine.frame = NSRect(x: side, y: top - 1, width: bounds.width - side, height: 1)
+        bar.frame = NSRect(x: side, y: 0, width: bounds.width - side, height: max(0, top - 1))
+        barLine.frame = NSRect(x: side, y: max(0, top - 1), width: bounds.width - side, height: min(1, top))
         let body = NSRect(x: side, y: top, width: bounds.width - side,
                           height: max(0, bounds.height - top))
         flutter.view.frame = incomingExpanded && blocked ? bounds : body
@@ -251,10 +264,35 @@ final class MdShellController: NSViewController {
     /// view above, unless a Flutter dialog/popover (and its barrier) is up.
     fileprivate var passThrough: Bool { on && !pageHost.isHidden && !blocked }
 
-    func update(_ state: [String: Any]?, channel: FlutterMethodChannel) {
+    func update(_ state: [String: Any]?, channel: FlutterMethodChannel) -> Bool {
         self.channel = channel
-        let state = state ?? [:]
+        guard let state = state, let enable = state["on"] as? Bool else {
+            apply([:])
+            return false
+        }
+        if enable {
+            guard !failed, view.window != nil, flutter.view.superview === view,
+                  view.bounds.width > MdShellStyle.sidebarWidth,
+                  view.bounds.height > MdShellStyle.barHeight else {
+                apply([:])
+                return false
+            }
+        }
+        return apply(state)
+    }
+
+    fileprivate func bridgeFailed(_ error: Error) {
+        guard !failed else { return }
+        NSLog("MyDesk native page failed: %@", String(describing: error))
+        failed = true
+        apply([:])
+        channel?.invokeMethod("shellFailed", arguments: nil)
+    }
+
+    @discardableResult
+    private func apply(_ state: [String: Any]) -> Bool {
         let enable = state["on"] as? Bool == true
+        updateToolbar(enabled: enable)
         let cover = enable ? state["full"] as? [String: Any] : nil
         let incoming = (cover?["kind"] as? String == "incoming") ? cover : nil
         let fullPage = incoming == nil ? cover : nil
@@ -288,10 +326,14 @@ final class MdShellController: NSViewController {
         sidebar.dimLayer(dim)
         bar.dimLayer(dim)
         if let incoming = incoming {
-            if wasFull { setPage(nil) }
+            if wasFull { _ = setPage(nil) }
             showIncoming(incoming, opening: incomingChanged, modalChanged: modalChanged)
-        } else {
-            setPage(fullPage ?? (enable ? state["page"] as? [String: Any] : nil))
+        } else if !setPage(fullPage ?? (enable ? state["page"] as? [String: Any] : nil)) {
+            apply([:])
+            return false
+        }
+        if !enable, let background = flutterBackground {
+            (flutter as? FlutterViewController)?.backgroundColor = background
         }
         // Nothing Flutter on screen over a native page: take the transparent
         // view out so clicks, scrolling and cursors reach the native views.
@@ -318,6 +360,28 @@ final class MdShellController: NSViewController {
         if incomingChanged && !dismissImmediately {
             transitionIncoming(incomingExpanded, animated: animateIncoming)
         }
+        return true
+    }
+
+    private func updateToolbar(enabled: Bool) {
+        guard #available(macOS 11, *), let window = view.window else { return }
+        if !enabled {
+            if let toolbar = shellToolbar, window.toolbar === toolbar {
+                window.toolbar = nil
+                window.toolbarStyle = .automatic
+                window.titlebarSeparatorStyle = .automatic
+            }
+            return
+        }
+        guard window.toolbar == nil else { return }
+        let toolbar = NSToolbar(identifier: "md-main")
+        toolbar.allowsUserCustomization = false
+        toolbar.showsBaselineSeparator = false
+        window.toolbar = toolbar
+        shellToolbar = toolbar
+        if #available(macOS 26, *) { window.toolbarStyle = .unifiedCompact }
+        else { window.toolbarStyle = .unified }
+        window.titlebarSeparatorStyle = .none
     }
 
     private func showIncoming(_ state: [String: Any], opening: Bool, modalChanged: Bool) {
@@ -400,15 +464,16 @@ final class MdShellController: NSViewController {
         CATransaction.commit()
     }
 
-    private func setPage(_ state: [String: Any]?) {
-        guard let state = state, let kind = state["kind"] as? String else {
+    private func setPage(_ state: [String: Any]?) -> Bool {
+        guard let state = state else {
             if #available(macOS 11, *), page is MdSwiftPage {
                 page?.removeFromSuperview()
                 page = nil
             }
             pageHost.isHidden = true
-            return
+            return true
         }
+        guard let kind = state["kind"] as? String else { return false }
         let swiftUI = Self.swiftUIPages && state["swiftUI"] != nil
         var replace = page?.kind != kind
         if #available(macOS 11, *), MdSwiftPage.supports(kind) {
@@ -417,7 +482,8 @@ final class MdShellController: NSViewController {
         if replace {
             let previous = page
             let made: MdNativePage
-            if #available(macOS 11, *), swiftUI, let hosted = MdSwiftPage.make(kind) {
+            if #available(macOS 11, *), swiftUI, MdSwiftPage.supports(kind) {
+                guard let hosted = MdSwiftPage.make(kind), !hosted.subviews.isEmpty else { return false }
                 made = hosted
             } else {
                 previous?.removeFromSuperview()
@@ -427,7 +493,8 @@ final class MdShellController: NSViewController {
                 case "assist": made = MdAssistPage()
                 case "account": made = MdAccountPage()
                 case "lock": made = MdLockPage()
-                default: made = MdAllDevicesPage()
+                case "allDevices": made = MdAllDevicesPage()
+                default: return false
                 }
             }
             made.shell = self
@@ -449,6 +516,7 @@ final class MdShellController: NSViewController {
         }
         page?.update(state)
         pageHost.isHidden = false
+        return true
     }
 
     /// The first view under [root] that takes the keyboard (FlutterView).
@@ -472,21 +540,6 @@ final class MdShellController: NSViewController {
 private final class MdShellRoot: NSView {
     weak var controller: MdShellController?
     override var isFlipped: Bool { true }
-    /// UU Mac's main window has an (empty) unified toolbar: AppKit then
-    /// places and draws the traffic lights itself, 52 pt bar, buttons from
-    /// (19, 19), in the system's current style (Liquid Glass on macOS 26).
-    /// Without items the toolbar takes no clicks; the native bar below it
-    /// keeps them.
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        guard #available(macOS 11.0, *), let window = window, window.toolbar == nil else { return }
-        let toolbar = NSToolbar(identifier: "md-main")
-        toolbar.allowsUserCustomization = false
-        toolbar.showsBaselineSeparator = false
-        window.toolbar = toolbar
-        window.toolbarStyle = .unified
-        window.titlebarSeparatorStyle = .none
-    }
     override func layout() {
         super.layout()
         controller?.layoutParts()
@@ -2621,6 +2674,7 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     /// Kept across rebuilds so typing and focus survive state updates.
     private let partnerField = MdCenteredTextField()
     private var connectButton: MdFilledButton?
+    private var rebuildAfterEditing = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -2636,6 +2690,11 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
 
     override func rebuild() {
         let editor = partnerField.currentEditor()
+        if (editor as? NSTextView)?.hasMarkedText() == true {
+            rebuildAfterEditing = true
+            return
+        }
+        rebuildAfterEditing = false
         let selection = editor?.selectedRange
         super.rebuild()
         if editor != nil, window?.makeFirstResponder(partnerField) == true, let range = selection {
@@ -2651,6 +2710,13 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     }
 
     func controlTextDidChange(_ obj: Notification) { updateConnect() }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard rebuildAfterEditing else { return }
+        DispatchQueue.main.async { [weak self] in
+            if let self = self, self.rebuildAfterEditing { self.rebuild() }
+        }
+    }
 
     private func updateConnect() {
         let on = !partnerField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty
@@ -2859,6 +2925,7 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
         let label = MdShellStyle.label(partner["label"] as? String ?? "", Self.caption, MdShellStyle.textSecondary)
         label.frame = NSRect(x: 20, y: 82, width: width - 40, height: 16)
         partnerField.placeholderString = partner["placeholder"] as? String
+        partnerField.setAccessibilityLabel(label.stringValue)
         partnerField.frame = NSRect(x: 20, y: 106, width: 220, height: 30)
         let button = MdFilledButton(partner["connect"] as? String ?? "", height: 30, minWidth: 96, radius: 6)
         button.frame.origin = NSPoint(x: partnerField.frame.maxX + 12, y: 106)
@@ -3248,6 +3315,25 @@ final class MdForm: NSObject, NSTextFieldDelegate {
     /// Per field: its row's "maxLength" (0: none) and whether every edit is
     /// sent as "_field" {id, fields} ("live").
     private var limits: [ObjectIdentifier: (id: String, max: Int, live: Bool)] = [:]
+    private var deferredRender: (() -> Void)?
+
+    func deferRender(in window: NSWindow?, _ render: @escaping () -> Void) -> Bool {
+        guard (window?.firstResponder as? NSTextView)?.hasMarkedText() == true else {
+            deferredRender = nil
+            return false
+        }
+        deferredRender = render
+        return true
+    }
+
+    private func flushRender() {
+        guard deferredRender != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let render = self.deferredRender else { return }
+            self.deferredRender = nil
+            render()
+        }
+    }
     private var actions: [ObjectIdentifier: (id: String, kind: String)] = [:]
     private var hairline: CGFloat = 0.5
     /// Width of the field labels in the group being laid out (the widest).
@@ -3259,13 +3345,17 @@ final class MdForm: NSObject, NSTextFieldDelegate {
 
     func controlTextDidChange(_ obj: Notification) {
         guard let field = obj.object as? NSTextField,
-              let limit = limits[ObjectIdentifier(field)] else { return }
+              let limit = limits[ObjectIdentifier(field)],
+              (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+        flushRender()
         if limit.max > 0, field.stringValue.count > limit.max {
             field.stringValue = String(field.stringValue.prefix(limit.max))
             NSSound.beep()
         }
         if limit.live { send("_field", ["id": limit.id, "fields": fieldValues()]) }
     }
+
+    func controlTextDidEndEditing(_ obj: Notification) { flushRender() }
 
     /// Starts a render: forgets the old controls and returns a closure that
     /// puts the keyboard focus (and selection) back into the same field.
@@ -3279,7 +3369,9 @@ final class MdForm: NSObject, NSTextFieldDelegate {
         return { [weak window] in
             guard let field = focused, field.window != nil, window?.makeFirstResponder(field) == true,
                   let range = selection else { return }
-            field.currentEditor()?.selectedRange = range
+            if let editor = field.currentEditor(), NSMaxRange(range) <= (editor.string as NSString).length {
+                editor.selectedRange = range
+            }
         }
     }
 
@@ -3571,6 +3663,7 @@ final class MdForm: NSObject, NSTextFieldDelegate {
                 button.isBordered = false
                 button.contentTintColor = MdShellStyle.textMuted
                 button.toolTip = spec["label"] as? String
+                button.setAccessibilityLabel(button.toolTip)
                 button.frame.size = NSSize(width: 22, height: 22)
             } else {
                 button = NSButton(title: spec["label"] as? String ?? "", target: self,
@@ -3775,6 +3868,7 @@ final class MdForm: NSObject, NSTextFieldDelegate {
         let field = entry!.field
         fields[id] = entry
         field.placeholderString = row["placeholder"] as? String
+        field.setAccessibilityLabel(text.isEmpty ? field.placeholderString : text)
         field.delegate = self
         limits[ObjectIdentifier(field)] = (id, (row["maxLength"] as? NSNumber)?.intValue ?? 0,
                                            row["live"] as? Bool == true)
@@ -3831,6 +3925,11 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
         return owner === channel
     }
 
+    static func close(ownedBy channel: FlutterMethodChannel) {
+        guard let controller = shared, controller.channel === channel else { return }
+        controller.window?.close()
+    }
+
     static func show(_ state: [String: Any], channel: FlutterMethodChannel, parent: NSWindow?) {
         let controller = shared ?? MdSettingsWindow()
         shared = controller
@@ -3875,6 +3974,7 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
     private var tabs: [[String: Any]] { state["tabs"] as? [[String: Any]] ?? [] }
 
     func update(_ state: [String: Any]) {
+        if form.deferRender(in: window, { [weak self] in self?.update(state) }) { return }
         let oldTabs = tabs.map { $0["id"] as? String ?? "" }
         self.state = state
         let newTabs = tabs.map { $0["id"] as? String ?? "" }
@@ -3943,6 +4043,7 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
         content.frame = NSRect(x: 0, y: 0, width: width, height: height)
         restore()
         guard let window = window else { return }
+        window.recalculateKeyViewLoop()
         if resize || !window.isVisible {
             let visible = window.screen?.visibleFrame.height ?? 800
             let target = min(height, min(580, visible - 120))
@@ -3984,7 +4085,7 @@ final class MdFormSheet: NSObject {
         }
         guard let parent = parent else { return false }
         // A newer sheet on the same window replaces the old one.
-        for old in sheets.values where old.parent === parent { old.close(notify: true) }
+        close(in: parent)
         let sheet = MdFormSheet(channel: channel, parent: parent)
         sheet.token = key(channel, state["sheet"])
         sheet.dartToken = state["sheet"] ?? ""
@@ -3998,6 +4099,10 @@ final class MdFormSheet: NSObject {
             sheet.send("_closed")
         }
         return true
+    }
+
+    static func close(in window: NSWindow) {
+        for sheet in Array(sheets.values) where sheet.parent === window { sheet.close(notify: true) }
     }
 
     static func dismissRemoteForm(in window: NSWindow) -> Bool {
@@ -4085,6 +4190,7 @@ final class MdFormSheet: NSObject {
     }
 
     func update(_ state: [String: Any]) {
+        if form.deferRender(in: panel, { [weak self] in self?.update(state) }) { return }
         self.state = state
         setCapture(state["capture"] as? Bool == true)
         let restore = form.begin(in: panel)
@@ -4177,6 +4283,7 @@ final class MdFormSheet: NSObject {
         frame.origin.y = panel.frame.maxY - frame.height
         panel.setFrame(frame, display: true, animate: panel.isVisible)
         content.frame = NSRect(x: 0, y: 0, width: width, height: y)
+        panel.recalculateKeyViewLoop()
         if !panel.isVisible || panel.firstResponder === panel,
            let first = content.firstTextField() {
             panel.makeFirstResponder(first)

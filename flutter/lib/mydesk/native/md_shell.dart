@@ -76,7 +76,7 @@ class MdShell {
               (await mdNativeCall<bool>('shellSwiftUIAvailable')) ?? false;
         }
         available = ok;
-        active.value = ok;
+        if (!isMacOS) active.value = ok;
         mdNativeToasts = ok && mdNativeToastsAvailable;
         if (ok) {
           // The main window's engine has no other handler on this channel.
@@ -100,6 +100,10 @@ class MdShell {
     }
     if (call.method == 'settingsEvent') {
       _onSettingsEvent?.call(args['id'] as String?, args['value']);
+      return null;
+    }
+    if (call.method == 'shellFailed' && isMacOS) {
+      _fallBack();
       return null;
     }
     if (call.method != 'shellEvent') return null;
@@ -131,7 +135,12 @@ class MdShell {
     if (encoded == _sent) return;
     _sent = encoded;
     mdNativeCall<bool>('shellUpdate', state).then((ok) {
-      if (ok != true) _fallBack();
+      if (ok != true) {
+        _fallBack();
+      } else if (isMacOS && available == true && _sent == encoded) {
+        flutterHidden.value = state['hideFlutter'] == true;
+        active.value = true;
+      }
     });
   }
 
@@ -145,6 +154,10 @@ class MdShell {
     if (available != true) return;
     _sent = null;
     available = false;
+    if (isMacOS) {
+      flutterHidden.value = false;
+      mdNativeCall<bool>('shellUpdate', const {'on': false});
+    }
     active.value = false;
     mdNativeToasts = false;
     mdNativeResetCapabilities();

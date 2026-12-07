@@ -3,11 +3,24 @@
 // multi-window engine (remote sessions, file transfer).
 enum MdNative {
     static func register(_ registrar: FlutterPluginRegistrar,
+                         hostChannel: FlutterMethodChannel,
                          releaseRelativeCapture: @escaping () -> Void) {
-        MdAppearance.apply()
         if #available(macOS 11, *) { MdFileTransferWindowController.register(registrar) }
         let channel = FlutterMethodChannel(name: "mydesk/native", binaryMessenger: registrar.messenger)
-        channel.setMethodCallHandler { call, result in
+        let rememberWindow = releaseOnClose(registrar) { window in
+            releaseRelativeCapture()
+            if let window = window {
+                if #available(macOS 11, *) { MdRemoteChrome.detach(from: window) }
+                MdNativeAlert.dismiss(in: window, ids: nil)
+                MdFormSheet.close(in: window)
+            }
+            MdSettingsWindow.close(ownedBy: channel)
+            channel.setMethodCallHandler(nil)
+            hostChannel.setMethodCallHandler(nil)
+        }
+        channel.setMethodCallHandler { [weak registrar, weak channel] call, result in
+            guard let registrar = registrar, let channel = channel else { result(nil); return }
+            rememberWindow()
             switch call.method {
             case "remoteChromeAttach":
                 guard #available(macOS 11, *),
@@ -56,9 +69,11 @@ enum MdNative {
             case "shellSwiftUIAvailable":
                 result(MdShellController.swiftUIPages)
             case "settingsShow":
-                guard MdSettingsWindow.owned(by: channel) else { result(false); return }
+                guard #available(macOS 11, *), let parent = registrar.view?.window,
+                      parent.contentViewController is MdShellController,
+                      MdSettingsWindow.owned(by: channel) else { result(false); return }
                 MdSettingsWindow.show(call.arguments as? [String: Any] ?? [:], channel: channel,
-                                      parent: registrar.view?.window)
+                                      parent: parent)
                 result(true)
             case "settingsUpdate":
                 if MdSettingsWindow.owned(by: channel) {
@@ -125,8 +140,7 @@ enum MdNative {
                     result(false)
                     return
                 }
-                shell.update(call.arguments as? [String: Any], channel: channel)
-                result(true)
+                result(shell.update(call.arguments as? [String: Any], channel: channel))
             case "alert":
                 guard let args = call.arguments as? [String: Any],
                       let window = registrar.view?.window else {
@@ -145,6 +159,32 @@ enum MdNative {
             default:
                 result(FlutterMethodNotImplemented)
             }
+        }
+    }
+
+    static func releaseOnClose(_ registrar: FlutterPluginRegistrar,
+                               cleanup: @escaping (NSWindow?) -> Void) -> () -> Void {
+        weak var owner = registrar.view?.window
+        let center = NotificationCenter.default
+        var observers: [NSObjectProtocol] = []
+        let finish: (NSWindow?) -> Void = { window in
+            guard !observers.isEmpty else { return }
+            observers.forEach { center.removeObserver($0) }
+            observers.removeAll()
+            cleanup(window)
+        }
+        observers = [
+            center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) {
+                [weak registrar] note in
+                guard let window = owner ?? registrar?.view?.window, window === note.object as? NSWindow else { return }
+                finish(window)
+            },
+            center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) {
+                [weak registrar] _ in finish(owner ?? registrar?.view?.window)
+            },
+        ]
+        return { [weak registrar] in
+            if let window = registrar?.view?.window { owner = window }
         }
     }
 }
@@ -338,7 +378,7 @@ final class MdToast {
 
         let label = NSTextField(wrappingLabelWithString: text)
         label.font = .systemFont(ofSize: 13)
-        label.textColor = .white
+        label.textColor = .labelColor
         label.alignment = .center
         label.preferredMaxLayoutWidth = 320
         let size = label.fittingSize
@@ -347,8 +387,7 @@ final class MdToast {
         label.frame = NSRect(x: 16, y: 10, width: width - 32, height: height - 20)
 
         let hud = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: height))
-        hud.material = .hudWindow
-        hud.appearance = NSAppearance(named: .vibrantDark)
+        hud.material = .windowBackground
         hud.state = .active
         hud.wantsLayer = true
         hud.layer?.cornerRadius = 8
@@ -546,6 +585,7 @@ final class MdNativeAlert: NSObject {
                 ? NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 22))
                 : NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 22))
             field.placeholderString = input["placeholder"] as? String
+            field.setAccessibilityLabel(field.placeholderString ?? alert.messageText)
             field.stringValue = input["value"] as? String ?? ""
             alert.accessoryView = field
             self.field = field

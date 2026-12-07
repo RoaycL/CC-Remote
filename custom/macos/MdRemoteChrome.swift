@@ -51,17 +51,31 @@ final class MdRemoteChrome: NSVisualEffectView {
               let controller = responder.window?.contentViewController as? FlutterViewController
         else { return false }
         let root = controller.view
-        guard responder === root || responder.isDescendant(of: root) else { return false }
+        guard (responder === root || responder.isDescendant(of: root)),
+              root.bounds.width > 0, root.bounds.height >= height else { return false }
         if root.subviews.contains(where: { $0 is MdRemoteChrome }) { return true }
         let bar = MdRemoteChrome(root: root, responder: responder, messenger: registrar.messenger,
                                  height: height, releaseRelativeCapture: releaseRelativeCapture)
-        if panels && !bar.enablePanels() {
+        if bar.window == nil || (panels && !bar.enablePanels()) {
             bar.channel.setMethodCallHandler(nil)
             bar.removeFromSuperview()
             return false
         }
         bar.observeWindow()
         return true
+    }
+
+    static func detach(from window: NSWindow) {
+        guard let bar = chrome(in: window), !bar.closing else { return }
+        bar.closing = true
+        bar.publishFocus(false)
+        bar.trackedMenu?.cancelTracking()
+        bar.panel?.close()
+        bar.pending = nil
+        bar.channel.setMethodCallHandler(nil)
+        bar.observers.forEach { NotificationCenter.default.removeObserver($0) }
+        bar.observers.removeAll()
+        bar.removeFromSuperview()
     }
 
     private init(root: NSView, responder: NSView, messenger: FlutterBinaryMessenger,
@@ -73,7 +87,8 @@ final class MdRemoteChrome: NSVisualEffectView {
         super.init(frame: .zero)
 
         flutterResponder = responder
-        material = .titlebar
+        if #available(macOS 26, *) { material = .windowBackground }
+        else { material = .titlebar }
         blendingMode = .withinWindow
         translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(self, positioned: .above, relativeTo: nil)
@@ -161,7 +176,7 @@ final class MdRemoteChrome: NSVisualEffectView {
         observers = [
             NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
             NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification,
-            NSWindow.willCloseNotification,
+            NSWindow.didResizeNotification,
             NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification,
             NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
         ].map { name in
@@ -177,17 +192,8 @@ final class MdRemoteChrome: NSVisualEffectView {
                     self.publishFocus(false)
                     self.trackedMenu?.cancelTracking()
                     self.panel?.close()
-                case NSWindow.willCloseNotification:
-                    self.closing = true
-                    self.publishFocus(false)
-                    self.trackedMenu?.cancelTracking()
-                    self.panel?.close()
-                    self.pending = nil
-                    if let window = self.window { _ = MdFormSheet.dismissRemoteForm(in: window) }
-                    self.channel.setMethodCallHandler(nil)
-                    self.observers.forEach { nc.removeObserver($0) }
-                    self.observers.removeAll()
-                    self.panel?.close()
+                case NSWindow.didResizeNotification:
+                    self.updateLeadingInset()
                 case NSWindow.didEndSheetNotification:
                     self.sheetBeginning = false
                     DispatchQueue.main.async { [weak self] in self?.restoreCanvas() }
@@ -209,7 +215,15 @@ final class MdRemoteChrome: NSVisualEffectView {
     }
 
     private func updateLeadingInset() {
-        leading.constant = window?.styleMask.contains(.fullScreen) == true ? 8 : 88
+        guard let window = window else { return }
+        if window.styleMask.contains(.fullScreen) {
+            leading.constant = 8
+        } else if #available(macOS 26, *),
+                  let zoom = window.standardWindowButton(.zoomButton), !zoom.isHidden {
+            leading.constant = max(88, convert(zoom.convert(zoom.bounds, to: nil), from: nil).maxX + 8)
+        } else {
+            leading.constant = 88
+        }
     }
 
     private var canUseCanvas: Bool {
