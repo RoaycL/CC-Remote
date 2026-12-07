@@ -1268,8 +1268,8 @@ class ActionIcon extends StatefulWidget {
   final GestureTapDownCallback? onTapDown;
   final bool isClose;
   final double iconSize;
-  final double boxSize;
   final Widget Function(double size, Color? color)? glyphBuilder;
+  final double boxSize;
 
   const ActionIcon(
       {Key? key,
@@ -1289,10 +1289,6 @@ class ActionIcon extends StatefulWidget {
 
 class _ActionIconState extends State<ActionIcon> {
   final hover = false.obs;
-
-  Widget _glyph(Color? color) =>
-      widget.glyphBuilder?.call(widget.iconSize, color) ??
-      Icon(widget.icon, color: color, size: widget.iconSize);
 
   @override
   Widget build(BuildContext context) {
@@ -1320,6 +1316,10 @@ class _ActionIconState extends State<ActionIcon> {
       ),
     );
   }
+
+  Widget _glyph(Color? color) =>
+      widget.glyphBuilder?.call(widget.iconSize, color) ??
+      Icon(widget.icon, color: color, size: widget.iconSize);
 }
 
 class AddButton extends StatelessWidget {
