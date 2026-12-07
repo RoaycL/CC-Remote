@@ -9,6 +9,8 @@
 // Metrics are UU Mac 4.50's main window (sidebar F9F9F9, 36-pitch rows,
 // 224×34 E5E5E5 selection, 50×20 status pill, 38-high toolbar capsule).
 
+import ImageIO
+
 private enum MdShellStyle {
     static let sidebarWidth: CGFloat = 240
     static let barHeight: CGFloat = 52
@@ -151,21 +153,29 @@ final class MdShellController: NSViewController {
     /// Images Flutter handed over once ("shellImage"), by name: key + image.
     private var images: [String: (key: String, image: NSImage)] = [:]
     private var blurred: [String: NSImage] = [:]
-    private let blurQueue = DispatchQueue(label: "mydesk.wallpaper.blur", qos: .userInitiated)
+    private let imageQueue = DispatchQueue(label: "mydesk.shell.images", qos: .userInitiated)
+    private var pendingImages: [String: String] = [:]
     private nonisolated static let blurContext = CIContext()
 
     func setImage(_ args: [String: Any]?) {
         guard let args = args, let key = args["key"] as? String, let name = args["name"] as? String,
-              let data = (args["bytes"] as? FlutterStandardTypedData)?.data,
-              let image = NSImage(data: data) else { return }
-        if let old = images[name] { blurred[old.key] = nil }
-        images[name] = (key, image)
-        guard name.hasPrefix("wp-") else { return }
-        blurQueue.async { [weak self] in
-            guard let rendered = Self.renderBlur(data) else { return }
+              let data = (args["bytes"] as? FlutterStandardTypedData)?.data else { return }
+        pendingImages[name] = key
+        imageQueue.async { [weak self] in
+            let cg = Self.decodeImage(data)
             DispatchQueue.main.async { [weak self] in
-                guard let self = self, self.images[name]?.image === image else { return }
-                let ready = NSImage(cgImage: rendered, size: image.size)
+                guard let self = self, self.pendingImages[name] == key else { return }
+                self.pendingImages[name] = nil
+                guard let cg = cg else { return }
+                if let old = self.images[name] { self.blurred[old.key] = nil }
+                self.images[name] = (key, NSImage(cgImage: cg, size: .zero))
+                (self.page as? MdScrollPage)?.imageDidLoad(key)
+                if #available(macOS 11, *) { (self.page as? MdSwiftPage)?.imageDidLoad(key) }
+            }
+            guard name.hasPrefix("wp-"), let cg = cg, let rendered = Self.renderBlur(cg) else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, let current = self.images[name], current.key == key else { return }
+                let ready = NSImage(cgImage: rendered, size: current.image.size)
                 self.blurred[key] = ready
                 (self.page as? MdDevicePage)?.wallpaperDidBlur(key, image: ready)
                 if #available(macOS 11, *) {
@@ -173,6 +183,20 @@ final class MdShellController: NSViewController {
                 }
             }
         }
+    }
+
+    private nonisolated static func decodeImage(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     fileprivate func image(_ key: String?) -> NSImage? {
@@ -186,10 +210,8 @@ final class MdShellController: NSViewController {
         return blurred[key]
     }
 
-    private nonisolated static func renderBlur(_ data: Data) -> CGImage? {
-        guard let source = NSImage(data: data),
-              let cg = source.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let filter = CIFilter(name: "CIGaussianBlur") else { return nil }
+    private nonisolated static func renderBlur(_ cg: CGImage) -> CGImage? {
+        guard let filter = CIFilter(name: "CIGaussianBlur") else { return nil }
         let input = CIImage(cgImage: cg)
         filter.setValue(input.clampedToExtent(), forKey: kCIInputImageKey)
         // The preview shows the image at roughly a third of its pixels.
@@ -240,24 +262,27 @@ final class MdShellController: NSViewController {
 
     fileprivate func layoutParts() {
         let bounds = view.bounds
+        func place(_ child: NSView, _ frame: NSRect) {
+            if child.frame != frame { child.frame = frame }
+        }
         guard on else {
-            flutter.view.frame = bounds
+            place(flutter.view, bounds)
             return
         }
         if full {
-            flutter.view.frame = bounds
-            pageHost.frame = bounds
+            place(flutter.view, bounds)
+            place(pageHost, bounds)
             return
         }
         let side = min(MdShellStyle.sidebarWidth, max(0, bounds.width - 1))
         let top = min(MdShellStyle.barHeight, max(0, bounds.height - 1))
-        sidebar.frame = NSRect(x: 0, y: 0, width: side, height: bounds.height)
-        bar.frame = NSRect(x: side, y: 0, width: bounds.width - side, height: max(0, top - 1))
-        barLine.frame = NSRect(x: side, y: max(0, top - 1), width: bounds.width - side, height: min(1, top))
+        place(sidebar, NSRect(x: 0, y: 0, width: side, height: bounds.height))
+        place(bar, NSRect(x: side, y: 0, width: bounds.width - side, height: max(0, top - 1)))
+        place(barLine, NSRect(x: side, y: max(0, top - 1), width: bounds.width - side, height: min(1, top)))
         let body = NSRect(x: side, y: top, width: bounds.width - side,
                           height: max(0, bounds.height - top))
-        flutter.view.frame = incomingExpanded && blocked ? bounds : body
-        pageHost.frame = body
+        place(flutter.view, incomingExpanded && blocked ? bounds : body)
+        place(pageHost, body)
     }
 
     /// Clicks over a native page go to it, not to the transparent Flutter
@@ -1119,6 +1144,7 @@ private final class MdToolCluster: NSView {
     }
 
     func set(_ items: [[String: Any]]) {
+        guard !NSArray(array: self.items).isEqual(to: items) else { return }
         self.items = items
         if buttons.count != items.count {
             buttons.forEach { $0.removeFromSuperview() }
@@ -1601,8 +1627,7 @@ private final class MdIncomingPage: MdNativePage {
 private class MdScrollPage: MdNativePage {
     let scroll = NSScrollView()
     let content = MdFlippedView()
-    private var signature = ""
-    private var state: [String: Any] = [:]
+    private var state: [String: Any]?
     private var builtWidth: CGFloat = -1
 
     override init(frame: NSRect) {
@@ -1618,19 +1643,21 @@ private class MdScrollPage: MdNativePage {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     override func update(_ state: [String: Any]) {
-        let data = (try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys])) ?? Data()
-        let key = String(decoding: data, as: UTF8.self)
-        guard key != signature else { return }
-        signature = key
+        if let previous = self.state, NSDictionary(dictionary: previous).isEqual(to: state) { return }
         self.state = state
         rebuild()
+    }
+
+    func imageDidLoad(_ key: String) {
+        let hero = state?["hero"] as? [String: Any]
+        if hero?["wallpaper"] as? String == key || state?["avatar"] as? String == key { rebuild() }
     }
 
     fileprivate func rebuild() {
         guard bounds.width > 0 else { return }
         builtWidth = bounds.width
         content.subviews.forEach { $0.removeFromSuperview() }
-        let height = build(state, width: bounds.width)
+        let height = build(state ?? [:], width: bounds.width)
         content.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(height, scroll.contentSize.height))
     }
 
@@ -1718,6 +1745,53 @@ private final class MdIconButton: MdHotView {
     }
 }
 
+private final class MdDeviceCards: NSView {
+    private static let pitch: CGFloat = 64
+    private weak var clip: NSClipView?
+    private let count: Int
+    private let makeCard: (Int) -> NSView?
+    private var cards: [Int: NSView] = [:]
+
+    init(x: CGFloat, y: CGFloat, width: CGFloat, count: Int, clip: NSClipView,
+         makeCard: @escaping (Int) -> NSView?) {
+        self.clip = clip
+        self.count = count
+        self.makeCard = makeCard
+        super.init(frame: NSRect(x: x, y: y, width: width, height: CGFloat(count) * Self.pitch))
+        clip.postsBoundsChangedNotifications = true
+        clip.postsFrameChangedNotifications = true
+        for name in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(updateVisible(_:)),
+                                                   name: name, object: clip)
+        }
+    }
+
+    required init?(coder: NSCoder) { return nil }
+    override var isFlipped: Bool { true }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        updateVisible(nil)
+    }
+
+    @objc private func updateVisible(_ notification: NSNotification?) {
+        guard superview != nil, let clip = clip else { return }
+        let rect = convert(clip.bounds, from: clip).insetBy(dx: 0, dy: -Self.pitch * 2)
+        let first = max(0, min(count, Int(floor(rect.minY / Self.pitch))))
+        let end = max(first, min(count, Int(ceil(rect.maxY / Self.pitch))))
+        let visible = first..<end
+        for index in cards.keys.filter({ !visible.contains($0) }) {
+            cards.removeValue(forKey: index)?.removeFromSuperview()
+        }
+        for index in visible where cards[index] == nil {
+            guard let card = makeCard(index) else { continue }
+            card.frame.origin.y = CGFloat(index) * Self.pitch
+            cards[index] = card
+            addSubview(card)
+        }
+    }
+}
+
 /// 全部设备: UU Mac's grouped device list (电脑 / 手机/平板).
 private final class MdAllDevicesPage: MdScrollPage {
     override var kind: String { "allDevices" }
@@ -1747,12 +1821,13 @@ private final class MdAllDevicesPage: MdScrollPage {
             content.addSubview(header)
             y = header.frame.maxY + 12
             if open {
-                for row in group["rows"] as? [[String: Any]] ?? [] {
-                    let card = deviceRow(row, width: cardWidth)
-                    card.frame.origin = NSPoint(x: left, y: y)
-                    content.addSubview(card)
-                    y += 64
+                let rows = group["rows"] as? [[String: Any]] ?? []
+                let cards = MdDeviceCards(x: left, y: y, width: cardWidth, count: rows.count,
+                                          clip: scroll.contentView) { [weak self] index in
+                    self?.deviceRow(rows[index], width: cardWidth)
                 }
+                content.addSubview(cards)
+                y = cards.frame.maxY
             }
             y += 4
         }
@@ -2598,13 +2673,12 @@ private final class MdFavoritesPage: MdScrollPage {
         }
         let menu = state["menu"] as? [[String: Any]] ?? []
         let connect = state["connect"] as? String ?? ""
-        for row in rows {
-            let view = favoriteRow(row, width: listWidth, connect: connect, menu: menu)
-            view.frame.origin = NSPoint(x: left, y: y)
-            content.addSubview(view)
-            y += 56 + 8
+        let cards = MdDeviceCards(x: left, y: y, width: listWidth, count: rows.count,
+                                  clip: scroll.contentView) { [weak self] index in
+            self?.favoriteRow(rows[index], width: listWidth, connect: connect, menu: menu)
         }
-        return y + 20
+        content.addSubview(cards)
+        return cards.frame.maxY + 20
     }
 
     private func favoriteRow(_ row: [String: Any], width: CGFloat, connect: String,

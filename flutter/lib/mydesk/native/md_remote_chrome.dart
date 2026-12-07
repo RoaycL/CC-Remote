@@ -134,7 +134,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
   }
   FFI? _watched;
   VoidCallback? _detachUnlock;
-  String? _windowsSnapshot;
+  String? _nativeSnapshot;
 
   @override
   void initState() {
@@ -206,16 +206,12 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                     'close': tr('退出远控'),
                   },
                 };
-                if (isWindows) {
-                  final encoded = jsonEncode(snapshot);
-                  if (_windowsSnapshot == encoded) return;
-                  _windowsSnapshot = encoded;
-                  unawaited(MdRemoteChrome._send<void>('snapshot', snapshot, () {
-                    if (_windowsSnapshot == encoded) _windowsSnapshot = null;
-                  }));
-                } else {
-                  unawaited(MdRemoteChrome._send<void>('snapshot', snapshot));
-                }
+                final encoded = jsonEncode(snapshot);
+                if (_nativeSnapshot == encoded) return;
+                _nativeSnapshot = encoded;
+                unawaited(MdRemoteChrome._send<void>('snapshot', snapshot, () {
+                  if (_nativeSnapshot == encoded) _nativeSnapshot = null;
+                }));
               });
             }
 

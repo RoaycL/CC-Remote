@@ -574,7 +574,7 @@ class _FileTransferAdapter {
   Future<void> _publishJobSnapshot(
       Map<String, List<Map<String, Object?>>> snapshot) async {
     final rows = snapshot['rows']!;
-    if (isWindows) {
+    if (isWindows || isMacOS) {
       final previous = _lastJobs;
       if (previous != null && previous.length == rows.length) {
         var index = 0;

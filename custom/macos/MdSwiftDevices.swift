@@ -44,6 +44,13 @@ private final class MdSwiftPage: MdNativePage {
         { [weak self] ids in self?.visibleIDs = ids }
     }
 
+    func imageDidLoad(_ key: String) {
+        let hero = state.values["hero"] as? [String: Any]
+        if hero?["wallpaper"] as? String == key || state.values["avatar"] as? String == key {
+            state.objectWillChange.send()
+        }
+    }
+
     func wallpaperDidBlur(_ key: String) {
         guard kind == "device", let hero = state.values["hero"] as? [String: Any],
               hero["connected"] as? Bool == true, hero["wallpaper"] as? String == key else { return }
@@ -250,7 +257,7 @@ private struct MdSwiftDevicesView: View {
                             if group["open"] as? Bool != false {
                                 let rows = group["rows"] as? [[String: Any]] ?? []
                                 ForEach(rows.compactMap(MdSwiftDeviceRow.init)) { row in
-                                    deviceCard(row)
+                                    deviceCard(row).equatable()
                                         .background(GeometryReader { geometry in
                                             let frame = geometry.frame(in: .named(coordinateSpace))
                                             let visible = frame.maxY > 0 && frame.minY < viewport.size.height
@@ -272,7 +279,7 @@ private struct MdSwiftDevicesView: View {
         }
     }
 
-    private func deviceCard(_ row: MdSwiftDeviceRow) -> some View {
+    private func deviceCard(_ row: MdSwiftDeviceRow) -> MdSwiftDeviceCard {
         let peer = store.peers[row.id]
         let dartName = row.data["name"] as? String ?? row.id
         let name: String
@@ -362,10 +369,14 @@ private struct MdSwiftDevicesView: View {
 }
 
 @available(macOS 11, *)
-private struct MdSwiftDeviceRow: Identifiable {
+private struct MdSwiftDeviceRow: Identifiable, Equatable {
     let id: String
     let data: [String: Any]
     var isSelf: Bool { data["self"] as? Bool == true }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && NSDictionary(dictionary: lhs.data).isEqual(to: rhs.data)
+    }
 
     init?(_ data: [String: Any]) {
         guard let id = data["id"] as? String, !id.isEmpty else { return nil }
@@ -375,7 +386,7 @@ private struct MdSwiftDeviceRow: Identifiable {
 }
 
 @available(macOS 11, *)
-private struct MdSwiftDeviceCard: View {
+private struct MdSwiftDeviceCard: View, Equatable {
     let row: MdSwiftDeviceRow
     let name: String
     let online: Bool
@@ -384,6 +395,11 @@ private struct MdSwiftDeviceCard: View {
     let send: (String, Any?) -> Void
 
     @State private var hovering = false
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.row == rhs.row && lhs.name == rhs.name && lhs.online == rhs.online &&
+            lhs.canConnect == rhs.canConnect && lhs.labels == rhs.labels
+    }
 
     var body: some View {
         HStack(spacing: 6) {

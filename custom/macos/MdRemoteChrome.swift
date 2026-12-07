@@ -18,6 +18,41 @@ final class MdRemoteChrome: NSVisualEffectView {
         }
     }
 
+    private final class TabView: NSStackView {
+        let name = MdRemoteChromeButton(symbol: nil)
+        let close = MdRemoteChromeButton(symbol: "xmark", size: 9)
+        private lazy var nameWidth = name.widthAnchor.constraint(equalToConstant: 52)
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            orientation = .horizontal
+            spacing = 2
+            name.lineBreakMode = .byTruncatingTail
+            name.alignment = .left
+            addArrangedSubview(name)
+            addArrangedSubview(close)
+            nameWidth.isActive = true
+            close.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            wantsLayer = true
+            layer?.cornerRadius = 6
+        }
+
+        required init?(coder: NSCoder) { return nil }
+
+        func update(_ tab: Tab, closeLabel: String, selected: Bool) {
+            let title = tab.unread > 0 ? "\(tab.name) (\(tab.unread))" : tab.name
+            if name.title != title {
+                name.title = title
+                name.toolTip = title
+                name.setAccessibilityLabel(title)
+                nameWidth.constant = min(135, max(52, name.intrinsicContentSize.width))
+            }
+            close.toolTip = closeLabel
+            close.setAccessibilityLabel("\(closeLabel) \(tab.name)")
+            layer?.backgroundColor = selected ? MdPalette.rgb(0x3A7BFC, 0.16).cgColor : nil
+        }
+    }
+
     private static let tools = [
         ("display", "display"), ("control", "slider.horizontal.3"),
         ("files", "folder"), ("chat", "bubble.left"),
@@ -38,6 +73,8 @@ final class MdRemoteChrome: NSVisualEffectView {
     private var buttons: [String: MdRemoteChromeButton] = [:]
     private var observers: [NSObjectProtocol] = []
     private var rows: [Tab] = []
+    private var tabViews: [String: TabView] = [:]
+    private var tabCloseLabel = ""
     private var selected: String?
     private var pending: (sessionID: String, anchor: NSView)?
     private var canvasFocused: Bool?
@@ -216,14 +253,16 @@ final class MdRemoteChrome: NSVisualEffectView {
 
     private func updateLeadingInset() {
         guard let window = window else { return }
+        let inset: CGFloat
         if window.styleMask.contains(.fullScreen) {
-            leading.constant = 8
+            inset = 8
         } else if #available(macOS 26, *),
                   let zoom = window.standardWindowButton(.zoomButton), !zoom.isHidden {
-            leading.constant = max(88, convert(zoom.convert(zoom.bounds, to: nil), from: nil).maxX + 8)
+            inset = max(88, convert(zoom.convert(zoom.bounds, to: nil), from: nil).maxX + 8)
         } else {
-            leading.constant = 88
+            inset = 88
         }
+        if leading.constant != inset { leading.constant = inset }
     }
 
     private var canUseCanvas: Bool {
@@ -261,7 +300,8 @@ final class MdRemoteChrome: NSVisualEffectView {
         let nextRows = (args["tabs"] as? [[String: Any]] ?? []).compactMap(Tab.init)
         let nextSelected = args["selected"] as? String
         let labels = args["labels"] as? [String: String] ?? [:]
-        if rows != nextRows || selected != nextSelected {
+        let closeLabel = labels["close"] ?? ""
+        if rows != nextRows || selected != nextSelected || tabCloseLabel != closeLabel {
             let switched = selected != nextSelected
             rows = nextRows
             selected = nextSelected
@@ -269,14 +309,18 @@ final class MdRemoteChrome: NSVisualEffectView {
                 trackedMenu?.cancelTracking()
                 panel?.close()
             }
-            rebuildTabs(closeLabel: labels["close"] ?? "")
+            tabCloseLabel = closeLabel
+            updateTabs(closeLabel: closeLabel)
             if switched { restoreCanvas() }
         }
         let ready = args["ready"] as? Bool ?? false
         for (action, button) in buttons {
-            button.toolTip = labels[action]
-            button.setAccessibilityLabel(labels[action])
-            button.isEnabled = selected != nil && (ready || action == "close" || action == "more")
+            if button.toolTip != labels[action] {
+                button.toolTip = labels[action]
+                button.setAccessibilityLabel(labels[action])
+            }
+            let enabled = selected != nil && (ready || action == "close" || action == "more")
+            if button.isEnabled != enabled { button.isEnabled = enabled }
         }
         if panelsEnabled {
             if !ready || (pending != nil && pending?.sessionID != selected) {
@@ -288,8 +332,9 @@ final class MdRemoteChrome: NSVisualEffectView {
             info.setAccessibilityLabel(labels["info"])
         }
         let delay = args["delay"] as? Int
-        signal.stringValue = args["relative"] as? Bool == true
+        let signalText = args["relative"] as? Bool == true
             ? "⌘G" : (delay.map { "\($0) ms" } ?? "—")
+        if signal.stringValue != signalText { signal.stringValue = signalText }
         signal.toolTip = args["status"] as? String
         signal.setAccessibilityLabel(signal.toolTip)
         switch delay {
@@ -303,10 +348,11 @@ final class MdRemoteChrome: NSVisualEffectView {
             signal.textColor = .secondaryLabelColor
         }
         if panelsEnabled {
-            info.attributedTitle = NSAttributedString(string: signal.stringValue, attributes: [
+            let title = NSAttributedString(string: signalText, attributes: [
                 .font: signal.font ?? NSFont.systemFont(ofSize: 11),
                 .foregroundColor: info.isEnabled ? (signal.textColor ?? NSColor.labelColor) : NSColor.secondaryLabelColor,
             ])
+            if info.attributedTitle != title { info.attributedTitle = title }
         }
     }
 
@@ -372,44 +418,36 @@ final class MdRemoteChrome: NSVisualEffectView {
         }
     }
 
-    private func rebuildTabs(closeLabel: String) {
-        for view in tabs.arrangedSubviews {
+    private func updateTabs(closeLabel: String) {
+        let ids = Set(rows.map(\.id))
+        for id in tabViews.keys.filter({ !ids.contains($0) }) {
+            guard let view = tabViews.removeValue(forKey: id) else { continue }
             tabs.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-        var selectedView: NSView?
-        for tab in rows {
-            let group = NSStackView()
-            group.orientation = .horizontal
-            group.spacing = 2
-            let name = MdRemoteChromeButton(symbol: nil)
-            name.title = tab.unread > 0 ? "\(tab.name) (\(tab.unread))" : tab.name
-            name.toolTip = name.title
-            name.setAccessibilityLabel(name.title)
-            name.lineBreakMode = .byTruncatingTail
-            name.alignment = .left
-            name.onPress = { [weak self] in self?.perform("select", sessionID: tab.id, anchor: $0) }
-            name.onContext = { [weak self] in self?.perform("tabMenu", sessionID: tab.id, anchor: $0) }
-            name.widthAnchor.constraint(equalToConstant: min(135, max(52, name.intrinsicContentSize.width))).isActive = true
-            group.addArrangedSubview(name)
-
-            let close = MdRemoteChromeButton(symbol: "xmark", size: 9)
-            close.toolTip = closeLabel
-            close.setAccessibilityLabel("\(closeLabel) \(tab.name)")
-            close.widthAnchor.constraint(equalToConstant: 22).isActive = true
-            close.onPress = { [weak self] in self?.perform("close", sessionID: tab.id, anchor: $0) }
-            group.addArrangedSubview(close)
-            if tab.id == selected {
-                group.wantsLayer = true
-                group.layer?.backgroundColor = MdPalette.rgb(0x3A7BFC, 0.16).cgColor
-                group.layer?.cornerRadius = 6
-                selectedView = group
+        for (index, tab) in rows.enumerated() {
+            let view: TabView
+            if let existing = tabViews[tab.id] {
+                view = existing
+            } else {
+                view = TabView(frame: .zero)
+                let id = tab.id
+                view.name.onPress = { [weak self] in self?.perform("select", sessionID: id, anchor: $0) }
+                view.name.onContext = { [weak self] in self?.perform("tabMenu", sessionID: id, anchor: $0) }
+                view.close.onPress = { [weak self] in self?.perform("close", sessionID: id, anchor: $0) }
+                tabViews[id] = view
             }
-            tabs.addArrangedSubview(group)
+            view.update(tab, closeLabel: closeLabel, selected: tab.id == selected)
+            let arranged = tabs.arrangedSubviews
+            if !arranged.indices.contains(index) || arranged[index] !== view {
+                if view.superview != nil { tabs.removeArrangedSubview(view) }
+                tabs.insertArrangedSubview(view, at: index)
+            }
         }
-        tabs.frame.size = NSSize(width: tabs.fittingSize.width, height: 32)
+        let size = NSSize(width: tabs.fittingSize.width, height: 32)
+        if tabs.frame.size != size { tabs.frame.size = size }
         tabs.layoutSubtreeIfNeeded()
-        if let selectedView = selectedView { selectedView.scrollToVisible(selectedView.bounds) }
+        if let id = selected, let view = tabViews[id] { view.scrollToVisible(view.bounds) }
     }
 
     private func perform(_ action: String, sessionID: String, anchor: NSView) {

@@ -26,8 +26,10 @@ final class MdRemotePanel: NSObject, NSPopoverDelegate {
     }
 
     func update(_ state: [String: Any]) {
-        model.title = state["title"] as? String ?? ""
-        model.rows = Row.decode(state["items"])
+        let title = state["title"] as? String ?? ""
+        let rows = Row.decode(state["items"])
+        if model.title != title { model.title = title }
+        if model.rows != rows { model.rows = rows }
     }
 
     func show(below anchor: NSView) {
@@ -54,7 +56,7 @@ final class MdRemotePanel: NSObject, NSPopoverDelegate {
         @Published var rows: [Row] = []
     }
 
-    private struct Row: Identifiable {
+    private struct Row: Identifiable, Equatable {
         let id: Int
         let action: Int?
         let type: String
@@ -114,34 +116,45 @@ final class MdRemotePanel: NSObject, NSPopoverDelegate {
         var body: some View {
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(rows) { row in
-                    switch row.type {
-                    case "sep":
-                        Divider().padding(.vertical, 3)
-                    case "header":
-                        Text(row.label).font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Color(MdPalette.secondary))
-                    case "sub":
-                        DisclosureGroup(row.label) {
-                            Rows(rows: row.children, choose: choose)
-                        }
-                        .padding(.vertical, 3)
-                    case "value":
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(row.label).foregroundColor(Color(MdPalette.secondary))
-                            Spacer(minLength: 12)
-                            Text(row.hint ?? "").multilineTextAlignment(.trailing)
-                        }
-                        .padding(.vertical, 2)
-                    default:
-                        if let id = row.action {
-                            Button(action: { choose(id) }) { item(row) }
-                        } else {
-                            item(row).foregroundColor(Color(row.checked ? MdPalette.text : MdPalette.secondary))
-                        }
-                    }
+                    RowBody(row: row, choose: choose).equatable()
                 }
             }
             .font(.system(size: 12))
+        }
+    }
+
+    private struct RowBody: View, Equatable {
+        let row: Row
+        let choose: (Int?) -> Void
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.row == rhs.row }
+
+        @ViewBuilder var body: some View {
+            switch row.type {
+            case "sep":
+                Divider().padding(.vertical, 3)
+            case "header":
+                Text(row.label).font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Color(MdPalette.secondary))
+            case "sub":
+                DisclosureGroup(row.label) {
+                    Rows(rows: row.children, choose: choose)
+                }
+                .padding(.vertical, 3)
+            case "value":
+                HStack(alignment: .firstTextBaseline) {
+                    Text(row.label).foregroundColor(Color(MdPalette.secondary))
+                    Spacer(minLength: 12)
+                    Text(row.hint ?? "").multilineTextAlignment(.trailing)
+                }
+                .padding(.vertical, 2)
+            default:
+                if let id = row.action {
+                    Button(action: { choose(id) }) { item(row) }
+                } else {
+                    item(row).foregroundColor(Color(row.checked ? MdPalette.text : MdPalette.secondary))
+                }
+            }
         }
 
         private func item(_ row: Row) -> some View {

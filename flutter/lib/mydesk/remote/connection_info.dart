@@ -81,7 +81,7 @@ Future<void> showMdNativeConnectionInfo(
   }
 
   final initial = snapshot();
-  var lastSent = isWindows ? jsonEncode(initial) : null;
+  var lastSent = isMacOS || isWindows ? jsonEncode(initial) : null;
   final answer = present(initial);
   final tick = Timer.periodic(const Duration(seconds: 1), (timer) {
     if (!current()) {
@@ -89,8 +89,8 @@ Future<void> showMdNativeConnectionInfo(
       return;
     }
     final next = snapshot();
-    final encoded = isWindows ? jsonEncode(next) : null;
-    if (isWindows && encoded == lastSent) return;
+    final encoded = isMacOS || isWindows ? jsonEncode(next) : null;
+    if (encoded != null && encoded == lastSent) return;
     lastSent = encoded;
     unawaited(update(next).then<void>((ok) {
       if (!ok && lastSent == encoded) lastSent = null;

@@ -257,13 +257,18 @@ private final class MdSwiftShellBar: MdDimmable, MdShellBarPart {
 
     func update(_ bar: [String: Any], tools: [[String: Any]]) {
         let next = MdSwiftBarHeading(bar)
-        if heading.rootView != next { heading.rootView = next }
+        let headingChanged = heading.rootView != next
+        if headingChanged { heading.rootView = next }
         peerMenu = bar["peerMenu"] as? [[String: Any]]
-        more.isHidden = peerMenu == nil
-        more.toolTip = bar["peerMenuTooltip"] as? String
+        let hideMore = peerMenu == nil
+        let visibilityChanged = more.isHidden != hideMore
+        if visibilityChanged { more.isHidden = hideMore }
+        let tooltip = bar["peerMenuTooltip"] as? String
+        if more.toolTip != tooltip { more.toolTip = tooltip }
         cluster.shell = shell
+        let width = cluster.fittingSize.width
         cluster.set(tools)
-        needsLayout = true
+        if headingChanged || visibilityChanged || width != cluster.fittingSize.width { needsLayout = true }
     }
 
     override func layout() {

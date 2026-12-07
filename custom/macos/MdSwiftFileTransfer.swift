@@ -38,7 +38,7 @@ struct MdTransferRow: Equatable {
     }
 }
 
-struct MdTransferJob: Identifiable {
+struct MdTransferJob: Identifiable, Equatable {
     let id: Int
     let download: Bool
     let name: String
@@ -368,13 +368,19 @@ private struct MdTransferTable: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.select = select
         coordinator.open = open
-        for (index, column) in table.tableColumns.enumerated() { column.title = headers[index] }
+        for (index, column) in table.tableColumns.enumerated() where column.title != headers[index] {
+            column.title = headers[index]
+        }
+        let rowsChanged = coordinator.rows != rows
+        guard rowsChanged || coordinator.selection != selection else { return }
         coordinator.updating = true
-        if coordinator.rows != rows {
+        coordinator.selection = selection
+        if rowsChanged {
             coordinator.rows = rows
             table.reloadData()
         }
-        let indexes = IndexSet(rows.indices.filter { selection.contains(rows[$0].name) })
+        let indexes = selection.isEmpty ? IndexSet() :
+            IndexSet(rows.indices.filter { selection.contains(rows[$0].name) })
         if indexes != table.selectedRowIndexes {
             table.selectRowIndexes(indexes, byExtendingSelection: false)
         }
@@ -383,18 +389,30 @@ private struct MdTransferTable: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
         var rows: [MdTransferRow] = []
+        var selection: Set<String> = []
         var select: ((Set<String>) -> Void)?
         var open: ((String) -> Void)?
         var updating = false
 
+        private static let icons = ["internaldrive", "folder", "doc"].reduce(into: [String: NSImage]()) {
+            $0[$1] = NSImage(systemSymbolName: $1, accessibilityDescription: nil)
+        }
+
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
         func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-            guard rows.indices.contains(row) else { return nil }
+            guard rows.indices.contains(row), let id = column?.identifier else { return nil }
             let entry = rows[row]
+            let reused = tableView.makeView(withIdentifier: id, owner: nil)
+            if id.rawValue == "0" {
+                let cell = reused as? MdTransferNameCell ?? MdTransferNameCell(id)
+                let symbol = entry.type == 3 ? "internaldrive" : entry.directory ? "folder" : "doc"
+                cell.icon.image = Self.icons[symbol]
+                cell.text.stringValue = entry.name
+                return cell
+            }
             var value = ""
-            switch column?.identifier.rawValue {
-            case "0": value = entry.name
+            switch id.rawValue {
             case "1":
                 if entry.modified > 0 {
                     value = DateFormatter.localizedString(
@@ -409,19 +427,12 @@ private struct MdTransferTable: NSViewRepresentable {
                 }
             default: break
             }
-            let text = NSTextField(labelWithString: value)
+            let text = reused as? NSTextField ?? NSTextField(labelWithString: "")
+            text.identifier = id
             text.font = .systemFont(ofSize: 12)
             text.lineBreakMode = .byTruncatingMiddle
-            if column?.identifier.rawValue != "0" { return text }
-            let symbol = entry.type == 3 ? "internaldrive" : entry.directory ? "folder" : "doc"
-            let icon = NSImageView()
-            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            icon.contentTintColor = .secondaryLabelColor
-            icon.widthAnchor.constraint(equalToConstant: 15).isActive = true
-            text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            let cell = NSStackView(views: [icon, text])
-            cell.spacing = 6
-            return cell
+            text.stringValue = value
+            return text
         }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
@@ -435,4 +446,25 @@ private struct MdTransferTable: NSViewRepresentable {
             open?(rows[row].name)
         }
     }
+}
+
+@available(macOS 11, *)
+private final class MdTransferNameCell: NSStackView {
+    let text = NSTextField(labelWithString: "")
+    let icon = NSImageView()
+
+    init(_ id: NSUserInterfaceItemIdentifier) {
+        super.init(frame: .zero)
+        identifier = id
+        spacing = 6
+        text.font = .systemFont(ofSize: 12)
+        text.lineBreakMode = .byTruncatingMiddle
+        addArrangedSubview(icon)
+        icon.contentTintColor = .secondaryLabelColor
+        icon.widthAnchor.constraint(equalToConstant: 15).isActive = true
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addArrangedSubview(text)
+    }
+
+    required init?(coder: NSCoder) { return nil }
 }

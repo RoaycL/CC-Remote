@@ -106,10 +106,15 @@ private struct MdSwiftFavoritesView: View {
                     if rows.isEmpty, let empty = page.values["empty"] as? [String: String] {
                         emptyView(empty).padding(.top, 80).padding(.bottom, 28)
                     } else {
+                        let menu = page.values["menu"] as? [[String: Any]] ?? []
+                        let labels = page.values["swiftUI"] as? [String: String] ?? [:]
+                        let connect = page.values["connect"] as? String ?? ""
                         LazyVStack(spacing: 0) {
                             ForEach(rows) { row in
                                 let online = store.statuses[row.id] ?? store.peers[row.id]?.online ?? false
-                                MdSwiftFavoriteRow(row: row, online: online, state: page.values, send: send)
+                                MdSwiftFavoriteRow(row: row, online: online, menu: menu,
+                                                   labels: labels, connect: connect, send: send)
+                                    .equatable()
                                     .background(GeometryReader { geometry in
                                         let frame = geometry.frame(in: .named(coordinateSpace))
                                         let visible = frame.maxY > 0 && frame.minY < viewport.size.height
@@ -146,16 +151,21 @@ private struct MdSwiftFavoritesView: View {
 }
 
 @available(macOS 11, *)
-private struct MdSwiftFavoriteRow: View {
+private struct MdSwiftFavoriteRow: View, Equatable {
     let row: MdSwiftDeviceRow
     let online: Bool
-    let state: [String: Any]
+    let menu: [[String: Any]]
+    let labels: [String: String]
+    let connect: String
     let send: (String, Any?) -> Void
     @State private var hovering = false
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.row == rhs.row && lhs.online == rhs.online && lhs.labels == rhs.labels &&
+            lhs.connect == rhs.connect && NSArray(array: lhs.menu).isEqual(to: rhs.menu)
+    }
+
     var body: some View {
-        let menu = state["menu"] as? [[String: Any]] ?? []
-        let labels = state["swiftUI"] as? [String: String] ?? [:]
         HStack(spacing: 6) {
             HStack(spacing: 10) {
                 mdSwiftDeviceGlyph(row.data["symbol"] as? String ?? "desktopcomputer", size: 15, weight: .semibold)
@@ -172,7 +182,7 @@ private struct MdSwiftFavoriteRow: View {
             .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { click in
                 if case .first = click { send("connect", row.id) } else { send("open", row.id) }
             })
-            mdSwiftGrey(state["connect"] as? String ?? "", height: 22) { send("connect", row.id) }
+            mdSwiftGrey(connect, height: 22) { send("connect", row.id) }
             MdSwiftControl(make: {
                 let button = MdIconButton(symbol: "ellipsis", size: 14, tint: MdShellStyle.textMuted)
                 button.layer?.cornerRadius = 4
@@ -440,7 +450,6 @@ private struct MdSwiftSessionRows: View {
     let groups: [[String: Any]]
     let format: String
     let send: (String, Any?) -> Void
-    @State private var now = Date()
     private let ticks = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -455,15 +464,12 @@ private struct MdSwiftSessionRows: View {
                 }
             }
         }
-        .onReceive(ticks) { now = $0 }
     }
 
     private func sessionRow(_ row: MdSwiftDeviceRow) -> some View {
         let busy = row.data["busy"] as? Bool == true
         let disconnect = row.data["disconnect"] as? String ?? ""
         let since = Date(timeIntervalSince1970: (row.data["since"] as? Double ?? 0) / 1000)
-        let total = max(0, Int(now.timeIntervalSince(since)))
-        let time = String(format: "%02d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
         return HStack(spacing: 12) {
             mdSwiftDeviceGlyph(row.data["symbol"] as? String ?? "pc", size: 18, weight: .medium)
                 .foregroundColor(.white).frame(width: 40, height: 40)
@@ -475,9 +481,7 @@ private struct MdSwiftSessionRows: View {
                 }.frame(height: 20)
                 HStack(spacing: 6) {
                     tag(row.data["type"] as? String ?? "", filled: false)
-                    Text(format.replacingOccurrences(of: "{0}", with: time))
-                        .font(.system(size: 12).monospacedDigit()).lineLimit(1)
-                        .foregroundColor(Color(MdShellStyle.textSecondary))
+                    MdSwiftSessionElapsed(since: since, format: format, ticks: ticks)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -496,6 +500,23 @@ private struct MdSwiftSessionRows: View {
                 .fill(filled ? Color(MdShellStyle.accentSoft) : Color.clear))
             .overlay(RoundedRectangle(cornerRadius: 2)
                 .strokeBorder(filled ? Color.clear : Color(NSColor(md: 0xC9CDD4))))
+    }
+}
+
+@available(macOS 11, *)
+private struct MdSwiftSessionElapsed: View {
+    let since: Date
+    let format: String
+    let ticks: Publishers.Autoconnect<Timer.TimerPublisher>
+    @State private var now = Date()
+
+    var body: some View {
+        let total = max(0, Int(now.timeIntervalSince(since)))
+        let time = String(format: "%02d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+        Text(format.replacingOccurrences(of: "{0}", with: time))
+            .font(.system(size: 12).monospacedDigit()).lineLimit(1)
+            .foregroundColor(Color(MdShellStyle.textSecondary))
+            .onReceive(ticks) { now = $0 }
     }
 }
 

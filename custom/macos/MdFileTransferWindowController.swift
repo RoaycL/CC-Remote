@@ -12,6 +12,7 @@ final class MdFileTransferWindowController {
     private var bridgeObserver: UUID?
     private var conflictID: String?
     private var showingFlutter = false
+    private let directoryQueue = DispatchQueue(label: "mydesk.file-transfer.rows", qos: .userInitiated)
     private let oldTitle: String
     private let wasMovable: Bool
     private let oldTitleVisibility: NSWindow.TitleVisibility
@@ -150,7 +151,8 @@ final class MdFileTransferWindowController {
                 browse(.remote, model.remote.path)
             }
         case "jobs":
-            model.jobs = (args["rows"] as? [[String: Any]] ?? []).compactMap(MdTransferJob.init)
+            let jobs = (args["rows"] as? [[String: Any]] ?? []).compactMap(MdTransferJob.init)
+            if model.jobs != jobs { model.jobs = jobs }
         case "refresh":
             for side in MdTransferSide.allCases where model[side].pending == nil {
                 if !model[side].path.isEmpty { browse(side, model[side].path) }
@@ -225,8 +227,10 @@ final class MdFileTransferWindowController {
                       response["requestID"] as? String == request.id.uuidString
                 else { self.failed(side); return }
                 if let path = response["path"] as? String, !path.isEmpty,
-                   let rows = response["entries"] as? [[String: Any]] {
-                    self.accept(side, path: path, rows: rows.compactMap(MdTransferRow.init))
+                   let entries = response["entries"] {
+                    self.prepare(side, requestID: request.id, path: path) {
+                        (entries as? [[String: Any]])?.compactMap(MdTransferRow.init)
+                    }
                 } else {
                     self.failed(side, message: response["error"] as? String)
                 }
@@ -255,11 +259,32 @@ final class MdFileTransferWindowController {
     private func readLocalResult(_ event: MdBridgeEvent) {
         switch event {
         case let .fileTransferLocalDirectory(id, directory) where id == model.local.pending?.id:
-            accept(.local, path: directory.path, rows: directory.entries.map(MdTransferRow.init))
+            prepare(.local, requestID: id, path: directory.path) {
+                directory.entries.map(MdTransferRow.init)
+            }
         case let .fileTransferLocalDirectoryError(id, message) where id == model.local.pending?.id:
             failed(.local, message: message)
         default:
             break
+        }
+    }
+
+    private func prepare(_ side: MdTransferSide, requestID: UUID, path: String,
+                         rows: @escaping () -> [MdTransferRow]?) {
+        directoryQueue.async { [weak self] in
+            let sorted = rows()?.sorted {
+                if $0.directory != $1.directory { return $0.directory }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.host != nil,
+                      self.model[side].pending?.id == requestID else { return }
+                if let sorted = sorted {
+                    self.accept(side, path: path, rows: sorted)
+                } else {
+                    self.failed(side)
+                }
+            }
         }
     }
 
@@ -276,11 +301,8 @@ final class MdFileTransferWindowController {
         }
         pane.path = path
         pane.hidden = request.hidden
-        pane.rows = rows.sorted {
-            if $0.directory != $1.directory { return $0.directory }
-            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
-        }
-        pane.selection.formIntersection(rows.map(\.name))
+        pane.rows = rows
+        if !pane.selection.isEmpty { pane.selection.formIntersection(rows.lazy.map(\.name)) }
         pane.pending = nil
         model[side] = pane
         invoke("commitDirectory", [
