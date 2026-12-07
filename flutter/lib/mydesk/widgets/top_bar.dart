@@ -9,6 +9,7 @@ import 'package:get/get.dart';
 import '../devices.dart';
 import '../pages/server_settings_page.dart';
 import '../theme.dart';
+import '../windows_ui_font.dart';
 import '../account/profile_ui.dart' show MdAccountAvatar;
 import 'caption_button.dart' show MdWindowCaptions;
 import 'popover.dart';
@@ -61,9 +62,9 @@ class MdTopBar extends StatelessWidget {
                   child: Text(
                     title,
                     overflow: TextOverflow.ellipsis,
-                    style: offline
+                    style: mdWindowsUiWeight(offline
                         ? MdText.title.copyWith(color: MdColors.textSecondary)
-                        : MdText.title,
+                        : MdText.title),
                   ),
                 ),
                 if (peer != null) ...[
@@ -115,13 +116,13 @@ class MdPeerHeader extends StatelessWidget {
           child: Text(
             mdDisplayName(peer),
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
+            style: mdWindowsUiWeight(TextStyle(
               fontSize: 26,
               height: 1.05,
               fontWeight: FontWeight.w700,
               color:
                   peer.online ? MdColors.textPrimary : MdColors.textSecondary,
-            ),
+            )),
           ),
         ),
         const SizedBox(width: 8),
@@ -203,11 +204,11 @@ class _StatusPill extends StatelessWidget {
           ],
           Text(
             online ? tr('在线') : tr('离线'),
-            style: TextStyle(
+            style: mdWindowsUiWeight(TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w500,
               color: online ? Colors.white : MdColors.textMuted,
-            ),
+            )),
           ),
         ],
       ),

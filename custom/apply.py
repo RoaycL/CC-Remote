@@ -9305,6 +9305,24 @@ def _c_utf8_literal(text):
     return "".join(out)
 
 
+def patch_windows_ui_font(overlay):
+    cmake = "flutter/windows/CMakeLists.txt"
+    anchor = 'install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"\n  COMPONENT Runtime)\n'
+    overlay.literal(cmake, "bundle the Windows UI font", anchor, anchor + '''
+install(FILES
+  "../../custom/windows/fonts/MiSansVF.ttf"
+  "../../custom/windows/fonts/MiSans-License.pdf"
+  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/fonts" COMPONENT Runtime)
+''')
+    main = "flutter/lib/main.dart"
+    anchor = "import 'package:flutter/services.dart';\n"
+    overlay.literal(main, "Windows UI font import", anchor,
+                    anchor + "import 'package:flutter_hbb/mydesk/windows_ui_font.dart'; // MYDESK_UI\n")
+    anchor = "  WidgetsFlutterBinding.ensureInitialized();\n"
+    overlay.literal(main, "load Windows UI font before the first frame", anchor,
+                    anchor + "  if (isWindows) await mdLoadWindowsUiFont(); // MYDESK_UI\n")
+
+
 def patch_windows_native(overlay, brand):
     """Windows W2 native shell: load md_winui.dll in the main FlutterWindow,
     host the WinUI 3 sidebar + top bar + page islands beside Flutter, hide the
@@ -10468,6 +10486,7 @@ def main():
             patch_macos_native(overlay)
             patch_windows_session_dialogs(overlay)
             patch_macos_swift_bridge(overlay)
+            patch_windows_ui_font(overlay)
             patch_windows_native(overlay, brand)
             patch_macos_file_transfer_bridge(overlay)
             patch_macos_file_transfer_window(overlay)

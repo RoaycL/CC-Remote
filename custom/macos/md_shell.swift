@@ -113,12 +113,6 @@ private protocol MdShellSidebarPart: AnyObject {
     func update(_ state: [String: Any])
 }
 
-@MainActor
-private protocol MdShellBarPart: AnyObject {
-    var shell: MdShellController? { get set }
-    func update(_ bar: [String: Any], tools: [[String: Any]])
-}
-
 final class MdShellController: NSViewController {
     static let swiftUIPages: Bool = {
         guard #available(macOS 11, *),
@@ -132,10 +126,8 @@ final class MdShellController: NSViewController {
         if #available(macOS 11, *), MdShellController.swiftUIPages { return MdSwiftShellSidebar() }
         return MdShellSidebar()
     }()
-    private let bar: MdDimmable & MdShellBarPart = {
-        if #available(macOS 11, *), MdShellController.swiftUIPages { return MdSwiftShellBar() }
-        return MdShellBar()
-    }()
+    // Keep the heading and controls in the same AppKit coordinate space.
+    private let bar = MdShellBar()
     private let barLine = MdPaletteView()
     /// Native page under the (then transparent) Flutter view.
     fileprivate let pageHost = MdPageHost()
@@ -990,12 +982,14 @@ private final class MdPillButton: MdHotView {
 
 // MARK: - Top bar
 
-private final class MdShellBar: MdDimmable, MdShellBarPart {
+private final class MdShellBar: MdDimmable {
     weak var shell: MdShellController?
     private let pill = MdStatusPill()
     private let title = MdShellStyle.label("", .systemFont(ofSize: 15, weight: .semibold), MdShellStyle.text)
     private let more = NSButton()
     private var peerMenu: [[String: Any]]?
+    private var lastStatus: String?
+    private var lastStatusText = ""
     private let cluster = MdToolCluster()
 
     override init(frame: NSRect) {
@@ -1009,6 +1003,8 @@ private final class MdShellBar: MdDimmable, MdShellBarPart {
         more.contentTintColor = MdShellStyle.textSecondary
         more.target = self
         more.action = #selector(openPeerMenu)
+        pill.isHidden = true
+        more.isHidden = true
         [pill, title, more, cluster].forEach(addSubview)
     }
 
@@ -1016,18 +1012,36 @@ private final class MdShellBar: MdDimmable, MdShellBarPart {
 
     func update(_ bar: [String: Any], tools: [[String: Any]]) {
         let status = bar["status"] as? String
-        pill.isHidden = status == nil
-        if let status = status {
-            pill.set(online: status == "online", text: bar["statusText"] as? String ?? "")
+        let statusText = bar["statusText"] as? String ?? ""
+        let statusChanged = status != lastStatus || statusText != lastStatusText
+        if statusChanged {
+            lastStatus = status
+            lastStatusText = statusText
+            pill.isHidden = status == nil
+            if let status = status {
+                pill.set(online: status == "online", text: statusText)
+            }
         }
-        title.stringValue = bar["title"] as? String ?? ""
-        title.textColor = bar["dim"] as? Bool == true ? MdShellStyle.textSecondary : MdShellStyle.text
+
+        let nextTitle = bar["title"] as? String ?? ""
+        let titleChanged = title.stringValue != nextTitle
+        if titleChanged { title.stringValue = nextTitle }
+        let color = bar["dim"] as? Bool == true ? MdShellStyle.textSecondary : MdShellStyle.text
+        if title.textColor != color { title.textColor = color }
+
         peerMenu = bar["peerMenu"] as? [[String: Any]]
-        more.isHidden = peerMenu == nil
-        more.toolTip = bar["peerMenuTooltip"] as? String
+        let hideMore = peerMenu == nil
+        let visibilityChanged = more.isHidden != hideMore
+        if visibilityChanged { more.isHidden = hideMore }
+        let tooltip = bar["peerMenuTooltip"] as? String
+        if more.toolTip != tooltip { more.toolTip = tooltip }
+
         cluster.shell = shell
+        let width = cluster.fittingSize.width
         cluster.set(tools)
-        needsLayout = true
+        if statusChanged || titleChanged || visibilityChanged || width != cluster.fittingSize.width {
+            needsLayout = true
+        }
     }
 
     override func layout() {
@@ -1068,7 +1082,9 @@ private final class MdShellBar: MdDimmable, MdShellBarPart {
     @objc private func openPeerMenu() {
         guard let items = peerMenu, shell?.blocked == false else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, let chosen = MdNativeMenu.popUp(items, below: self.more, alignLeft: true) else { return }
+            guard let self = self, self.shell?.blocked == false, self.more.window != nil,
+                  !self.more.isHiddenOrHasHiddenAncestor,
+                  let chosen = MdNativeMenu.popUp(items, below: self.more, alignLeft: true) else { return }
             self.shell?.send("peerMenu", nil, chosen)
         }
     }

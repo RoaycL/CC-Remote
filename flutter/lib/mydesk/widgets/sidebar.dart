@@ -6,6 +6,7 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import '../devices.dart';
 import '../home.dart';
 import '../theme.dart';
+import '../windows_ui_font.dart';
 import '../i18n/i18n.dart';
 import '../remote_sessions/remote_sessions.dart';
 
@@ -176,7 +177,10 @@ class _SectionHeaderState extends State<_SectionHeader> {
               Icon(widget.icon,
                   size: MdWin.on ? 18 : 16, color: MdColors.textPrimary),
               SizedBox(width: MdWin.on ? 9 : 8),
-              Expanded(child: Text(widget.label, style: MdText.section)),
+              Expanded(
+                child: Text(widget.label,
+                    style: mdWindowsUiWeight(MdText.section)),
+              ),
               if (widget.chevron)
                 Icon(
                   widget.open
@@ -272,7 +276,11 @@ class _NavItemState extends State<_NavItem> {
               Expanded(
                 child: Text(widget.label,
                     overflow: TextOverflow.ellipsis,
-                    style: widget.offline ? MdText.itemOffline : MdText.item),
+                    style: mdWindowsUiWeight(widget.offline
+                        ? (win
+                            ? MdText.item.copyWith(color: MdColors.textMuted)
+                            : MdText.itemOffline)
+                        : MdText.item)),
               ),
               if (widget.badge > 0) _ControlledBadge(count: widget.badge),
             ],

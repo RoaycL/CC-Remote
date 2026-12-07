@@ -1,11 +1,15 @@
 import 'dart:convert';
 
-import 'package:flutter_hbb/common.dart' show gFFI, initGlobalFFI, isTest, version;
+import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart'
+    show gFFI, initGlobalFFI, isTest, version;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/mydesk/devices/device_actions.dart';
+import 'package:flutter_hbb/mydesk/home.dart';
+import 'package:flutter_hbb/mydesk/widgets/sidebar.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _ActionsBinding extends Fake implements RustdeskImpl {
@@ -157,6 +161,32 @@ void main() {
     gFFI.serverModel.serverId.text = '999 000 111';
     actions.reloadPinned();
   });
+
+  testWidgets(
+      'Windows sidebar uses the same weight for online and offline rows',
+      (tester) async {
+    gFFI.recentPeersModel.peers = [
+      Peer.fromJson({'id': '111000001', 'alias': 'Local Mac'})..online = true,
+      Peer.fromJson({'id': '111000002', 'alias': '办公室电脑'}),
+    ];
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: MdSidebar(
+          state: const MdNavState(MdNav.allDevices),
+          onNavigate: (_) {},
+        ),
+      ),
+    ));
+
+    TextStyle labelStyle(String label) =>
+        tester.widget<Text>(find.text(label)).style!;
+
+    final online = labelStyle('Local Mac');
+    final offline = labelStyle('办公室电脑');
+    expect(offline.fontWeight, online.fontWeight);
+    expect(offline.color, isNot(online.color));
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
 
   test('tool support matrix across host and peer platforms', () {
     final winPeer = _peer('101', platform: kPeerPlatformWindows, online: true);

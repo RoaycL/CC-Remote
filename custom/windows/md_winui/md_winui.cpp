@@ -2,6 +2,7 @@
 
 #include <cwchar>
 #include <delayimp.h>
+#include <iterator>
 
 #define MD_WINUI_EXPORTS
 #include "md_json.h"
@@ -356,6 +357,9 @@ const wchar_t* IconFontName() {
   return name;
 }
 
+constexpr wchar_t kUiFontFamily[] =
+    L"ms-appx:///data/fonts/MiSansVF.ttf#MiSans VF, Microsoft YaHei UI";
+
 std::wstring LoadXamlResourceImpl(int resource_id) {
   if (!g_state.dll_module) {
     return {};
@@ -398,6 +402,12 @@ std::wstring LoadXamlResourceImpl(int resource_id) {
   while ((pos = xaml.find(fonts, pos)) != std::wstring::npos) {
     xaml.replace(pos, fonts.size(), IconFontName());
     pos += std::wcslen(IconFontName());
+  }
+  constexpr std::wstring_view ui_font = L"Microsoft YaHei UI";
+  pos = 0;
+  while ((pos = xaml.find(ui_font, pos)) != std::wstring::npos) {
+    xaml.replace(pos, ui_font.size(), kUiFontFamily);
+    pos += std::size(kUiFontFamily) - 1;
   }
   return xaml;
 }
@@ -1221,7 +1231,7 @@ MUX::UIElement BuildSidebarItemRow(const MdJsonValue& item) {
   label.Text(Utf8ToWide(item.GetString("label")));
   label.FontFamily(UiFont());
   label.FontSize(14.0);
-  label.FontWeight(dimmed ? kWeightNormal : kWeightMedium);
+  label.FontWeight(kWeightMedium);
   label.Foreground(Brush(dimmed ? kColorTextMuted : kColorTextPrimary));
   label.Margin(MUX::Thickness{14, 0, 0, 0});
   label.VerticalAlignment(MUX::VerticalAlignment::Center);
@@ -1730,7 +1740,7 @@ std::string WideToUtf8(std::wstring_view wide) {
 }
 
 MUXMedia::FontFamily UiFont() {
-  return MUXMedia::FontFamily(L"Microsoft YaHei UI");
+  return MUXMedia::FontFamily(kUiFontFamily);
 }
 
 MUXMedia::FontFamily IconFont() {
@@ -2462,6 +2472,8 @@ MD_WINUI_API int md_winui_init(void) {
     auto app = MUX::Application::Current();
     if (!app || !g_state.xaml_manager) winrt::throw_hresult(E_FAIL);
     app.Resources().MergedDictionaries().Append(MUXC::XamlControlsResources());
+    app.Resources().Insert(winrt::box_value(L"ContentControlThemeFontFamily"),
+                           UiFont());
 
     ResolveContentPreTranslate();
     g_state.initialized = true;

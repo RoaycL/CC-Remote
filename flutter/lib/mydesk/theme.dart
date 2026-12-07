@@ -5,12 +5,19 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show MyTheme;
 
+import 'windows_ui_font.dart';
+
 ThemeData mdThemeData({bool dark = false}) {
   if (dark) return mdMacDarkTheme();
   final base = MyTheme.lightTheme;
+  final font = mdWindowsUiFontFamily;
+  final textTheme = _evenLeading(base.textTheme);
+  final primaryTextTheme = _evenLeading(base.primaryTextTheme);
   return base.copyWith(
-    textTheme: _evenLeading(base.textTheme),
-    primaryTextTheme: _evenLeading(base.primaryTextTheme),
+    textTheme: font == null ? textTheme : textTheme.apply(fontFamily: font),
+    primaryTextTheme: font == null
+        ? primaryTextTheme
+        : primaryTextTheme.apply(fontFamily: font),
     colorScheme: base.colorScheme.copyWith(
       primary: MdColors.accent,
       surface: MdColors.contentBg,
@@ -223,7 +230,7 @@ class MdSizes {
 }
 
 // UU 4.50 type scale: 14 for list text on both platforms, 16 semibold page
-// titles; Windows body text is 14px "Microsoft YaHei UI", macOS 13 pt.
+// titles; Windows body text is 14 px, macOS 13 pt.
 class MdText {
   static const section = TextStyle(
       fontSize: 14, fontWeight: FontWeight.w500, color: MdColors.textPrimary);
