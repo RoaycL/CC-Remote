@@ -1,6 +1,7 @@
 // macOS native main-window shell (custom/macos/md_shell.swift): a native
 // sidebar and top bar laid out beside the Flutter view. Flutter owns the
 // state and sends it whole ("shellUpdate"); clicks come back as "shellEvent".
+import 'dart:async' show unawaited;
 import 'dart:convert' show jsonEncode;
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 
+import '../wallpaper/preview_effect.dart';
 import 'md_coalesced_callback.dart';
 import 'md_native.dart';
 
@@ -174,6 +176,40 @@ class MdShell {
   }
 
   static final _images = <String, Uint8List>{};
+  static final _previewKeys = <String, String>{};
+
+  /// Prepares each Windows preview variant once per wallpaper revision.
+  static String? wallpaperPreview(String name, String key, Uint8List bytes) {
+    if (available != true || !isWindows) return null;
+    final previewName = '$name-preview';
+    final previewKey = '$key-preview';
+    if (_previewKeys[previewName] != previewKey) {
+      _previewKeys[previewName] = previewKey;
+      unawaited(_prepareWallpaperPreview(previewName, previewKey, bytes));
+    }
+    return previewKey;
+  }
+
+  static Future<void> _prepareWallpaperPreview(
+      String name, String key, Uint8List bytes) async {
+    try {
+      final preview = await mdRenderPreviewBlur(bytes);
+      if (_previewKeys[name] != key || available != true) return;
+      if (preview == null) {
+        _previewKeys.remove(name);
+        return;
+      }
+      await mdNativeCall('shellImage', {
+        'key': key,
+        'name': name,
+        'bytes': preview,
+      });
+    } catch (error) {
+      if (_previewKeys[name] == key) _previewKeys.remove(name);
+      debugPrint('Unable to blur the device preview: $error');
+    }
+  }
+
 
   /// Hands [bytes] to the native side once (pages then refer to the
   /// returned key) instead of putting them in every update.

@@ -20,6 +20,7 @@ struct PageState {
   MdJsonValue last_page;
   MdJsonValue last_device_bar;
   MUXC::StackPanel device_card{nullptr};
+  winrt::weak_ref<MUXC::Image> device_blur_image;
   uint64_t generation = 0;
 
   // DevicePage local UI state.
@@ -42,6 +43,7 @@ struct PageState {
 };
 
 PageState g_pages;
+constexpr double kPreviewScale = 1.05;
 
 void EmitPageEvent(std::string_view id) {
   std::string owned(id);
@@ -1339,14 +1341,45 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero) {
 
   MUXC::Grid stack;
   stack.Height(240.0);
+  MUXMedia::ScaleTransform zoom{nullptr};
+  MUXC::Image blur_img{nullptr};
+  g_pages.device_blur_image = winrt::weak_ref<MUXC::Image>{};
   if (wp_bmp) {
-    MUXC::Image img;
-    img.Source(wp_bmp);
-    img.Height(240.0);
-    img.Stretch(MUXMedia::Stretch::UniformToFill);
-    img.HorizontalAlignment(MUX::HorizontalAlignment::Center);
-    img.VerticalAlignment(MUX::VerticalAlignment::Center);
-    stack.Children().Append(img);
+    auto make_image = [](MUXImaging::BitmapImage const& bitmap) {
+      MUXC::Image img;
+      img.Source(bitmap);
+      img.Height(240.0);
+      img.Stretch(MUXMedia::Stretch::UniformToFill);
+      return img;
+    };
+    MUXC::Grid wallpaper_viewport;
+    wallpaper_viewport.IsHitTestVisible(false);
+    MUXMedia::RectangleGeometry clip;
+    wallpaper_viewport.Clip(clip);
+    wallpaper_viewport.SizeChanged(
+        [clip](auto const&, MUX::SizeChangedEventArgs const& args) {
+          auto size = args.NewSize();
+          clip.Rect(winrt::Windows::Foundation::Rect{0, 0, size.Width, size.Height});
+        });
+
+    MUXC::Grid wallpaper_layers;
+    wallpaper_layers.Children().Append(make_image(wp_bmp));
+    if (online) {
+      blur_img = make_image(FindCachedImage(hero.GetString("wallpaperPreview")));
+      blur_img.Opacity(connected ? 1.0 : 0.0);
+      wallpaper_layers.Children().Append(blur_img);
+      g_pages.device_blur_image = winrt::make_weak(blur_img);
+
+      zoom = MUXMedia::ScaleTransform();
+      zoom.ScaleX(connected ? kPreviewScale : 1.0);
+      zoom.ScaleY(connected ? kPreviewScale : 1.0);
+      wallpaper_layers.RenderTransformOrigin(
+          winrt::Windows::Foundation::Point{0.5f, 0.5f});
+      wallpaper_layers.RenderTransform(zoom);
+    }
+    wallpaper_viewport.Children().Append(wallpaper_layers);
+    stack.Children().Append(wallpaper_viewport);
+    stack.Background(Brush(WUI::Color{0, 0, 0, 0})); // Keep the full hero hittable.
   } else {
     stack.Background(MakeHeroGradient(platform));
   }
@@ -1365,7 +1398,6 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero) {
 
   if (online && !connected) {
     MUXC::Grid hover_layer;
-    hover_layer.Background(Brush(WUI::Color{0x1A, 0x00, 0x00, 0x00}));
     hover_layer.Opacity(0.0);
 
     MUXC::StackPanel enter_row;
@@ -1379,21 +1411,20 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero) {
     hover_layer.Children().Append(enter_row);
     stack.Children().Append(hover_layer);
 
-    auto weak_hover = winrt::make_weak(hover_layer);
-    stack.PointerEntered([weak_hover](
-                             winrt::Windows::Foundation::IInspectable const&,
-                             MUXI::PointerRoutedEventArgs const&) {
-      if (auto h = weak_hover.get()) {
-        h.Opacity(1.0);
+    auto set_hover = [weak_hover = winrt::make_weak(hover_layer),
+                      weak_blur = g_pages.device_blur_image, zoom](bool hot) {
+      const double alpha = hot ? 1.0 : 0.0;
+      if (auto h = weak_hover.get()) h.Opacity(alpha);
+      if (auto blur = weak_blur.get()) blur.Opacity(alpha);
+      if (zoom) {
+        const double scale = hot ? kPreviewScale : 1.0;
+        zoom.ScaleX(scale);
+        zoom.ScaleY(scale);
       }
-    });
-    stack.PointerExited([weak_hover](
-                            winrt::Windows::Foundation::IInspectable const&,
-                            MUXI::PointerRoutedEventArgs const&) {
-      if (auto h = weak_hover.get()) {
-        h.Opacity(0.0);
-      }
-    });
+    };
+    stack.PointerEntered([set_hover](auto const&, auto const&) { set_hover(true); });
+    stack.PointerExited([set_hover](auto const&, auto const&) { set_hover(false); });
+    stack.PointerCanceled([set_hover](auto const&, auto const&) { set_hover(false); });
     stack.Tapped([](winrt::Windows::Foundation::IInspectable const&,
                     MUXI::TappedRoutedEventArgs const& e) {
       if (e.Handled()) return;
@@ -1402,10 +1433,6 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero) {
   }
 
   if (connected) {
-    MUXC::Border dark;
-    dark.Background(Brush(WUI::Color{0x99, 0x22, 0x22, 0x22}));
-    stack.Children().Append(dark);
-
     MUXC::StackPanel col;
     col.HorizontalAlignment(MUX::HorizontalAlignment::Center);
     col.VerticalAlignment(MUX::VerticalAlignment::Center);
@@ -2741,6 +2768,10 @@ void OnPageImageUpdated(std::string_view name, std::string_view key) {
     const auto* hero = g_pages.last_page.Find("hero");
     if (hero && hero->GetString("wallpaper") == key) {
       g_pages.device_card.Children().SetAt(0, BuildHeroView(*hero));
+    } else if (hero && hero->GetString("wallpaperPreview") == key) {
+      if (auto image = g_pages.device_blur_image.get()) {
+        image.Source(FindCachedImage(key));
+      }
     }
   } else if (g_pages.current_kind == "account" && name == "avatar") {
     RebuildCurrentPage(false);

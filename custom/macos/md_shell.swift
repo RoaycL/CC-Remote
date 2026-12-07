@@ -170,6 +170,7 @@ final class MdShellController: NSViewController {
                 let ready = NSImage(cgImage: rendered, size: current.image.size)
                 self.blurred[key] = ready
                 (self.page as? MdDevicePage)?.wallpaperDidBlur(key, image: ready)
+                if #available(macOS 11, *) { (self.page as? MdSwiftPage)?.imageDidLoad(key) }
             }
         }
     }
@@ -193,7 +194,7 @@ final class MdShellController: NSViewController {
         return images.values.first { $0.key == key }?.image
     }
 
-    /// [key]'s image blurred like Flutter's ImageFilter.blur(10, 10).
+    /// Preblurred wallpaper shared by the AppKit and SwiftUI preview cards.
     fileprivate func blurredImage(_ key: String?) -> NSImage? {
         guard let key = key else { return nil }
         return blurred[key]
@@ -203,8 +204,9 @@ final class MdShellController: NSViewController {
         guard let filter = CIFilter(name: "CIGaussianBlur") else { return nil }
         let input = CIImage(cgImage: cg)
         filter.setValue(input.clampedToExtent(), forKey: kCIInputImageKey)
-        // The preview shows the image at roughly a third of its pixels.
-        filter.setValue(10 * max(1, CGFloat(cg.width) / 600), forKey: kCIInputRadiusKey)
+        let coverScale = max(600 / CGFloat(cg.width), 240 / CGFloat(cg.height))
+        let radius = MdPalette.wallpaperPreviewSigma / (coverScale * MdPalette.wallpaperPreviewScale)
+        filter.setValue(radius, forKey: kCIInputRadiusKey)
         guard let output = filter.outputImage?.cropped(to: input.extent) else { return nil }
         return blurContext.createCGImage(output, from: input.extent)
     }
@@ -2344,24 +2346,30 @@ private final class MdDevicePage: MdScrollPage {
             glyph.contentTintColor = NSColor.white.withAlphaComponent(0.45)
             view.addSubview(glyph)
         }
-        if online && !connected {
-            // UU: 进入桌面 → always sits 42 pt above the wallpaper's bottom
-            // edge; on hover the wallpaper fades to a blurred copy (a light
-            // shade when there is no wallpaper), the label lifts 3 pt and the
-            // arrow slides 4 pt right.
-            let hot = heroHover
-            let blur = CALayer()
+        let blur = CALayer()
+        if online, wallpaper != nil {
             wallpaperBlurLayer = blur
-            if let blurred = shell?.blurredImage(key), wallpaper != nil {
-                blur.contents = blurred
-                blur.contentsGravity = .resizeAspectFill
-            } else {
-                blur.backgroundColor = NSColor.black.withAlphaComponent(0.10).cgColor
-            }
+            blur.contents = shell?.blurredImage(key)
+            blur.contentsGravity = .resizeAspectFill
             blur.frame = view.bounds
-            blur.opacity = hot ? 1 : 0
             view.layer?.insertSublayer(blur, above: background)
+        }
+        func setPreview(_ active: Bool) {
+            guard wallpaper != nil else { return }
+            let scale = active ? MdPalette.wallpaperPreviewScale : 1
+            let transform = CGAffineTransform(scaleX: scale, y: scale)
+            background.setAffineTransform(transform)
+            blur.setAffineTransform(transform)
+            blur.opacity = active ? 1 : 0
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        setPreview(online && (connected || heroHover))
+        CATransaction.commit()
 
+        if online && !connected {
+            // Preserve the label's original motion; only the wallpaper is filtered.
+            let hot = heroHover
             let enter = MdFlippedView()
             let text = MdShellStyle.label(hero["enter"] as? String ?? "", .systemFont(ofSize: 15, weight: .semibold), .white)
             let textSize = text.fittingSize
@@ -2390,7 +2398,7 @@ private final class MdDevicePage: MdScrollPage {
                 CATransaction.begin()
                 CATransaction.setAnimationDuration(0.18)
                 CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-                blur.opacity = hot ? 1 : 0
+                setPreview(hot)
                 CATransaction.commit()
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0.18
@@ -2402,7 +2410,6 @@ private final class MdDevicePage: MdScrollPage {
             view.onClick = { [weak self] in self?.send("enter") }
         }
         if connected {
-            _ = overlay(MdPalette.connectedWallpaperMask)
             let box = connectedOverlay(hero)
             box.frame.origin = NSPoint(x: (size.width - box.frame.width) / 2, y: (size.height - box.frame.height) / 2)
             view.addSubview(box)

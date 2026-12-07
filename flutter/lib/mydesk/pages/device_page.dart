@@ -1,4 +1,7 @@
 // Device detail: preview card (进入桌面 / 远程开机) with the pinned tool strip.
+import 'dart:ui' as ui;
+
+import '../wallpaper/preview_effect.dart';
 import '../wake/wake_model.dart';
 import 'package:flutter/material.dart';
 
@@ -162,7 +165,8 @@ class _HeroState extends State<_Hero> {
         MdRemoteSessions.instance.sessionsOf(p.id).any((s) =>
             s.controllerId == selfId &&
             (s.type == 'remote' || s.type == 'view'));
-    final hover = _hover && !connected;
+    final hover = online && _hover && !connected;
+    final previewActive = hover || connected;
     final canWake = !isSelf && mdCanWake(p);
     final wakeState = MdWake.instance.stateOf(p.id);
     final waking = wakeState == MdWakeState.sending ||
@@ -187,14 +191,31 @@ class _HeroState extends State<_Hero> {
           builder: (context, _) {
             // 有壁纸就用设备自己的壁纸（和 UU 一样），没有就用系统配色占位
             final wallpaper = MdWallpapers.instance.imageFor(p.id);
-            return Container(
-              decoration: BoxDecoration(
-                gradient: _heroGradient(p),
-                image: wallpaper == null
-                    ? null
-                    : DecorationImage(image: wallpaper, fit: BoxFit.cover),
-              ),
-              child: Stack(children: [
+            return ClipRect(
+              child: Stack(fit: StackFit.expand, children: [
+                if (wallpaper == null)
+                  DecoratedBox(
+                    decoration: BoxDecoration(gradient: _heroGradient(p)),
+                  )
+                else
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 0.0, end: previewActive ? 1.0 : 0.0),
+                    duration: const Duration(milliseconds: 150),
+                    curve: Curves.easeOut,
+                    child: Image(image: wallpaper, fit: BoxFit.cover),
+                    builder: (context, amount, child) => Transform.scale(
+                      scale: 1 + (mdPreviewScale - 1) * amount,
+                      child: ImageFiltered(
+                        enabled: amount > 0,
+                        imageFilter: ui.ImageFilter.blur(
+                          sigmaX: mdPreviewSourceSigma * amount,
+                          sigmaY: mdPreviewSourceSigma * amount,
+                          tileMode: ui.TileMode.clamp,
+                        ),
+                        child: child,
+                      ),
+                    ),
+                  ),
                 // 离线 / 本机：UU 只在壁纸上蒙一层很淡的白
                 if (!online)
                   Positioned.fill(
@@ -206,12 +227,6 @@ class _HeroState extends State<_Hero> {
                       size: 64,
                       color: Colors.white.mdAlpha(0.45),
                     ),
-                  ),
-                if (online)
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
-                    color:
-                        hover ? Colors.black.mdAlpha(0.10) : Colors.transparent,
                   ),
                 if (online)
                   Align(
@@ -244,15 +259,11 @@ class _HeroState extends State<_Hero> {
                       ),
                     ),
                   ),
-                if (connected) ...[
-                  const Positioned.fill(
-                    child: ColoredBox(color: Color(0x99222222)),
-                  ),
+                if (connected)
                   Center(
                     child: _ConnectedOverlay(
                         onShow: () => mdConnect(context, p.id)),
                   ),
-                ],
                 if (canWake)
                   Center(
                     child: _PowerButton(

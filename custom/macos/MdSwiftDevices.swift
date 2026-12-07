@@ -54,6 +54,10 @@ private final class MdSwiftPage: MdNativePage {
     var images: (String?) -> NSImage? {
         { [weak self] key in self?.shell?.image(key) }
     }
+
+    var blurredImages: (String?) -> NSImage? {
+        { [weak self] key in self?.shell?.blurredImage(key) }
+    }
 }
 
 @available(macOS 11, *)

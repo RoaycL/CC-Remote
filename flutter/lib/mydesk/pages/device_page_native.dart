@@ -88,8 +88,12 @@ Map<String, Object?> mdDeviceNative(Peer p) {
     _ => tr('远程开机'),
   };
   final image = MdWallpapers.instance.imageFor(p.id);
+  final wallpaperName = 'wp-${p.id}';
   final wallpaper =
-      image is MemoryImage ? MdShell.image('wp-${p.id}', image.bytes) : null;
+      image is MemoryImage ? MdShell.image(wallpaperName, image.bytes) : null;
+  final wallpaperPreview = online && wallpaper != null && image is MemoryImage
+      ? MdShell.wallpaperPreview(wallpaperName, wallpaper, image.bytes)
+      : null;
   final tools = MdDeviceActions.instance.pinned
       .where((t) => mdToolVisible(p, t))
       .map((t) => {
@@ -105,6 +109,7 @@ Map<String, Object?> mdDeviceNative(Peer p) {
     'hero': {
       'platform': _platformKind(p),
       if (wallpaper != null) 'wallpaper': wallpaper,
+      if (wallpaperPreview != null) 'wallpaperPreview': wallpaperPreview,
       'online': online,
       'self': isSelf,
       'connected': connected,

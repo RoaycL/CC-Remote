@@ -20,7 +20,8 @@ private extension MdSwiftPage {
             }
         case "device":
             return MdSwiftPage(kind: kind) { page in
-                MdSwiftDetailView(page: page.state, send: page.actions, image: page.images)
+                MdSwiftDetailView(page: page.state, send: page.actions, image: page.images,
+                                  blurredImage: page.blurredImages)
             }
         case "account":
             return MdSwiftPage(kind: kind) { page in
@@ -205,6 +206,7 @@ private struct MdSwiftDetailView: View {
     @ObservedObject var page: MdSwiftPageState
     let send: (String, Any?) -> Void
     let image: (String?) -> NSImage?
+    let blurredImage: (String?) -> NSImage?
 
     var body: some View {
         GeometryReader { viewport in
@@ -219,7 +221,8 @@ private struct MdSwiftDetailView: View {
                     }
                     VStack(spacing: 0) {
                         MdSwiftDeviceHero(hero: hero, send: send,
-                                          wallpaper: image(hero["wallpaper"] as? String))
+                                          wallpaper: image(hero["wallpaper"] as? String),
+                                          blurredWallpaper: blurredImage(hero["wallpaper"] as? String))
                             .frame(width: width, height: round(width / 2.5))
                         Color(NSColor(md: 0xEBEBEB)).frame(height: 1)
                         tools(state, width: width)
@@ -275,19 +278,30 @@ private struct MdSwiftDeviceHero: View {
     let hero: [String: Any]
     let send: (String, Any?) -> Void
     let wallpaper: NSImage?
+    let blurredWallpaper: NSImage?
     @State private var hovering = false
 
     var body: some View {
         let online = hero["online"] as? Bool == true
         let connected = hero["connected"] as? Bool == true
         let canWake = hero["canWake"] as? Bool == true
+        let previewActive = online && (connected || hovering)
         let platform = hero["platform"] as? String ?? ""
         GeometryReader { geometry in
             let size = geometry.size
             ZStack {
                 if let wallpaper = wallpaper {
-                    Image(nsImage: wallpaper).resizable().scaledToFill()
-                        .frame(width: size.width, height: size.height).clipped()
+                    ZStack {
+                        Image(nsImage: wallpaper).resizable().scaledToFill()
+                            .frame(width: size.width, height: size.height).clipped()
+                        if let blurredWallpaper = blurredWallpaper {
+                            Image(nsImage: blurredWallpaper).resizable().scaledToFill()
+                                .frame(width: size.width, height: size.height).clipped()
+                                .opacity(previewActive ? 1 : 0)
+                        }
+                    }
+                    .scaleEffect(previewActive ? MdPalette.wallpaperPreviewScale : 1)
+                    .allowsHitTesting(false)
                 } else {
                     MdSwiftPreviewGradient(platform: platform).allowsHitTesting(false)
                 }
@@ -300,7 +314,6 @@ private struct MdSwiftDeviceHero: View {
                     enterButton
                 }
                 if connected {
-                    Color(MdPalette.connectedWallpaperMask)
                     connectedOverlay
                 }
                 if canWake {
@@ -327,7 +340,7 @@ private struct MdSwiftDeviceHero: View {
     private var enterButton: some View {
         Button(action: { send("enter", nil) }) {
             ZStack {
-                Color.black.opacity(hovering ? 0.10 : 0)
+                Color.clear
                 HStack(spacing: 8) {
                     mdSwiftLabel(hero["enter"] as? String ?? "", 16, .white, weight: .semibold)
                     mdSwiftDeviceGlyph("arrow.right", size: 16, weight: .semibold)
