@@ -4702,6 +4702,8 @@ def patch_macos_native(overlay):
                (ROOT / "custom/macos/MdRemoteChrome.swift").read_text() +
                (ROOT / "custom/macos/MdRemotePanel.swift").read_text() +
                "// MYDESK_NATIVE_END\n")
+    overlay.literal(swift, "MyDesk Touch ID framework", "import AVFoundation\n",
+                    "import AVFoundation\nimport LocalAuthentication // MYDESK_NATIVE: 触控 ID\n")
     overlay.block(swift, "MyDesk native bridge",
                   "// MYDESK_UI: traffic lights centred in the custom title bars.\n",
                   content, "// MYDESK_NATIVE:", "// MYDESK_NATIVE_END")

@@ -4,6 +4,7 @@ import 'package:back_button_interceptor/back_button_interceptor.dart';
 import '../native/md_shell.dart' show MdShellRouteObserver;
 import '../security/md_custom_code.dart';
 import '../security/md_password_sheets.dart';
+import '../security/touch_id.dart';
 import '../i18n/i18n.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show BuildContext, ThemeMode;
@@ -125,6 +126,7 @@ class MdSettings extends ChangeNotifier {
   bool _hasPermanentPassword = false;
   bool _watchingVerificationMethod = false;
   bool _keepAwakeOutgoing = true;
+  bool _touchIdAvailable = false;
   Map<String, String> _options = const {};
   String _lang = '';
   List<MapEntry<String, String>> _langs = const [];
@@ -144,6 +146,17 @@ class MdSettings extends ChangeNotifier {
   bool get keepAwakeIncoming =>
       _boolOption(kOptionKeepAwakeDuringIncomingSessions);
   bool get keepAwakeOutgoing => _keepAwakeOutgoing;
+
+  /// UU 启用触控ID保护密码信息 (Macs with Touch ID).
+  bool get touchIdAvailable => _touchIdAvailable;
+  bool get touchIdProtect => mdTouchIdProtect();
+
+  /// Both turning it on and turning it off need a touch.
+  Future<void> setTouchIdProtect(bool on) => _write(mdTouchIdOption, () async {
+        final reason = tr(on ? '启用触控ID以保护密码信息' : '关闭触控ID校验功能');
+        if (await mdTouchIdVerify(reason) != 'ok') return;
+        await bind.mainSetLocalOption(key: mdTouchIdOption, value: on ? 'Y' : 'N');
+      });
   String get lang => _lang;
   List<MapEntry<String, String>> get langs => _langs;
   MdThemeMode get theme => _theme;
@@ -371,6 +384,7 @@ class MdSettings extends ChangeNotifier {
         orElse: () => modes.isEmpty ? MdKeyboardMode.map : modes.first);
     _shortcutsEnabled = shortcutConfig['enabled'] == true;
     _shortcuts = shortcuts;
+    _touchIdAvailable = await mdTouchIdAvailable();
     _localShortcuts = List.unmodifiable(_readLocalShortcuts().map(_chordCaps));
     _proxySummary = _formatProxy(socks);
     notifyListeners();
@@ -529,6 +543,13 @@ class MdSettings extends ChangeNotifier {
     if (!isDesktop || !bind.mainIsInstalled() || !context.mounted) return;
     if (network ? !_canReadProxy : bind.isOutgoingOnly()) return;
     if (!_pinLocked) return;
+    if (mdTouchIdProtect() &&
+        await mdTouchIdVerify(tr('解锁客户端锁定')) == 'ok') {
+      _unlocked = true;
+      notifyListeners();
+      return;
+    }
+    if (!context.mounted) return;
     final accepted = await _checkPin(context, _settingsUnlockPin);
     if (!accepted || !context.mounted) return;
     _unlocked = true;

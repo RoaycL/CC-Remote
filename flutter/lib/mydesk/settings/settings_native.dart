@@ -445,6 +445,11 @@ class MdNativeSettings {
                       (_) => _dialog(s.editUnlockPin)),
                 ],
                 desc: tr('设置解锁 PIN，防止他人修改安全和网络设置。'));
+            if (s.touchIdAvailable) {
+              f.toggle('touchId', tr('启用触控ID保护密码信息'), s.touchIdProtect,
+                  (v) => s.setTouchIdProtect(v == true),
+                  desc: tr('开启后，使用已保存的锁屏密码解锁对方电脑、解除客户端锁定前，需要验证触控 ID。'));
+            }
           });
     }
   }

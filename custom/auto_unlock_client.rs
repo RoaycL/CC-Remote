@@ -66,7 +66,11 @@ impl<T: InvokeUiSession> Remote<T> {
             return;
         }
         let on_connect = self.handler.md_auto_unlock.lock().unwrap().observe(screen);
-        if on_connect && crate::get_local_option(crate::md_auto_unlock::OPTION) != "N" {
+        if on_connect
+            && crate::get_local_option(crate::md_auto_unlock::OPTION) != "N"
+            // UU 触控 ID: a guarded password is only sent after a touch.
+            && crate::get_local_option("md-touchid-protect") != "Y"
+        {
             self.md_attempt_unlock(peer, None).await;
         }
         self.md_publish_unlock_state(self.md_can_unlock(peer));

@@ -1117,4 +1117,11 @@ const Map<String, String> mdEn = {
   '编辑控制端快捷键': 'Edit controller shortcut',
   '控制端快捷键': 'Controller shortcut',
   '控制端快捷键 {0}': 'Controller shortcut {0}',
+  '使用触控 ID 解锁电脑': 'Use Touch ID to unlock the computer',
+  '无法验证触控 ID，请在设置中关闭触控 ID 保护后重试': 'Touch ID could not be verified. Turn off Touch ID protection in Settings and try again.',
+  '启用触控ID以保护密码信息': 'Turn on Touch ID to protect passwords',
+  '关闭触控ID校验功能': 'Turn off Touch ID verification',
+  '解锁客户端锁定': 'Unlock the client lock',
+  '启用触控ID保护密码信息': 'Protect passwords with Touch ID',
+  '开启后，使用已保存的锁屏密码解锁对方电脑、解除客户端锁定前，需要验证触控 ID。': 'When on, Touch ID is required before a saved lock-screen password unlocks a remote computer and before the client lock opens.',
 };

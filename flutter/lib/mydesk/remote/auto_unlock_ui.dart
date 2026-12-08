@@ -1,6 +1,8 @@
 // Auto-unlock UI: the lock-screen password dialog, the in-session prompts
 // (对方已锁屏 / 自动解锁失败) and the shared "锁屏密码" editor.
 // The logic lives in auto_unlock.dart; this file is presentation only.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show showToast;
@@ -10,6 +12,7 @@ import '../i18n/i18n.dart';
 import '../native/md_native.dart';
 import '../theme.dart';
 import '../widgets/md_dialog.dart';
+import '../security/touch_id.dart';
 import 'auto_unlock.dart';
 
 /// Result of [showMdOsPasswordDialog]: a new password, or a request to forget
@@ -316,7 +319,23 @@ Future<void> mdUnlockSession(BuildContext context, FFI ffi, String name) async {
     );
     return;
   }
+  if (!await mdTouchIdAllowsUnlock()) return;
   await unlock.unlockNow();
+}
+
+/// UU 使用触控 ID 解锁电脑: with 触控 ID protection on, a saved lock-screen
+/// password is only sent after Touch ID (or the Mac's password).
+Future<bool> mdTouchIdAllowsUnlock() async {
+  if (!mdTouchIdProtect()) return true;
+  switch (await mdTouchIdVerify(tr('使用触控 ID 解锁电脑'))) {
+    case 'ok':
+      return true;
+    case 'unavailable':
+      showToast(tr('无法验证触控 ID，请在设置中关闭触控 ID 保护后重试'));
+      return false;
+    default:
+      return false;
+  }
 }
 
 Future<void> _askAndUnlock(
@@ -400,6 +419,14 @@ class MdAutoUnlockWatcher {
         if (prev != next) showToast(tr('正在自动解锁…'));
       case MdAutoUnlockState.unlocked:
         if (prev == MdAutoUnlockState.unlocking) showToast(tr('已自动解锁'));
+      case MdAutoUnlockState.locked:
+        // Touch ID protection replaces the automatic attempt with a touch.
+        if (prev != next &&
+            mdTouchIdProtect() &&
+            mdAutoUnlockEnabled() &&
+            _unlock.hasSavedPassword) {
+          unawaited(_touchUnlock());
+        }
       case MdAutoUnlockState.failed:
         if (prev != next) _prompt(failed: true);
       case MdAutoUnlockState.needsPassword:
@@ -407,6 +434,16 @@ class MdAutoUnlockWatcher {
         if (!_asked && mdAutoUnlockEnabled()) _prompt(failed: false);
       default:
         break;
+    }
+  }
+
+  Future<void> _touchUnlock() async {
+    if (_dialogOpen) return;
+    _dialogOpen = true;
+    try {
+      if (await mdTouchIdAllowsUnlock()) await _unlock.unlockNow();
+    } finally {
+      _dialogOpen = false;
     }
   }
 

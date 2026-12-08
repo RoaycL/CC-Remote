@@ -151,6 +151,27 @@ enum MdNative {
                 // On top of a form sheet, if one is up; behind an alert
                 // that is already showing (one alert per window at a time).
                 MdNativeAlert.show(args, in: window) { result($0) }
+            case "touchIdAvailable":
+                var error: NSError?
+                result(LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                                                     error: &error))
+            case "touchIdVerify":
+                // UU 触控 ID: guards the saved lock-screen passwords and the
+                // client lock. "ok", "cancel" or "unavailable".
+                let reason = ((call.arguments as? [String: Any])?["reason"] as? String) ?? ""
+                let context = LAContext()
+                var error: NSError?
+                // Touch ID, or the Mac's login password when no finger can
+                // be read (lid closed, external keyboard).
+                guard context.canEvaluatePolicy(.deviceOwnerAuthentication,
+                                                error: &error) else {
+                    result("unavailable")
+                    return
+                }
+                context.evaluatePolicy(.deviceOwnerAuthentication,
+                                       localizedReason: reason) { ok, _ in
+                    DispatchQueue.main.async { result(ok ? "ok" : "cancel") }
+                }
             case "dismissAlerts":
                 if let window = registrar.view?.window {
                     MdNativeAlert.dismiss(in: window,
