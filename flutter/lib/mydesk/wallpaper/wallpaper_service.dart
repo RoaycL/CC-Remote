@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../devices.dart' show MdDevices;
 import '../devices/device_actions.dart' show mdPeerOnline;
+import '../sync/account_events.dart';
 
 const _shareOption = 'mydesk-share-wallpaper';
 const _captureInterval = Duration(minutes: 2);
@@ -264,21 +265,34 @@ class MdWallpapers extends ChangeNotifier {
         (_) => unawaited(_captureLocal(session)),
       );
       if (server != null) {
+        // The account change feed pushes wallpaper changes; while it is up
+        // this is only a 5-minute fallback.
+        var ticks = 0;
         _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-          if (!_isCurrent(session)) return;
-          for (final entry in session.remote.entries) {
-            // An offline device cannot have changed its wallpaper; keep the
-            // cached one until it is back online.
-            final peer = MdDevices.instance.byId(entry.key);
-            if (peer != null && !mdPeerOnline(peer)) continue;
-            _scheduleRemote(session, entry.key, entry.value);
-          }
+          if (MdAccountEvents.instance.healthy && ++ticks % 5 != 0) return;
+          refreshRemote();
         });
       }
       notifyListeners();
       unawaited(_captureLocal(session));
     } catch (_) {
       debugPrint('Unable to initialize the wallpaper service');
+    }
+  }
+
+  /// Revalidate the cached wallpapers of online devices (ETag: unchanged
+  /// ones cost a 304).
+  void refreshRemote() {
+    final session = _session;
+    if (session == null || session.server == null || !_isCurrent(session)) {
+      return;
+    }
+    for (final entry in session.remote.entries) {
+      // An offline device cannot have changed its wallpaper; keep the
+      // cached one until it is back online.
+      final peer = MdDevices.instance.byId(entry.key);
+      if (peer != null && !mdPeerOnline(peer)) continue;
+      _scheduleRemote(session, entry.key, entry.value);
     }
   }
 

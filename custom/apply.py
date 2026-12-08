@@ -11071,6 +11071,27 @@ def patch_uu_default_shortcuts(overlay):
         overlay.literal(path, "UU default shortcuts", read, "mdShortcutConfigRaw()", count)
 
 
+def patch_account_event_ab(overlay):
+    """Address book writes report themselves to the account change feed so
+    the account's other devices pull the book at once."""
+    model = "flutter/lib/models/ab_model.dart"
+    imp = "import '../utils/http_service.dart' as http;\n"
+    overlay.literal(
+        model, "MyDesk account events import", imp,
+        imp + "import '../mydesk/sync/account_events.dart' show mdAccountEventsBump; // MYDESK_UI\n",
+    )
+    head = "  Future<void> pullNonLegacyAfterChange({String? name}) async {\n"
+    overlay.literal(
+        model, "MyDesk report address book changes", head,
+        head + "    mdAccountEventsBump('ab'); // MYDESK_UI\n",
+    )
+    toast = "    if (ret && toastIfSucc) {\n"
+    overlay.literal(
+        model, "MyDesk report legacy address book pushes", toast,
+        "    if (ret) mdAccountEventsBump('ab'); // MYDESK_UI\n" + toast,
+    )
+
+
 def patch_automatic_transports(overlay):
     common = "src/common.rs"
     client = "src/client.rs"
@@ -11304,6 +11325,7 @@ def main():
             patch_macos_file_transfer_window(overlay)
             patch_macos_remote_chrome(overlay)
             patch_automatic_transports(overlay)
+            patch_account_event_ab(overlay)
             patch_upstream_flutter_ui(overlay)
             patch_uu_default_shortcuts(overlay)
             patch_tool_tab_labels(overlay)

@@ -8,6 +8,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 
 import 'relay/relay_sync.dart';
+import 'sync/account_events.dart';
 import 'i18n/i18n.dart';
 import 'widgets/md_dialog.dart';
 
@@ -496,8 +497,12 @@ class MdServerSettings extends ChangeNotifier {
         _readGate(event);
         notifyListeners();
       });
-      Timer.periodic(
-          const Duration(seconds: 20), (_) => unawaited(_pollRelay()));
+      // The account change feed pushes changes; poll every 5 min while it is up.
+      var ticks = 0;
+      Timer.periodic(const Duration(seconds: 20), (_) {
+        if (MdAccountEvents.instance.healthy && ++ticks % 15 != 0) return;
+        unawaited(_pollRelay());
+      });
       accountChanged();
       if (!loggedIn) unawaited(_pollRelay());
       if (!busy) unawaited(_run(() async {}));
@@ -523,7 +528,9 @@ class MdServerSettings extends ChangeNotifier {
 
   Future<void> reload() => _run(() async {}, clearMessage: false);
 
-  Future<void> sync() {
+  /// [quiet]: triggered by another device's change (account change feed):
+  /// apply what needs no confirmation, never prompt.
+  Future<void> sync({bool quiet = false}) {
     if (busy) return Future<void>.value();
     final token = _accessToken();
     _seenToken = token;
@@ -540,6 +547,7 @@ class MdServerSettings extends ChangeNotifier {
           (config.idServer.isEmpty &&
               config.key.isEmpty &&
               config.apiServer.isEmpty)) {
+        if (quiet) return;
         message = tr('账号中还没有服务器设置。');
         if ((current.idServer.isNotEmpty || current.key.isNotEmpty) &&
             await _offerUpload(api)) {
@@ -552,6 +560,11 @@ class MdServerSettings extends ChangeNotifier {
       config.validate();
       if (config.matchesNonRelay(current)) {
         syncedAt = config.updatedAt;
+        return;
+      }
+      if (quiet &&
+          config.apiServer.isNotEmpty &&
+          config.apiServer != current.apiServer) {
         return;
       }
       final changeApi = await _approveApiChange(config, current);

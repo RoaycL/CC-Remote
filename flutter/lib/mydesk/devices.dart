@@ -13,6 +13,7 @@ import 'account/profile.dart' show MdProfile;
 import 'account_devices.dart';
 import 'devices/device_names.dart';
 import 'i18n/i18n.dart';
+import 'sync/account_events.dart';
 export 'devices/device_groups.dart' show MdDeviceKind, mdKindOf;
 
 IconData mdPlatformIcon(Peer p) {
@@ -56,6 +57,7 @@ class MdDevices extends ChangeNotifier {
     gFFI.abModel.peersModel.addListener(_changed);
     gFFI.lanPeersModel.addListener(_changed);
     MdDeviceNames.instance.addListener(_changed);
+    MdAccountEvents.instance.start();
     _accountSub = gFFI.userModel.userName.listen((username) {
       _accountRetry?.cancel();
       _accountPeers.clear();
