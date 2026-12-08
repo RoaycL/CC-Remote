@@ -282,6 +282,46 @@ MUXC::FontIcon MakeIcon(std::string_view symbol,
   return icon;
 }
 
+// The code in fixed, equal-width cells inside the 146px slot: each dot sits
+// exactly where its character shows, one dot per character, and the buttons
+// after the slot never move.
+void FillCodeCells(MUXC::StackPanel const& cells, std::string const& code,
+                   bool show) {
+  cells.Children().Clear();
+  std::vector<std::string> chars;
+  for (size_t i = 0; i < code.size();) {
+    unsigned char c = static_cast<unsigned char>(code[i]);
+    size_t len = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+    chars.push_back(code.substr(i, len));
+    i += len;
+  }
+  size_t n = chars.empty() ? 6 : chars.size();
+  double cell = std::min(20.0, 146.0 / static_cast<double>(n));
+  double size = std::min(24.0, cell * 1.15);
+  double dot = std::round(size * 0.34);
+  for (size_t i = 0; i < n; ++i) {
+    MUXC::Grid slot;
+    slot.Width(cell);
+    slot.Height(30.0);
+    if (show && i < chars.size()) {
+      auto tb = MakeText(chars[i], size, kWeightBold, kColorTextPrimary);
+      tb.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      tb.VerticalAlignment(MUX::VerticalAlignment::Center);
+      tb.TextWrapping(MUX::TextWrapping::NoWrap);
+      slot.Children().Append(tb);
+    } else {
+      MUXS::Ellipse e;
+      e.Width(dot);
+      e.Height(dot);
+      e.Fill(Brush(kColorTextPrimary));
+      e.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+      e.VerticalAlignment(MUX::VerticalAlignment::Center);
+      slot.Children().Append(e);
+    }
+    cells.Children().Append(slot);
+  }
+}
+
 MUXC::Border MakePlatformTile(std::string_view symbol,
                               double box_size,
                               double radius,
@@ -2006,10 +2046,9 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
       std::string raw_code = dev->GetString("code");
       std::string show_tip = dev->GetString("show");
       std::string hide_tip = dev->GetString("hide");
-      auto code_tb = MakeText(g_pages.assist_show_code ? raw_code : kMaskDots,
-                              24.0, kWeightBold, kColorTextPrimary);
-      code_tb.MaxLines(1);
-      code_tb.IsTextSelectionEnabled(g_pages.assist_show_code);
+      MUXC::StackPanel code_tb;
+      code_tb.Orientation(MUXC::Orientation::Horizontal);
+      FillCodeCells(code_tb, raw_code, g_pages.assist_show_code);
       MUXC::Viewbox code_fit;
       code_fit.Stretch(MUXMedia::Stretch::Uniform);
       code_fit.StretchDirection(MUXC::StretchDirection::DownOnly);
@@ -2042,8 +2081,7 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
                         MUX::RoutedEventArgs const&) {
         g_pages.assist_show_code = !g_pages.assist_show_code;
         if (auto tb = weak_code.get()) {
-          tb.Text(Utf8ToWide(g_pages.assist_show_code ? raw_code : kMaskDots));
-          tb.IsTextSelectionEnabled(g_pages.assist_show_code);
+          FillCodeCells(tb, raw_code, g_pages.assist_show_code);
         }
         if (auto ic = weak_eye_icon.get()) {
           ic.Glyph(

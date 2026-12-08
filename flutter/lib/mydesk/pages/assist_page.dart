@@ -346,7 +346,6 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
   Widget _codeColumn(BuildContext context, String id, String code) {
     final method = MdSettings.instance.verifyMethod;
     final showsTemp = method != MdVerifyMethod.permanent;
-    final shownCode = _showCode ? code : '••••••';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -373,7 +372,7 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: AlignmentDirectional.centerStart,
-                    child: Text(shownCode, maxLines: 1, style: MdText.big),
+                    child: _MdCodeCells(code: code, show: _showCode),
                   ),
                 ),
               ),
@@ -422,6 +421,54 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
           style: MdText.caption,
         ),
       ],
+    );
+  }
+}
+
+/// The code in fixed, equal-width cells inside the 146pt slot: each dot sits
+/// exactly where its character shows, one dot per character, and the
+/// buttons after the slot never move.
+class _MdCodeCells extends StatelessWidget {
+  final String code;
+  final bool show;
+  const _MdCodeCells({required this.code, required this.show});
+
+  static const slot = 146.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final chars = code.split('');
+    final n = chars.isEmpty ? 6 : chars.length;
+    final cell = (slot / n).clamp(0.0, 20.0);
+    final size = (cell * 1.15).clamp(0.0, 24.0);
+    final dot = (size * 0.34).roundToDouble();
+    return SizedBox(
+      width: cell * n,
+      height: 30,
+      child: Row(
+        children: [
+          for (var i = 0; i < n; i++)
+            SizedBox(
+              width: cell,
+              child: Center(
+                child: show && i < chars.length
+                    ? Text(chars[i],
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.visible,
+                        style: MdText.big.copyWith(
+                            fontSize: size, letterSpacing: 0, height: 1.2))
+                    : Container(
+                        width: dot,
+                        height: dot,
+                        decoration: const BoxDecoration(
+                            color: MdColors.textPrimary,
+                            shape: BoxShape.circle),
+                      ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

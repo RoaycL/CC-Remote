@@ -3020,15 +3020,32 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
         let rowY: CGFloat = 94
         if device["temp"] as? Bool == true {
             let rawCode = device["code"] as? String ?? ""
-            let mask = "••••••"
-            let codeWidth = max(0, min(146, width - 20 - x0 - 150))
-            let naturalWidth = max(Self.big(rawCode).fittingSize.width, Self.big(mask).fittingSize.width)
-            let size = max(10, min(24, 24 * (codeWidth - 2) / naturalWidth))
-            let code = Self.big(showCode ? rawCode : mask, size: size)
-            code.lineBreakMode = .byTruncatingTail
-            code.frame = NSRect(x: x, y: rowY, width: codeWidth, height: 30)
-            card.addSubview(code)
-            x = code.frame.maxX + 8
+            // Fixed, equal-width cells in the 146pt slot: each dot sits exactly
+            // where its character shows, one per character, and the buttons
+            // after the slot never move.
+            let slot = max(0, min(146, width - 20 - x0 - 150))
+            let chars = rawCode.map(String.init)
+            let n = max(chars.isEmpty ? 6 : chars.count, 1)
+            let cell = min(20, slot / CGFloat(n))
+            let size = min(24, cell * 1.15)
+            let dot = (size * 0.34).rounded()
+            for i in 0..<n {
+                let cx = x + cell * CGFloat(i)
+                if showCode, i < chars.count {
+                    let ch = Self.big(chars[i], size: size)
+                    ch.alignment = .center
+                    let h = ceil(ch.fittingSize.height)
+                    ch.frame = NSRect(x: cx - 4, y: rowY + (30 - h) / 2, width: cell + 8, height: h)
+                    card.addSubview(ch)
+                } else {
+                    let d = NSView(frame: NSRect(x: cx + (cell - dot) / 2, y: rowY + (30 - dot) / 2, width: dot, height: dot))
+                    d.wantsLayer = true
+                    d.layer?.cornerRadius = dot / 2
+                    d.layer?.backgroundColor = MdShellStyle.text.cgColor
+                    card.addSubview(d)
+                }
+            }
+            x += slot + 8
             let eye = MdIconButton(symbol: showCode ? "eye" : "eye.slash", size: 14, tint: MdShellStyle.textSecondary,
                                    tooltip: device[showCode ? "hide" : "show"] as? String)
             eye.layer?.cornerRadius = 13.5
