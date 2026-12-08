@@ -3,6 +3,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/model.dart' show ReconnectHandle;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../i18n/i18n.dart';
 import '../native/md_native.dart';
 
 /// macOS: upstream msgBox (connection errors, notices) as a native alert
@@ -69,7 +70,7 @@ bool mdNativeMsgBox(
           : null;
   final dismissCount = mdNativeDismissCount(dialogManager);
   mdNativeAlert(
-    title: translate(title),
+    title: mdMsgTitle(title, text),
     message: _translateText(text),
     buttons: [for (final (label, _) in actions) translate(label)],
     style: type.contains('error') || type == 're-input-password'
@@ -102,6 +103,13 @@ bool mdNativeMsgBox(
   return true;
 }
 
+const _closedByPeer = 'Closed manually by the peer';
+
+/// Dialog title; the remote side ending the session reads like UU's
+/// 「当前连接已断开」 instead of 「连接错误」.
+String mdMsgTitle(String title, String text) =>
+    text == _closedByPeer ? tr('当前连接已断开') : translate(title);
+
 Widget mdConnectionErrorContent(String text) =>
     createDialogContent(_translateText(text));
 
@@ -109,6 +117,7 @@ var _flutterFallback = false;
 
 // Same as msgboxContent's translateText in common.dart.
 String _translateText(String text) {
+  if (text == _closedByPeer) return tr('被控端已断开连接。');
   if (text.indexOf('Failed') == 0 && text.indexOf(': ') > 0) {
     return text.split(': ').map(translate).join(': ');
   }

@@ -900,6 +900,9 @@ const Map<String, String> mdEn = {
   '显示远控窗口': 'Show remote window',
   '被控中': 'Being controlled',
   '本机正在控制{0}': 'This computer is controlling {0}',
+  // The remote side ended the session (UU wording).
+  '当前连接已断开': 'Disconnected',
+  '被控端已断开连接。': 'The remote device ended the connection.',
   // Session control center, UU wording.
   '结束远程自动锁屏': 'Lock when the session ends',
   '启用观看模式': 'View only',

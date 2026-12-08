@@ -767,6 +767,9 @@ const Map<String, String> mdZhTW = {
   '显示远控窗口': '顯示遠控視窗',
   '被控中': '被控中',
   '本机正在控制{0}': '本機正在控制{0}',
+  // The remote side ended the session (UU wording).
+  '当前连接已断开': '目前連線已中斷',
+  '被控端已断开连接。': '被控端已中斷連線。',
   // Session control center, UU wording.
   '结束远程自动锁屏': '結束遠端自動鎖屏',
   '启用观看模式': '啟用觀看模式',

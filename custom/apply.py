@@ -4281,6 +4281,18 @@ def patch_macos_quit_for_run(overlay):
                         + anchor)
 
 
+def patch_macos_cm_click_through(overlay):
+    """macOS: the controlled side's connection window takes the first click."""
+    anchor = "    override func awakeFromNib() {\n"
+    overlay.literal(
+        "flutter/macos/Runner/MainFlutterWindow.swift", "MyDesk connection window first click", anchor,
+        "    override func sendEvent(_ event: NSEvent) { // MYDESK\n"
+        "        MdClickThrough.prepare(self, for: event)\n"
+        "        super.sendEvent(event)\n"
+        "    }\n\n" + anchor,
+    )
+
+
 def patch_macos_window_close(overlay):
     """macOS: closing the last window hides it (no Dock icon) instead of
     closing it and quitting; the app keeps running until an explicit quit."""
@@ -8326,11 +8338,14 @@ def patch_connecting_card(overlay):
     model = "flutter/lib/models/model.dart"
     imp = "import 'package:flutter_hbb/utils/scale.dart';\n"
     card_import = imp + "import 'package:flutter_hbb/mydesk/remote/connecting_card.dart'; // MYDESK_UI\n"
+    tab_import = "import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart' show DesktopTabController;\n"
+    old_msgbox_import = "import 'package:flutter_hbb/mydesk/remote/native_msgbox.dart' show mdConnectionErrorContent;\n"
+    msgbox_import = ("import 'package:flutter_hbb/mydesk/remote/native_msgbox.dart'"
+                     " show mdConnectionErrorContent, mdMsgTitle;\n")
     overlay.literal(
         model, "MyDesk connecting card import", imp,
-        card_import + "import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart' show DesktopTabController;\n"
-        "import 'package:flutter_hbb/mydesk/remote/native_msgbox.dart' show mdConnectionErrorContent;\n",
-        previous=card_import,
+        card_import + tab_import + msgbox_import,
+        previous=(card_import, card_import + tab_import + old_msgbox_import),
     )
     old = ("    dialogManager.show(\n"
            "      (setState, close, context) => CustomAlertDialog(\n"
@@ -8388,29 +8403,33 @@ def patch_windows_session_dialogs(overlay):
     anchor = ("      return CustomAlertDialog(\n"
               "        title: null,\n"
               "        content: msgboxContent(type, title, text2),\n")
+    relay_body = ("        content: mdConnectionError\n"
+                  "            ? mdConnectionErrorContent(text2)\n"
+                  "            : msgboxContent(type, title, text2),\n")
     overlay.literal(
         model, "Use the MyDesk title and body for Windows relay errors", anchor,
         "      return CustomAlertDialog(\n"
-        "        title: mdConnectionError ? Text(translate(title)) : null,\n"
-        "        content: mdConnectionError\n"
-        "            ? mdConnectionErrorContent(text2)\n"
-        "            : msgboxContent(type, title, text2),\n",
+        "        title: mdConnectionError ? Text(mdMsgTitle(title, text2)) : null,\n" + relay_body,
+        previous="      return CustomAlertDialog(\n"
+                 "        title: mdConnectionError ? Text(translate(title)) : null,\n" + relay_body,
     )
     anchor = ("  dialogManager.show(\n"
               "    (setState, close, context) => CustomAlertDialog(\n"
               "      title: null,\n"
               "      content: SelectionArea(child: msgboxContent(type, title, text)),\n"
               "      actions: buttons,\n")
+    common_conn_error = ("  final mdConnectionError = isWindows && title == 'Connection Error';\n"
+                         "  dialogManager.show(\n"
+                         "    (setState, close, context) => CustomAlertDialog(\n"
+                         "      title: mdConnectionError ? Text(translate(title)) : null,\n"
+                         "      content: mdConnectionError\n"
+                         "          ? mdConnectionErrorContent(text)\n"
+                         "          : SelectionArea(child: msgboxContent(type, title, text)),\n"
+                         "      actions: buttons,\n")
     overlay.literal(
         "flutter/lib/common.dart", "Use the MyDesk title and body for Windows connection errors", anchor,
-        "  final mdConnectionError = isWindows && title == 'Connection Error';\n"
-        "  dialogManager.show(\n"
-        "    (setState, close, context) => CustomAlertDialog(\n"
-        "      title: mdConnectionError ? Text(translate(title)) : null,\n"
-        "      content: mdConnectionError\n"
-        "          ? mdConnectionErrorContent(text)\n"
-        "          : SelectionArea(child: msgboxContent(type, title, text)),\n"
-        "      actions: buttons,\n",
+        common_conn_error.replace("Text(translate(title))", "Text(mdMsgTitle(title, text))"),
+        previous=common_conn_error,
     )
 
 
@@ -10952,6 +10971,7 @@ def main():
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
         patch_macos_window_close(overlay)
+        patch_macos_cm_click_through(overlay)
         patch_macos_silent_update(overlay, brand)
         patch_macos_virtual_display(overlay)
         patch_wake(overlay, brand)

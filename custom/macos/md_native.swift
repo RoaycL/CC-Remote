@@ -721,6 +721,20 @@ enum MdQuit {
 /// (common.dart via custom/apply.py), so with no window left on screen the
 /// app turns into an accessory (no Dock icon, still running); the first
 /// window that becomes key again brings the icon back.
+/// The connection window of the controlled side (--cm process) acts on the
+/// first click even while inactive, so a click sent by the controlling side
+/// does not only activate it.
+enum MdClickThrough {
+    private static let enabled = CommandLine.arguments.dropFirst().first == "--cm"
+
+    static func prepare(_ window: NSWindow, for event: NSEvent) {
+        guard enabled, event.type == .leftMouseDown, !window.isKeyWindow,
+              window.canBecomeKey else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+}
+
 enum MdDockIcon {
     private static var installed = false
     private static var checkPending = false
