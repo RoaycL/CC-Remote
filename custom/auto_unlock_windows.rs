@@ -149,6 +149,9 @@ pub(crate) fn type_lock_screen_password(password: &str) -> Option<()> {
         std::thread::sleep(Duration::from_millis(150));
     }
 
+    if is_pin(password) {
+        return type_pin(password);
+    }
     let mut inputs: Vec<_> = std::ffi::OsStr::new(password)
         .encode_wide()
         .flat_map(|unit| key_inputs(0, unit, KEYEVENTF_UNICODE))
@@ -158,4 +161,36 @@ pub(crate) fn type_lock_screen_password(password: &str) -> Option<()> {
         && login_ui_in_foreground()
         && send_winlogon_input(&mut inputs))
     .then_some(())
+}
+
+/// A Windows Hello PIN is digits only; a password almost never is.
+fn is_pin(secret: &str) -> bool {
+    (4..=127).contains(&secret.len()) && secret.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The Windows Hello PIN box filters Unicode packets on some builds, and it
+/// signs in on its own once a numeric PIN is complete. Type real numeric
+/// keypad keys (layout and NumLock independent) and only press Enter if the
+/// box is still waiting, so the extra key never lands on the desktop.
+fn type_pin(pin: &str) -> Option<()> {
+    use winapi::um::winuser::{MapVirtualKeyW, MAPVK_VK_TO_VSC, VK_NUMPAD0};
+    let mut inputs: Vec<_> = pin
+        .bytes()
+        .flat_map(|digit| {
+            let vk = (VK_NUMPAD0 as u8 + (digit - b'0')) as WORD;
+            let scan = unsafe { MapVirtualKeyW(vk as _, MAPVK_VK_TO_VSC) } as WORD;
+            key_inputs(vk, scan, 0)
+        })
+        .collect();
+    if !(screen_lock_status() == Some(true)
+        && login_ui_in_foreground()
+        && send_winlogon_input(&mut inputs))
+    {
+        return None;
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    if screen_lock_status() == Some(true) && login_ui_in_foreground() {
+        send_winlogon_input(&mut key_inputs(VK_RETURN as _, 0, 0));
+    }
+    Some(())
 }
