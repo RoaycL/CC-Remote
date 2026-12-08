@@ -2623,8 +2623,11 @@ MD_WINUI_API int md_winui_init(void) {
     return 1;
   }
 
+  // Which step threw, so a failure in the user's log names it.
+  const char* step = "manifest";
   try {
     TryActivateDllManifest();
+    step = "CoInitializeEx";
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     winrt::check_hresult(hr);
     g_state.com_initialized = true;
@@ -2641,28 +2644,37 @@ MD_WINUI_API int md_winui_init(void) {
     (void)pinned_module;
 
     g_state.lifetime = std::make_shared<std::atomic<bool>>(true);
+    step = "DispatcherQueueController";
     g_state.dispatcher_controller =
         MUD::DispatcherQueueController::CreateOnCurrentThread();
 
+    step = "Application";
     if (!MUX::Application::Current()) {
       g_state.app = winrt::make_self<MdXamlApplication>();
       g_state.app->RequestedTheme(MUX::ApplicationTheme::Light);
     }
+    step = "WindowsXamlManager";
     g_state.xaml_manager = MUXH::WindowsXamlManager::InitializeForCurrentThread();
     auto app = MUX::Application::Current();
     if (!app || !g_state.xaml_manager) winrt::throw_hresult(E_FAIL);
+    step = "XamlControlsResources";
     app.Resources().MergedDictionaries().Append(MUXC::XamlControlsResources());
+    step = "resources";
     app.Resources().Insert(winrt::box_value(L"ContentControlThemeFontFamily"),
                            UiFont());
 
+    step = "ContentPreTranslate";
     ResolveContentPreTranslate();
     g_state.initialized = true;
     LogDebug("Initialized WinUI 3 runtime (W1).");
     return 1;
   } catch (const winrt::hresult_error& e) {
-    LogHresult("md_winui_init failed", e.code());
+    const std::string context = std::string("md_winui_init failed at ") + step +
+                                ": " + winrt::to_string(e.message());
+    LogHresult(context.c_str(), e.code());
   } catch (...) {
-    LogDebug("md_winui_init failed with unknown exception.");
+    LogDebug((std::string("md_winui_init failed with unknown exception at ") + step)
+                 .c_str());
   }
 
   md_winui_shutdown();

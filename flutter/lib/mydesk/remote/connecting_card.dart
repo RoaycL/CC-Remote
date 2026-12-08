@@ -8,15 +8,21 @@
 // the labels in between follow UU's wording and advance on a timer, never
 // past 同步连接信息 until the connection is really up.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart'
     show CustomAlertDialog, OverlayDialogManager, isDesktop, isWindows, translate;
+import 'package:flutter_hbb/models/model.dart' show FfiModel;
+import 'package:flutter_hbb/models/platform_model.dart' show bind;
+import 'package:provider/provider.dart';
 
 import '../i18n/i18n.dart';
 import '../theme.dart';
+import '../wallpaper/wallpaper_service.dart' show MdWallpapers;
 import '../windows_ui_font.dart';
 
 enum MdConnectingStage { connecting, screen }
@@ -141,10 +147,8 @@ class _MdConnectingCardState extends State<MdConnectingCard>
       child: Semantics(
         label: label,
         liveRegion: true,
-        child: ColoredBox(
-          // UU: the last frame, blurred under a white veil; with nothing to
-          // blur, the veil alone.
-          color: dark ? MdColors.darkSurface : const Color(0xFFDCDCDE),
+        child: _ConnectingBackdrop(
+          dark: dark,
           child: Center(
             child: Container(
               constraints: const BoxConstraints(minWidth: 156),
@@ -212,4 +216,104 @@ class _RingPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _RingPainter oldDelegate) =>
       oldDelegate.color != color;
+}
+
+/// UU: the remote device's wallpaper, blurred under a light veil. Without a
+/// shared wallpaper, the official desktop picture of the peer's platform.
+class _ConnectingBackdrop extends StatefulWidget {
+  const _ConnectingBackdrop({required this.dark, required this.child});
+
+  final bool dark;
+  final Widget child;
+
+  @override
+  State<_ConnectingBackdrop> createState() => _ConnectingBackdropState();
+}
+
+class _ConnectingBackdropState extends State<_ConnectingBackdrop> {
+  // Per session window: the card is rebuilt for each connecting stage.
+  static final _shared = <String, Uint8List?>{};
+
+  ImageProvider? _image;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_image != null) return;
+    FfiModel? model;
+    try {
+      model = context.read<FfiModel>();
+    } catch (_) {
+      // Shown outside a remote page: the plain veil.
+    }
+    final ffi = model?.parent.target;
+    final id = ffi?.id ?? '';
+    if (id.isEmpty) return;
+    _image = AssetImage(_defaultAsset(id, model!.pi.platform));
+    if (_shared.containsKey(id)) {
+      final bytes = _shared[id];
+      if (bytes != null) _image = MemoryImage(bytes);
+      return;
+    }
+    MdWallpapers.fetchFor(id).then((bytes) {
+      _shared[id] = bytes;
+      if (bytes != null && mounted) {
+        setState(() => _image = MemoryImage(bytes));
+      }
+    });
+  }
+
+  static String _defaultAsset(String id, String connectedPlatform) {
+    var platform = connectedPlatform;
+    if (platform.isEmpty) {
+      try {
+        final peer = jsonDecode(bind.mainGetPeerSync(id: id));
+        platform = '${peer['info']?['platform'] ?? ''}';
+      } catch (_) {}
+    }
+    final p = platform.toLowerCase();
+    final name = p.contains('mac')
+        ? 'mac'
+        : p.contains('windows')
+            ? 'windows'
+            : 'default';
+    return 'assets/mydesk_wallpapers/$name.jpg';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final image = _image;
+    return Stack(fit: StackFit.expand, children: [
+      ColoredBox(
+          color: widget.dark ? MdColors.darkSurface : const Color(0xFFDCDCDE)),
+      if (image != null)
+        ClipRect(
+          child: Transform.scale(
+            // Hide the blur's soft edges.
+            scale: 1.15,
+            child: ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(
+                  sigmaX: 28, sigmaY: 28, tileMode: TileMode.clamp),
+              child: Image(
+                image: ResizeImage.resizeIfNeeded(480, null, image),
+                fit: BoxFit.cover,
+                filterQuality: FilterQuality.low,
+                gaplessPlayback: true,
+                frameBuilder: (context, child, frame, sync) => AnimatedOpacity(
+                  opacity: sync || frame != null ? 1 : 0,
+                  duration: const Duration(milliseconds: 200),
+                  child: child,
+                ),
+              ),
+            ),
+          ),
+        ),
+      if (image != null)
+        ColoredBox(
+            color: widget.dark
+                ? const Color(0x59000000)
+                : const Color(0x4DFFFFFF)),
+      widget.child,
+    ]);
+  }
 }

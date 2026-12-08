@@ -22,6 +22,8 @@ class MyDeskSessionState extends ToolbarState {
   }
 
   void onFirstImage(FFI ffi, DesktopTabController? controller) {
+    ffi.shortcutModel
+        .register('md_toggle_floating_ball', toggleMyDeskFloatingBall);
     if (controller != null) {
       ffi.shortcutModel.register(kShortcutActionCloseTab, () {
         final tab = controller.state.value.tabs
@@ -102,6 +104,18 @@ void myDeskSwitchDisplay(FFI ffi, int index) {
 const _kHideFloatingBall = 'mydesk-hide-floating-ball';
 final myDeskHideFloatingBall =
     (bind.mainGetLocalOption(key: _kHideFloatingBall) == 'Y').obs;
+
+/// Ctrl+Alt+G / ⌃⌥O: Rust matches it under the keyboard hook and Flutter
+/// sees it otherwise; one press may arrive both ways, so toggle once.
+DateTime _lastBallToggle = DateTime.fromMillisecondsSinceEpoch(0);
+void toggleMyDeskFloatingBall() {
+  final now = DateTime.now();
+  if (now.difference(_lastBallToggle) < const Duration(milliseconds: 400)) {
+    return;
+  }
+  _lastBallToggle = now;
+  setMyDeskHideFloatingBall(!myDeskHideFloatingBall.value);
+}
 
 void setMyDeskHideFloatingBall(bool hide) {
   myDeskHideFloatingBall.value = hide;

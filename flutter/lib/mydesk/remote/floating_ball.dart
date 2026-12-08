@@ -277,7 +277,7 @@ class _MdFloatingBallShortcutState extends State<MdFloatingBallShortcut> {
         keys.isMetaPressed) {
       return false;
     }
-    setMyDeskHideFloatingBall(!myDeskHideFloatingBall.value);
+    toggleMyDeskFloatingBall();
     return true;
   }
 

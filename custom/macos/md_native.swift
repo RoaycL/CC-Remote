@@ -767,10 +767,10 @@ enum MdDockIcon {
     static func reopen() {
         guard !cmProcess else { return }
         guard let window = NSApp.windows.first(where: { $0 is MainFlutterWindow }) else { return }
+        // Visible but buried (behind a session window, another Space): raise
+        // it too, as UU's Dock icon always brings up the main window.
         if window.isMiniaturized {
             window.deminiaturize(nil)
-        } else if window.isVisible {
-            return
         }
         show()
         window.makeKeyAndOrderFront(nil)

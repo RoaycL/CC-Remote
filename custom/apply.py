@@ -10837,6 +10837,95 @@ def patch_cm_hide_peer_id(overlay):
         "                // MYDESK_UI: device IDs show only on the remote assistance page\n")
 
 
+def patch_mac_tray_icon(overlay):
+    """macOS draws the status item as a template (alpha only): the colored,
+    opaque app icon from flutter_assets turned into a solid square. Use the
+    bundled monochrome tray glyph there."""
+    overlay.literal(
+        "src/tray.rs", "MyDesk mac tray template glyph",
+        "        let image = load_icon_from_asset()\n",
+        "        // MyDesk: the opaque app icon renders as a solid square as a template.\n"
+        "        #[cfg(target_os = \"macos\")]\n"
+        "        let asset: Option<image::DynamicImage> = {\n"
+        "            let _ = load_icon_from_asset;\n"
+        "            None\n"
+        "        };\n"
+        "        #[cfg(not(target_os = \"macos\"))]\n"
+        "        let asset = load_icon_from_asset();\n"
+        "        let image = asset\n",
+    )
+
+
+def patch_fixed_session_shortcuts(overlay):
+    """UU's fixed session shortcuts (Windows/Linux: Ctrl+Alt+F fullscreen,
+    Ctrl+Alt+G floating ball; macOS: ⌃⌥O ball) are matched in Rust ahead of
+    the configurable bindings, so they work whatever the shortcut settings
+    say and while the keyboard hook keeps keys away from Flutter."""
+    path = "src/keyboard/shortcuts.rs"
+    anchor = ("pub fn match_event(event: &rdev::Event) -> Option<String> {\n"
+              "    let bindings = current();\n")
+    overlay.literal(
+        path, "MyDesk fixed session shortcuts", anchor,
+        "/// MyDesk: action id of the floating control-center ball toggle.\n"
+        "pub const MD_TOGGLE_FLOATING_BALL: &str = \"md_toggle_floating_ball\";\n"
+        "\n"
+        "fn md_fixed_shortcut(event: &rdev::Event) -> Option<String> {\n"
+        "    let rdev::EventType::KeyPress(key) = event.event_type else {\n"
+        "        return None;\n"
+        "    };\n"
+        "    let (alt, ctrl, shift, command) =\n"
+        "        crate::keyboard::client::get_modifiers_state(false, false, false, false);\n"
+        "    if !alt || !ctrl || shift || command {\n"
+        "        return None;\n"
+        "    }\n"
+        "    #[cfg(not(target_os = \"macos\"))]\n"
+        "    if super::MODIFIERS_STATE.lock().unwrap().get(&rdev::Key::AltGr) == Some(&true) {\n"
+        "        return None; // AltGr is text input\n"
+        "    }\n"
+        "    #[cfg(target_os = \"macos\")]\n"
+        "    let action = match key {\n"
+        "        rdev::Key::KeyO => MD_TOGGLE_FLOATING_BALL,\n"
+        "        _ => return None,\n"
+        "    };\n"
+        "    #[cfg(not(target_os = \"macos\"))]\n"
+        "    let action = match key {\n"
+        "        rdev::Key::KeyF => action_id::TOGGLE_FULLSCREEN,\n"
+        "        rdev::Key::KeyG => MD_TOGGLE_FLOATING_BALL,\n"
+        "        _ => return None,\n"
+        "    };\n"
+        "    log::info!(\"fixed shortcut: {action}\");\n"
+        "    Some(action.to_owned())\n"
+        "}\n"
+        "\n"
+        "pub fn match_event(event: &rdev::Event) -> Option<String> {\n"
+        "    if let Some(action) = md_fixed_shortcut(event) {\n"
+        "        return Some(action);\n"
+        "    }\n"
+        "    let bindings = current();\n",
+    )
+    overlay.literal(
+        path, "MyDesk shortcut delivery log",
+        "            &[session_id],\n"
+        "        );\n"
+        "    }\n"
+        "}\n",
+        "            &[session_id],\n"
+        "        );\n"
+        "    } else {\n"
+        "        log::warn!(\"shortcut {action_id}: no session {session_id:?}\");\n"
+        "    }\n"
+        "}\n",
+    )
+
+
+def patch_wallpaper_assets(overlay):
+    """Connecting-screen fallback wallpapers (flutter/lib/mydesk/remote/
+    connecting_card.dart)."""
+    anchor = "    - assets/mydesk_icons/\n"
+    overlay.literal("flutter/pubspec.yaml", "MyDesk wallpaper assets", anchor,
+                    anchor + "    - assets/mydesk_wallpapers/\n")
+
+
 def patch_live_quality_switch(overlay):
     """Control-center 画质 / 帧率 picks take effect at once.
 
@@ -11160,6 +11249,9 @@ def main():
         patch_connecting_card(overlay)
         patch_servers(overlay, brand)
         patch_live_quality_switch(overlay)
+        patch_mac_tray_icon(overlay)
+        patch_fixed_session_shortcuts(overlay)
+        patch_wallpaper_assets(overlay)
         patch_icons(overlay)
         patch_incoming_sessions(overlay)
         patch_audit_success(overlay)

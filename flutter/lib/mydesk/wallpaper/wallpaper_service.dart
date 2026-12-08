@@ -185,6 +185,47 @@ class MdWallpapers extends ChangeNotifier {
     await write;
   }
 
+  /// A device's shared wallpaper for a window that does not run this service
+  /// (a session window): the main window's disk cache, else one GET.
+  static Future<Uint8List?> fetchFor(String peerId) async {
+    if (!_desktop || peerId.isEmpty) return null;
+    final token = _token();
+    if (token.isEmpty) return null;
+    var username = '';
+    try {
+      final info = jsonDecode(bind.mainGetLocalOption(key: 'user_info'));
+      if (info is Map && info['name'] is String) username = info['name'];
+    } catch (_) {}
+    if (username.isEmpty) return null;
+    final server = _wallpaperServer(await bind.mainGetApiServer());
+    final session = _WallpaperSession(server, token, username, '');
+    try {
+      final directory = await session.cacheDirectory();
+      if (directory != null) {
+        try {
+          final bytes = await File(
+                  '${directory.path}/${_hash(utf8.encode(peerId))}.jpg')
+              .readAsBytes();
+          if (bytes.length <= _maxBytes && _isJpeg(bytes)) return bytes;
+        } on FileSystemException {
+          // Not cached yet: ask the server.
+        }
+      }
+      if (server == null) return null;
+      final response = await session.request('GET', peerId);
+      if (response.statusCode == 200 &&
+          response.headers[HttpHeaders.contentTypeHeader] == _jpeg &&
+          _isJpeg(response.bodyBytes)) {
+        return response.bodyBytes;
+      }
+    } catch (_) {
+      debugPrint('Unable to load a remote device wallpaper');
+    } finally {
+      session.close();
+    }
+    return null;
+  }
+
   /// Returns the current image and queues a lazy fetch for a remote device.
   ImageProvider? imageFor(String peerId) {
     final session = _session;
