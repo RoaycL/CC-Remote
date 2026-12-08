@@ -345,7 +345,9 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
       ..._sessionItems,
       if (_sessionItems.isNotEmpty) _sep,
       _item(
-        fullscreen ? tr('退出全屏') : (isMacOS ? tr('进入全屏幕') : tr('全屏')),
+        fullscreen
+            ? (isMacOS ? tr('退出全屏幕') : tr('退出全屏'))
+            : (isMacOS ? tr('进入全屏幕') : tr('全屏')),
         icon: fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
         hint: widget.session.connected.value == null
             ? null
@@ -722,6 +724,49 @@ Future<void> showMdRemoteControlMenu(
       actions[item]();
     }
   }
+  await followup;
+}
+
+/// UU Mac title bar 控制中心 (fixed_floating_ball_image_normal): the same
+/// NSMenu as the floating ball, with 进入全屏幕 and 退出远控 after the session
+/// items. Before the first frame only those two are offered.
+Future<void> showMdTitleBarControlCenter(
+  BuildContext context,
+  FFI? ffi,
+  MyDeskSessionState session, {
+  required Future<int?> Function(List<Map<String, Object?>>) present,
+  required bool Function() current,
+  required FutureOr<void> Function() onExit,
+  Future<void> Function(VoidCallback)? confirmLock,
+}) async {
+  Future<void>? followup;
+  final ready = ffi != null && !ffi.closed && !ffi.ffiModel.waitForFirstImage.value;
+  final nodes = ready
+      ? await _SessionMenu(context, ffi, session,
+              confirmLock: confirmLock == null
+                  ? null
+                  : (action) => () => followup = confirmLock(action))
+          .load()
+      : const <_Node>[];
+  if (!current()) return;
+  final fullscreen = stateGlobal.fullscreen.value;
+  final actions = <VoidCallback>[];
+  final chosen = await present(_native([
+    ...nodes,
+    if (nodes.isNotEmpty) _sep,
+    _item(
+      fullscreen ? tr('退出全屏幕') : tr('进入全屏幕'),
+      icon: fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+      hint: ready ? _shortcutHint(kShortcutActionToggleFullscreen) : null,
+      onPressed: () => stateGlobal.setFullscreen(!fullscreen),
+    ),
+    _item(tr('退出远控'),
+        icon: Icons.logout, color: _menuExit, onPressed: () => onExit()),
+  ], actions));
+  if (!current() || chosen == null || chosen < 0 || chosen >= actions.length) {
+    return;
+  }
+  actions[chosen]();
   await followup;
 }
 

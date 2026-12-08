@@ -18,7 +18,10 @@ final class MdRemoteChrome: NSVisualEffectView {
         }
     }
 
+    /// UU Mac tab: control_icon_computer_24 screen glyph, the name and a
+    /// 24 pt control_icon_close.
     private final class TabView: NSStackView {
+        let icon = NSImageView()
         let name = MdRemoteChromeButton(symbol: nil)
         let close = MdRemoteChromeButton(symbol: "xmark", size: 9)
         private lazy var nameWidth = name.widthAnchor.constraint(equalToConstant: 52)
@@ -27,12 +30,18 @@ final class MdRemoteChrome: NSVisualEffectView {
             super.init(frame: frame)
             orientation = .horizontal
             spacing = 2
+            edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 0)
+            icon.image = NSImage(systemSymbolName: "rectangle", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+            icon.contentTintColor = .secondaryLabelColor
+            icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
             name.lineBreakMode = .byTruncatingTail
             name.alignment = .left
+            addArrangedSubview(icon)
             addArrangedSubview(name)
             addArrangedSubview(close)
             nameWidth.isActive = true
-            close.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            close.widthAnchor.constraint(equalToConstant: 24).isActive = true
             wantsLayer = true
             layer?.cornerRadius = 6
         }
@@ -53,11 +62,12 @@ final class MdRemoteChrome: NSVisualEffectView {
         }
     }
 
-    private static let tools = [
-        ("display", "display"), ("control", "slider.horizontal.3"),
-        ("files", "folder"), ("chat", "bubble.left"),
-        ("more", "ellipsis"), ("close", "power"),
-    ]
+    // UU Mac session title bar: control_icon_back_to_main (32x28) before the
+    // tabs, icon_window_tab_plus (28x28) after them, and on the right the
+    // connection state and fixed_floating_ball_image_normal (24x24, 控制中心).
+    // Everything else lives in the 控制中心 menu.
+    private let home = MdRemoteChromeButton(symbol: "arrow.up.backward.square", size: 15)
+    private let plus = MdRemoteChromeButton(symbol: "plus", size: 14)
 
     private weak var flutterResponder: NSView?
     private let channel: FlutterMethodChannel
@@ -151,27 +161,36 @@ final class MdRemoteChrome: NSVisualEffectView {
         strip.autohidesScrollers = true
         strip.scrollerStyle = .overlay
         strip.documentView = tabs
+        row.addArrangedSubview(home)
+        home.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        home.heightAnchor.constraint(equalToConstant: 28).isActive = true
         row.addArrangedSubview(strip)
+        tabs.addArrangedSubview(plus)
+        plus.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        plus.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        for (action, button) in [("home", home), ("plus", plus)] {
+            button.isEnabled = false
+            button.onPress = { [weak self] anchor in
+                guard let self = self, let id = self.selected else { return }
+                self.perform(action, sessionID: id, anchor: anchor)
+            }
+            buttons[action] = button
+        }
 
         signal.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         signal.alignment = .center
         row.addArrangedSubview(signal)
         signal.widthAnchor.constraint(equalToConstant: 58).isActive = true
 
-        for (action, symbol) in Self.tools {
-            let button = MdRemoteChromeButton(symbol: symbol)
-            button.isEnabled = false
-            button.onPress = { [weak self] anchor in
-                guard let self = self, let id = self.selected else { return }
-                self.perform(action, sessionID: id, anchor: anchor)
-            }
-            row.addArrangedSubview(button)
-            let width = button.widthAnchor.constraint(equalToConstant: 30)
-            width.priority = .defaultHigh
-            width.isActive = true
-            buttons[action] = button
+        let control = MdRemoteChromeButton(symbol: "switch.2", size: 15)
+        control.isEnabled = false
+        control.onPress = { [weak self] anchor in
+            guard let self = self, let id = self.selected else { return }
+            self.perform("controlCenter", sessionID: id, anchor: anchor)
         }
-        buttons["close"]?.contentTintColor = MdPalette.danger
+        row.addArrangedSubview(control)
+        control.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        buttons["controlCenter"] = control
 
         channel.setMethodCallHandler { [weak self] call, result in
             guard let self = self, !self.closing else { result(nil); return }
@@ -319,7 +338,7 @@ final class MdRemoteChrome: NSVisualEffectView {
                 button.toolTip = labels[action]
                 button.setAccessibilityLabel(labels[action])
             }
-            let enabled = selected != nil && (ready || action == "close" || action == "more")
+            let enabled = selected != nil && (ready || action != "plus")
             if button.isEnabled != enabled { button.isEnabled = enabled }
         }
         if panelsEnabled {
@@ -440,6 +459,7 @@ final class MdRemoteChrome: NSVisualEffectView {
             view.update(tab, closeLabel: closeLabel, selected: tab.id == selected)
             let arranged = tabs.arrangedSubviews
             if !arranged.indices.contains(index) || arranged[index] !== view {
+                // icon_window_tab_plus stays after the last tab.
                 if view.superview != nil { tabs.removeArrangedSubview(view) }
                 tabs.insertArrangedSubview(view, at: index)
             }

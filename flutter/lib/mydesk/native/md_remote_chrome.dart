@@ -200,6 +200,11 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                   },
                   'status': status.isEmpty ? tr('等待延迟数据') : status.join(' · '),
                   'labels': {
+                    if (isMacOS) ...{
+                      'home': tr('显示主界面'),
+                      'plus': tr('显示屏'),
+                      'controlCenter': tr('控制中心'),
+                    },
                     'display': translate('Select Monitor'),
                     if (MdRemotePanels.enabled) 'info': tr('网络延时'),
                     'control': tr('控制中心'),
@@ -375,6 +380,23 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
           current: panelCurrent,
           run: run,
         );
+    if (action == 'home') {
+      await DesktopMultiWindow.invokeMethod(
+          kMainWindowId, kWindowMainWindowOnTop, '');
+      return;
+    }
+    if (action == 'controlCenter') {
+      await showMdTitleBarControlCenter(
+        context,
+        ffi,
+        session,
+        present: present,
+        current: unblocked,
+        onExit: () => panels ? _closeTab(target) : target.onTabCloseButton?.call(),
+        confirmLock: panels && ffi != null ? (run) => confirm(ffi, run) : null,
+      );
+      return;
+    }
     final controls = ready && (action == 'files' || action == 'more')
         ? toolbarControls(context, target.key, ffi)
         : const <TTextMenu>[];
@@ -408,7 +430,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         options.add((label, run, checked));
 
     switch (action) {
-      case 'display' when ready:
+      case 'display' || 'plus' when ready:
         final pi = ffi.ffiModel.pi;
         final canSwitch = myDeskCanSwitchDisplay(ffi);
         void select(int index) {
@@ -542,6 +564,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         },
     ];
     final displayPanel = panels && action == 'display';
+    // UU Mac 【+】 lists the session's screens as a plain menu.
     final chosen = displayPanel
         ? await presentPanel({
             'title': translate('Select Monitor'),

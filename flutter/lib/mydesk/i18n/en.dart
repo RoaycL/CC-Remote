@@ -632,6 +632,8 @@ const Map<String, String> mdEn = {
   '创建桌面快捷方式': 'Create desktop shortcut',
   '退出全屏': 'Exit full screen',
   '进入全屏幕': 'Enter full screen',
+  '退出全屏幕': 'Exit full screen',
+  '显示主界面': 'Show main window',
   '全屏': 'Full screen',
   '退出远控': 'End session',
   '控制中心': 'Control center',
