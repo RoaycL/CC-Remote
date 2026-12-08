@@ -637,6 +637,47 @@ pub(crate) async fn quit_agent(stream: &mut ipc::Connection) {
     crate::md_presence::exit_after_quit();
 }
 
+/// Tray 「退出」: the tray lives in this --server LaunchAgent. Close this
+/// user's app windows (main app and --cm), then end the worker the way the
+/// app's own Quit does. A successful exit leaves both launchd jobs installed
+/// and the agent idle; the next app launch starts it again.
+#[tokio::main(flavor = "current_thread")]
+pub(crate) async fn tray_quit() -> ! {
+    close_user_apps();
+    crate::md_presence::announce_quit().await;
+    crate::server::input_service::fix_key_down_timeout_at_exit();
+    let _ = crate::privacy_mode::turn_off_privacy(
+        0,
+        Some(crate::privacy_mode::PrivacyModeState::OffByPeer),
+    );
+    crate::md_presence::exit_after_quit();
+}
+
+fn close_user_apps() {
+    use hbb_common::sysinfo::{Signal, System};
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let own = std::process::id();
+    let mut system = System::new();
+    system.refresh_processes();
+    let Some(user) = system
+        .process((own as usize).into())
+        .and_then(|me| me.user_id().cloned())
+    else {
+        return;
+    };
+    for process in system.processes().values() {
+        if process.pid().as_u32() != own
+            && process.exe() == exe.as_path()
+            && process.user_id() == Some(&user)
+            && process.kill_with(Signal::Term) != Some(true)
+        {
+            log::warn!("Tray quit could not close process {}", process.pid());
+        }
+    }
+}
+
 // Clients upgraded from the old Quit flow may have both jobs booted out.
 async fn recover_preexisting_quit() {
     #[cfg(feature = "flutter")]

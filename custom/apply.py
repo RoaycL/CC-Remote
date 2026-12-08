@@ -3964,7 +3964,7 @@ def patch_windows_tray(overlay):
         '    } else {\n'
         '        tray_menu.append_items(&[&open_i]).ok();\n'
         '    }\n')
-    overlay.literal(tray, "UU tray menu on Windows", old_menu,
+    uu_menu = (
         '    // MYDESK_UI: UU Remote\'s tray on Windows; 退出 ends this run only.\n'
         '    #[cfg(windows)]\n'
         '    let quit_i = if !hide_stop_service {\n'
@@ -4000,17 +4000,31 @@ def patch_windows_tray(overlay):
         '    } else {\n'
         '        tray_menu.append_items(&[&open_i]).ok();\n'
         '    }\n')
+    # macOS: 退出 too (the tray is the --server agent; see tray_quit).
+    mac_menu = uu_menu.replace(
+        '    #[cfg(windows)]\n    let quit_i', '    #[cfg(any(windows, target_os = "macos"))]\n    let quit_i', 1
+    ).replace(
+        '    #[cfg(not(windows))]\n    let quit_i', '    #[cfg(not(any(windows, target_os = "macos")))]\n    let quit_i', 1)
+    assert mac_menu.count('target_os = "macos"') == 2
+    overlay.literal(tray, "UU tray menu on Windows and macOS", old_menu, mac_menu,
+                    previous=uu_menu)
     old_quit = (
         '                    if !crate::platform::uninstall_service(false, false) {\n'
         '                        *control_flow = ControlFlow::Exit;\n'
         '                    }\n')
-    overlay.literal(tray, "tray quit stops the service for this run on Windows", old_quit,
+    win_quit = (
         '                    #[cfg(windows)]\n'
         '                    if crate::platform::windows::md_tray::quit_for_now() {\n'
         '                        *control_flow = ControlFlow::Exit;\n'
         '                        return;\n'
-        '                    }\n'
-        '                    #[cfg(not(windows))]\n' + old_quit)
+        '                    }\n')
+    mac_quit = (
+        '                    #[cfg(target_os = "macos")]\n'
+        '                    crate::platform::macos::service_recovery::tray_quit();\n')
+    overlay.literal(tray, "tray quit ends this run on Windows and macOS", old_quit,
+                    win_quit + mac_quit
+                    + '                    #[cfg(not(any(windows, target_os = "macos")))]\n' + old_quit,
+                    previous=win_quit + '                    #[cfg(not(windows))]\n' + old_quit)
     old_open = (
         '                } else if event.id == open_i.id() {\n'
         '                    open_func();\n'
