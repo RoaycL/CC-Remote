@@ -495,6 +495,14 @@ class _TabBody extends StatelessWidget {
           trailing: _Toggle(
               value: s.keepAwakeOutgoing, onChanged: s.setKeepAwakeOutgoing),
         ),
+        if (Platform.isMacOS || Platform.isWindows)
+          _Row(
+            icon: Icons.drive_folder_upload_outlined,
+            title: tr('被控时拖拽文件显示发送浮窗'),
+            desc: tr('开启后，可在被控时向主控端发送文件。'),
+            trailing:
+                _Toggle(value: s.dragOverlay, onChanged: s.setDragOverlay),
+          ),
       ]),
       if (!Platform.isAndroid && !Platform.isIOS) _wakeAgentGroup(context),
       _Group(children: [

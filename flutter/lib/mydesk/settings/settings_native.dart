@@ -306,6 +306,11 @@ class MdNativeSettings {
       f.toggle('awakeOut', tr('远控他人时保持唤醒'), s.keepAwakeOutgoing,
           (v) => s.setKeepAwakeOutgoing(v == true),
           desc: tr('远程控制其他设备期间，本机不会进入睡眠。'));
+      if (Platform.isMacOS || Platform.isWindows) {
+        f.toggle('dragOverlay', tr('被控时拖拽文件显示发送浮窗'), s.dragOverlay,
+            (v) => s.setDragOverlay(v == true),
+            desc: tr('开启后，可在被控时向主控端发送文件。'));
+      }
     });
     final agent = MdWakeAgent.instance;
     f.group(

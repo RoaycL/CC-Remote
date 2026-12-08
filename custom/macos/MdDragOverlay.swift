@@ -1,0 +1,572 @@
+
+// MARK: - Drag-to-send floating panel (controlled side)
+
+/// UU 「被控时拖拽文件显示发送浮窗」: while this Mac is being controlled, a
+/// file drag started anywhere brings up a small panel at the top right of
+/// the screen; files dropped on it go to a controller after a confirmation.
+/// Runs in the connection-manager process; Flutter ("mydesk/drag_overlay")
+/// supplies the eligible controllers and the strings, and sends the files.
+final class MdDragOverlay: NSObject {
+    static let shared = MdDragOverlay()
+
+    struct Target { let conn: Int; let name: String }
+
+    static func register(_ registrar: FlutterPluginRegistrar) {
+        let channel = FlutterMethodChannel(name: "mydesk/drag_overlay",
+                                           binaryMessenger: registrar.messenger)
+        channel.setMethodCallHandler { [weak channel] call, result in
+            guard let channel = channel else { result(nil); return }
+            switch call.method {
+            case "configure":
+                shared.configure(call.arguments as? [String: Any] ?? [:], owner: channel)
+                result(true)
+            default:
+                result(FlutterMethodNotImplemented)
+            }
+        }
+    }
+
+    private weak var owner: FlutterMethodChannel?
+    private var targets: [Target] = []
+    private var strings: [String: String] = [:]
+    private var monitor: Any?
+    private var dragChangeCount = 0
+    private var panel: MdDragOverlayPanel?
+    private var releaseTimer: Timer?
+    private var releasedTicks = 0
+
+    private func configure(_ args: [String: Any], owner: FlutterMethodChannel) {
+        self.owner = owner
+        strings = args["strings"] as? [String: String] ?? strings
+        targets = (args["targets"] as? [[String: Any]] ?? []).compactMap { t in
+            guard let conn = (t["conn"] as? NSNumber)?.intValue else { return nil }
+            return Target(conn: conn, name: t["name"] as? String ?? "")
+        }
+        let enabled = args["enabled"] as? Bool == true && !targets.isEmpty
+        if enabled {
+            startWatching()
+            panel?.updateTargets(targets)
+        } else {
+            stopWatching()
+            hide()
+        }
+    }
+
+    func text(_ key: String) -> String { strings[key] ?? key }
+
+    // MARK: Watching drags in other apps
+
+    private func startWatching() {
+        guard monitor == nil else { return }
+        dragChangeCount = NSPasteboard(name: .drag).changeCount
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDragged) { [weak self] _ in
+            self?.otherAppDragged()
+        }
+    }
+
+    private func stopWatching() {
+        if let monitor = monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    /// A new drag session writes the drag pasteboard: show the panel for
+    /// file drags only.
+    private func otherAppDragged() {
+        let board = NSPasteboard(name: .drag)
+        guard board.changeCount != dragChangeCount else { return }
+        dragChangeCount = board.changeCount
+        guard panel?.isVisible != true,
+              board.canReadObject(forClasses: [NSURL.self],
+                                  options: [.urlReadingFileURLsOnly: true])
+        else { return }
+        show()
+    }
+
+    // MARK: Panel
+
+    private func show() {
+        let panel = self.panel ?? MdDragOverlayPanel(overlay: self)
+        self.panel = panel
+        panel.updateTargets(targets)
+        panel.showIdle()
+        watchRelease()
+    }
+
+    func hide() {
+        releaseTimer?.invalidate()
+        releaseTimer = nil
+        panel?.orderOut(nil)
+    }
+
+    /// Hide again once the drag ends anywhere but on the panel. The drop
+    /// itself arrives just after the button is released, hence two ticks.
+    private func watchRelease() {
+        releaseTimer?.invalidate()
+        releasedTicks = 0
+        releaseTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] timer in
+            guard let self = self, let panel = self.panel, panel.isVisible,
+                  panel.state == .idle || panel.state == .ready
+            else { timer.invalidate(); return }
+            if NSEvent.pressedMouseButtons & 1 == 0 {
+                self.releasedTicks += 1
+                if self.releasedTicks >= 2 { self.hide() }
+            } else {
+                self.releasedTicks = 0
+            }
+        }
+    }
+
+    func send(conn: Int, paths: [String], done: @escaping (Bool) -> Void) {
+        guard let owner = owner else { done(false); return }
+        owner.invokeMethod("send", arguments: ["conn": conn, "paths": paths]) { reply in
+            done(reply as? Bool == true)
+        }
+    }
+}
+
+final class MdDragOverlayPanel: NSPanel {
+    enum State { case idle, ready, confirm, sending }
+
+    private static let blue = NSColor(srgbRed: 0x5B / 255.0, green: 0x91 / 255.0, blue: 0xFD / 255.0, alpha: 1)
+    private static let ink = NSColor(srgbRed: 0x1F / 255.0, green: 0x23 / 255.0, blue: 0x29 / 255.0, alpha: 1)
+    private static let grey = NSColor(srgbRed: 0x86 / 255.0, green: 0x90 / 255.0, blue: 0x9C / 255.0, alpha: 1)
+    private static let line = NSColor(srgbRed: 0xC9 / 255.0, green: 0xCD / 255.0, blue: 0xD4 / 255.0, alpha: 1)
+    private static let idleSize = NSSize(width: 300, height: 214)
+    private static let confirmSize = NSSize(width: 340, height: 206)
+
+    private unowned let overlay: MdDragOverlay
+    private(set) var state: State = .idle
+    private var targets: [MdDragOverlay.Target] = []
+    private var paths: [String] = []
+    private let card = MdDragOverlayCard()
+
+    init(overlay: MdDragOverlay) {
+        self.overlay = overlay
+        super.init(contentRect: NSRect(origin: .zero, size: Self.idleSize),
+                   styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: true)
+        isFloatingPanel = true
+        level = .statusBar
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isReleasedWhenClosed = false
+        appearance = NSAppearance(named: .aqua)
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        card.panel = self
+        contentView = card
+    }
+
+    func updateTargets(_ targets: [MdDragOverlay.Target]) {
+        self.targets = targets
+        if state == .confirm, !targets.isEmpty {
+            rebuild()
+        } else if state == .confirm || state == .sending, targets.isEmpty {
+            overlay.hide()
+        }
+    }
+
+    func showIdle() {
+        paths = []
+        setState(.idle)
+        place()
+        orderFrontRegardless()
+    }
+
+    private func place() {
+        let size = state == .confirm || state == .sending ? Self.confirmSize : Self.idleSize
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+        guard let visible = screen?.visibleFrame else { return }
+        setFrame(NSRect(x: visible.maxX - size.width - 16, y: visible.maxY - size.height - 16,
+                        width: size.width, height: size.height), display: true)
+    }
+
+    private func setState(_ state: State) {
+        let resize = (self.state == .confirm || self.state == .sending) != (state == .confirm || state == .sending)
+        self.state = state
+        if resize && isVisible { place() }
+        rebuild()
+    }
+
+    // MARK: Drops
+
+    func dragEntered(_ info: NSDraggingInfo) -> NSDragOperation {
+        guard state == .idle || state == .ready, !fileURLs(info).isEmpty else { return [] }
+        setState(.ready)
+        return .copy
+    }
+
+    func dragExited() {
+        if state == .ready { setState(.idle) }
+    }
+
+    func dropped(_ info: NSDraggingInfo) -> Bool {
+        let urls = fileURLs(info)
+        guard state == .idle || state == .ready, !urls.isEmpty, !targets.isEmpty else { return false }
+        paths = urls.map(\.path)
+        selectedTarget = 0
+        card.failed = false
+        setState(.confirm)
+        return true
+    }
+
+    private func fileURLs(_ info: NSDraggingInfo) -> [URL] {
+        (info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                             options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
+    // MARK: Content
+
+    private var selectedTarget = 0
+
+    private func rebuild() {
+        card.drop = state == .idle || state == .ready
+        card.highlighted = state == .ready
+        card.subviews.forEach { $0.removeFromSuperview() }
+        switch state {
+        case .idle, .ready: buildDrop()
+        case .confirm, .sending: buildConfirm()
+        }
+        card.needsDisplay = true
+    }
+
+    private func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular,
+                       color: NSColor = MdDragOverlayPanel.ink) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        field.font = .systemFont(ofSize: size, weight: weight)
+        field.textColor = color
+        field.lineBreakMode = .byTruncatingMiddle
+        field.translatesAutoresizingMaskIntoConstraints = false
+        return field
+    }
+
+    private func closeButton() -> NSButton {
+        let button = NSButton(title: "", target: self, action: #selector(closeTapped))
+        button.isBordered = false
+        if #available(macOS 11, *) {
+            button.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+            button.contentTintColor = Self.grey
+        } else {
+            button.attributedTitle = NSAttributedString(string: "✕", attributes: [
+                .font: NSFont.systemFont(ofSize: 11), .foregroundColor: Self.grey])
+        }
+        button.translatesAutoresizingMaskIntoConstraints = false
+        return button
+    }
+
+    private func buildDrop() {
+        let logo = NSImageView(image: NSApp.applicationIconImage ?? NSImage())
+        logo.translatesAutoresizingMaskIntoConstraints = false
+        let title = label(overlay.text("app"), size: 13, weight: .medium)
+        let close = closeButton()
+        let icon = MdDragOverlayIcon(filled: state == .ready, tint: state == .ready ? Self.blue : Self.grey)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        let main = label(overlay.text(state == .ready ? "ready" : "compact"), size: 13,
+                         weight: .medium, color: state == .ready ? Self.blue : Self.ink)
+        main.alignment = .center
+        let hint = label(overlay.text("hint"), size: 11, color: Self.grey)
+        hint.alignment = .center
+        [logo, title, close, icon, main, hint].forEach(card.addSubview)
+        NSLayoutConstraint.activate([
+            logo.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            logo.topAnchor.constraint(equalTo: card.topAnchor, constant: 13),
+            logo.widthAnchor.constraint(equalToConstant: 18),
+            logo.heightAnchor.constraint(equalToConstant: 18),
+            title.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 6),
+            title.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+            close.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            close.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+            close.widthAnchor.constraint(equalToConstant: 20),
+            close.heightAnchor.constraint(equalToConstant: 20),
+            icon.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            icon.topAnchor.constraint(equalTo: card.topAnchor, constant: 66),
+            icon.widthAnchor.constraint(equalToConstant: 48),
+            icon.heightAnchor.constraint(equalToConstant: 48),
+            main.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 12),
+            main.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 24),
+            main.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -24),
+            hint.topAnchor.constraint(equalTo: main.bottomAnchor, constant: 6),
+            hint.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 24),
+            hint.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -24),
+        ])
+    }
+
+    private func summary() -> String {
+        let names = paths.map { ($0 as NSString).lastPathComponent }
+        guard let first = names.first else { return overlay.text("file") }
+        if names.count == 1 { return first }
+        return overlay.text("summary")
+            .replacingOccurrences(of: "{0}", with: first)
+            .replacingOccurrences(of: "{1}", with: "\(names.count)")
+    }
+
+    private func buildConfirm() {
+        if selectedTarget >= targets.count { selectedTarget = 0 }
+        let title = label(overlay.text("sendTo"), size: 14, weight: .semibold)
+        let close = closeButton()
+        let fileIcon = NSImageView(image: NSWorkspace.shared.icon(forFile: paths.first ?? "/"))
+        fileIcon.translatesAutoresizingMaskIntoConstraints = false
+        let name = label(summary(), size: 13, weight: .medium)
+        let destination: NSView
+        if targets.count > 1 {
+            let popUp = NSPopUpButton(frame: .zero, pullsDown: false)
+            popUp.controlSize = .small
+            popUp.font = .systemFont(ofSize: 12)
+            for target in targets {
+                popUp.addItem(withTitle: overlay.text("destination")
+                    .replacingOccurrences(of: "{0}", with: target.name))
+            }
+            popUp.selectItem(at: selectedTarget)
+            popUp.target = self
+            popUp.action = #selector(targetChosen(_:))
+            popUp.translatesAutoresizingMaskIntoConstraints = false
+            destination = popUp
+        } else {
+            destination = label(overlay.text("destination")
+                .replacingOccurrences(of: "{0}", with: targets.first?.name ?? ""), size: 12, color: Self.grey)
+        }
+        let path = label(overlay.text("path"), size: 12, color: Self.grey)
+        let failed = label(state == .sending ? "" : (card.failed ? overlay.text("failed") : ""),
+                           size: 12, color: .systemRed)
+        let cancel = MdDragOverlayButton(title: overlay.text("cancel"), primary: false,
+                                         target: self, action: #selector(closeTapped))
+        let send = MdDragOverlayButton(title: overlay.text(state == .sending ? "sending" : "send"),
+                                       primary: true, target: self, action: #selector(sendTapped))
+        send.isEnabled = state == .confirm
+        [title, close, fileIcon, name, destination, path, failed, cancel, send].forEach(card.addSubview)
+        NSLayoutConstraint.activate([
+            title.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            title.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+            close.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            close.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+            close.widthAnchor.constraint(equalToConstant: 20),
+            close.heightAnchor.constraint(equalToConstant: 20),
+            fileIcon.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            fileIcon.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 16),
+            fileIcon.widthAnchor.constraint(equalToConstant: 36),
+            fileIcon.heightAnchor.constraint(equalToConstant: 36),
+            name.leadingAnchor.constraint(equalTo: fileIcon.trailingAnchor, constant: 10),
+            name.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -20),
+            name.centerYAnchor.constraint(equalTo: fileIcon.centerYAnchor),
+            destination.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            destination.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -20),
+            destination.topAnchor.constraint(equalTo: fileIcon.bottomAnchor, constant: 14),
+            path.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            path.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -20),
+            path.topAnchor.constraint(equalTo: destination.bottomAnchor, constant: 6),
+            send.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
+            send.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
+            send.widthAnchor.constraint(greaterThanOrEqualToConstant: 72),
+            send.heightAnchor.constraint(equalToConstant: 28),
+            cancel.trailingAnchor.constraint(equalTo: send.leadingAnchor, constant: -10),
+            cancel.bottomAnchor.constraint(equalTo: send.bottomAnchor),
+            cancel.widthAnchor.constraint(greaterThanOrEqualToConstant: 72),
+            cancel.heightAnchor.constraint(equalToConstant: 28),
+            failed.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            failed.centerYAnchor.constraint(equalTo: send.centerYAnchor),
+            failed.trailingAnchor.constraint(lessThanOrEqualTo: cancel.leadingAnchor, constant: -8),
+        ])
+    }
+
+    @objc private func targetChosen(_ sender: NSPopUpButton) {
+        selectedTarget = max(0, sender.indexOfSelectedItem)
+    }
+
+    @objc private func closeTapped() {
+        card.failed = false
+        overlay.hide()
+    }
+
+    @objc private func sendTapped() {
+        guard state == .confirm, selectedTarget < targets.count else { return }
+        let conn = targets[selectedTarget].conn
+        card.failed = false
+        setState(.sending)
+        overlay.send(conn: conn, paths: paths) { [weak self] ok in
+            guard let self = self else { return }
+            if ok {
+                self.overlay.hide()
+            } else {
+                self.card.failed = true
+                self.setState(.confirm)
+            }
+        }
+    }
+}
+
+/// White rounded card; while dragging, a dashed drop zone that turns blue
+/// when files hover over it.
+final class MdDragOverlayCard: NSView {
+    weak var panel: MdDragOverlayPanel?
+    var drop = true
+    var highlighted = false
+    var failed = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let body = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
+        NSColor.white.setFill()
+        body.fill()
+        NSColor(white: 0, alpha: 0.08).setStroke()
+        body.lineWidth = 1
+        body.stroke()
+        guard drop else { return }
+        let zone = NSRect(x: 12, y: 44, width: bounds.width - 24, height: bounds.height - 56)
+        let path = NSBezierPath(roundedRect: zone, xRadius: 8, yRadius: 8)
+        let blue = NSColor(srgbRed: 0x5B / 255.0, green: 0x91 / 255.0, blue: 0xFD / 255.0, alpha: 1)
+        if highlighted {
+            blue.withAlphaComponent(0.08).setFill()
+            path.fill()
+        }
+        (highlighted ? blue : NSColor(srgbRed: 0xC9 / 255.0, green: 0xCD / 255.0, blue: 0xD4 / 255.0, alpha: 1)).setStroke()
+        path.lineWidth = 1
+        path.setLineDash([4, 3], count: 2, phase: 0)
+        path.stroke()
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        panel?.dragEntered(sender) ?? []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        panel?.state == .ready ? .copy : []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        panel?.dragExited()
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { true }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        panel?.dropped(sender) ?? false
+    }
+}
+
+/// A screen with an arrow leaving it: outlined while waiting, filled once
+/// files hover over the panel.
+final class MdDragOverlayIcon: NSView {
+    private let filled: Bool
+    private let tint: NSColor
+
+    init(filled: Bool, tint: NSColor) {
+        self.filled = filled
+        self.tint = tint
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let s = min(bounds.width, bounds.height) / 48
+        func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSRect {
+            NSRect(x: x * s, y: y * s, width: w * s, height: h * s)
+        }
+        tint.setStroke()
+        tint.setFill()
+        let screen = NSBezierPath(roundedRect: rect(6, 16, 36, 24), xRadius: 4 * s, yRadius: 4 * s)
+        screen.lineWidth = 2.5 * s
+        if filled {
+            tint.withAlphaComponent(0.18).setFill()
+            screen.fill()
+            tint.setFill()
+        }
+        screen.stroke()
+        let stand = NSBezierPath()
+        stand.move(to: NSPoint(x: 17 * s, y: 44.5 * s))
+        stand.line(to: NSPoint(x: 31 * s, y: 44.5 * s))
+        stand.lineWidth = 2.5 * s
+        stand.lineCapStyle = .round
+        stand.stroke()
+        let arrow = NSBezierPath()
+        arrow.move(to: NSPoint(x: 24 * s, y: 30 * s))
+        arrow.line(to: NSPoint(x: 24 * s, y: 5 * s))
+        arrow.move(to: NSPoint(x: 17 * s, y: 12 * s))
+        arrow.line(to: NSPoint(x: 24 * s, y: 5 * s))
+        arrow.line(to: NSPoint(x: 31 * s, y: 12 * s))
+        arrow.lineWidth = 2.5 * s
+        arrow.lineCapStyle = .round
+        arrow.lineJoinStyle = .round
+        arrow.stroke()
+    }
+}
+
+/// Rounded push button that works in a non-key panel: blue when primary.
+final class MdDragOverlayButton: NSControl {
+    private let title: String
+    private let primary: Bool
+    private var pressed = false
+
+    init(title: String, primary: Bool, target: AnyObject, action: Selector) {
+        self.title = title
+        self.primary = primary
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isEnabled: Bool { didSet { needsDisplay = true } }
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override var intrinsicContentSize: NSSize {
+        let width = (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .medium)]).width
+        return NSSize(width: ceil(width) + 32, height: 28)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let blue = NSColor(srgbRed: 0x5B / 255.0, green: 0x91 / 255.0, blue: 0xFD / 255.0, alpha: 1)
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+        var fill = primary ? blue : NSColor.white
+        if !isEnabled { fill = fill.withAlphaComponent(primary ? 0.55 : 1) }
+        if pressed { fill = fill.blended(withFraction: 0.12, of: .black) ?? fill }
+        fill.setFill()
+        path.fill()
+        if !primary {
+            NSColor(srgbRed: 0xC9 / 255.0, green: 0xCD / 255.0, blue: 0xD4 / 255.0, alpha: 1).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+            .foregroundColor: primary ? NSColor.white
+                : NSColor(srgbRed: 0x1F / 255.0, green: 0x23 / 255.0, blue: 0x29 / 255.0, alpha: 1),
+        ]
+        let size = (title as NSString).size(withAttributes: attrs)
+        (title as NSString).draw(at: NSPoint(x: (bounds.width - size.width) / 2,
+                                             y: (bounds.height - size.height) / 2), withAttributes: attrs)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        pressed = true
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard pressed else { return }
+        pressed = false
+        needsDisplay = true
+        if bounds.contains(convert(event.locationInWindow, from: nil)), let action = action {
+            NSApp.sendAction(action, to: target, from: self)
+        }
+    }
+}

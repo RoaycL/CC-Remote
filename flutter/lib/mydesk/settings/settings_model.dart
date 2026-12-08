@@ -5,6 +5,7 @@ import '../native/md_shell.dart' show MdShellRouteObserver;
 import '../security/md_custom_code.dart';
 import '../security/md_password_sheets.dart';
 import '../security/touch_id.dart';
+import '../remote/drag_overlay.dart' show mdDragOverlayKey;
 import '../i18n/i18n.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show BuildContext, ThemeMode;
@@ -89,6 +90,7 @@ class MdSettings extends ChangeNotifier {
     sameAccountKey,
     remotePowerKey,
     ipDirectKey,
+    mdDragOverlayKey,
   };
   static const _securityKeys = {
     ..._serverKeys,
@@ -146,6 +148,9 @@ class MdSettings extends ChangeNotifier {
   bool get keepAwakeIncoming =>
       _boolOption(kOptionKeepAwakeDuringIncomingSessions);
   bool get keepAwakeOutgoing => _keepAwakeOutgoing;
+
+  /// UU 被控时拖拽文件显示发送浮窗 (macOS/Windows; on unless 'N').
+  bool get dragOverlay => _options[mdDragOverlayKey] != 'N';
 
   /// UU 启用触控ID保护密码信息 (Macs with Touch ID).
   bool get touchIdAvailable => _touchIdAvailable;
@@ -435,6 +440,9 @@ class MdSettings extends ChangeNotifier {
         }
         await _reload();
       });
+
+  Future<void> setDragOverlay(bool v) => _write(mdDragOverlayKey,
+      () async => await bind.mainSetOption(key: mdDragOverlayKey, value: v ? 'Y' : 'N'));
 
   Future<void> setKeepAwakeIncoming(bool v) =>
       _setBool(kOptionKeepAwakeDuringIncomingSessions, v);

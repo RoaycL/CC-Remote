@@ -7,6 +7,7 @@ enum MdNative {
                          releaseRelativeCapture: @escaping () -> Void) {
         MdDockIcon.install()
         if #available(macOS 11, *) { MdFileTransferWindowController.register(registrar) }
+        MdDragOverlay.register(registrar)
         let channel = FlutterMethodChannel(name: "mydesk/native", binaryMessenger: registrar.messenger)
         let rememberWindow = releaseOnClose(registrar) { window in
             releaseRelativeCapture()

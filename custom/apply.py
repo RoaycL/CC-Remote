@@ -3811,18 +3811,24 @@ pub fn md_file_offer(id: i32, offer: String) {
     anchor = "import 'package:flutter/scheduler.dart';\n"
     overlay.literal(model, "MyDesk file offer import", anchor,
                     anchor + "import 'package:flutter_hbb/mydesk/remote/file_offer.dart'; // MYDESK_UI\n")
-    page = "flutter/lib/desktop/pages/server_page.dart"
-    overlay.literal(page, "MyDesk CM drop body",
-                    "    return serverModel.clients.isEmpty\n        ? Column(",
-                    "    final mdBody = serverModel.clients.isEmpty // MYDESK_UI\n        ? Column(")
-    overlay.literal(page, "MyDesk CM drop target",
-                    "              ),\n            ),\n          );\n  }\n\n  Widget buildSidePage() {",
-                    "              ),\n            ),\n          );\n"
-                    "    return MdCmDrop(model: serverModel, child: mdBody); // MYDESK_UI\n"
-                    "  }\n\n  Widget buildSidePage() {")
-    anchor = "import '../../common/widgets/chat_page.dart';\n"
-    overlay.literal(page, "MyDesk CM drop import", anchor,
-                    anchor + "import '../../mydesk/remote/cm_drop.dart'; // MYDESK_UI\n")
+    # 被控时拖拽文件显示发送浮窗: the connection manager drives the native
+    # drag-to-send panel (custom/macos/MdDragOverlay.swift,
+    # custom/windows/md_drag_overlay.cpp).
+    main = "flutter/lib/main.dart"
+    anchor = "  gFFI.serverModel.hideCm = hide;\n"
+    overlay.literal(main, "MyDesk drag-to-send panel", anchor,
+                    anchor + "  MdDragOverlay.start(gFFI.serverModel); // MYDESK_UI\n")
+    anchor = "import 'package:flutter_hbb/desktop/pages/server_page.dart';\n"
+    overlay.literal(main, "MyDesk drag-to-send panel import", anchor,
+                    anchor + "import 'package:flutter_hbb/mydesk/remote/drag_overlay.dart'; // MYDESK_UI\n")
+    ipc = "src/ipc.rs"
+    anchor = ('                    value = crate::audio_service::get_voice_call_input_device();\n'
+              '                } else if name == "unlock-pin" {')
+    overlay.literal(ipc, "MyDesk drag-to-send panel option", anchor,
+                    '                    value = crate::audio_service::get_voice_call_input_device();\n'
+                    '                } else if name == "md-drag-overlay" {\n'
+                    '                    value = Some(Config::get_option(&name));\n'
+                    '                } else if name == "unlock-pin" {')
 
 def patch_updater(overlay):
     desktop = 'any(target_os = "windows", target_os = "macos", target_os = "linux")'
@@ -4794,6 +4800,7 @@ def patch_macos_native(overlay):
                (ROOT / "custom/macos/MdFileTransferWindowController.swift").read_text() +
                (ROOT / "custom/macos/MdRemoteChrome.swift").read_text() +
                (ROOT / "custom/macos/MdRemotePanel.swift").read_text() +
+               (ROOT / "custom/macos/MdDragOverlay.swift").read_text() +
                "// MYDESK_NATIVE_END\n")
     overlay.literal(swift, "MyDesk Touch ID framework", "import AVFoundation\n",
                     "import AVFoundation\nimport LocalAuthentication // MyDesk: 触控 ID\n")
@@ -6645,6 +6652,9 @@ def patch_same_account_cm(overlay):
     anchor = "            from_switch: self.from_switch,\n        });"
     overlay.literal(host, "Suppress CM for admitted same-account remote control", anchor,
                     f"            {desktop}\n"
+                    "            suppress_cm_window: authorized,\n"
+                    + anchor,
+                    previous=f"            {desktop}\n"
                     "            suppress_cm_window: authorized\n"
                     "                && self.is_authed_remote_conn()\n"
                     "                && self.conn_audit_primary_auth == ConnAuditPrimaryAuth::SameAccount,\n"
@@ -9833,7 +9843,23 @@ def patch_windows_native(overlay, brand):
         cmake, "add md_winui_host.cpp to runner sources",
         '  "win32_window.cpp"\n',
         '  "win32_window.cpp"\n'
+        '  "../../../custom/windows/md_winui_host.cpp"\n'
+        '  "../../../custom/windows/md_drag_overlay.cpp"\n',
+        previous='  "win32_window.cpp"\n'
         '  "../../../custom/windows/md_winui_host.cpp"\n',
+    )
+    # 被控时拖拽文件显示发送浮窗 (custom/windows/md_drag_overlay.cpp).
+    overlay.literal(
+        f"{runner}/flutter_window.cpp", "attach the drag-to-send panel channel",
+        "  RegisterPlugins(flutter_controller_->engine());\n",
+        "  RegisterPlugins(flutter_controller_->engine());\n"
+        "  md_drag_overlay::Attach(flutter_controller_->engine()->messenger()); // MyDesk\n",
+    )
+    overlay.literal(
+        f"{runner}/flutter_window.cpp", "include the drag-to-send panel",
+        '#include "flutter/generated_plugin_registrant.h"\n',
+        '#include "flutter/generated_plugin_registrant.h"\n'
+        '#include "md_drag_overlay.h"\n',
     )
     overlay.literal(
         cmake, "link shell32 and expose custom/windows headers",
