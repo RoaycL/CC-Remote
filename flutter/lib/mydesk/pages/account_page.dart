@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common.dart' show gFFI;
 import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:get/get.dart';
@@ -115,7 +114,7 @@ Map<String, Object?> mdAccountNative(String username, Iterable<Peer> peers) {
               'symbol': mdPlatformSymbol(p),
               'label': mdDisplayName(p),
               if (isThisDevice(p)) 'tag': tr('本机'),
-              'detail': formatID(p.id),
+              'detail': p.platform,
               'online': mdPeerOnline(p),
               'status': mdPeerOnline(p) ? tr('在线') : tr('离线'),
             },
@@ -617,7 +616,7 @@ class _DeviceRow extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 2),
-                    Text(formatID(peer.id),
+                    Text(peer.platform,
                         style: const TextStyle(
                             fontSize: 12,
                             color: MdColors.textTertiary,

@@ -52,7 +52,7 @@ class MyDeskSessionState extends ToolbarState {
   }
 }
 
-String myDeskDeviceName(String id, FFI? ffi, {bool showId = true}) {
+String myDeskDeviceName(String id, FFI? ffi, {bool showId = false}) {
   final rawId = id.split('@').first;
   String deviceName(String value) {
     final name = value.trim();

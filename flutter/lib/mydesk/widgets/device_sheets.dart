@@ -43,7 +43,7 @@ String mdToolLabel(MdTool t) =>
 Future<void> mdRenamePeer(BuildContext context, Peer p) async {
   final current = await _actions.currentAlias(p);
   if (!context.mounted) return;
-  final fallback = p.hostname.isNotEmpty ? p.hostname : formatID(p.id);
+  final fallback = p.hostname.isNotEmpty ? p.hostname : tr('远程设备');
   final res = await showMdTextInput(
     context,
     title: tr('重命名'),
@@ -235,7 +235,6 @@ Future<void> mdCopyPeerId(Peer p) async {
 
 /// 设备信息's rows after 名称 and 状态.
 List<(String, String)> _deviceInfoRows(MdPeerInfo info) => [
-      (tr('设备 ID'), formatID(info.id)),
       if (info.hostname != null) (tr('主机名'), info.hostname!),
       if (info.username != null) (tr('用户名'), info.username!),
       if (info.platform != null) (tr('系统'), info.platform!),
@@ -283,10 +282,6 @@ Map<String, Object?> _deviceInfoSheet(Peer p) {
               't': 'info',
               'label': k,
               'value': v,
-              if (k == tr('设备 ID'))
-                'buttons': [
-                  {'id': 'copy', 'symbol': 'doc.on.doc', 'label': tr('复制')}
-                ],
             },
         ],
       },
@@ -360,12 +355,6 @@ Future<void> showMdDeviceInfo(BuildContext context, Peer p) async {
                     _InfoRow(
                       label: k,
                       value: v,
-                      trailing: k == tr('设备 ID')
-                          ? _IconBtn(
-                              icon: Icons.copy_rounded,
-                              tooltip: tr('复制'),
-                              onTap: () => mdCopyPeerId(peer))
-                          : null,
                     ),
                 ]),
               ],

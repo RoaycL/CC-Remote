@@ -27,7 +27,7 @@ IconData mdPlatformIcon(Peer p) {
 String mdDisplayName(Peer p) {
   if (p.alias.isNotEmpty) return p.alias;
   if (p.hostname.isNotEmpty) return p.hostname;
-  return p.id;
+  return tr('远程设备');
 }
 
 class MdDevices extends ChangeNotifier {
