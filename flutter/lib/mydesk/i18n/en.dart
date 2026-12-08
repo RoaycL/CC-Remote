@@ -452,6 +452,8 @@ const Map<String, String> mdEn = {
   '修改密码': 'Change password',
   '退出登录': 'Sign out',
   '我的设备': 'My devices',
+  '在线设备': 'Online devices',
+  '离线设备': 'Offline devices',
   '暂无账号设备': 'No devices in this account',
   '在线': 'Online',
   '离线': 'Offline',

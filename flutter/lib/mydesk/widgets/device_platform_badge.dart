@@ -13,11 +13,15 @@ class MdDevicePlatformBadge extends StatelessWidget {
     required this.peer,
     this.inList = false,
     this.local = false,
+    this.showStatus = true,
   });
 
   final Peer peer;
   final bool inList;
   final bool local;
+
+  /// False where UU shows no online state (全部设备): always the accent tile.
+  final bool showStatus;
 
   @override
   Widget build(BuildContext context) {
@@ -37,7 +41,7 @@ class MdDevicePlatformBadge extends StatelessWidget {
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color:
-                peer.online || local ? MdColors.accent : MdColors.offlineTile,
+                !showStatus || peer.online || local ? MdColors.accent : MdColors.offlineTile,
             borderRadius: BorderRadius.circular(inList ? 5 : 4),
           ),
           child: asset == null

@@ -104,22 +104,25 @@ Map<String, Object?> mdAccountNative(String username, Iterable<Peer> peers) {
           },
         ],
       },
-      {
-        'title': tr('我的设备'),
-        if (devices.isNotEmpty) 'trailing': tr('{0} 台', [devices.length]),
-        if (devices.isEmpty) 'empty': tr('暂无账号设备'),
-        'rows': [
-          for (final p in devices)
-            {
-              'symbol': mdPlatformSymbol(p),
-              'label': mdDisplayName(p),
-              if (isThisDevice(p)) 'tag': tr('本机'),
-              'detail': p.platform,
-              'online': mdPeerOnline(p),
-              'status': mdPeerOnline(p) ? tr('在线') : tr('离线'),
-            },
-        ],
-      },
+      if (devices.isEmpty)
+        {'title': tr('我的设备'), 'empty': tr('暂无账号设备'), 'rows': []},
+      // 我的设备 grouped by online state, online first.
+      for (final (title, group) in _onlineGroups(devices))
+        {
+          'title': title,
+          'trailing': tr('{0} 台', [group.length]),
+          'rows': [
+            for (final p in group)
+              {
+                'symbol': mdPlatformSymbol(p),
+                'label': mdDisplayName(p),
+                if (isThisDevice(p)) 'tag': tr('本机'),
+                'detail': p.platform,
+                'online': mdPeerOnline(p),
+                'status': mdPeerOnline(p) ? tr('在线') : tr('离线'),
+              },
+          ],
+        },
     ],
   };
 }
@@ -202,20 +205,25 @@ class _MdAccountPageState extends State<MdAccountPage> {
                   ),
                 ],
               ),
-              _Section(
-                title: tr('我的设备'),
-                trailingTitle:
-                    devices.isEmpty ? null : tr('{0} 台', [devices.length]),
-                children: [
-                  if (devices.isEmpty)
+              if (devices.isEmpty)
+                _Section(
+                  title: tr('我的设备'),
+                  children: [
                     Padding(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 16, vertical: 16),
                       child: Text(tr('暂无账号设备'), style: MdText.caption),
                     ),
-                  for (final peer in devices) _DeviceRow(peer: peer),
-                ],
-              ),
+                  ],
+                ),
+              for (final (title, group) in _onlineGroups(devices))
+                _Section(
+                  title: title,
+                  trailingTitle: tr('{0} 台', [group.length]),
+                  children: [
+                    for (final peer in group) _DeviceRow(peer: peer),
+                  ],
+                ),
             ],
           ),
         ),
@@ -665,4 +673,15 @@ class _StatusChip extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 我的设备 split into 在线设备 and 离线设备, skipping an empty group. Input
+/// order (this device first) is kept inside each group.
+List<(String, List<Peer>)> _onlineGroups(List<Peer> devices) {
+  final online = devices.where(mdPeerOnline).toList();
+  final offline = devices.where((p) => !mdPeerOnline(p)).toList();
+  return [
+    if (online.isNotEmpty) (tr('在线设备'), online),
+    if (offline.isNotEmpty) (tr('离线设备'), offline),
+  ];
 }

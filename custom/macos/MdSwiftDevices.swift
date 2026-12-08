@@ -418,13 +418,6 @@ private struct MdSwiftDeviceCard: View, Equatable {
                                 .background(RoundedRectangle(cornerRadius: 4).fill(Color(MdShellStyle.accentSoft)))
                         }
                     }
-                    HStack(spacing: 4) {
-                        Circle().fill(Color(online ? MdShellStyle.online : MdShellStyle.offlineTile))
-                            .frame(width: 6, height: 6)
-                            .accessibility(hidden: true)
-                        Text(labels[online ? "online" : "offline"] ?? "").lineLimit(1).font(.system(size: 11))
-                            .foregroundColor(Color(MdShellStyle.textSecondary))
-                    }
                 }
                 Spacer(minLength: 0)
             }

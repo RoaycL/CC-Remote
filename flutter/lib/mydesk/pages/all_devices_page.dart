@@ -75,7 +75,7 @@ Map<String, Object> mdAllDevicesNative(List<Peer> all) {
                   'name': mdDisplayName(p),
                   'symbol': mdPlatformSymbol(p),
                   'self': p.id == selfId,
-                  'online': p.online || p.id == selfId,
+                  'online': true, // UU 全部设备 shows no online state
                   if (p.id == selfId) 'tag': tr('本机'),
                   'canConnect': p.id != selfId && p.online,
                   if (swiftUI) ...{
@@ -89,9 +89,7 @@ Map<String, Object> mdAllDevicesNative(List<Peer> all) {
                           item.value!: item.label,
                     },
                   },
-                  'tooltip': p.id == selfId
-                      ? tr('本机')
-                      : (p.online ? tr('在线') : tr('离线')),
+                  'tooltip': tr('设备信息'),
                 },
             ],
           },
@@ -467,7 +465,8 @@ class _DeviceRowState extends State<_DeviceRow> {
           decoration: mdCard(color: _hover ? MdColors.cardHover : null),
           child: Row(
             children: [
-              MdDevicePlatformBadge(peer: p, inList: true, local: isSelf),
+              MdDevicePlatformBadge(
+                  peer: p, inList: true, local: isSelf, showStatus: false),
               const SizedBox(width: 8),
               Expanded(
                 child: Row(
@@ -506,9 +505,7 @@ class _DeviceRowState extends State<_DeviceRow> {
                 ),
               ),
               _InfoIconButton(
-                tooltip: isSelf
-                    ? tr('本机')
-                    : (p.online ? tr('在线') : tr('离线')),
+                tooltip: tr('设备信息'),
                 onTap: () => _showInfo(p, isSelf),
               ),
               const SizedBox(width: 6),
