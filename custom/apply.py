@@ -10822,6 +10822,21 @@ def patch_tool_tab_labels(overlay):
         anchor + "import 'package:flutter_hbb/mydesk/remote/session_state.dart' show myDeskDeviceName; // MYDESK_UI\n")
 
 
+def patch_cm_hide_peer_id(overlay):
+    """Device IDs show only on the remote assistance page: the controlled
+    side's connection card keeps the controller's name without its ID."""
+    overlay.literal(
+        "flutter/lib/desktop/pages/server_page.dart", "MyDesk UI CM card without ID",
+        """                FittedBox(
+                  child: Text(
+                    "(${client.peerId})",
+                    style: TextStyle(color: Colors.white, fontSize: 14),
+                  ),
+                ),
+""",
+        "                // MYDESK_UI: device IDs show only on the remote assistance page\n")
+
+
 def patch_uu_default_shortcuts(overlay):
     """UU Windows defaults: Ctrl+Alt+F toggles fullscreen and Ctrl+Alt+Right
     switches to the next display until the user saves shortcut settings."""
@@ -11089,6 +11104,7 @@ def main():
             patch_upstream_flutter_ui(overlay)
             patch_uu_default_shortcuts(overlay)
             patch_tool_tab_labels(overlay)
+            patch_cm_hide_peer_id(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

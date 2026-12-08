@@ -738,10 +738,18 @@ enum MdClickThrough {
 enum MdDockIcon {
     private static var installed = false
     private static var checkPending = false
+    /// The controlled side's connection window (--cm process) never gets a
+    /// Dock icon of its own: like UU there is one app icon, and a same-account
+    /// session's hidden CM window cannot be brought up from a second icon.
+    private static let cmProcess = CommandLine.arguments.dropFirst().first == "--cm"
 
     static func install() {
         guard !installed else { return }
         installed = true
+        if cmProcess {
+            NSApp.setActivationPolicy(.accessory)
+            return
+        }
         let center = NotificationCenter.default
         center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { _ in
             show()
@@ -757,6 +765,7 @@ enum MdDockIcon {
     /// main window when it is hidden or minimized (upstream only handles
     /// this for the --server/--tray processes).
     static func reopen() {
+        guard !cmProcess else { return }
         guard let window = NSApp.windows.first(where: { $0 is MainFlutterWindow }) else { return }
         if window.isMiniaturized {
             window.deminiaturize(nil)
@@ -769,7 +778,7 @@ enum MdDockIcon {
     }
 
     private static func show() {
-        guard NSApp.activationPolicy() != .regular else { return }
+        guard !cmProcess, NSApp.activationPolicy() != .regular else { return }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
