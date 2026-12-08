@@ -10786,6 +10786,30 @@ def patch_upstream_flutter_ui(overlay):
         overlay.literal(path, "Windows UI font and automatic transports in upstream Flutter UI", old, new)
 
 
+def patch_tool_tab_labels(overlay):
+    """File transfer, port forwarding and camera tabs show the device name
+    like the remote tabs, not "id@hostname"."""
+    overlay.literal(
+        TAB_BAR, "MyDesk UI tool tab labels",
+        "    final alias = bind.mainGetPeerOptionSync(id: peerId, key: 'alias');\n"
+        "    return RxString(getDesktopTabLabel(peerId, alias));\n",
+        "    return RxString(myDeskDeviceName(peerId, null)); // MYDESK_UI\n",
+        2)
+    anchor = "import '../../mydesk/native/md_native.dart'; // MYDESK_UI\n"
+    overlay.literal(
+        TAB_BAR, "MyDesk UI tool tab labels import", anchor,
+        anchor + "import '../../mydesk/remote/session_state.dart' show myDeskDeviceName; // MYDESK_UI\n")
+    model = "flutter/lib/models/model.dart"
+    overlay.literal(
+        model, "MyDesk UI tool tab labels on alias change",
+        "    String label = getDesktopTabLabel(peerId, alias);\n",
+        "    final label = alias.isNotEmpty ? alias : myDeskDeviceName(peerId, null); // MYDESK_UI\n")
+    anchor = "import 'dart:ui' as ui;\n"
+    overlay.literal(
+        model, "MyDesk UI tool tab labels on alias change import", anchor,
+        anchor + "import 'package:flutter_hbb/mydesk/remote/session_state.dart' show myDeskDeviceName; // MYDESK_UI\n")
+
+
 def patch_uu_default_shortcuts(overlay):
     """UU Windows defaults: Ctrl+Alt+F toggles fullscreen and Ctrl+Alt+Right
     switches to the next display until the user saves shortcut settings."""
@@ -11052,6 +11076,7 @@ def main():
             patch_automatic_transports(overlay)
             patch_upstream_flutter_ui(overlay)
             patch_uu_default_shortcuts(overlay)
+            patch_tool_tab_labels(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)
