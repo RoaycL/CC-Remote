@@ -10837,6 +10837,53 @@ def patch_cm_hide_peer_id(overlay):
         "                // MYDESK_UI: device IDs show only on the remote assistance page\n")
 
 
+def patch_live_quality_switch(overlay):
+    """Control-center 画质 / 帧率 picks take effect at once.
+
+    VideoToolbox (and MediaCodec) read bit_rate only when the encoder opens, so
+    set_bitrate is a silent no-op there: report them as unable to change
+    quality, and rebuild the encoder for a custom tier as well (a custom ratio
+    only changes on a user pick while ABR is off). A raised frame-rate cap
+    re-arms the startup doubling instead of creeping up ~2 fps a second; a
+    lowered cap applies on the spot.
+    """
+    overlay.literal(
+        "libs/scrap/src/common/hwcodec.rs", "MyDesk live quality: fixed-rate hw encoders",
+        '        ["vaapi"].iter().all(|&x| !self.config.name.contains(x))',
+        '        // MyDesk: VideoToolbox / MediaCodec ignore bit_rate after open.\n'
+        '        ["vaapi", "videotoolbox", "mediacodec"]\n'
+        '            .iter()\n'
+        '            .all(|&x| !self.config.name.contains(x))',
+    )
+    overlay.literal(
+        "src/server/video_service.rs", "MyDesk live quality: rebuild for custom tiers",
+        "            if !video_qos.in_vbr_state() && !video_qos.latest_quality().is_custom() {",
+        "            // MyDesk: custom tiers too; the ratio moves only on a user pick here.\n"
+        "            if !video_qos.in_vbr_state() {",
+    )
+    overlay.literal(
+        "src/server/video_qos.rs", "MyDesk live quality: fps cap applies at once",
+        "        if let Some(user) = self.users.get_mut(&id) {\n"
+        "            user.custom_fps = Some(fps);\n"
+        "        }\n",
+        "        if let Some(user) = self.users.get_mut(&id) {\n"
+        "            // MyDesk: a new cap applies now, not over the next minute.\n"
+        "            let old_cap = user.fps_cap();\n"
+        "            user.custom_fps = Some(fps);\n"
+        "            let cap = user.fps_cap();\n"
+        "            if let Some(current) = user.delay.fps {\n"
+        "                if current > cap {\n"
+        "                    user.delay.fps = Some(cap);\n"
+        "                } else if cap > old_cap && user.delay.consecutive_bad_samples == 0 {\n"
+        "                    // Double on the next clean reply, as at startup.\n"
+        "                    user.delay.startup_good_samples = 1;\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "        self.adjust_fps();\n",
+    )
+
+
 def patch_uu_default_shortcuts(overlay):
     """UU Windows defaults: Ctrl+Alt+F toggles fullscreen and Ctrl+Alt+Right
     switches to the next display until the user saves shortcut settings."""
@@ -11049,6 +11096,7 @@ def main():
         patch_overlay_dialog_tracking(overlay)
         patch_connecting_card(overlay)
         patch_servers(overlay, brand)
+        patch_live_quality_switch(overlay)
         patch_icons(overlay)
         patch_incoming_sessions(overlay)
         patch_audit_success(overlay)
