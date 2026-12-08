@@ -3724,13 +3724,20 @@ def patch_updater(overlay):
         '        bail!("Silent macOS update is unavailable");\n'
         '    }\n'
         '    silent_update::open_updated_app();\n')
+    handed_off = silent_only.replace('    silent_update::open_updated_app();\n', '').replace(
+        "    service_recovery::mark_programmatic_quit(); // MYDESK\n"
+        + quit_update + "    unsafe { QuitCcUpdateGuiOnMainThread() };\n    Ok(())",
+        "    silent_update::finish_gui_update()",
+    )
     overlay.literal(macos, "explicit macOS release update", "fn update_from_verified_dmg(",
-                    silent_only, previous=(cc_update_with_fallback, cc_update))
-    overlay.literal("src/platform/macos.mm", "terminate CC update GUI on AppKit thread",
-                    'extern "C" bool MacCheckAdminAuthorization() {',
-                    'extern "C" void QuitCcUpdateGuiOnMainThread() {\n'
-                    '    dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });\n'
-                    '}\n\nextern "C" bool MacCheckAdminAuthorization() {')
+                    handed_off, previous=(silent_only, cc_update_with_fallback, cc_update))
+    authorization = 'extern "C" bool MacCheckAdminAuthorization() {'
+    overlay.literal("src/platform/macos.mm", "remove the superseded AppKit update exit", authorization,
+                    authorization, previous=(
+                        'extern "C" void QuitCcUpdateGuiOnMainThread() {\n'
+                        '    dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });\n'
+                        '}\n\n' + authorization
+                    ))
     overlay.literal(macos, "macOS release update policy",
                     "fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {",
                     "fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {\n"

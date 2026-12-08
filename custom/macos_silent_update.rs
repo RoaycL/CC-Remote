@@ -349,6 +349,21 @@ pub(crate) fn try_dmg(dmg: &str, confirmed: bool) -> ResultType<bool> {
     request_install(&stage.0.join(format!("{APP_NAME}.app")), !confirmed)
 }
 
+const OPEN_AFTER_EXIT: &str = r#"while IFS= read -r ignored; do :; done; exec "$@""#;
+
+pub(crate) fn finish_gui_update() -> ResultType<()> {
+    // The helper sees EOF only when this GUI releases its pipe at exit.
+    let _relauncher = Command::new("/bin/sh")
+        .args(["-c", OPEN_AFTER_EXIT, "cc-update", "/usr/bin/open", "-n"])
+        .arg(installed())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Could not schedule the updated app to open")?;
+    std::process::exit(0);
+}
+
 pub(crate) fn open_updated_app() {
     let output = (|| {
         checked_output(
@@ -647,4 +662,46 @@ pub(crate) async fn worker(args: &[String]) -> ResultType<()> {
     };
     hbb_common::timeout(IPC_MS, stream.send(&Data::MyDeskUpdateReply(result))).await??;
     Ok(())
+}
+
+#[cfg(test)]
+mod gui_restart_tests {
+    use super::*;
+
+    #[test]
+    fn relaunch_waits_until_the_gui_closes_its_pipe() {
+        let mut relauncher = Command::new("/bin/sh")
+            .args([
+                "-c",
+                OPEN_AFTER_EXIT,
+                "cc-update",
+                "/usr/bin/printf",
+                "%s",
+                "opened",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = relauncher.stdout.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            use std::io::Read;
+            let mut output = String::new();
+            stdout.read_to_string(&mut output).unwrap();
+            send.send(output).unwrap();
+        });
+        let early = receive.recv_timeout(Duration::from_millis(100));
+        drop(relauncher.stdin.take());
+        assert!(matches!(
+            early,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert_eq!(
+            receive.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "opened"
+        );
+        assert!(relauncher.wait().unwrap().success());
+        reader.join().unwrap();
+    }
 }
