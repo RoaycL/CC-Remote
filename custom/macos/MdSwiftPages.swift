@@ -339,8 +339,9 @@ private struct MdSwiftDeviceHero: View {
 
     private var enterButton: some View {
         Button(action: { send("enter", nil) }) {
-            ZStack {
+            ZStack(alignment: .bottom) {
                 Color.clear
+                // Like UU: the label sits near the bottom of the preview.
                 HStack(spacing: 8) {
                     mdSwiftLabel(hero["enter"] as? String ?? "", 16, .white, weight: .semibold)
                     mdSwiftDeviceGlyph("arrow.right", size: 16, weight: .semibold)
@@ -349,6 +350,7 @@ private struct MdSwiftDeviceHero: View {
                 .shadow(color: .black.opacity(0.2), radius: 6)
                 .offset(x: hovering ? 6 : 0)
                 .opacity(hovering ? 1 : 0)
+                .padding(.bottom, 30)
             }
             .contentShape(Rectangle())
         }

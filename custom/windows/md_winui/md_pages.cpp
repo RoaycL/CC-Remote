@@ -1488,7 +1488,9 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero) {
     MUXC::StackPanel enter_row;
     enter_row.Orientation(MUXC::Orientation::Horizontal);
     enter_row.HorizontalAlignment(MUX::HorizontalAlignment::Center);
-    enter_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+    // Like UU: the label sits near the bottom of the preview, not centered.
+    enter_row.VerticalAlignment(MUX::VerticalAlignment::Bottom);
+    enter_row.Margin(MUX::Thickness{0, 0, 0, 30});
     enter_row.Spacing(8.0);
     enter_row.Children().Append(
         MakeText(hero.GetString("enter"), 16.0, kWeightSemiBold, kColorWhite));

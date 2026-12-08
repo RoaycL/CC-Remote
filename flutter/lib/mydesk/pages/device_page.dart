@@ -229,10 +229,12 @@ class _HeroState extends State<_Hero> {
                     ),
                   ),
                 if (online)
-                  Align(
-                    alignment: const Alignment(0, 0.0),
-                    // 和 UU 一样：平时只显示画面，悬停才出现「进入桌面」
-                    child: AnimatedOpacity(
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 30,
+                    // 和 UU 一样：平时只显示画面，悬停才在下方出现「进入桌面」
+                    child: Center(child: AnimatedOpacity(
                       duration: const Duration(milliseconds: 150),
                       opacity: hover ? 1 : 0,
                       child: AnimatedSlide(
@@ -257,7 +259,7 @@ class _HeroState extends State<_Hero> {
                           ],
                         ),
                       ),
-                    ),
+                    )),
                   ),
                 if (connected)
                   Center(
