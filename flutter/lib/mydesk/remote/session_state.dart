@@ -78,7 +78,7 @@ String myDeskDeviceName(String id, FFI? ffi, {bool showId = false}) {
 }
 
 String myDeskDisplayLabel(int index, Display display) =>
-    tr('显示屏{0} ({1}×{2})', [index + 1, display.width, display.height]);
+    tr('显示屏 {0} ({1}×{2})', [index + 1, display.width, display.height]);
 
 bool myDeskCanSwitchDisplay(FFI ffi) {
   final privacy = PrivacyModeState.find(ffi.id).value;
