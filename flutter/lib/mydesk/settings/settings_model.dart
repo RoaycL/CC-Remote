@@ -6,6 +6,8 @@ import '../security/md_custom_code.dart';
 import '../security/md_password_sheets.dart';
 import '../security/touch_id.dart';
 import '../remote/drag_overlay.dart' show mdDragOverlayKey;
+import '../remote/idle_pause.dart';
+import '../widgets/md_dialog.dart' show showMdTextInput;
 import '../i18n/i18n.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show BuildContext, ThemeMode;
@@ -76,6 +78,13 @@ class MdSettings extends ChangeNotifier {
     kOptionEnableClipboard,
     kOptionEnableAudio,
     kOptionEnableKeyboard,
+    kOptionEnableTerminal,
+    kOptionEnableTunnel,
+    kOptionEnableCamera,
+    kOptionEnableRemoteRestart,
+    kOptionEnableRecordSession,
+    kOptionEnableBlockInput,
+    kOptionEnablePrivacyMode,
   };
   static const _serverKeys = {
     ..._permissions,
@@ -91,6 +100,8 @@ class MdSettings extends ChangeNotifier {
     remotePowerKey,
     ipDirectKey,
     mdDragOverlayKey,
+    kOptionWhitelist,
+    kOptionAllowRemoveWallpaper,
   };
   static const _securityKeys = {
     ..._serverKeys,
@@ -129,6 +140,7 @@ class MdSettings extends ChangeNotifier {
   bool _watchingVerificationMethod = false;
   bool _keepAwakeOutgoing = true;
   bool _touchIdAvailable = false;
+  bool _supportsRemoveWallpaper = false;
   Map<String, String> _options = const {};
   String _lang = '';
   List<MapEntry<String, String>> _langs = const [];
@@ -196,6 +208,33 @@ class MdSettings extends ChangeNotifier {
   bool get enableClipboard => _permission(kOptionEnableClipboard);
   bool get enableAudio => _permission(kOptionEnableAudio);
   bool get enableKeyboard => _permission(kOptionEnableKeyboard);
+  bool get enableTerminal => _permission(kOptionEnableTerminal);
+  bool get enableTunnel => _permission(kOptionEnableTunnel);
+  bool get enableCamera => _permission(kOptionEnableCamera);
+  bool get enableRemoteRestart => _permission(kOptionEnableRemoteRestart);
+  bool get enableRecordSession => _permission(kOptionEnableRecordSession);
+  bool get enableBlockInput => _permission(kOptionEnableBlockInput);
+  bool get enablePrivacyMode => _permission(kOptionEnablePrivacyMode);
+
+  /// 屏蔽本机输入 is Windows only; 防窥模式 where this build has one.
+  bool get supportsBlockInput => isWindows;
+  bool get supportsPrivacyMode =>
+      !isWeb && bind.mainSupportedPrivacyModeImpls() != '[]';
+
+  /// IP 白名单: addresses or CIDR ranges allowed to connect; empty = all.
+  List<String> get whitelist => (_options[kOptionWhitelist] ?? '')
+      .split(',')
+      .map((e) => e.trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
+
+  /// 被控时隐藏桌面壁纸 (Windows and Linux; off unless 'Y').
+  bool get supportsRemoveWallpaper => _supportsRemoveWallpaper;
+  bool get removeWallpaper => _options[kOptionAllowRemoveWallpaper] == 'Y';
+
+  /// 空闲时暂停远控画面: minutes, 0 = off (remote/idle_pause.dart).
+  int get idlePause => mdIdlePauseMinutes();
+  List<int> get idlePauseChoices => mdIdlePauseChoices;
   bool get hasUnlockPin => _hasUnlockPin;
   bool get canUseUnlockPin => _canUseUnlockPin;
   bool get shortcutsEnabled => _shortcutsEnabled;
@@ -390,6 +429,8 @@ class MdSettings extends ChangeNotifier {
     _shortcutsEnabled = shortcutConfig['enabled'] == true;
     _shortcuts = shortcuts;
     _touchIdAvailable = await mdTouchIdAvailable();
+    _supportsRemoveWallpaper =
+        !bind.isOutgoingOnly() && await bind.mainSupportRemoveWallpaper();
     _localShortcuts = List.unmodifiable(_readLocalShortcuts().map(_chordCaps));
     _proxySummary = _formatProxy(socks);
     notifyListeners();
@@ -528,6 +569,64 @@ class MdSettings extends ChangeNotifier {
           await bind.mainSetOption(key: remotePowerKey, value: v ? 'Y' : 'N'));
   Future<void> setEnableAudio(bool v) => _setBool(kOptionEnableAudio, v);
   Future<void> setEnableKeyboard(bool v) => _setBool(kOptionEnableKeyboard, v);
+  Future<void> setEnableTerminal(bool v) => _setBool(kOptionEnableTerminal, v);
+  Future<void> setEnableTunnel(bool v) => _setBool(kOptionEnableTunnel, v);
+  Future<void> setEnableCamera(bool v) => _setBool(kOptionEnableCamera, v);
+  Future<void> setEnableRemoteRestart(bool v) =>
+      _setBool(kOptionEnableRemoteRestart, v);
+  Future<void> setEnableRecordSession(bool v) =>
+      _setBool(kOptionEnableRecordSession, v);
+  Future<void> setEnableBlockInput(bool v) =>
+      _setBool(kOptionEnableBlockInput, v);
+  Future<void> setEnablePrivacyMode(bool v) =>
+      _setBool(kOptionEnablePrivacyMode, v);
+
+  Future<void> setRemoveWallpaper(bool v) => _write(
+      kOptionAllowRemoveWallpaper,
+      () async => await bind.mainSetOption(
+          key: kOptionAllowRemoveWallpaper, value: v ? 'Y' : 'N'));
+
+  Future<void> setIdlePause(int minutes) async {
+    await bind.mainSetLocalOption(key: mdIdlePauseKey, value: '$minutes');
+    notifyListeners();
+  }
+
+  static final _ipv4 = RegExp(
+      r"^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]?|0)(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]?|0)){3}(/([1-9]|[1-2][0-9]|3[0-2]))?$");
+  static final _ipv6 = RegExp(
+      r"^(((?:[0-9A-Fa-f]{1,4}))*((?::[0-9A-Fa-f]{1,4}))*::((?:[0-9A-Fa-f]{1,4}))*((?::[0-9A-Fa-f]{1,4}))*|((?:[0-9A-Fa-f]{1,4}))((?::[0-9A-Fa-f]{1,4})){7})(/([1-9]|[1-9][0-9]|1[0-1][0-9]|12[0-8]))?$");
+
+  /// Asks for the list; an invalid entry shows an error and asks again.
+  Future<void> editWhitelist(BuildContext context) async {
+    _requireUnlocked(kOptionWhitelist);
+    var text = whitelist.join(', ');
+    while (true) {
+      final input = await showMdTextInput(
+        context,
+        title: tr('IP 白名单'),
+        initial: text,
+        hint: tr('例如 192.168.1.0/24, 10.0.0.8'),
+        helper: tr('只允许这些 IP 地址或网段连接本机，用逗号分隔；留空表示不限制。'),
+      );
+      if (input == null || !context.mounted) return;
+      final ips = input
+          .split(RegExp(r'[\s,;，；]+'))
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final bad = ips.where((ip) => !_ipv4.hasMatch(ip) && !_ipv6.hasMatch(ip));
+      if (bad.isNotEmpty) {
+        showToast(tr('「{0}」不是有效的 IP 地址或网段', [bad.first]));
+        text = input;
+        continue;
+      }
+      await _write(
+          kOptionWhitelist,
+          () async => await bind.mainSetOption(
+              key: kOptionWhitelist,
+              value: ips.isEmpty ? defaultOptionWhitelist : ips.join(',')));
+      return;
+    }
+  }
 
   Future<void> editUnlockPin(BuildContext context) async {
     if (!canUseUnlockPin) return;

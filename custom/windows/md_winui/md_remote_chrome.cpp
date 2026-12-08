@@ -68,7 +68,6 @@ constexpr ToolDef kSessionTools[] = {
     {"display", "display", false},
     {"control", "slider.horizontal.3", false},
     {"files", "folder", false},
-    {"chat", "bubble.left", false},
     {"more", "ellipsis", false},
     {"close", "power", true},
 };

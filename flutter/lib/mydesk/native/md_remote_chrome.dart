@@ -10,7 +10,6 @@ import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
-import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -245,7 +244,6 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                     if (MdRemotePanels.enabled) 'info': tr('网络延时'),
                     'control': tr('控制中心'),
                     'files': translate('Transfer file'),
-                    'chat': translate('Chat'),
                     'more': tr('更多'),
                     'close': tr('退出远控'),
                     if (isWindows) ...{
@@ -558,21 +556,6 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                 sessionId: ffi.sessionId, value: individual ? 'N' : 'Y');
           }, checked: individual);
         }
-      case 'chat' when ready:
-        void textChat() {
-          ffi.chatModel
-              .changeCurrentKey(MessageKey(ffi.id, ChatModel.clientModeID));
-          ffi.chatModel.toggleChatOverlay();
-        }
-
-        if (bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) ==
-            'Y') {
-          textChat();
-          return;
-        }
-        add(translate('Text chat'), textChat);
-        add(translate('Voice call'),
-            () => bind.sessionRequestVoiceCall(sessionId: ffi.sessionId));
       case 'more':
       case 'tabMenu':
         if (!tabMenu) {

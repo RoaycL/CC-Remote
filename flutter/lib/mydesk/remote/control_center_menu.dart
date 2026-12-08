@@ -885,6 +885,30 @@ class _SessionMenu {
         .firstOrNull
         ?.onPressed;
 
+    final screenshot = _control(controls, kShortcutActionScreenshot);
+    final refresh = _control(controls, kShortcutActionRefresh);
+    final typeClipboard =
+        _control(controls, kShortcutActionSendClipboardKeystrokes);
+    final blockInput = _control(controls, kShortcutActionToggleBlockInput);
+    final fileCopyPaste = _displayToggle(
+        toggles, kShortcutActionToggleEnableFileCopyPaste, tr('复制粘贴文件'));
+    final tools = <_Node>[
+      if (transfer != null) _item(tr('文件传输'), onPressed: transfer),
+      if (fileCopyPaste != null) fileCopyPaste,
+      if (screenshot != null)
+        _item(tr('截图'),
+            hint: _shortcutHint(kShortcutActionScreenshot),
+            onPressed: screenshot),
+      if (refresh != null)
+        _item(tr('刷新画面'),
+            hint: _shortcutHint(kShortcutActionRefresh), onPressed: refresh),
+      if (typeClipboard != null)
+        _item(tr('发送剪贴板内容为按键'), onPressed: typeClipboard),
+      if (blockInput != null)
+        _item(tr('屏蔽被控端输入'),
+            checked: BlockInputState.find(id).value, onPressed: blockInput),
+    ];
+
     final resolutions =
         display == null ? <_Node>[] : _resolutions(displayIndex, display);
     return [
@@ -927,7 +951,8 @@ class _SessionMenu {
       if (peripherals.isNotEmpty)
         _submenu(tr('外设'), Icons.keyboard_outlined, peripherals),
       _submenu(tr('工具'), Icons.build_outlined, [
-        if (transfer != null) _item(tr('文件传输'), onPressed: transfer),
+        ...tools,
+        if (tools.isNotEmpty) _sep,
         if (model.keyboard &&
             versionCmp(pi.version, '1.2.0') >= 0 &&
             bind.mainGetBuildinOption(

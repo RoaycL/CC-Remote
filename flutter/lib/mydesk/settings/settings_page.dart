@@ -503,6 +503,27 @@ class _TabBody extends StatelessWidget {
             trailing:
                 _Toggle(value: s.dragOverlay, onChanged: s.setDragOverlay),
           ),
+        if (s.supportsRemoveWallpaper)
+          _Row(
+            icon: Icons.wallpaper_outlined,
+            title: tr('被控时隐藏桌面壁纸'),
+            desc: tr('有人远程协助本机时，暂时换成纯色背景，画面更流畅；结束后自动恢复。'),
+            trailing: _Toggle(
+                value: s.removeWallpaper, onChanged: s.setRemoveWallpaper),
+          ),
+        _Row(
+          icon: Icons.pause_circle_outline,
+          title: tr('空闲时暂停远控画面'),
+          desc: tr('远控他人时长时间没有操作，自动暂停画面以节省流量，点击即可恢复。'),
+          trailing: _Select<int>(
+            value: s.idlePause,
+            options: [
+              for (final n in s.idlePauseChoices)
+                _Opt(n, n == 0 ? tr('从不') : tr('{0} 分钟无操作', [n]))
+            ],
+            onChanged: s.setIdlePause,
+          ),
+        ),
       ]),
       if (!Platform.isAndroid && !Platform.isIOS) _wakeAgentGroup(context),
       _Group(children: [
@@ -676,7 +697,56 @@ class _TabBody extends StatelessWidget {
           title: tr('听到本机声音'),
           trailing: _Toggle(value: s.enableAudio, onChanged: s.setEnableAudio),
         ),
+        _Row(
+          icon: Icons.videocam_outlined,
+          title: tr('打开摄像头'),
+          trailing: _Toggle(value: s.enableCamera, onChanged: s.setEnableCamera),
+        ),
+        _Row(
+          icon: Icons.terminal_rounded,
+          title: tr('使用终端'),
+          trailing: _Toggle(value: s.enableTerminal, onChanged: s.setEnableTerminal),
+        ),
+        _Row(
+          icon: Icons.swap_horiz_rounded,
+          title: tr('端口映射'),
+          trailing: _Toggle(value: s.enableTunnel, onChanged: s.setEnableTunnel),
+        ),
+        _Row(
+          icon: Icons.restart_alt_rounded,
+          title: tr('重启本机'),
+          trailing: _Toggle(value: s.enableRemoteRestart, onChanged: s.setEnableRemoteRestart),
+        ),
+        _Row(
+          icon: Icons.fiber_manual_record_outlined,
+          title: tr('录制画面'),
+          trailing: _Toggle(value: s.enableRecordSession, onChanged: s.setEnableRecordSession),
+        ),
+        if (s.supportsBlockInput)
+          _Row(
+            icon: Icons.block_outlined,
+            title: tr('屏蔽本机输入'),
+            trailing: _Toggle(value: s.enableBlockInput, onChanged: s.setEnableBlockInput),
+          ),
+        if (s.supportsPrivacyMode)
+          _Row(
+            icon: Icons.visibility_off_outlined,
+            title: tr('防窥模式'),
+            trailing: _Toggle(value: s.enablePrivacyMode, onChanged: s.setEnablePrivacyMode),
+          ),
       ])),
+      lockedGroup([
+        _Row(
+          icon: Icons.shield_outlined,
+          title: tr('IP 白名单'),
+          desc: s.whitelist.isEmpty
+              ? tr('只允许指定的 IP 地址或网段连接本机。')
+              : tr('仅允许：{0}', [s.whitelist.join('，')]),
+          trailing: _Button(
+              label: s.whitelist.isEmpty ? tr('设置') : tr('修改'),
+              onTap: () => s.editWhitelist(context)),
+        ),
+      ]),
       if (_mac)
         lockedGroup([
           _Row(

@@ -14,6 +14,7 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../i18n/i18n.dart';
 import 'file_offer.dart';
+import 'idle_pause.dart';
 import 'session_state.dart' show myDeskDeviceName;
 
 /// UU: drag files from this computer onto the remote screen to send them.
@@ -91,7 +92,7 @@ class _MdRemoteDropState extends State<MdRemoteDrop> {
       child: Stack(
         fit: StackFit.passthrough,
         children: [
-          widget.child,
+          MdIdlePause(ffi: widget.ffi, child: widget.child),
           if (_hover)
             Positioned.fill(
               child: IgnorePointer(

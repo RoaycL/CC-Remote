@@ -311,6 +311,21 @@ class MdNativeSettings {
             (v) => s.setDragOverlay(v == true),
             desc: tr('开启后，可在被控时向主控端发送文件。'));
       }
+      if (s.supportsRemoveWallpaper) {
+        f.toggle('wallpaper', tr('被控时隐藏桌面壁纸'), s.removeWallpaper,
+            (v) => s.setRemoveWallpaper(v == true),
+            desc: tr('有人远程协助本机时，暂时换成纯色背景，画面更流畅；结束后自动恢复。'));
+      }
+      f.select<int>(
+          'idlePause',
+          tr('空闲时暂停远控画面'),
+          s.idlePause,
+          [
+            for (final n in s.idlePauseChoices)
+              (n, n == 0 ? tr('从不') : tr('{0} 分钟无操作', [n]))
+          ],
+          s.setIdlePause,
+          desc: tr('远控他人时长时间没有操作，自动暂停画面以节省流量，点击即可恢复。'));
     });
     final agent = MdWakeAgent.instance;
     f.group(
@@ -428,6 +443,38 @@ class MdNativeSettings {
               (v) => s.setEnableFileTransfer(v == true));
           f.toggle('audio', tr('听到本机声音'), s.enableAudio,
               (v) => s.setEnableAudio(v == true));
+          f.toggle('camera', tr('打开摄像头'), s.enableCamera,
+              (v) => s.setEnableCamera(v == true));
+          f.toggle('terminal', tr('使用终端'), s.enableTerminal,
+              (v) => s.setEnableTerminal(v == true));
+          f.toggle('tunnel', tr('端口映射'), s.enableTunnel,
+              (v) => s.setEnableTunnel(v == true));
+          f.toggle('restart', tr('重启本机'), s.enableRemoteRestart,
+              (v) => s.setEnableRemoteRestart(v == true));
+          f.toggle('record', tr('录制画面'), s.enableRecordSession,
+              (v) => s.setEnableRecordSession(v == true));
+          if (s.supportsBlockInput) {
+            f.toggle('blockInput', tr('屏蔽本机输入'), s.enableBlockInput,
+                (v) => s.setEnableBlockInput(v == true));
+          }
+          if (s.supportsPrivacyMode) {
+            f.toggle('privacy', tr('防窥模式'), s.enablePrivacyMode,
+                (v) => s.setEnablePrivacyMode(v == true));
+          }
+        });
+    f.group(
+        locked: locked,
+        rows: () {
+          final list = s.whitelist;
+          f.buttons(
+              tr('IP 白名单'),
+              [
+                f.button('whitelist', list.isEmpty ? tr('设置') : tr('修改'),
+                    (_) => _dialog(s.editWhitelist)),
+              ],
+              desc: list.isEmpty
+                  ? tr('只允许指定的 IP 地址或网段连接本机。')
+                  : tr('仅允许：{0}', [list.join('，')]));
         });
     if (Platform.isMacOS) {
       f.group(

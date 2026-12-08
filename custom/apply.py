@@ -3673,6 +3673,20 @@ def patch_microphone(overlay):
             s.md_set_mic(value == "Y");
             return;
         }
+        if key == "md-video-pause" {
+            // MyDesk 空闲时暂停远控画面: nothing to capture stops the video.
+            if value == "Y" {
+                s.capture_displays(vec![], vec![], vec![]);
+            } else {
+                crate::ui_session_interface::md_note_input(s.lc.read().unwrap().session_id);
+                sessions::md_resume_video(&session_id);
+            }
+            return;
+        }
+""", previous=anchor + """        if key == "md-mic" {
+            s.md_set_mic(value == "Y");
+            return;
+        }
 """)
     anchor = "    pub fn close_voice_call(&self) {\n        self.send(Data::CloseVoiceCall);\n    }\n"
     overlay.literal("src/ui_session_interface.rs", "MyDesk microphone session method", anchor,
@@ -3708,6 +3722,99 @@ def patch_microphone(overlay):
                     "                    if !self.disable_audio {\n",
                     "                Some(message::Union::AudioFrame(frame)) => {\n"
                     "                    { // MYDESK: the controller's microphone\n")
+
+
+def patch_idle_pause(overlay):
+    """空闲时暂停远控画面: each session remembers when this machine last sent
+    input; flutter/lib/mydesk/remote/idle_pause.dart polls it and pauses the
+    video (CaptureDisplays with nothing to capture: the peer unsubscribes
+    every video service) until the user resumes."""
+    iface = "src/ui_session_interface.rs"
+    anchor = "#[derive(Clone, Default)]\npub struct Session<T: InvokeUiSession> {"
+    overlay.literal(iface, "MyDesk idle pause input clock", anchor,
+                    """/// MyDesk 空闲时暂停远控画面: when this machine last sent input, per session.
+static MD_LAST_INPUT: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<u64, std::time::Instant>>,
+> = std::sync::OnceLock::new();
+
+pub fn md_note_input(session: u64) {
+    if let Ok(mut map) = MD_LAST_INPUT.get_or_init(Default::default).lock() {
+        map.insert(session, std::time::Instant::now());
+    }
+}
+
+/// Seconds since the last input; the clock starts at the first question.
+pub fn md_idle_seconds(session: u64) -> u64 {
+    MD_LAST_INPUT
+        .get_or_init(Default::default)
+        .lock()
+        .map(|mut map| map.entry(session).or_insert_with(std::time::Instant::now).elapsed().as_secs())
+        .unwrap_or(0)
+}
+
+""" + anchor)
+    anchor = "    fn send(&self, data: Data) {\n"
+    overlay.literal(iface, "MyDesk idle pause notes input", anchor,
+                    anchor + """        if let Data::Message(msg) = &data {
+            if matches!(
+                msg.union,
+                Some(
+                    message::Union::KeyEvent(_)
+                        | message::Union::MouseEvent(_)
+                        | message::Union::PointerDeviceEvent(_)
+                )
+            ) {
+                md_note_input(self.lc.read().unwrap().session_id);
+            }
+        }
+""")
+    ffi = "src/flutter_ffi.rs"
+    anchor = '        let v = if key == "is_screenshot_supported" {'
+    overlay.literal(ffi, "MyDesk idle seconds", anchor,
+                    """        if key == "md-idle-seconds" {
+            return Some(
+                crate::ui_session_interface::md_idle_seconds(s.lc.read().unwrap().session_id)
+                    .to_string(),
+            );
+        }
+""" + anchor)
+    flutter = "src/flutter.rs"
+    anchor = "    pub fn session_switch_display(is_desktop: bool, session_id: SessionID, value: Vec<i32>) {"
+    overlay.literal(flutter, "MyDesk resume paused video", anchor,
+                    """    /// MyDesk 空闲时暂停远控画面: capture the session's displays again.
+    pub fn md_resume_video(session_id: &SessionID) {
+        for s in SESSIONS.read().unwrap().values() {
+            let displays = s
+                .ui_handler
+                .session_handlers
+                .read()
+                .unwrap()
+                .get(session_id)
+                .map(|h| h.displays.iter().map(|d| *d as i32).collect::<Vec<i32>>());
+            if let Some(displays) = displays {
+                s.capture_displays(vec![], vec![], displays.clone());
+                for display in displays {
+                    s.refresh_video(display as _);
+                }
+                return;
+            }
+        }
+    }
+
+""" + anchor)
+    # Remote screenshots go straight to the desktop (remote/screenshot.dart).
+    model = "flutter/lib/models/model.dart"
+    anchor = "        _handleScreenshot(evt, sessionId, peerId);\n"
+    overlay.literal(model, "MyDesk screenshot to the desktop", anchor,
+                    "        if (mdHandleScreenshot(evt, sessionId)) { // MYDESK_UI\n"
+                    "          timerScreenshot?.cancel();\n"
+                    "          timerScreenshot = null;\n"
+                    "        } else {\n"
+                    "  " + anchor +
+                    "        }\n")
+    anchor = "import 'package:uuid/uuid.dart';\n"
+    overlay.literal(model, "MyDesk screenshot import", anchor,
+                    anchor + "import 'package:flutter_hbb/mydesk/remote/screenshot.dart'; // MYDESK_UI\n")
 
 
 def patch_local_shortcuts(overlay):
@@ -11516,6 +11623,7 @@ def main():
         patch_microphone(overlay)
         patch_local_shortcuts(overlay)
         patch_file_offer(overlay)
+        patch_idle_pause(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
