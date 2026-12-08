@@ -5014,6 +5014,24 @@ def patch_relay(overlay):
                             ))
                         }
                         .boxed();''',
+        previous='''                        let failure_slot = &relay_failure;
+                        connect_futures.push(
+                            async move {
+                                let conn = fut.await.map_err(|err| {
+                                    if let Some(failure) = err.downcast_ref::<crate::md_relay::RelayFailure>() {
+                                        *failure_slot.lock().unwrap() = Some(*failure);
+                                    }
+                                    err
+                                })?;
+                                Ok((
+                                    conn,
+                                    None,
+                                    if use_ws() { "WebSocket" } else { "Relay" },
+                                    false,
+                                ))
+                            }
+                            .boxed(),
+                        );''',
     )
     overlay.literal(
         client, "Return early relay classification after the full race fails",
@@ -7541,6 +7559,7 @@ pub(crate) mod md_quality_stats {
             token.to_owned(),
             conn_type,
             interface.clone(),''',
+        previous='        if interface.is_force_relay()\n            || (udp.0.is_none() && !has_webrtc_offerer)\n            || !tcp_punch_allowed()\n        {\n            let res = fut.await;\n            if res.is_ok() {\n                interface.md_timeline_commit_leg(*preferred_leg.lock().unwrap());\n            }\n            return res;\n        }\n        let preferred_iface = interface.clone();\n        let preferred_leg_done = preferred_leg.clone();\n        let preferred_fut = async move {\n            let res = fut.await;\n            if res.is_ok() && !has_webrtc_offerer {\n                preferred_iface.md_timeline_commit_leg(*preferred_leg_done.lock().unwrap());\n            }\n            res\n        }\n        .boxed();\n        let fallback_leg = Arc::new(Mutex::new(md_quality_stats::LegMarks::default()));\n        // This is deliberately a pure TCP punch request: its WebRTC argument must stay `None`.\n        // TCP punching closes the rendezvous socket before binding a new connection to the same\n        // local address; a WebRTC ICE bridge would retain that socket and break the port reuse.\n        // The preferred request retains its own socket for WebRTC signaling.\n        let fallback_fut = Self::_start_inner(\n            peer.to_owned(),\n            fallback_leg.clone(),\n            key.to_owned(),\n            token.to_owned(),\n            conn_type,\n            interface.clone(),',
     )
     anchor = '''        if has_webrtc_offerer {
             return race_transports_prefer_webrtc(
@@ -7569,6 +7588,7 @@ pub(crate) mod md_quality_stats {
             interface.md_timeline_commit_leg(*leg.lock().unwrap());
             conn
         })''',
+        previous='        let fallback_iface = interface.clone();\n        let fallback_leg_done = fallback_leg.clone();\n        let fallback_fut = async move {\n            let res = fallback_fut.await;\n            if res.is_ok() && !has_webrtc_offerer {\n                fallback_iface.md_timeline_commit_leg(*fallback_leg_done.lock().unwrap());\n            }\n            res\n        }\n        .boxed();\n        if has_webrtc_offerer {\n            let res = race_transports_prefer_webrtc(\n                async move { preferred_fut.await.map(|r| (r, preferred_leg)) }.boxed(),\n                vec![async move { fallback_fut.await.map(|r| (r, fallback_leg)) }.boxed()],\n                Self::relay_fallback_delay_ms(),\n                |result| result.0 .0 .1,\n            )\n            .await;\n            return res.map(|(conn, leg)| {\n                interface.md_timeline_commit_leg(*leg.lock().unwrap());\n                conn\n            });\n        }\n        let (first, remaining) =\n            match hbb_common::futures::future::select(preferred_fut, fallback_fut).await {\n                hbb_common::futures::future::Either::Left(result)\n                | hbb_common::futures::future::Either::Right(result) => result,\n            };\n        match first {\n            Ok(conn) => Ok(conn),\n            Err(first) => remaining\n                .await\n                .map_err(|last| crate::md_relay::prefer_failure(first, last)),\n        }',
     )
     anchor = '''    async fn _start_inner(
         peer: String,
@@ -10637,6 +10657,50 @@ def patch_windows_native(overlay, brand):
     )
 
 
+def patch_upstream_flutter_ui(overlay):
+    """Settings without per-transport switches (connections choose direct paths
+    automatically) and the bundled Windows UI font in upstream Flutter widgets."""
+    for path, old, new in (
+        ('flutter/lib/common/widgets/keyboard_shortcuts/page_body.dart',
+         "import 'package:flutter/material.dart';\n\n",
+         "import 'package:flutter/material.dart';\nimport 'package:flutter_hbb/mydesk/windows_ui_font.dart';\n\n"),
+        ('flutter/lib/common/widgets/keyboard_shortcuts/page_body.dart',
+         "                fontFamily: defaultTargetPlatform == TargetPlatform.windows\n                    ? 'Consolas'\n                    : 'monospace',\n",
+         "                fontFamily: defaultTargetPlatform == TargetPlatform.windows\n                    ? mdWindowsUiFontFamily ?? 'Consolas'\n                    : 'monospace',\n"),
+        ('flutter/lib/common/widgets/keyboard_shortcuts/page_body.dart',
+         "          fontFamily: defaultTargetPlatform == TargetPlatform.windows\n              ? 'Consolas'\n              : 'monospace',\n",
+         "          fontFamily: defaultTargetPlatform == TargetPlatform.windows\n              ? mdWindowsUiFontFamily ?? 'Consolas'\n              : 'monospace',\n"),
+        ('flutter/lib/common/widgets/overlay.dart',
+         "import 'package:flutter/material.dart';\nimport 'package:flutter_hbb/common.dart';\n",
+         "import 'package:flutter/material.dart';\nimport 'package:flutter_hbb/mydesk/windows_ui_font.dart';\nimport 'package:flutter_hbb/common.dart';\n"),
+        ('flutter/lib/common/widgets/overlay.dart',
+         '                translate("Chat"),\n                style: const TextStyle(\n                    color: Colors.white,\n                    fontFamily: \'WorkSans\',\n                    fontWeight: FontWeight.bold,\n',
+         '                translate("Chat"),\n                style: TextStyle(\n                    color: Colors.white,\n                    fontFamily: mdWindowsUiFontFamily ?? \'WorkSans\',\n                    fontWeight: FontWeight.bold,\n'),
+        ('flutter/lib/desktop/pages/connection_page.dart',
+         "import 'package:flutter/material.dart';\nimport 'package:flutter_hbb/common/widgets/connection_page_title.dart';\n",
+         "import 'package:flutter/material.dart';\nimport 'package:flutter_hbb/mydesk/windows_ui_font.dart';\nimport 'package:flutter_hbb/common/widgets/connection_page_title.dart';\n"),
+        ('flutter/lib/desktop/pages/connection_page.dart',
+         "                          focusNode: fieldFocusNode,\n                          style: const TextStyle(\n                            fontFamily: 'WorkSans',\n                            fontSize: 22,\n",
+         "                          focusNode: fieldFocusNode,\n                          style: TextStyle(\n                            fontFamily: mdWindowsUiFontFamily ?? 'WorkSans',\n                            fontSize: 22,\n"),
+        ('flutter/lib/desktop/pages/desktop_setting_page.dart',
+         "          kOptionDirectxCapture,\n        ),\n      if (!isWeb && !incomingOnly) ...[\n        _OptionCheckBox(\n          context,\n          'Enable TCP hole punching',\n          kOptionEnableTcpPunch,\n          isServer: false,\n        ),\n        _OptionCheckBox(\n          context,\n          'Enable UDP hole punching',\n          kOptionEnableUdpPunch,\n          isServer: false,\n        ),\n        _OptionCheckBox(\n          context,\n          'Enable IPv6 P2P connection',\n          kOptionEnableIpv6Punch,\n          isServer: false,\n        ),\n      ],\n      if (!incomingOnly) ...webrtcOptions(context),\n      if (!isWeb && !incomingOnly)\n        Tooltip(\n",
+         '          kOptionDirectxCapture,\n        ),\n      if (!isWeb && !incomingOnly)\n        Tooltip(\n'),
+        ('flutter/lib/desktop/pages/desktop_setting_page.dart',
+         '      ).marginOnly(left: _kContentHMargin);\n    });\n  }\n\n  // How long an already-connected relay is held back to give the direct WebRTC\n  // attempt a chance to win. It only means anything while WebRTC is on, so it\n  // follows the checkbox as an indented sub-option and is hidden outright when\n  // the box is clear — the shape `directIp` uses for its port.\n  List<Widget> webrtcOptions(BuildContext context) {\n    final stored = bind.mainGetLocalOption(key: kOptionRelayFallbackDelay);\n    final controller = TextEditingController(text: stored);\n    // What the field holds against what is saved. Apply is offered only while\n    // the two differ, so an untouched field shows no button at all, and neither\n    // does one typed back to its saved value or cleared when nothing was saved\n    // — the state an "edited" flag alone would still call dirty.\n    final typed = RxString(stored);\n    final saved = RxString(stored);\n    return [\n      _OptionCheckBox(\n        context,\n        \'Enable WebRTC P2P connection\',\n        kOptionEnableWebrtc,\n        isServer: false,\n        update: (_) => setState(() {}),\n      ),\n      () {\n        final enabled = mainGetLocalBoolOptionSync(kOptionEnableWebrtc);\n        final isOptFixed = isOptionFixed(kOptionRelayFallbackDelay);\n        return Offstage(\n          offstage: !enabled,\n          child: Tooltip(\n            message: translate(\'relay-fallback-delay-tip\'),\n            child: _SubLabeledWidget(\n              context,\n              \'Relay fallback delay in seconds\',\n              Row(children: [\n                SizedBox(\n                  width: 95,\n                  child: TextField(\n                    controller: controller,\n                    enabled: enabled && !isOptFixed,\n                    onChanged: (v) => typed.value = v,\n                    inputFormatters: [\n                      // Seconds, at most one decimal. Clearing the field is\n                      // allowed and restores the built-in default.\n                      FilteringTextInputFormatter.allow(\n                          RegExp(r\'^([0-9]|[1-9][0-9])(\\.[0-9]?)?$\')),\n                    ],\n                    decoration: const InputDecoration(\n                      hintText: \'2.5\',\n                      contentPadding:\n                          EdgeInsets.symmetric(vertical: 12, horizontal: 12),\n                    ),\n                  ).workaroundFreezeLinuxMint().marginOnly(right: 15),\n                ),\n                Obx(() => Offstage(\n                      offstage: typed.value.trim() == saved.value.trim(),\n                      child: ElevatedButton(\n                        onPressed: enabled &&\n                                !isOptFixed &&\n                                !typed.value.trim().endsWith(\'.\') &&\n                                double.tryParse(typed.value.trim()) != 0\n                            ? () async {\n                                final v = controller.text.trim();\n                                await bind.mainSetLocalOption(\n                                    key: kOptionRelayFallbackDelay, value: v);\n                                if (controller.text != v) controller.text = v;\n                                typed.value = v;\n                                saved.value = v;\n                              }\n                            : null,\n                        child: Text(translate(\'Apply\')),\n                      ),\n                    ))\n              ]),\n              enabled: enabled && !isOptFixed,\n            ),\n          ),\n        );\n      }(),\n    ];\n  }\n}\n',
+         '      ).marginOnly(left: _kContentHMargin);\n    });\n  }\n}\n'),
+        ('flutter/lib/mobile/pages/settings_page.dart',
+         '  var _enableTrustedDevices = false;\n  var _enableTcpPunch = false;\n  var _enableUdpPunch = false;\n  var _allowInsecureTlsFallback = false;\n  var _disableUdp = false;\n  var _enableIpv6Punch = false;\n  var _enableWebrtc = false;\n  var _isUsingPublicServer = false;\n',
+         '  var _enableTrustedDevices = false;\n  var _allowInsecureTlsFallback = false;\n  var _disableUdp = false;\n  var _isUsingPublicServer = false;\n'),
+        ('flutter/lib/mobile/pages/settings_page.dart',
+         '    _enableTrustedDevices = mainGetBoolOptionSync(kOptionEnableTrustedDevices);\n    _enableTcpPunch = mainGetLocalBoolOptionSync(kOptionEnableTcpPunch);\n    _enableUdpPunch = mainGetLocalBoolOptionSync(kOptionEnableUdpPunch);\n    _enableIpv6Punch = mainGetLocalBoolOptionSync(kOptionEnableIpv6Punch);\n    _enableWebrtc = mainGetLocalBoolOptionSync(kOptionEnableWebrtc);\n    _allowAskForNoteAtEndOfConnection =\n',
+         '    _enableTrustedDevices = mainGetBoolOptionSync(kOptionEnableTrustedDevices);\n    _allowAskForNoteAtEndOfConnection =\n'),
+        ('flutter/lib/mobile/pages/settings_page.dart',
+         "                        _disableUdp = newValue;\n                      });\n                    },\n            ),\n          if (!incomingOnly)\n            SettingsTile.switchTile(\n              title: Text(translate('Enable TCP hole punching')),\n              initialValue: _enableTcpPunch,\n              onToggle: isOptionFixed(kOptionEnableTcpPunch)\n                  ? null\n                  : (v) async {\n                      await mainSetLocalBoolOption(kOptionEnableTcpPunch, v);\n                      final newValue =\n                          mainGetLocalBoolOptionSync(kOptionEnableTcpPunch);\n                      setState(() {\n                        _enableTcpPunch = newValue;\n                      });\n                    },\n            ),\n          if (!incomingOnly)\n            SettingsTile.switchTile(\n              title: Text(translate('Enable UDP hole punching')),\n              initialValue: _enableUdpPunch,\n              onToggle: isOptionFixed(kOptionEnableUdpPunch)\n                  ? null\n                  : (v) async {\n                      await mainSetLocalBoolOption(kOptionEnableUdpPunch, v);\n                      final newValue =\n                          mainGetLocalBoolOptionSync(kOptionEnableUdpPunch);\n                      setState(() {\n                        _enableUdpPunch = newValue;\n                      });\n                    },\n            ),\n          if (!incomingOnly)\n            SettingsTile.switchTile(\n              title: Text(translate('Enable IPv6 P2P connection')),\n              initialValue: _enableIpv6Punch,\n              onToggle: isOptionFixed(kOptionEnableIpv6Punch)\n                  ? null\n                  : (v) async {\n                      await mainSetLocalBoolOption(kOptionEnableIpv6Punch, v);\n                      final newValue =\n                          mainGetLocalBoolOptionSync(kOptionEnableIpv6Punch);\n                      setState(() {\n                        _enableIpv6Punch = newValue;\n                      });\n                    },\n            ),\n          if (!incomingOnly)\n            SettingsTile.switchTile(\n              title: Text(translate('Enable WebRTC P2P connection')),\n              initialValue: _enableWebrtc,\n              onToggle: isOptionFixed(kOptionEnableWebrtc)\n                  ? null\n                  : (v) async {\n                      await mainSetLocalBoolOption(kOptionEnableWebrtc, v);\n                      final newValue =\n                          mainGetLocalBoolOptionSync(kOptionEnableWebrtc);\n                      setState(() {\n                        _enableWebrtc = newValue;\n                      });\n                    },\n            ),\n          SettingsTile(\n              title: Text(translate('Language')),\n              leading: Icon(Icons.translate),\n              onPressed: (context) {\n",
+         "                        _disableUdp = newValue;\n                      });\n                    },\n            ),\n          SettingsTile(\n              title: Text(translate('Language')),\n              leading: Icon(Icons.translate),\n              onPressed: (context) {\n"),
+    ):
+        overlay.literal(path, "Windows UI font and automatic transports in upstream Flutter UI", old, new)
+
+
 def patch_automatic_transports(overlay):
     common = "src/common.rs"
     client = "src/client.rs"
@@ -10864,6 +10928,7 @@ def main():
             patch_macos_file_transfer_window(overlay)
             patch_macos_remote_chrome(overlay)
             patch_automatic_transports(overlay)
+            patch_upstream_flutter_ui(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

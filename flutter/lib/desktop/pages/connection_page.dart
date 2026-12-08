@@ -5,7 +5,6 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/mydesk/windows_ui_font.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
@@ -453,8 +452,8 @@ class _ConnectionPageState extends State<ConnectionPage>
                           enableSuggestions: false,
                           keyboardType: TextInputType.visiblePassword,
                           focusNode: fieldFocusNode,
-                          style: TextStyle(
-                            fontFamily: mdWindowsUiFontFamily ?? 'WorkSans',
+                          style: const TextStyle(
+                            fontFamily: 'WorkSans',
                             fontSize: 22,
                             height: 1.4,
                           ),
