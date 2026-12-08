@@ -24,11 +24,11 @@ import '../theme.dart';
 import '../native/md_native.dart';
 import '../native/md_remote_panels.dart';
 
-// Windows: UU 4.50 Windows control-center menu, measured 1:1 from the client
-// and its /control/menu/new_menu_*.svg assets (20x20 icons, 6x12 arrow):
-// 276 px wide, #F7F7F7 panel, 1 px #EAEAEA border, 4 px corners, 32 px rows
-// with a 28 px #E0E0E0 hover band inset 4/2 px, 14 px text, 1 px #EFEFEF
-// full-width separators.
+// Windows: UU 4.50 Windows QMenu QSS (GameViewer.exe, see docs/T159):
+// #FAFFFFFF panel, 1 px black 6% border, 7 px corners, 2 px vertical
+// padding; items 26 px high with a 3/5 px margin, 3 px corners, black 5%
+// hover, 14 px text; 6x12 arrow; 1 px #EFEFEF separators between groups.
+// Icons are drawn about the size of the text (16 px), with a wider gap.
 //
 // macOS: UU Mac builds this menu as a native NSMenu (FloatingBallMenuViewModel
 // + NSMenuDelegate, ✓ marks, "fnF" style shortcuts) in the light Aqua
@@ -39,7 +39,7 @@ import '../native/md_remote_panels.dart';
 // to 17 px before the edge, 6x9 chevron and shortcuts in black 50%, 12 px
 // panel corners. Both platforms use the same item artwork.
 final bool _mac = isMacOS;
-final double _menuIcon = _mac ? 16 : 20;
+final double _menuIcon = 16;
 final Color _menuText =
     _mac ? const Color(0xd9000000) : const Color(0xff040b18);
 final Color _menuHint =
@@ -54,18 +54,18 @@ const _macHighlight = Color(0xff3478f6);
 
 final _menuStyle = MenuStyle(
   backgroundColor: WidgetStatePropertyAll(
-      _mac ? const Color(0xf5f6f6f6) : const Color(0xfff7f7f7)),
+      _mac ? const Color(0xf5f6f6f6) : const Color(0xfaffffff)),
   surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
   shadowColor: WidgetStatePropertyAll(
       _mac ? const Color(0x59000000) : const Color(0x33000000)),
-  elevation: WidgetStatePropertyAll(_mac ? 10 : 2),
-  padding: WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: _mac ? 4 : 1)),
+  elevation: WidgetStatePropertyAll(_mac ? 10 : 6),
+  padding: WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: _mac ? 4 : 2)),
   shape: WidgetStatePropertyAll(
     RoundedRectangleBorder(
       side: BorderSide(
-          color: _mac ? const Color(0x1f000000) : const Color(0xffeaeaea),
+          color: _mac ? const Color(0x1f000000) : const Color(0x0f000000),
           width: _mac ? 0.5 : 1),
-      borderRadius: BorderRadius.all(Radius.circular(_mac ? 12 : 4)),
+      borderRadius: BorderRadius.all(Radius.circular(_mac ? 12 : 7)),
     ),
   ),
 );
@@ -93,17 +93,17 @@ final _itemStyle = ButtonStyle(
   ),
   backgroundColor: WidgetStateProperty.resolveWith(
     (states) => !states.contains(WidgetState.disabled) && _active(states)
-        ? (_mac ? _macHighlight : const Color(0xffe0e0e0))
+        ? (_mac ? _macHighlight : const Color(0x0d000000))
         : Colors.transparent,
   ),
   overlayColor: const WidgetStatePropertyAll(Colors.transparent),
   minimumSize:
-      WidgetStatePropertyAll(_mac ? const Size(0, 24) : const Size(268, 28)),
+      WidgetStatePropertyAll(_mac ? const Size(0, 24) : const Size(262, 26)),
   padding: WidgetStatePropertyAll(_mac
       ? const EdgeInsets.only(left: 8, right: 14)
-      : const EdgeInsets.only(left: 8, right: 7)),
+      : const EdgeInsets.only(left: 9, right: 9)),
   shape: WidgetStatePropertyAll(RoundedRectangleBorder(
-      borderRadius: BorderRadius.all(Radius.circular(_mac ? 6 : 4)))),
+      borderRadius: BorderRadius.all(Radius.circular(_mac ? 6 : 3)))),
   textStyle: WidgetStatePropertyAll(TextStyle(fontSize: _mac ? 13 : 14)),
 );
 
@@ -171,17 +171,17 @@ final Widget _sepWidget = _mac
         child: ColoredBox(color: Color(0xffefefef)),
       );
 
-/// Windows: 4/2 px inset turns a 32 px row into the 28 px hover band.
+/// Windows: QMenu::item margin 3/5 px around the 26 px hover band.
 /// macOS: the 24 px highlight is inset 6 px from the panel sides.
 Widget _row(Widget child) => Padding(
     padding: _mac
         ? const EdgeInsets.symmetric(horizontal: 6)
-        : const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        : const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
     child: child);
 
 /// Align the icon and selection-mark columns in the fallback menu.
 Widget _lead(Widget? child) => SizedBox(
-      width: _menuIcon + 2,
+      width: _menuIcon + (_mac ? 2 : 6),
       height: _menuIcon,
       child: Align(alignment: Alignment.centerLeft, child: child),
     );
@@ -346,6 +346,7 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
             : _shortcutHint(kShortcutActionToggleFullscreen),
         onPressed: () => stateGlobal.setFullscreen(!fullscreen),
       ),
+      if (!_mac) _sep,
       _item(
         tr('退出远控'),
         icon: Icons.logout,
@@ -506,16 +507,37 @@ Widget _widget(_Node node, bool dark) => switch (node) {
                   fontWeight: FontWeight.w600,
                   color: dark ? MdColors.darkSecondary : _menuSubtle)),
         ),
-      _Sub(:final label, :final icon, :final children) => _row(SubmenuButton(
-          style: _itemStyleFor(dark),
-          menuStyle: _menuStyleFor(dark),
-          alignmentOffset: _mac ? const Offset(6, -4) : const Offset(4, -3),
-          leadingIcon: _lead(
-              MdOpenIcon(icon, size: _menuIcon, color: _mac ? null : _menuText)),
-          trailingIcon: const _Chevron(),
-          menuChildren: children.map((node) => _widget(node, dark)).toList(),
-          child: Text(label),
-        )),
+      _Sub(:final label, :final icon, :final children) => _row(_mac
+          ? SubmenuButton(
+              style: _itemStyleFor(dark),
+              menuStyle: _menuStyleFor(dark),
+              alignmentOffset: const Offset(6, -4),
+              leadingIcon: _lead(MdOpenIcon(icon, size: _menuIcon)),
+              trailingIcon: const _Chevron(),
+              menuChildren:
+                  children.map((node) => _widget(node, dark)).toList(),
+              child: Text(label),
+            )
+          // Flutter draws its own filled ▶ after a submenu label (not
+          // replaceable on CI's Flutter 3.24): hide it through the icon
+          // colour and paint the UU chevron in its 24 px slot instead.
+          : Stack(alignment: Alignment.centerRight, children: [
+              SubmenuButton(
+                style: _itemStyleFor(dark).copyWith(
+                    iconColor:
+                        const WidgetStatePropertyAll(Colors.transparent)),
+                menuStyle: _menuStyleFor(dark),
+                alignmentOffset: const Offset(5, -5),
+                leadingIcon:
+                    _lead(MdOpenIcon(icon, size: _menuIcon, color: _menuText)),
+                menuChildren:
+                    children.map((node) => _widget(node, dark)).toList(),
+                child: Text(label),
+              ),
+              const IgnorePointer(
+                  child: Padding(
+                      padding: EdgeInsets.only(right: 18), child: _Chevron())),
+            ])),
       _Item(subtitle: final String subtitle) => _row(MenuItemButton(
           style: _itemStyleFor(dark).copyWith(
             minimumSize: WidgetStatePropertyAll(
@@ -567,8 +589,7 @@ Widget _widget(_Node node, bool dark) => switch (node) {
                   style: TextStyle(fontSize: _mac ? 13 : 14))
               : checked == null && icon != null
                   ? MdOpenIcon(icon,
-                      size: _menuIcon,
-                      color: _mac ? null : color ?? _menuText)
+                      size: _menuIcon, color: _mac ? null : color ?? _menuText)
                   : null),
           trailingIcon: hint == null ? null : _Hint(hint),
           onPressed: onPressed,
@@ -615,7 +636,8 @@ List<Map<String, Object?>> _native(
               'label': label,
               if (isWindows && _winMenuSymbol(icon) != null)
                 'symbol': _winMenuSymbol(icon),
-              if ((isWindows || isMacOS) && MdOpenIcon.assetNameFor(icon) != null)
+              if ((isWindows || isMacOS) &&
+                  MdOpenIcon.assetNameFor(icon) != null)
                 'openIcon': MdOpenIcon.assetNameFor(icon),
               'children': _native(children, actions)
             },
@@ -661,6 +683,7 @@ Future<void> showMdRemoteControlMenu(
           followup = run(action);
         };
   }
+
   final nodes = await _SessionMenu(context, ffi, session,
           confirmLock: wrap(confirmLock), customQuality: wrap(customQuality))
       .load();
@@ -830,6 +853,7 @@ class _SessionMenu {
           onPressed: () =>
               ffi.shortcutModel.onTriggered(kShortcutActionSwitchDisplayNext),
         ),
+      if (!_mac) _sep,
       _submenu(
         tr('画质'),
         Icons.image_outlined,
