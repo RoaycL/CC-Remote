@@ -7,6 +7,8 @@ import 'package:flutter_hbb/models/ab_model.dart' show ForcePullAb;
 import 'package:flutter_hbb/models/platform_model.dart' show bind;
 import 'package:http/http.dart' as http;
 
+import '../devices.dart' show MdDevices;
+import '../devices/device_info_sync.dart';
 import '../devices/device_names.dart';
 import '../server_config.dart' show MdServerSettings;
 import '../wake/wake_model.dart' show mdWakeApiAllowed;
@@ -145,7 +147,8 @@ class MdAccountEvents {
     if (raw is! Map) return;
     final versions = {
       for (final entry in raw.entries)
-        if (entry.value is num) entry.key as String: (entry.value as num).toInt()
+        if (entry.value is num)
+          entry.key as String: (entry.value as num).toInt()
     };
     final previous = _versions;
     final previousEpoch = _epoch;
@@ -166,11 +169,14 @@ class MdAccountEvents {
       switch (topic) {
         case 'ab':
           if (gFFI.userModel.isLogin) {
-            unawaited(gFFI.abModel
-                .pullAb(force: ForcePullAb.current, quiet: true));
+            unawaited(
+                gFFI.abModel.pullAb(force: ForcePullAb.current, quiet: true));
           }
         case 'names':
           unawaited(MdDeviceNames.instance.pull());
+        case 'info':
+          unawaited(MdDeviceInfo.instance
+              .sync(MdDevices.instance.selfId, force: true));
         case 'wallpaper':
           MdWallpapers.instance.refreshRemote();
         case 'config':

@@ -12,6 +12,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 
 import 'account/profile.dart' show MdProfile;
 import 'account_devices.dart';
+import 'devices/device_info_sync.dart';
 import 'devices/device_names.dart';
 import 'i18n/i18n.dart';
 import 'sync/account_events.dart';
@@ -135,6 +136,7 @@ class MdDevices extends ChangeNotifier {
       if (!isCurrentSession()) return;
       unawaited(MdProfile.sync());
       unawaited(_adoptLocalNames(peers));
+      unawaited(MdDeviceInfo.instance.sync(selfId));
       if (!mapEquals(specsBefore, mdAccountDeviceSpecs)) _changed();
       if (peers.length == _accountPeers.length &&
           peers.values.every((p) => _accountPeers[p.id]?.equal(p) == true)) {

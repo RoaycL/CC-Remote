@@ -12,6 +12,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import '../account_devices.dart' show mdAccountDeviceSpecs;
 import '../devices.dart';
 import 'device_groups.dart';
+import 'device_info_sync.dart';
 import 'device_names.dart';
 import '../widgets/incoming_banner.dart' show MdIncomingState;
 import '../i18n/i18n.dart';
@@ -115,6 +116,10 @@ class MdPeerInfo {
   final String? osVersion;
   final String? cpu;
   final String? memory;
+  final String? gpu;
+  final String? nic;
+  final String? board;
+  final String? model;
   final String? note;
   final String? loginName;
   final String? deviceGroupName;
@@ -137,6 +142,10 @@ class MdPeerInfo {
     this.osVersion,
     this.cpu,
     this.memory,
+    this.gpu,
+    this.nic,
+    this.board,
+    this.model,
     this.note,
     this.loginName,
     this.deviceGroupName,
@@ -673,6 +682,7 @@ class MdDeviceActions extends ChangeNotifier {
     // reads the same on itself and everywhere else.
     final account = MdDevices.instance.accountPeer(p.id);
     final specs = mdAccountDeviceSpecs[p.id];
+    final hardware = MdDeviceInfo.instance.of(p.id);
     final alias = _nonEmpty(p.alias) ?? _nonEmpty(optionsMap['alias']);
     final hostname = _nonEmpty(account?.hostname) ??
         _nonEmpty(p.hostname) ??
@@ -702,6 +712,10 @@ class MdDeviceActions extends ChangeNotifier {
       osVersion: specs?.osVersion,
       cpu: specs?.cpu,
       memory: specs?.memory,
+      gpu: hardware['gpu'],
+      nic: hardware['nic'],
+      board: hardware['board'],
+      model: hardware['model'],
       note: _nonEmpty(p.note),
       loginName: _nonEmpty(p.loginName) ?? _nonEmpty(account?.loginName),
       deviceGroupName: _nonEmpty(p.device_group_name),

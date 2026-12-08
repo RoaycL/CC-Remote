@@ -11,6 +11,7 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import '../devices.dart';
 import '../devices/device_actions.dart';
 import '../devices/device_groups.dart';
+import '../devices/device_info_sync.dart';
 import '../theme.dart';
 import '../wake/wake_model.dart';
 import 'md_dialog.dart';
@@ -239,8 +240,12 @@ List<(String, String)> _deviceInfoRows(MdPeerInfo info) => [
       if (info.username != null) (tr('用户名'), info.username!),
       if (info.platform != null) (tr('系统'), info.platform!),
       if (info.osVersion != null) (tr('系统版本'), info.osVersion!),
+      if (info.model != null) (tr('型号'), info.model!),
+      if (info.board != null) (tr('主板'), info.board!),
       if (info.cpu != null) (tr('处理器'), info.cpu!),
+      if (info.gpu != null) (tr('显卡'), info.gpu!),
       if (info.memory != null) (tr('内存'), info.memory!),
+      if (info.nic != null) (tr('网卡'), info.nic!),
       if (info.version != null) (tr('客户端版本'), info.version!),
       if (info.loginName != null) (tr('登录账号'), info.loginName!),
       if (info.deviceGroupName != null) (tr('设备分组'), info.deviceGroupName!),
@@ -296,7 +301,11 @@ Map<String, Object?> _deviceInfoSheet(Peer p) {
 
 Future<void> showMdDeviceInfo(BuildContext context, Peer p) async {
   final native = await MdSheet.show(
-    listen: [MdDevices.instance, MdIncomingState.instance],
+    listen: [
+      MdDevices.instance,
+      MdIncomingState.instance,
+      MdDeviceInfo.instance
+    ],
     build: () => _deviceInfoSheet(p),
     onEvent: (sheet, id, _) async {
       final peer = MdDevices.instance.byId(p.id) ?? p;
@@ -314,8 +323,11 @@ Future<void> showMdDeviceInfo(BuildContext context, Peer p) async {
   return showMdDialog<void>(
     context,
     builder: (ctx) => AnimatedBuilder(
-      animation:
-          Listenable.merge([MdDevices.instance, MdIncomingState.instance]),
+      animation: Listenable.merge([
+        MdDevices.instance,
+        MdIncomingState.instance,
+        MdDeviceInfo.instance
+      ]),
       builder: (ctx, _) {
         final peer = MdDevices.instance.byId(p.id) ?? p;
         final info = _actions.info(peer);

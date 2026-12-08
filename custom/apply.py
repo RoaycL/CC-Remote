@@ -4713,21 +4713,37 @@ def patch_macos_native(overlay):
 def patch_wallpaper(overlay):
     desktop_flutter = ('all(feature = "flutter", '
                        'any(target_os = "windows", target_os = "macos", target_os = "linux"))')
-    overlay.literal(
-        "src/lib.rs", "desktop wallpaper module", "pub mod flutter_ffi;",
+    wallpaper_module_v1 = (
         'pub mod flutter_ffi;\n\n'
         f'#[cfg({desktop_flutter})]\nmod md_wallpaper {{\n'
-        '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/wallpaper.rs"));\n}',
+        '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/wallpaper.rs"));\n}'
     )
     overlay.literal(
-        "src/flutter_ffi.rs", "desktop wallpaper thumbnail bridge",
-        '    } else if key == "is-support-printer-driver" {',
+        "src/lib.rs", "desktop wallpaper module", "pub mod flutter_ffi;",
+        wallpaper_module_v1 + '\n\n'
+        f'#[cfg({desktop_flutter})]\nmod md_device_specs {{\n'
+        '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/device_specs.rs"));\n}',
+        previous=wallpaper_module_v1,
+    )
+    ffi_wallpaper_v1 = (
         '    } else if key == "md-wallpaper:local" {\n'
         '        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]\n'
         '        return crate::md_wallpaper::local_thumbnail();\n'
         '        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]\n'
         '        return String::new();\n'
+        '    } else if key == "is-support-printer-driver" {'
+    )
+    overlay.literal(
+        "src/flutter_ffi.rs", "desktop wallpaper thumbnail bridge",
         '    } else if key == "is-support-printer-driver" {',
+        ffi_wallpaper_v1[:-len('    } else if key == "is-support-printer-driver" {')]
+        + '    } else if key == "md-device-specs" {\n'
+        '        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]\n'
+        '        return crate::md_device_specs::json();\n'
+        '        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]\n'
+        '        return String::new();\n'
+        '    } else if key == "is-support-printer-driver" {',
+        previous=ffi_wallpaper_v1,
     )
     model = "flutter/lib/models/user_model.dart"
     overlay.literal(
