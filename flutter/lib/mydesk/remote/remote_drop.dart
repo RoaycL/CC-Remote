@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../../common.dart' show isWindows;
 import '../../consts.dart';
@@ -11,6 +13,7 @@ import '../../models/file_model.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../i18n/i18n.dart';
+import 'file_offer.dart';
 import 'session_state.dart' show myDeskDeviceName;
 
 /// UU: drag files from this computer onto the remote screen to send them.
@@ -36,6 +39,20 @@ class MdRemoteDrop extends StatefulWidget {
 class _MdRemoteDropState extends State<MdRemoteDrop> {
   bool _hover = false;
   _DropSender? _sender;
+  StreamSubscription<(Object?, String)>? _offers;
+
+  @override
+  void initState() {
+    super.initState();
+    // UU 发送到主控端: the remote dropped files on its connection window.
+    _offers = mdFileOffers.stream.listen((offer) {
+      if (!identical(offer.$1, widget.ffi) || !mounted) return;
+      final created = _sender == null;
+      final sender = _sender ??= _DropSender(widget.ffi, widget.id);
+      if (created) setState(() {});
+      unawaited(sender.receive(offer.$2));
+    });
+  }
 
   bool get _enabled =>
       !widget.ffi.ffiModel.viewOnly &&
@@ -44,6 +61,7 @@ class _MdRemoteDropState extends State<MdRemoteDrop> {
 
   @override
   void dispose() {
+    _offers?.cancel();
     _sender?.close();
     super.dispose();
   }
@@ -56,7 +74,9 @@ class _MdRemoteDropState extends State<MdRemoteDrop> {
         .where((p) => p.isNotEmpty)
         .toList(growable: false);
     if (paths.isEmpty) return;
+    final created = _sender == null;
     final sender = _sender ??= _DropSender(widget.ffi, widget.id);
+    if (created) setState(() {});
     unawaited(sender.send(paths));
   }
 
@@ -317,6 +337,91 @@ class _DropSender {
     _update();
   }
 
+  /// Pulls files the remote offered into this computer's Downloads folder.
+  Future<void> receive(String offer) async {
+    if (_closed) return;
+    final List<Map<String, dynamic>> files;
+    try {
+      files = ((jsonDecode(offer) as Map)['files'] as List)
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .where((m) => m['path'] is String && m['name'] is String)
+          .take(500)
+          .toList();
+    } catch (_) {
+      return;
+    }
+    if (files.isEmpty) return;
+    _idle?.cancel();
+    _hide?.cancel();
+    if (_jobs.isEmpty) {
+      status.value = _DropStatus(_DropPhase.sending,
+          tr('正在接收 {0} 个文件', ['${files.length}']));
+    }
+    final ok = await (_connecting ??= _connect());
+    if (_closed) return;
+    final ft = _ft;
+    if (!ok || ft == null) {
+      _connecting = null;
+      _dropConnection();
+      _show(_DropStatus(_DropPhase.failed, tr('文件接收失败，请重试')));
+      return;
+    }
+    final dir = await _downloads();
+    final items = SelectedItems(isLocal: false);
+    final taken = <String>{};
+    for (final f in files) {
+      final isDir = f['dir'] == true;
+      var name = (f['name'] as String).split(RegExp(r'[\\/]')).last;
+      if (name.isEmpty || name == '.' || name == '..') continue;
+      name = _freeLocalName(dir, name, isDir, taken);
+      items.add(Entry()
+        ..path = f['path'] as String
+        ..name = name
+        ..entryType = isDir ? 1 : 4
+        ..size = f['size'] is int ? f['size'] as int : 0);
+    }
+    if (items.items.isEmpty) return;
+    final jobs = ft.fileModel.jobController.jobTable;
+    final before = jobs.map((j) => j.id).toSet();
+    await ft.fileModel.remoteController.sendFiles(
+      items,
+      DirectoryData(
+        FileDirectory()..path = dir,
+        DirectoryOptions(home: dir, isWindows: isWindows),
+      ),
+    );
+    _jobs.addAll(jobs.map((j) => j.id).where((id) => !before.contains(id)));
+    _update();
+  }
+
+  Future<String> _downloads() async {
+    try {
+      final d = await getDownloadsDirectory();
+      if (d != null) return d.path;
+    } catch (_) {}
+    return PathUtil.join(await bind.mainGetHomeDir(), 'Downloads', isWindows);
+  }
+
+  String _freeLocalName(
+      String dir, String name, bool isDir, Set<String> taken) {
+    bool used(String n) {
+      final path = PathUtil.join(dir, n, isWindows);
+      return taken.contains(n.toLowerCase()) ||
+          FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound;
+    }
+
+    final dot = isDir ? -1 : name.lastIndexOf('.');
+    final stem = dot > 0 ? name.substring(0, dot) : name;
+    final ext = dot > 0 ? name.substring(dot) : '';
+    var candidate = name;
+    for (var i = 1; used(candidate); i++) {
+      candidate = '$stem ($i)$ext';
+    }
+    taken.add(candidate.toLowerCase());
+    return candidate;
+  }
+
   int _size(String path) {
     try {
       return File(path).lengthSync();
@@ -417,14 +522,18 @@ class _DropSender {
             j.state == JobState.none ||
             j.state == JobState.paused)
         .length;
+    final incoming = jobs.every((j) => j.isRemoteToLocal);
     if (running > 0) {
       final total = jobs.fold<int>(0, (s, j) => s + j.totalSize);
       final done = jobs.fold<int>(0, (s, j) => s + j.finishedSize);
       status.value = _DropStatus(
         _DropPhase.sending,
-        tr('正在发送 {0} 个文件', ['${jobs.length}']),
+        tr(incoming ? '正在接收 {0} 个文件' : '正在发送 {0} 个文件',
+            ['${jobs.length}']),
         progress: total > 0 ? (done / total).clamp(0.0, 1.0) : null,
-        detail: tr('发送到「{0}」的桌面', [_name]),
+        detail: incoming
+            ? tr('来自「{0}」', [_name])
+            : tr('发送到「{0}」的桌面', [_name]),
       );
       return;
     }
@@ -434,11 +543,16 @@ class _DropSender {
     final ok = jobs.length - failed;
     _jobs.clear();
     _show(failed == 0
-        ? _DropStatus(_DropPhase.done, tr('已发送 {0} 个文件', ['$ok']),
-            detail: tr('已保存到「{0}」的桌面', [_name]))
+        ? _DropStatus(
+            _DropPhase.done,
+            tr(incoming ? '已接收 {0} 个文件' : '已发送 {0} 个文件', ['$ok']),
+            detail: incoming
+                ? tr('已保存到「下载」文件夹')
+                : tr('已保存到「{0}」的桌面', [_name]))
         : _DropStatus(
             ok == 0 ? _DropPhase.failed : _DropPhase.done,
-            tr('发送完成 {0} 个文件，失败 {1} 个', ['$ok', '$failed'])));
+            tr(incoming ? '接收完成 {0} 个文件，失败 {1} 个' : '发送完成 {0} 个文件，失败 {1} 个',
+                ['$ok', '$failed'])));
     _idle?.cancel();
     _idle = Timer(const Duration(minutes: 1), () {
       if (_jobs.isEmpty) {

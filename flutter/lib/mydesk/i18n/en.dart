@@ -1124,4 +1124,12 @@ const Map<String, String> mdEn = {
   '解锁客户端锁定': 'Unlock the client lock',
   '启用触控ID保护密码信息': 'Protect passwords with Touch ID',
   '开启后，使用已保存的锁屏密码解锁对方电脑、解除客户端锁定前，需要验证触控 ID。': 'When on, Touch ID is required before a saved lock-screen password unlocks a remote computer and before the client lock opens.',
+  '正在接收 {0} 个文件': 'Receiving {0} file(s)',
+  '文件接收失败，请重试': 'Could not receive the files. Please try again.',
+  '来自「{0}」': 'From "{0}"',
+  '已接收 {0} 个文件': 'Received {0} file(s)',
+  '已保存到「下载」文件夹': 'Saved to the Downloads folder',
+  '接收完成 {0} 个文件，失败 {1} 个': 'Received {0} file(s), {1} failed',
+  '正在发送 {0} 个文件到「{1}」': 'Sending {0} file(s) to "{1}"',
+  '把文件拖到这儿，即可发送给主控端': 'Drop files here to send them to the controlling device',
 };

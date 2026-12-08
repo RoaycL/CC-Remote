@@ -3731,6 +3731,99 @@ mod md_local_shortcuts {
 
 """ + anchor)
 
+
+def patch_file_offer(overlay):
+    """UU 把文件拖到这儿，即可发送给主控端: the controlled side drops files on
+    its connection window; the controller pulls them over a file transfer
+    connection (flutter/lib/mydesk/remote/remote_drop.dart)."""
+    anchor = "    ChatMessage {\n        text: String,\n    },\n"
+    overlay.literal("src/ipc.rs", "MyDesk file offer IPC", anchor,
+                    anchor + "    MdFileOffer(String),\n")
+    anchor = "// server mode send chat to peer\n"
+    overlay.literal("src/ui_cm_interface.rs", "MyDesk file offer from the CM", anchor,
+                    """/// MyDesk: offer files on this computer to the controller of `id`.
+#[cfg(not(any(target_os = "ios")))]
+pub fn md_file_offer(id: i32, offer: String) {
+    let clients = CLIENTS.read().unwrap();
+    if let Some(client) = clients.get(&id) {
+        allow_err!(client.tx.send(Data::MdFileOffer(offer)));
+    }
+}
+
+""" + anchor)
+    anchor = ('    #[cfg(target_os = "windows")]\n'
+              '    if _key == "install-printer" && crate::platform::is_win_10_or_greater() {\n')
+    overlay.literal("src/flutter_ffi.rs", "MyDesk file offer bridge", anchor,
+                    """    #[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+    if _key == "md-file-offer" {
+        #[derive(serde::Deserialize)]
+        struct Offer {
+            conn: i32,
+            files: serde_json::Value,
+        }
+        match serde_json::from_str::<Offer>(&_value) {
+            Ok(o) => crate::ui_cm_interface::md_file_offer(
+                o.conn,
+                serde_json::json!({ "files": o.files }).to_string(),
+            ),
+            Err(err) => log::warn!("Invalid file offer: {err}"),
+        }
+        return;
+    }
+""" + anchor)
+    anchor = "                        ipc::Data::ChatMessage{text} => {\n"
+    overlay.literal("src/server/connection.rs", "MyDesk file offer to the controller", anchor,
+                    """                        ipc::Data::MdFileOffer(offer) => {
+                            // Only to a controller allowed to transfer files.
+                            if conn.file && offer.len() <= 256 * 1024 {
+                                let mut misc = Misc::new();
+                                misc.set_md_file_offer(offer);
+                                let mut msg_out = Message::new();
+                                msg_out.set_misc(misc);
+                                conn.send(msg_out).await;
+                            }
+                        }
+""" + anchor)
+    anchor = "                    Some(misc::Union::ChatMessage(c)) => {\n"
+    overlay.literal("src/client/io_loop.rs", "MyDesk file offer from the controlled side", anchor,
+                    """                    Some(misc::Union::MdFileOffer(offer)) => {
+                        if self.handler.is_default() {
+                            self.handler.md_file_offer(&offer);
+                        }
+                    }
+""" + anchor)
+    anchor = "    fn on_voice_call_started(&self);\n"
+    overlay.literal("src/ui_session_interface.rs", "MyDesk file offer UI hook", anchor,
+                    "    fn md_file_offer(&self, _offer: &str) {}\n" + anchor)
+    anchor = "    fn on_voice_call_started(&self) {\n"
+    overlay.literal("src/flutter.rs", "MyDesk file offer event", anchor,
+                    """    fn md_file_offer(&self, offer: &str) {
+        self.push_event("md_file_offer", &[("offer", offer)], &[]);
+    }
+
+""" + anchor)
+    model = "flutter/lib/models/model.dart"
+    anchor = "      } else if (name == 'sync_peer_info') {"
+    overlay.literal(model, "MyDesk file offer to the session", anchor,
+                    """      } else if (name == 'md_file_offer') {
+        mdFileOffers.add((parent.target, evt['offer'] as String? ?? ''));
+""" + anchor)
+    anchor = "import 'package:flutter/scheduler.dart';\n"
+    overlay.literal(model, "MyDesk file offer import", anchor,
+                    anchor + "import 'package:flutter_hbb/mydesk/remote/file_offer.dart'; // MYDESK_UI\n")
+    page = "flutter/lib/desktop/pages/server_page.dart"
+    overlay.literal(page, "MyDesk CM drop body",
+                    "    return serverModel.clients.isEmpty\n        ? Column(",
+                    "    final mdBody = serverModel.clients.isEmpty // MYDESK_UI\n        ? Column(")
+    overlay.literal(page, "MyDesk CM drop target",
+                    "              ),\n            ),\n          );\n  }\n\n  Widget buildSidePage() {",
+                    "              ),\n            ),\n          );\n"
+                    "    return MdCmDrop(model: serverModel, child: mdBody); // MYDESK_UI\n"
+                    "  }\n\n  Widget buildSidePage() {")
+    anchor = "import '../../common/widgets/chat_page.dart';\n"
+    overlay.literal(page, "MyDesk CM drop import", anchor,
+                    anchor + "import '../../mydesk/remote/cm_drop.dart'; // MYDESK_UI\n")
+
 def patch_updater(overlay):
     desktop = 'any(target_os = "windows", target_os = "macos", target_os = "linux")'
     updater = "src/updater.rs"
@@ -6867,10 +6960,13 @@ def patch_auto_unlock(overlay):
 
 """ + anchor)
     anchor = "    uint64 request_cursor_data = 39;"
-    overlay.literal(proto, "Report desktop lock state on the peer stream", anchor,
-                    anchor + """
+    lock_state = anchor + """
     // Reporting this state advertises locally guarded OsLogin on the peer stream.
-    ScreenLockState screen_lock_state = 40;""")
+    ScreenLockState screen_lock_state = 40;"""
+    overlay.literal(proto, "Report desktop lock state on the peer stream", anchor,
+                    lock_state + """
+    // MyDesk: files the controlled side offers to the controller (JSON).
+    string md_file_offer = 41;""", previous=lock_state)
 
     anchor = "mod trusted_devices;"
     overlay.literal("src/lib.rs", "Include the MyDesk auto-unlock state machine", anchor,
@@ -11423,6 +11519,7 @@ def main():
         patch_updater(overlay)
         patch_microphone(overlay)
         patch_local_shortcuts(overlay)
+        patch_file_offer(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
