@@ -1107,4 +1107,8 @@ const Map<String, String> mdEn = {
   '当前无麦克风设备': 'No microphone found',
   '已开启麦克风': 'Microphone on',
   '已关闭麦克风': 'Microphone off',
+  '创建虚拟屏幕': 'Create virtual screen',
+  '删除虚拟屏': 'Remove virtual screen',
+  '当前虚拟屏已达上限': 'Virtual screen limit reached',
+  '当前远程连接仅有该虚拟屏，无法删除。': 'This is the only screen in the session, so it cannot be removed.',
 };

@@ -912,6 +912,7 @@ class _SessionMenu {
           onPressed: () =>
               ffi.shortcutModel.onTriggered(kShortcutActionSwitchDisplayNext),
         ),
+      ..._virtualScreens(),
       _sep,
       _submenu(
         tr('画质'),
@@ -963,6 +964,57 @@ class _SessionMenu {
           },
         ),
       ]),
+    ];
+  }
+
+  /// UU 创建虚拟屏幕 / 删除虚拟屏, backed by the IDD driver our Windows
+  /// installer ships. macOS peers only get one when they have no display.
+  List<_Node> _virtualScreens() {
+    if (!showVirtualDisplayMenu(ffi) || !model.keyboard || model.viewOnly) {
+      return const [];
+    }
+    final privacy = PrivacyModeState.find(ffi.id).value.isNotEmpty;
+    final List<int> rustdesk =
+        pi.isRustDeskIdd ? pi.RustDeskVirtualDisplays : const <int>[];
+    final count =
+        pi.isRustDeskIdd ? rustdesk.length : pi.amyuniVirtualDisplayCount;
+    void toggle(int index, bool on) => bind.sessionToggleVirtualDisplay(
+        sessionId: sid, index: index, on: on);
+    return [
+      _item(
+        tr('创建虚拟屏幕'),
+        icon: Icons.add_to_queue_outlined,
+        onPressed: privacy
+            ? null
+            : () {
+                if (count >= kMaxVirtualDisplayCount) {
+                  showToast(tr('当前虚拟屏已达上限'));
+                } else if (pi.isRustDeskIdd) {
+                  final free = List.generate(
+                          kMaxVirtualDisplayCount, (i) => i + 1)
+                      .firstWhere((i) => !rustdesk.contains(i));
+                  toggle(free, true);
+                } else {
+                  toggle(0, true);
+                }
+              },
+      ),
+      if (count > 0)
+        _item(
+          tr('删除虚拟屏'),
+          icon: Icons.remove_from_queue_outlined,
+          onPressed: privacy
+              ? null
+              : () {
+                  if (pi.displays.length <= count) {
+                    showToast(tr('当前远程连接仅有该虚拟屏，无法删除。'));
+                  } else if (pi.isRustDeskIdd) {
+                    toggle(rustdesk.reduce((a, b) => a > b ? a : b), false);
+                  } else {
+                    toggle(0, false);
+                  }
+                },
+        ),
     ];
   }
 
