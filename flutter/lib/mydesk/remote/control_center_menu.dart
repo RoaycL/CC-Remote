@@ -1284,6 +1284,19 @@ class _SessionMenu {
       modes.retainWhere((mode) => mode == kKeyLegacyMode);
     }
     final mouse = toolbarKeyboardToggles(ffi);
+    // UU 鼠标模式: 使用主控端鼠标 / 使用被控端鼠标 (relative "game" mouse).
+    final gameMouse = mouse
+        .where((menu) => _menuLabel(menu.child, '') ==
+            translate('Relative mouse mode'))
+        .firstOrNull;
+    if (gameMouse != null) mouse.remove(gameMouse);
+    final relative = ffi.inputModel.relativeMouseMode.value;
+    void setGameMouse(bool on) {
+      if (on != ffi.inputModel.relativeMouseMode.value) {
+        gameMouse?.onChanged?.call(on);
+      }
+    }
+
     return [
       if ((model.keyboard && modes.isNotEmpty) || sas != null)
         _header(tr('键盘')),
@@ -1307,10 +1320,19 @@ class _SessionMenu {
             ),
         ]),
       if (sas != null) _item(tr('发送 Ctrl+Alt+Del'), onPressed: sas),
-      if (mouse.isNotEmpty) ...[
+      if (mouse.isNotEmpty || gameMouse != null) ...[
         _sep,
         _header(tr('鼠标')),
       ],
+      if (gameMouse != null)
+        _submenu(tr('鼠标模式'), Icons.mouse_outlined, [
+          _item(tr('使用主控端鼠标'),
+              checked: !relative,
+              onPressed: enabled ? () => setGameMouse(false) : null),
+          _item(tr('使用被控端鼠标'),
+              checked: relative,
+              onPressed: enabled ? () => setGameMouse(true) : null),
+        ]),
       for (final menu in mouse)
         _toggle(_menuLabel(menu.child, tr('鼠标选项')), menu),
     ];

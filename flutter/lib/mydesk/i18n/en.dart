@@ -1097,4 +1097,9 @@ const Map<String, String> mdEn = {
   '已发送 {0} 个文件': 'Sent {0} file(s)',
   '已保存到「{0}」的桌面': 'Saved to the desktop of "{0}"',
   '发送完成 {0} 个文件，失败 {1} 个': 'Sent {0} file(s), {1} failed',
+  '鼠标模式': 'Mouse mode',
+  '使用主控端鼠标': 'Use local mouse',
+  '使用被控端鼠标': 'Use remote mouse',
+  '正在使用被控端鼠标，快捷键“{0}”可解锁鼠标': 'Using the remote mouse. Press "{0}" to release it.',
+  '已关闭游戏鼠标模式': 'Game mouse mode is off',
 };

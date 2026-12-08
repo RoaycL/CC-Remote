@@ -26,6 +26,7 @@ import '../remote/session_state.dart';
 import '../remote/session_title_bar.dart' show MyDeskSessionControls;
 import 'md_native.dart';
 import 'md_remote_panels.dart';
+import '../remote/game_mouse.dart';
 
 class MdRemoteChrome {
   static const _channel = MethodChannel('mydesk/remote_chrome');
@@ -183,9 +184,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
               final data = ready ? ffi.qualityMonitorModel.data : null;
               final delay = int.tryParse(data?.delay ?? '');
               final status = [
-                if (relative)
-                  translate(
-                      'rel-mouse-exit-{${isMacOS ? "Cmd+G" : "Ctrl+Alt"}}-tip'),
+                if (relative) mdGameMouseOnTip(),
                 if (delay != null && delay >= 0) tr('延迟 {0} ms', [delay]),
                 if (data?.fps != null) '${data!.fps} FPS',
                 if (data?.speed != null) data!.speed!,

@@ -3626,6 +3626,26 @@ def patch_ui(overlay, brand):
         remote_page, "MyDesk drop files import", anchor,
         anchor + "import 'package:flutter_hbb/mydesk/remote/remote_drop.dart'; // MYDESK_UI\n",
     )
+    # UU 鼠标模式 wording for relative ("game") mouse mode.
+    rel_mouse = "flutter/lib/models/relative_mouse_model.dart"
+    overlay.literal(
+        rel_mouse, "MyDesk game mouse on toast",
+        "          translate('rel-mouse-exit-{${isMacOS ? \"Cmd+G\" : \"Ctrl+Alt\"}}-tip'),\n"
+        "          alignment: Alignment.center);",
+        "          mdGameMouseOnTip(), // MYDESK_UI\n"
+        "          alignment: Alignment.center);",
+    )
+    overlay.literal(
+        rel_mouse, "MyDesk game mouse off toast",
+        "      enabled.value = false;\n      _resetState();\n      onDisabled?.call();\n    }\n\n    return true;",
+        "      if (isDesktop && enabled.value) showToast(mdGameMouseOffTip()); // MYDESK_UI\n"
+        "      enabled.value = false;\n      _resetState();\n      onDisabled?.call();\n    }\n\n    return true;",
+    )
+    anchor = "import 'package:flutter_hbb/utils/relative_mouse_accumulator.dart';\n"
+    overlay.literal(
+        rel_mouse, "MyDesk game mouse import", anchor,
+        anchor + "import 'package:flutter_hbb/mydesk/remote/game_mouse.dart'; // MYDESK_UI\n",
+    )
     anchor = "        registerToolbarShortcuts(context, widget.id, _ffi);\n"
     overlay.literal(
         remote_page, "MyDesk UI first-image session state", anchor,
