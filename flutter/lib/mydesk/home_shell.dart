@@ -308,6 +308,12 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
           'busy': reload.busy,
         },
       'sections': _sections(),
+      // UU Windows pins 设置 at the bottom of the sidebar (Mac: ≡ menu).
+      if (isWindows)
+        'settings': {
+          'label': tr('设置'),
+          'selected': current.page == MdNav.settings,
+        },
       if (isWindows) 'appName': mdAppName,
       if (isMacOS)
         'windowTitle': MdI18n.current == MdLang.zhCN ? getWindowName() : mdAppName,
@@ -495,6 +501,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
             'all': MdNav.allDevices,
             'assist': MdNav.assist,
             'favorites': MdNav.favorites,
+            'settings': MdNav.settings,
           }[id];
           if (nav != null) shellGo(MdNavState(nav));
         }

@@ -125,6 +125,7 @@ struct WinuiState {
   MUXC::TextBlock banner_subtitle_text{nullptr};
   MUXC::StackPanel sections_host{nullptr};
   MUXC::Border sidebar_dim_overlay{nullptr};
+  MUXC::StackPanel settings_footer{nullptr};
 
   // TopBar elements.
   MUXC::Grid topbar_root{nullptr};
@@ -155,6 +156,7 @@ struct WinuiState {
   MdJsonValue last_banner;
   MdJsonValue last_notice;
   MdJsonValue last_sections;
+  MdJsonValue last_settings;
   struct SidebarRow {
     MdJsonValue data;
     MUX::UIElement element{nullptr};
@@ -1301,6 +1303,77 @@ MUX::UIElement BuildSidebarItemRow(const MdJsonValue& item) {
   return btn;
 }
 
+// UU Windows: 设置 is pinned under the device list, below a full-width
+// 1 px rule, drawn like a section header (16 px icon 13 in, label 9 after,
+// 14 px medium) without a chevron. Mirrors the Flutter sidebar footer.
+MUXC::StackPanel BuildSettingsFooter() {
+  MUXC::StackPanel footer;
+  footer.Visibility(MUX::Visibility::Collapsed);
+  MUXC::Border rule;
+  rule.Height(1.0);
+  rule.Background(Brush(WUI::Color{255, 0xE1, 0xE4, 0xE8}));
+  footer.Children().Append(rule);
+  return footer;
+}
+
+MUX::UIElement BuildSettingsButton(const MdJsonValue& settings) {
+  const bool selected = settings.GetBool("selected", false);
+  MUXC::Button btn;
+  btn.Height(36.0);
+  btn.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+  btn.HorizontalContentAlignment(MUX::HorizontalAlignment::Stretch);
+  btn.VerticalContentAlignment(MUX::VerticalAlignment::Center);
+  btn.Padding(MUX::Thickness{0, 0, 0, 0});
+  btn.Margin(MUX::Thickness{3, 10, 6, 8});
+  btn.CornerRadius(UniformRadius(4.0));
+  StyleFlatButton(btn, selected ? kColorSelected : kColorTransparent,
+                  selected ? kColorSelected : kColorHover, kColorPressed,
+                  kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
+
+  MUXC::StackPanel row;
+  row.Orientation(MUXC::Orientation::Horizontal);
+  MUXC::FontIcon icon;
+  icon.FontFamily(IconFont());
+  icon.Glyph(MdMapSfSymbol("gearshape"));
+  icon.FontSize(16.0);
+  icon.Foreground(Brush(kColorTextPrimary));
+  icon.Margin(MUX::Thickness{13, 0, 9, 0});
+  icon.VerticalAlignment(MUX::VerticalAlignment::Center);
+  MUXC::TextBlock title;
+  title.Text(Utf8ToWide(settings.GetString("label")));
+  title.FontFamily(UiFont());
+  title.FontSize(14.0);
+  title.FontWeight(kWeightMedium);
+  title.Foreground(Brush(kColorTextPrimary));
+  title.VerticalAlignment(MUX::VerticalAlignment::Center);
+  title.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  row.Children().Append(icon);
+  row.Children().Append(title);
+  btn.Content(row);
+  btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+               MUX::RoutedEventArgs const&) {
+    const std::string id = "settings";
+    EmitShellEvent("nav", &id);
+  });
+  return btn;
+}
+
+void UpdateSettingsFooter(const MdJsonValue& settings) {
+  if (!g_state.settings_footer) return;
+  if (!g_state.last_settings.IsNull() && settings == g_state.last_settings) {
+    return;
+  }
+  g_state.last_settings = settings;
+  auto children = g_state.settings_footer.Children();
+  while (children.Size() > 1) children.RemoveAtEnd();
+  if (!settings.IsObject()) {
+    g_state.settings_footer.Visibility(MUX::Visibility::Collapsed);
+    return;
+  }
+  children.Append(BuildSettingsButton(settings));
+  g_state.settings_footer.Visibility(MUX::Visibility::Visible);
+}
+
 void UpdateSidebar(const MdJsonValue& state) {
   if (!g_state.cards_host || !g_state.sections_host) {
     return;
@@ -1313,6 +1386,7 @@ void UpdateSidebar(const MdJsonValue& state) {
   };
   const auto& banner = get("banner");
   const auto& notice = get("notice");
+  UpdateSettingsFooter(get("settings"));
   if (g_state.last_sections.IsNull() ||
       !(banner == g_state.last_banner && notice == g_state.last_notice)) {
     if (banner.IsObject() && g_state.last_banner.IsObject() &&
@@ -1689,6 +1763,7 @@ void DetachIslands() {
   g_state.banner_subtitle_text = nullptr;
   g_state.sections_host = nullptr;
   g_state.sidebar_dim_overlay = nullptr;
+  g_state.settings_footer = nullptr;
 
   g_state.topbar_root = nullptr;
   g_state.topbar_drag_area = nullptr;
@@ -1709,6 +1784,7 @@ void DetachIslands() {
   g_state.last_banner.Clear();
   g_state.last_notice.Clear();
   g_state.last_sections.Clear();
+  g_state.last_settings.Clear();
   g_state.sidebar_rows.clear();
   g_state.last_topbar_sig.clear();
   g_state.last_peer_menu.Clear();
@@ -2643,6 +2719,26 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
 
     if (!g_state.sidebar_root || !g_state.sections_host || !g_state.brand_drag_area) {
       return nullptr;
+    }
+    {
+      // Settings footer row, added in code so Sidebar.xaml and the fallback
+      // tree share it.
+      MUXC::RowDefinition footer_row;
+      footer_row.Height(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+      g_state.sidebar_root.RowDefinitions().Append(footer_row);
+      const auto footer_index =
+          static_cast<int32_t>(g_state.sidebar_root.RowDefinitions().Size()) - 1;
+      g_state.settings_footer = BuildSettingsFooter();
+      MUXC::Grid::SetRow(g_state.settings_footer, footer_index);
+      auto children = g_state.sidebar_root.Children();
+      uint32_t dim_index = 0;
+      if (g_state.sidebar_dim_overlay &&
+          children.IndexOf(g_state.sidebar_dim_overlay, dim_index)) {
+        children.InsertAt(dim_index, g_state.settings_footer);
+        MUXC::Grid::SetRowSpan(g_state.sidebar_dim_overlay, footer_index + 1);
+      } else {
+        children.Append(g_state.settings_footer);
+      }
     }
     if (g_state.brand_title_text) {
       g_state.brand_title_text.Text(Utf8ToWide(g_state.brand_name));
