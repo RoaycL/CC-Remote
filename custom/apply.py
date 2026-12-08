@@ -3643,12 +3643,14 @@ def patch_ui(overlay, brand):
         "            QualityMonitor(_ffi.qualityMonitorModel), null, null),",
         "            MdNetworkStatus(ffi: _ffi), null, null), // MYDESK_UI",
     )
-    # UU shows it in the bottom-right corner of the remote screen.
+    # UU shows it flush with the remote screen's right edge, near the bottom.
     overlay.literal(
         remote_page, "MyDesk UI network status in the bottom-right corner",
         "      Positioned(\n        top: 10,\n        right: 10,\n        child: _buildRawTouchAndPointerRegion(\n",
-        "      Positioned(\n        bottom: 40, // MYDESK_UI: UU position\n        right: 4,\n"
+        "      Positioned(\n        bottom: 40, // MYDESK_UI: UU position\n        right: 0,\n"
         "        child: _buildRawTouchAndPointerRegion(\n",
+        previous="      Positioned(\n        bottom: 40, // MYDESK_UI: UU position\n        right: 4,\n"
+                 "        child: _buildRawTouchAndPointerRegion(\n",
     )
     anchor = "import 'package:flutter_hbb/mydesk/remote/session_state.dart'; // MYDESK_UI\n"
     overlay.literal(
