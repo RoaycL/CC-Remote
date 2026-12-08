@@ -33,8 +33,18 @@ const ASSET_LIMIT: u64 = 1024 * 1024 * 1024;
 struct Release {
     version: String,
     notes: String,
+    /// Notes of earlier builds, so a client several builds behind sees
+    /// every version it skips. Absent in manifests before 1.5.5.
+    #[serde(default)]
+    history: Vec<HistoryEntry>,
     published_at: String,
     assets: HashMap<String, Asset>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct HistoryEntry {
+    version: String,
+    notes: String,
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -155,6 +165,34 @@ impl Release {
 
     fn is_newer_than(&self, current: &str) -> ResultType<bool> {
         Ok(version(&self.version)? > version(current)?)
+    }
+
+    /// Release notes from the build after `current` up to this release,
+    /// newest first, each under a version heading. A single skipped
+    /// version keeps the plain notes.
+    fn notes_since(&self, current: &str) -> String {
+        let (Ok(latest), Ok(current)) = (version(&self.version), version(current)) else {
+            return self.notes.clone();
+        };
+        let mut earlier: Vec<_> = self
+            .history
+            .iter()
+            .filter_map(|entry| {
+                let key = version(&entry.version).ok()?;
+                (key > current && key < latest && !entry.notes.trim().is_empty())
+                    .then(|| (key, entry))
+            })
+            .collect();
+        if earlier.is_empty() {
+            return self.notes.clone();
+        }
+        earlier.sort_by(|a, b| b.0.cmp(&a.0));
+        earlier.dedup_by(|a, b| a.0 == b.0);
+        let mut notes = format!("## V{}\n{}", self.version, self.notes.trim());
+        for (_, entry) in earlier {
+            notes.push_str(&format!("\n\n## V{}\n{}", entry.version, entry.notes.trim()));
+        }
+        notes
     }
 }
 
@@ -828,7 +866,7 @@ fn run_command(command: &str, background: bool) -> String {
                     "releasePageUrl": release.as_ref().filter(|_| newer).map(|r| {
                         release_tag(&r.version).map(|tag| format!("https://github.com/RoaycL/CC-Remote/releases/tag/{tag}"))
                     }).transpose()?,
-                    "notes": release.as_ref().map(|r| &r.notes),
+                    "notes": release.as_ref().map(|r| r.notes_since(current_version())),
                     "publishedAt": release.as_ref().map(|r| &r.published_at),
                     "total": asset.as_ref().map(|(asset, _)| asset.size),
                     "canInstall": can_install,
@@ -919,6 +957,30 @@ mod tests {
         for current in ["1.5.3+12", "1.5.3+100", "1.6.0", "2.0.0"] {
             assert!(!release.is_newer_than(current).unwrap());
         }
+    }
+
+    #[test]
+    fn notes_cover_every_skipped_build() {
+        let mut value = manifest();
+        value["version"] = json!("1.5.3+105");
+        value["notes"] = json!("- five");
+        value["history"] = json!([
+            {"version": "1.5.3+104", "notes": "- four"},
+            {"version": "1.5.3+103", "notes": "- three"},
+            {"version": "1.5.3+102", "notes": "- two"},
+            {"version": "1.5.3+101", "notes": "- one"},
+        ]);
+        for (key, extension) in [("windows-x64", ".msi"), ("macos-arm64", ".dmg"), ("linux-x64", ".deb")] {
+            value["assets"][key]["url"] = json!(format!("{REPOSITORY}v1.5.3-b105/CC-Remote{extension}"));
+        }
+        let release = Release::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(
+            release.notes_since("1.5.3+101"),
+            "## V1.5.3+105\n- five\n\n## V1.5.3+104\n- four\n\n## V1.5.3+103\n- three\n\n## V1.5.3+102\n- two"
+        );
+        assert_eq!(release.notes_since("1.5.3+104"), "- five");
+        let legacy = Release::parse(&serde_json::to_vec(&manifest()).unwrap()).unwrap();
+        assert_eq!(legacy.notes_since("1.5.3+1"), "## Updates");
     }
 
     #[test]

@@ -91,6 +91,27 @@ def changelog_notes(version, previous_tag):
     return "\n".join(f"- {subject}" for subject in subjects)
 
 
+HISTORY_LIMIT = 50
+
+
+def changelog_history(version):
+    """Notes of the CHANGELOG builds before version, newest first: an
+    updater several builds behind shows every version it skips."""
+    changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+    sections = re.split(r"^## ", changelog, flags=re.MULTILINE)[1:]
+    history = {}
+    for section in sections:
+        heading, _, body = section.partition("\n")
+        candidate = heading.strip().strip("[]").removeprefix("v")
+        try:
+            key = version_key(candidate)
+        except ValueError:
+            continue
+        if key[3] and key < version_key(version) and body.strip():
+            history.setdefault(key, {"version": candidate, "notes": body.strip()})
+    return [history[key] for key in sorted(history, reverse=True)[:HISTORY_LIMIT]]
+
+
 def stage_assets(version, artifacts, output, notes):
     stem = version.replace("+", "-")
     assets = {}
@@ -124,7 +145,10 @@ def stage_assets(version, artifacts, output, notes):
         }
 
     published_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    manifest = {"version": version, "notes": notes, "published_at": published_at, "assets": assets}
+    manifest = {
+        "version": version, "notes": notes, "history": changelog_history(version),
+        "published_at": published_at, "assets": assets,
+    }
     data = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     if len(data) > 1024**2:
         raise ValueError("Release manifest exceeds the updater's 1 MiB limit")
