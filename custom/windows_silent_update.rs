@@ -196,8 +196,12 @@ async fn prepare_async(
     {
         let mut last = LAST_REQUEST.lock().unwrap();
         let now = Instant::now();
+        // No update holds the lock, so let the client fall back to the
+        // elevated installer instead of reporting a busy service.
         if last.is_some_and(|previous| now.duration_since(previous) < RATE_LIMIT) {
-            return Err(PrepareError::Busy);
+            return Err(PrepareError::Rejected(anyhow!(
+                "Silent update was requested less than a minute ago"
+            )));
         }
         *last = Some(now);
     }
