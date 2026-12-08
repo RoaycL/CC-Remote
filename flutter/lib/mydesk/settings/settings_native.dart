@@ -257,7 +257,7 @@ class MdNativeSettings {
     };
     if (!locked) return null;
     return {
-      'text': tr('这些设置已锁定，修改前需要验证身份。'),
+      'text': tr('已开启客户端锁定，输入 PIN 解锁后可修改安全和网络设置。'),
       'button': tr('解锁'),
     };
   }

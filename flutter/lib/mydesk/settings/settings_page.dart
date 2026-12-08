@@ -956,7 +956,7 @@ class _Lockable extends StatelessWidget {
                 size: 16, color: MdColors.accent),
             const SizedBox(width: 8),
             Expanded(
-              child: Text(tr('这些设置已锁定，修改前需要验证身份。'),
+              child: Text(tr('已开启客户端锁定，输入 PIN 解锁后可修改安全和网络设置。'),
                   style: TextStyle(fontSize: 13, color: MdColors.textPrimary)),
             ),
             _Button(label: tr('解锁'), primary: true, onTap: onUnlock),

@@ -321,8 +321,8 @@ const Map<String, String> mdEn = {
   '允许局域网直接连接': 'Allow direct LAN connections',
   '同一网络内的设备可直接通过 IP 连接，不经过服务器。':
       'Devices on the same network can connect directly by IP without going through the server.',
-  '这些设置已锁定，修改前需要验证身份。':
-      'These settings are locked. Verify your identity to change them.',
+  '已开启客户端锁定，输入 PIN 解锁后可修改安全和网络设置。':
+      'Client lock is on. Enter the PIN to change security and network settings.',
   '解锁': 'Unlock',
   '开': 'On',
   '关': 'Off',

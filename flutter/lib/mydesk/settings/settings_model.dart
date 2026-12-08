@@ -113,8 +113,8 @@ class MdSettings extends ChangeNotifier {
   };
 
   Future<void> _pending = Future.value();
-  bool _securityUnlocked = false;
-  bool _networkUnlocked = false;
+  // One unlock covers security and network; only a client-lock PIN locks them.
+  bool _unlocked = false;
   bool _dialogOpen = false;
   bool _installed = false;
   bool _supportsService = false;
@@ -147,8 +147,13 @@ class MdSettings extends ChangeNotifier {
   List<MapEntry<String, String>> get langs => _langs;
   MdThemeMode get theme => _theme;
 
-  bool get securityLocked => _installed && !_securityUnlocked;
-  bool get networkLocked => _installed && !_networkUnlocked;
+  bool get _pinLocked =>
+      !_unlocked &&
+      isDesktop &&
+      bind.mainIsInstalled() &&
+      _settingsUnlockPin.isNotEmpty;
+  bool get securityLocked => _pinLocked;
+  bool get networkLocked => _pinLocked;
   bool get allowAssist => serviceRunning;
   MdApproveMode get approveMode => switch (_options[kOptionApproveMode]) {
         'password' => MdApproveMode.password,
@@ -224,7 +229,7 @@ class MdSettings extends ChangeNotifier {
       isUnlockPinDisabled() ? '' : bind.mainGetUnlockPin();
 
   String get _customCodePin =>
-      isDesktop && bind.mainIsInstalled() && !_securityUnlocked
+      isDesktop && bind.mainIsInstalled() && !_unlocked
           ? _settingsUnlockPin
           : '';
 
@@ -239,7 +244,7 @@ class MdSettings extends ChangeNotifier {
       if (key != kOptionStopService && _securitySettingsDisabled) {
         return true;
       }
-      if (installed && !_securityUnlocked) return true;
+      if (_pinLocked) return true;
       if (_permissions.contains(key)) {
         final access = bind.mainGetOptionSync(key: kOptionAccessMode);
         return access == 'full' || access == 'view';
@@ -252,7 +257,7 @@ class MdSettings extends ChangeNotifier {
       if (key == unlockPinKey) return !installed || isUnlockPinDisabled();
     }
     if (key == proxyKey) {
-      return !_canReadProxy || (bind.mainIsInstalled() && !_networkUnlocked);
+      return !_canReadProxy || _pinLocked;
     }
     if (key == kShortcutLocalConfigKey) return bind.isIncomingOnly();
     if (key == kOptionKeyboardMode) return _availableKeyboardModes().isEmpty;
@@ -335,8 +340,7 @@ class MdSettings extends ChangeNotifier {
         options[ipDirectKey] == 'Y' ? await _readIpDirectInfo() : null;
 
     if (_installed != installed) {
-      _securityUnlocked = false;
-      _networkUnlocked = false;
+      _unlocked = false;
     }
     _installed = installed;
     if (canReadSecurity) {
@@ -506,6 +510,8 @@ class MdSettings extends ChangeNotifier {
       () => changeUnlockPinDialog(bind.mainGetUnlockPin(), () {}),
       mdNativeUnlockPin,
     );
+    // Whoever just set or changed the PIN keeps this settings session open.
+    _unlocked = true;
     await load();
   }
 
@@ -517,17 +523,10 @@ class MdSettings extends ChangeNotifier {
   Future<void> _unlock(BuildContext context, {required bool network}) async {
     if (!isDesktop || !bind.mainIsInstalled() || !context.mounted) return;
     if (network ? !_canReadProxy : bind.isOutgoingOnly()) return;
-    if (network ? !networkLocked : !securityLocked) return;
-    final pin = _settingsUnlockPin;
-    final accepted = pin.isEmpty
-        ? await callMainCheckSuperUserPermission()
-        : await _checkPin(context, pin);
+    if (!_pinLocked) return;
+    final accepted = await _checkPin(context, _settingsUnlockPin);
     if (!accepted || !context.mounted) return;
-    if (network) {
-      _networkUnlocked = true;
-    } else {
-      _securityUnlocked = true;
-    }
+    _unlocked = true;
     notifyListeners();
   }
 
@@ -543,8 +542,7 @@ class MdSettings extends ChangeNotifier {
 
   /// Call when the settings view closes, to end its authorization.
   void lock() {
-    _securityUnlocked = false;
-    _networkUnlocked = false;
+    _unlocked = false;
     notifyListeners();
   }
 
