@@ -103,17 +103,27 @@ pub fn disconnect(expected_instance: &str, id: Option<i32>) {
     }
 }
 
+/// Requested from another device of the account (MdRemoteSessions).
 pub(crate) fn disconnect_sessions(expected_instance: &str, ids: &[i32]) {
     if expected_instance == instance() && ids.len() <= MAX_SESSIONS {
-        disconnect_matching(&AUTHED_CONNS.lock().unwrap(), |conn| {
+        send_matching(&AUTHED_CONNS.lock().unwrap(), true, |conn| {
             ids.contains(&conn.conn_id)
         });
     }
 }
 
 fn disconnect_matching(conns: &[AuthedConn], matches: impl Fn(&AuthedConn) -> bool) {
+    send_matching(conns, false, matches);
+}
+
+fn send_matching(conns: &[AuthedConn], by_account: bool, matches: impl Fn(&AuthedConn) -> bool) {
     for conn in conns.iter().filter(|conn| matches(conn)) {
-        if let Err(err) = conn.sender.send(Data::MyDeskCloseIncoming) {
+        let close = if by_account {
+            Data::MyDeskCloseIncomingByAccount
+        } else {
+            Data::MyDeskCloseIncoming
+        };
+        if let Err(err) = conn.sender.send(close) {
             hbb_common::log::trace!("Incoming session {} already closed: {err}", conn.conn_id);
         }
     }

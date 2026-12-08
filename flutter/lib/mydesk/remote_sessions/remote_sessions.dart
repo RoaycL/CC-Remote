@@ -19,6 +19,9 @@ const _selfCloseWindow = Duration(seconds: 20);
 
 /// The text the host sends when it ends a session on request.
 const _closedByPeer = 'Closed manually by the peer';
+// Newer controlled sides name a close requested by an account device.
+const mdClosedByAccount =
+    'Disconnected manually from another device of the account';
 
 /// This device asked the server to end its own sessions to [deviceId]
 /// (「断开远控」 on the device page): its session windows close quietly
@@ -30,7 +33,9 @@ void _markSelfDisconnect(String deviceId) => bind.mainSetLocalOption(
 /// Session windows (separate engines) read the mark through the shared
 /// local config. Called from the upstream msgbox handler (custom/apply.py).
 bool mdSelfRequestedClose(String peerId, Object? text) {
-  if (text != _closedByPeer || peerId.isEmpty) return false;
+  if ((text != _closedByPeer && text != mdClosedByAccount) || peerId.isEmpty) {
+    return false;
+  }
   final mark = bind.mainGetLocalOption(key: _selfCloseKey).split('|');
   if (mark.length != 2 || mark[0] != peerId) return false;
   final at = int.tryParse(mark[1]);

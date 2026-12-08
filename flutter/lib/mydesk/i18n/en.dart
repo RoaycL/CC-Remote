@@ -903,6 +903,7 @@ const Map<String, String> mdEn = {
   // The remote side ended the session (UU wording).
   '当前连接已断开': 'Disconnected',
   '被控端已断开连接。': 'The remote device ended the connection.',
+  '远控已在同账号的其他设备上断开。': 'Remote control was ended from another device on your account.',
   // Session control center, UU wording.
   '结束远程自动锁屏': 'Lock when the session ends',
   '启用观看模式': 'View only',

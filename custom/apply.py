@@ -2456,8 +2456,13 @@ def patch_incoming_sessions(overlay):
         + "    MyDeskAccountSessionsDisconnect(String, String, Vec<i32>),\n"
         + f"    {desktop}\n"
         + "    #[serde(skip)]\n"
-        + "    MyDeskCloseIncoming,\n",
+        + "    MyDeskCloseIncoming,\n"
     )
+    ipc_by_account = (f"    {desktop}\n"
+                      "    #[serde(skip)]\n"
+                      "    MyDeskCloseIncomingByAccount,\n")
+    overlay.literal("src/ipc.rs", "MyDesk close requested by another account device",
+                    "    MyDeskCloseIncoming,\n", "    MyDeskCloseIncoming,\n" + ipc_by_account)
     anchor = "                                    handle(data, &mut stream).await;\n"
     context = "                                        continue;\n                                    }\n"
     overlay.literal(
@@ -2507,18 +2512,34 @@ def patch_incoming_sessions(overlay):
         '}\n\n' + anchor,
     )
     anchor = "                Some(data) = rx_from_authed.recv() => {\n                    match data {\n"
-    overlay.literal(
-        "src/server/connection.rs", "MyDesk incoming manual close", anchor,
-        anchor
-        + f"                        {desktop} // MYDESK_UI\n"
-        + """                        ipc::Data::MyDeskCloseIncoming => {
+    old_arm = """                        ipc::Data::MyDeskCloseIncoming => {
                             conn.chat_unanswered = false;
                             conn.file_transferred = false;
                             conn.send_close_reason_no_retry("").await;
                             conn.on_close("connection manager", true).await;
                             break;
                         }
-""",
+"""
+    # Ended from another device of the account: its own reason, so the
+    # controller can tell it from the controlled side's 断开连接 (must keep
+    # "manually" for check_if_retry in older controllers).
+    new_arm = """                        ipc::Data::MyDeskCloseIncoming | ipc::Data::MyDeskCloseIncomingByAccount => {
+                            conn.chat_unanswered = false;
+                            conn.file_transferred = false;
+                            let reason = if matches!(data, ipc::Data::MyDeskCloseIncomingByAccount) {
+                                "Disconnected manually from another device of the account"
+                            } else {
+                                ""
+                            };
+                            conn.send_close_reason_no_retry(reason).await;
+                            conn.on_close("connection manager", true).await;
+                            break;
+                        }
+"""
+    head = anchor + f"                        {desktop} // MYDESK_UI\n"
+    overlay.literal(
+        "src/server/connection.rs", "MyDesk incoming manual close", anchor,
+        head + new_arm, previous=head + old_arm,
     )
     connection = "src/server/connection.rs"
     hooks = (
@@ -2552,14 +2573,17 @@ def patch_incoming_sessions(overlay):
     overlay.literal(connection, "MyDesk raw tunnel disconnect receiver", anchor,
                     anchor.replace("    ) ->", "        _rx_from_authed: &mut mpsc::UnboundedReceiver<Data>,\n    ) ->"))
     anchor = "                    res = forward.next() => {"
-    overlay.literal(connection, "MyDesk close a raw tunnel using the incoming disconnect signal", anchor,
-                    "                    Some(_data) = _rx_from_authed.recv(), if cfg!(all(feature = \"flutter\", "
+    tunnel_close = ("                    Some(_data) = _rx_from_authed.recv(), if cfg!(all(feature = \"flutter\", "
                     "any(target_os = \"linux\", target_os = \"macos\", target_os = \"windows\"))) => {\n"
                     f"                        {desktop}\n"
                     "                        if matches!(_data, Data::MyDeskCloseIncoming) {\n"
                     '                            bail!("Closed manually by the peer");\n'
                     "                        }\n"
-                    "                    }\n" + anchor)
+                    "                    }\n")
+    overlay.literal(connection, "MyDesk close a raw tunnel using the incoming disconnect signal", anchor,
+                    tunnel_close.replace("Data::MyDeskCloseIncoming)",
+                                         "Data::MyDeskCloseIncoming | Data::MyDeskCloseIncomingByAccount)") + anchor,
+                    previous=tunnel_close + anchor)
 
 
 
