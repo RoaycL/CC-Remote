@@ -10855,11 +10855,74 @@ def patch_live_quality_switch(overlay):
         '            .iter()\n'
         '            .all(|&x| !self.config.name.contains(x))',
     )
+    video = "src/server/video_service.rs"
     overlay.literal(
-        "src/server/video_service.rs", "MyDesk live quality: rebuild for custom tiers",
-        "            if !video_qos.in_vbr_state() && !video_qos.latest_quality().is_custom() {",
-        "            // MyDesk: custom tiers too; the ratio moves only on a user pick here.\n"
-        "            if !video_qos.in_vbr_state() {",
+        video, "MyDesk live quality: rebuild in place",
+        "            if !video_qos.in_vbr_state() && !video_qos.latest_quality().is_custom() {\n"
+        "                log::info!(\"switch to change quality\");\n"
+        "                bail!(\"SWITCH\");\n"
+        "            }",
+        "            // MyDesk: custom tiers too (the ratio moves only on a user pick\n"
+        "            // here), and without restarting capture: the loop swaps encoders.\n"
+        "            if !video_qos.in_vbr_state() {\n"
+        "                *md_rebuild = true;\n"
+        "            }",
+    )
+    overlay.literal(
+        video, "MyDesk live quality: rebuild flag param",
+        "fn check_qos(\n    encoder: &mut Encoder,\n",
+        "fn check_qos(\n    encoder: &mut Encoder,\n    md_rebuild: &mut bool,\n",
+    )
+    overlay.literal(
+        video, "MyDesk live quality: swap encoder in the loop",
+        "        check_qos(\n"
+        "            &mut encoder,\n"
+        "            &mut quality,\n"
+        "            &mut spf,\n"
+        "            client_record,\n"
+        "            &mut send_counter,\n"
+        "            &mut second_instant,\n"
+        "            &sp.name(),\n"
+        "        )?;\n",
+        "        let mut md_rebuild = false;\n"
+        "        check_qos(\n"
+        "            &mut encoder,\n"
+        "            &mut md_rebuild,\n"
+        "            &mut quality,\n"
+        "            &mut spf,\n"
+        "            client_record,\n"
+        "            &mut send_counter,\n"
+        "            &mut second_instant,\n"
+        "            &sp.name(),\n"
+        "        )?;\n"
+        "        if md_rebuild {\n"
+        "            // MyDesk: same codec and size, new bitrate. The new encoder opens\n"
+        "            // with a keyframe the viewer's decoder takes in stride: no\n"
+        "            // capture restart, no display-changed round trip, no flash.\n"
+        "            encoder = md_encoder_at_quality(&encoder_cfg, quality, use_i444)?;\n"
+        "            VIDEO_QOS.lock().unwrap().store_bitrate(encoder.bitrate());\n"
+        "            first_frame = true;\n"
+        "            encoder_warmed_up = false;\n"
+        "            encode_fail_counter = 0;\n"
+        "        }\n",
+    )
+    anchor = "fn check_qos(\n"
+    overlay.literal(
+        video, "MyDesk live quality: encoder at quality helper", anchor,
+        "// MyDesk: a fresh encoder for a new quality ratio, for encoders that only\n"
+        "// read their bitrate when they open (VideoToolbox, MediaCodec, VAAPI).\n"
+        "fn md_encoder_at_quality(cfg: &EncoderCfg, quality: f32, i444: bool) -> ResultType<Encoder> {\n"
+        "    #[cfg(feature = \"hwcodec\")]\n"
+        "    if let EncoderCfg::HWRAM(hw) = cfg {\n"
+        "        let mut hw = hw.clone();\n"
+        "        hw.quality = quality;\n"
+        "        log::info!(\"rebuild encoder in place, quality: {quality}\");\n"
+        "        return Encoder::new(EncoderCfg::HWRAM(hw), i444);\n"
+        "    }\n"
+        "    let _ = (cfg, quality, i444);\n"
+        "    log::info!(\"switch to change quality\");\n"
+        "    bail!(\"SWITCH\");\n"
+        "}\n\n" + anchor,
     )
     overlay.literal(
         "src/server/video_qos.rs", "MyDesk live quality: fps cap applies at once",
