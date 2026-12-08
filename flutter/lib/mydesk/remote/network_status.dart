@@ -1,9 +1,10 @@
 // UU-style connection info overlay ("显示网络状态"): a small translucent
-// block in the session's top-right corner with one value per line —
+// block in the session's bottom-right corner with one value per line —
 // session time, transport, fps, bitrate, latency, codec and resolution.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart' show isMacOS;
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:get/get.dart';
@@ -74,10 +75,11 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
         final idle = fps.replaceAll(RegExp(r'[0\s]'), '').isEmpty;
         return IgnorePointer(
           child: Container(
-            padding: const EdgeInsets.fromLTRB(6, 4, 8, 5),
+            // UU's netDetail view: dark grey, monospaced light-grey text.
+            padding: const EdgeInsets.fromLTRB(6, 5, 6, 5),
             decoration: BoxDecoration(
-              color: const Color(0x8C000000),
-              borderRadius: BorderRadius.circular(3),
+              color: const Color(0xB3262626),
+              borderRadius: BorderRadius.circular(2),
             ),
             // Obx: rebuild when the transport changes mid-session.
             child: Obx(() {
@@ -101,11 +103,12 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
               ];
               return Text(
                 lines.join('\n'),
-                style: const TextStyle(
-                  fontSize: 11,
-                  height: 1.35,
-                  color: Colors.white,
-                  fontFeatures: [FontFeature.tabularFigures()],
+                style: TextStyle(
+                  fontFamily: isMacOS ? 'Menlo' : 'Consolas',
+                  fontFamilyFallback: const ['monospace'],
+                  fontSize: 10.5,
+                  height: 1.45,
+                  color: const Color(0xFFD9D9D9),
                 ),
               );
             }),
