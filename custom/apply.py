@@ -3611,6 +3611,21 @@ def patch_ui(overlay, brand):
         remote_page, "MyDesk UI network status import", anchor,
         anchor + "import 'package:flutter_hbb/mydesk/remote/network_status.dart';\n",
     )
+    # UU: drop files from this computer onto the remote screen to send them.
+    overlay.literal(
+        remote_page, "MyDesk drop files onto the remote screen",
+        "    return Stack(\n      children: paints,\n    );\n",
+        "    return MdRemoteDrop( // MYDESK_UI\n"
+        "      ffi: _ffi,\n"
+        "      id: widget.id,\n"
+        "      child: Stack(\n        children: paints,\n      ),\n"
+        "    );\n",
+    )
+    anchor = "import '../widgets/kb_layout_type_chooser.dart';\n"
+    overlay.literal(
+        remote_page, "MyDesk drop files import", anchor,
+        anchor + "import 'package:flutter_hbb/mydesk/remote/remote_drop.dart'; // MYDESK_UI\n",
+    )
     anchor = "        registerToolbarShortcuts(context, widget.id, _ffi);\n"
     overlay.literal(
         remote_page, "MyDesk UI first-image session state", anchor,
