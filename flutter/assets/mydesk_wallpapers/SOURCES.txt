@@ -2,5 +2,7 @@ Connecting-screen fallback wallpapers (shown blurred while a session connects,
 when the peer has not shared its own wallpaper):
   mac.jpg      - macOS default desktop picture
   windows.jpg  - Windows 11 default wallpaper
+  linux.jpg    - Ubuntu default wallpaper (warty-final-ubuntu.png from
+                 git.launchpad.net/ubuntu/+source/ubuntu-wallpapers, CC BY-SA)
   default.jpg  - Windows 10 default wallpaper (unknown platform)
 Official OS wallpapers, used with the project owner's approval (2026-12-08).

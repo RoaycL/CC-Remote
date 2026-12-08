@@ -276,7 +276,9 @@ class _ConnectingBackdropState extends State<_ConnectingBackdrop> {
         ? 'mac'
         : p.contains('windows')
             ? 'windows'
-            : 'default';
+            : p.contains('linux')
+                ? 'linux'
+                : 'default';
     return 'assets/mydesk_wallpapers/$name.jpg';
   }
 
