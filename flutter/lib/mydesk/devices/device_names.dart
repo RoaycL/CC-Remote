@@ -90,9 +90,7 @@ class MdDeviceNames extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> pull() async {
-    await _request();
-  }
+  Future<bool> pull() => _request();
 
   Future<bool> push(String id, String name) => _request(id: id, name: name);
 

@@ -9,6 +9,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
+import '../account_devices.dart' show mdAccountDeviceSpecs;
 import '../devices.dart';
 import 'device_groups.dart';
 import 'device_names.dart';
@@ -111,6 +112,9 @@ class MdPeerInfo {
   final String? username;
   final String? platform;
   final String? version;
+  final String? osVersion;
+  final String? cpu;
+  final String? memory;
   final String? note;
   final String? loginName;
   final String? deviceGroupName;
@@ -130,6 +134,9 @@ class MdPeerInfo {
     this.username,
     this.platform,
     this.version,
+    this.osVersion,
+    this.cpu,
+    this.memory,
     this.note,
     this.loginName,
     this.deviceGroupName,
@@ -662,10 +669,20 @@ class MdDeviceActions extends ChangeNotifier {
         : const <String, dynamic>{};
 
     final self = isThisDevice(p);
+    // Every device shows the account server's record first, so a device
+    // reads the same on itself and everywhere else.
+    final account = MdDevices.instance.accountPeer(p.id);
+    final specs = mdAccountDeviceSpecs[p.id];
     final alias = _nonEmpty(p.alias) ?? _nonEmpty(optionsMap['alias']);
-    final hostname = _nonEmpty(p.hostname) ?? _nonEmpty(infoMap['hostname']);
-    final username = _nonEmpty(p.username) ?? _nonEmpty(infoMap['username']);
-    final platform = _nonEmpty(p.platform) ?? _nonEmpty(infoMap['platform']);
+    final hostname = _nonEmpty(account?.hostname) ??
+        _nonEmpty(p.hostname) ??
+        _nonEmpty(infoMap['hostname']);
+    final username = _nonEmpty(account?.username) ??
+        _nonEmpty(p.username) ??
+        _nonEmpty(infoMap['username']);
+    final platform = _nonEmpty(p.platform) ??
+        _nonEmpty(account?.platform) ??
+        _nonEmpty(infoMap['platform']);
     final rdpPort = _nonEmpty(p.rdpPort) ?? _nonEmpty(optionsMap['rdp_port']);
     final rdpUsername =
         _nonEmpty(p.rdpUsername) ?? _nonEmpty(optionsMap['rdp_username']);
@@ -681,9 +698,12 @@ class MdDeviceActions extends ChangeNotifier {
       hostname: hostname,
       username: username,
       platform: platform,
-      version: self ? _nonEmpty(version) : null,
+      version: self ? _nonEmpty(version) : specs?.version,
+      osVersion: specs?.osVersion,
+      cpu: specs?.cpu,
+      memory: specs?.memory,
       note: _nonEmpty(p.note),
-      loginName: _nonEmpty(p.loginName),
+      loginName: _nonEmpty(p.loginName) ?? _nonEmpty(account?.loginName),
       deviceGroupName: _nonEmpty(p.device_group_name),
       tags: List.unmodifiable(
         p.tags.map((e) => e.toString()).where((e) => e.isNotEmpty),

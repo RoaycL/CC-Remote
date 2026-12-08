@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/common.dart';
@@ -128,10 +129,13 @@ class MdDevices extends ChangeNotifier {
     try {
       final server = await bind.mainGetApiServer();
       if (server.isEmpty) return;
+      final specsBefore = mdAccountDeviceSpecs;
       final peers = await fetchMdAccountDevices(
           apiServer: server, username: username, headers: headers);
       if (!isCurrentSession()) return;
       unawaited(MdProfile.sync());
+      unawaited(_adoptLocalNames(peers));
+      if (!mapEquals(specsBefore, mdAccountDeviceSpecs)) _changed();
       if (peers.length == _accountPeers.length &&
           peers.values.every((p) => _accountPeers[p.id]?.equal(p) == true)) {
         return;
@@ -175,6 +179,39 @@ class MdDevices extends ChangeNotifier {
   }
 
   void _changed() => notifyListeners();
+
+  /// The account server's own record of [id] (hostname, user, login name).
+  Peer? accountPeer(String id) => _accountPeers[id];
+
+  static const _adoptedKey = 'mydesk-adopted-device-names';
+
+  /// Names given before renames were synced live only on the device that
+  /// gave them. Publish each one once so every device shows the same name;
+  /// after that the account-wide name is the only source.
+  Future<void> _adoptLocalNames(Map<String, Peer> peers) async {
+    final adopted =
+        bind.mainGetLocalOption(key: _adoptedKey).split(',').toSet();
+    if (peers.keys.every(adopted.contains)) return;
+    if (!await MdDeviceNames.instance.pull()) return;
+    var changed = false;
+    for (final peer in peers.values) {
+      if (adopted.contains(peer.id)) continue;
+      adopted.add(peer.id);
+      changed = true;
+      if (MdDeviceNames.instance.nameOf(peer.id) != null) continue;
+      var alias = gFFI.abModel.find(peer.id)?.alias ?? '';
+      if (alias.isEmpty) {
+        alias = await bind.mainGetPeerOption(id: peer.id, key: 'alias');
+      }
+      alias = alias.trim();
+      if (alias.isEmpty || alias == peer.hostname) continue;
+      await MdDeviceNames.instance.push(peer.id, alias);
+    }
+    if (changed) {
+      adopted.remove('');
+      await bind.mainSetLocalOption(key: _adoptedKey, value: adopted.join(','));
+    }
+  }
 
   Peer _withAlias(Peer peer, [String? fallback]) {
     final alias = MdDeviceNames.instance.nameOf(peer.id) ?? fallback;

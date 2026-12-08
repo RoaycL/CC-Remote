@@ -503,6 +503,10 @@ const Map<String, String> mdEn = {
   '检查更新': 'Check for updates',
   '新版本': 'New version',
   '关于 {0}': 'About {0}',
+  '系统版本': 'OS version',
+  '处理器': 'Processor',
+  '内存': 'Memory',
+  '关于': 'About',
   '菜单': 'Menu',
   '版本 {0}': 'Version {0}',
   '基于 RustDesk 开源项目（AGPL-3.0）':

@@ -238,6 +238,9 @@ List<(String, String)> _deviceInfoRows(MdPeerInfo info) => [
       if (info.hostname != null) (tr('主机名'), info.hostname!),
       if (info.username != null) (tr('用户名'), info.username!),
       if (info.platform != null) (tr('系统'), info.platform!),
+      if (info.osVersion != null) (tr('系统版本'), info.osVersion!),
+      if (info.cpu != null) (tr('处理器'), info.cpu!),
+      if (info.memory != null) (tr('内存'), info.memory!),
       if (info.version != null) (tr('客户端版本'), info.version!),
       if (info.loginName != null) (tr('登录账号'), info.loginName!),
       if (info.deviceGroupName != null) (tr('设备分组'), info.deviceGroupName!),
@@ -262,10 +265,9 @@ Map<String, Object?> _deviceInfoSheet(Peer p) {
             'value': info.isSelf
                 ? '${mdDisplayName(peer)} · ${tr('本机')}'
                 : mdDisplayName(peer),
-            if (!info.isSelf)
-              'buttons': [
-                {'id': 'rename', 'label': tr('重命名')}
-              ],
+            'buttons': [
+              {'id': 'rename', 'label': tr('重命名')}
+            ],
           },
         ],
       },
@@ -336,12 +338,16 @@ Future<void> showMdDeviceInfo(BuildContext context, Peer p) async {
                   _InfoRow(
                     label: tr('名称'),
                     value: mdDisplayName(peer),
-                    trailing: info.isSelf
-                        ? _Tag(tr('本机'))
-                        : MdButton(
-                            label: tr('重命名'),
-                            kind: MdButtonKind.plain,
-                            onTap: () => mdRenamePeer(ctx, peer)),
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      if (info.isSelf) ...[
+                        _Tag(tr('本机')),
+                        const SizedBox(width: 8),
+                      ],
+                      MdButton(
+                          label: tr('重命名'),
+                          kind: MdButtonKind.plain,
+                          onTap: () => mdRenamePeer(ctx, peer)),
+                    ]),
                   ),
                 ]),
                 const SizedBox(height: 10),
