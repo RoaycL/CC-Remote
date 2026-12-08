@@ -23,6 +23,7 @@ import '../remote/connection_info.dart';
 import '../remote/control_center_menu.dart';
 import '../remote/exit_confirm_dialog.dart';
 import '../remote/session_state.dart';
+import '../remote/session_title_bar.dart' show MyDeskSessionControls;
 import 'md_native.dart';
 import 'md_remote_panels.dart';
 
@@ -154,6 +155,13 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         fit: StackFit.expand,
         children: [
           widget.child,
+          // UU Mac: fullscreen hides the native title bar (MdRemoteChrome) and
+          // the floating ball carries 控制中心, 退出全屏幕 and 退出远控.
+          if (isMacOS)
+            Positioned.fill(
+              child: MyDeskSessionControls(
+                  controller: widget.controller, floating: true),
+            ),
           Obx(() {
             final rows = [
               for (final tab in _state.tabs)

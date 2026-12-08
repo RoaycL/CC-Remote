@@ -250,6 +250,11 @@ final class MdRemoteChrome: NSVisualEffectView {
                     self.panel?.close()
                 case NSWindow.didResizeNotification:
                     self.updateLeadingInset()
+                case NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification:
+                    // UU Mac: no title bar in fullscreen; the floating ball takes over.
+                    self.isHidden = window.styleMask.contains(.fullScreen)
+                    self.restoreCanvas()
+                    self.updateLeadingInset()
                 case NSWindow.didEndSheetNotification:
                     self.sheetBeginning = false
                     DispatchQueue.main.async { [weak self] in self?.restoreCanvas() }
@@ -262,6 +267,7 @@ final class MdRemoteChrome: NSVisualEffectView {
                 }
             }
         }
+        isHidden = window.styleMask.contains(.fullScreen)
         updateLeadingInset()
         restoreCanvas()
     }

@@ -946,8 +946,15 @@ class _SessionMenu {
           tr('全屏状态隐藏悬浮球'),
           checked: myDeskHideFloatingBall.value,
           hint: mdFloatingBallShortcut,
-          onPressed: () =>
-              setMyDeskHideFloatingBall(!myDeskHideFloatingBall.value),
+          onPressed: () {
+            final hide = !myDeskHideFloatingBall.value;
+            setMyDeskHideFloatingBall(hide);
+            // UU FloatingBall.Tips.Enable + FloatingBall.gShowOrHide.
+            if (hide) {
+              showToast(tr('开启后，全屏状态下不显示悬浮球。可使用 {0} 显示或隐藏',
+                  [mdFloatingBallShortcut]));
+            }
+          },
         ),
       ]),
     ];

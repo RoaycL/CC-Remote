@@ -8875,12 +8875,16 @@ def patch_macos_remote_chrome(overlay):
     anchor = "  double get tabBarHeight => fullscreen.isTrue ? 0 : kDesktopRemoteTabBarHeight;\n"
     prev_state = """  bool nativeRemoteChrome = false;
   double get tabBarHeight =>
-      fullscreen.isTrue && !nativeRemoteChrome ? 0 : kDesktopRemoteTabBarHeight;
-"""
-    overlay.literal(state, "reserve the native toolbar inset in fullscreen", anchor, """  bool nativeRemoteChrome = false;
-  double get tabBarHeight =>
       (isWindows && nativeRemoteChrome) ||
               (fullscreen.isTrue && !nativeRemoteChrome)
+          ? 0
+          : kDesktopRemoteTabBarHeight;
+"""
+    # UU Mac hides the session title bar in fullscreen and shows the
+    # floating ball instead, so the macOS native bar reserves no inset there.
+    overlay.literal(state, "native toolbar inset outside fullscreen", anchor, """  bool nativeRemoteChrome = false;
+  double get tabBarHeight =>
+      (isWindows && nativeRemoteChrome) || fullscreen.isTrue
           ? 0
           : kDesktopRemoteTabBarHeight;
 """, previous=prev_state)
@@ -8895,12 +8899,20 @@ def patch_macos_remote_chrome(overlay):
       else
       Obx(() {
 """
-    overlay.literal(tabs, "keep the canvas inset under the native toolbar", anchor, """    return Column(children: [
+    prev_tabs2 = """    return Column(children: [
       if (stateGlobal.nativeRemoteChrome && tabType == DesktopTabType.remoteScreen)
         SizedBox(height: isWindows ? 0 : _kTabBarHeight)
       else
       Obx(() {
-""", previous=prev_tabs)
+"""
+    # macOS hides the native bar in fullscreen (UU Mac), so no inset there.
+    overlay.literal(tabs, "keep the canvas inset under the native toolbar", anchor, """    return Column(children: [
+      if (stateGlobal.nativeRemoteChrome && tabType == DesktopTabType.remoteScreen)
+        Obx(() => SizedBox(
+            height: isWindows || stateGlobal.fullscreen.isTrue ? 0 : _kTabBarHeight))
+      else
+      Obx(() {
+""", previous=[prev_tabs, prev_tabs2])
     anchor = """  void onWindowFocus() {
     stateGlobal.isFocused.value = true;
   }

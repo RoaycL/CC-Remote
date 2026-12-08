@@ -935,6 +935,7 @@ const Map<String, String> mdEn = {
   '因系统限制，非 Mac 内建屏部分分辨率无法设置。':
       'macOS limits some resolutions on non-built-in displays.',
   '全屏状态隐藏悬浮球': 'Hide floating ball in full screen',
+  '开启后，全屏状态下不显示悬浮球。可使用 {0} 显示或隐藏': 'The floating ball stays hidden in full screen. Press {0} to show or hide it.',
   '显示工具栏': 'Show toolbar',
   '已连接': 'Connected',
   '就绪': 'Ready',
