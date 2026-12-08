@@ -4303,13 +4303,14 @@ def patch_macos_window_close(overlay):
                     "    // close all sub windows\n")
     delegate = "flutter/macos/Runner/AppDelegate.swift"
     anchor = "    override func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {\n"
+    reopen_head = ("    // MYDESK: launching the running app again (Finder, Launchpad, Dock)\n"
+                   "    // brings back the hidden main window.\n"
+                   "    override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {\n")
+    reopen_tail = "        return true\n    }\n\n" + anchor
+    # Not gated on hasVisibleWindows: helper/toast windows count as visible.
     overlay.literal(delegate, "reopen shows the hidden main window", anchor,
-                    "    // MYDESK: launching the running app again (Finder, Launchpad, Dock)\n"
-                    "    // brings back the hidden main window.\n"
-                    "    override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {\n"
-                    "        if !flag { MdDockIcon.reopen() }\n"
-                    "        return true\n"
-                    "    }\n\n" + anchor)
+                    reopen_head + "        MdDockIcon.reopen()\n" + reopen_tail,
+                    previous=(reopen_head + "        if !flag { MdDockIcon.reopen() }\n" + reopen_tail,))
 
 
 def patch_windows_silent_update(overlay):

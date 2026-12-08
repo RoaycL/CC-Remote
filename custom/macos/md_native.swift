@@ -739,9 +739,16 @@ enum MdDockIcon {
     }
 
     /// Launching the running app again with nothing on screen.
+    /// Dock icon click or launching the running app again: bring back the
+    /// main window when it is hidden or minimized (upstream only handles
+    /// this for the --server/--tray processes).
     static func reopen() {
         guard let window = NSApp.windows.first(where: { $0 is MainFlutterWindow }) else { return }
-        if window.isMiniaturized { window.deminiaturize(nil) }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        } else if window.isVisible {
+            return
+        }
         show()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
