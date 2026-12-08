@@ -476,8 +476,10 @@ class _ToolButtonState extends State<_ToolButton> {
           child: MdToolTarget(
             hover: _hover,
             // UU draws its Windows title-bar icons near-black.
+            // Windows: thin like the caption glyphs beside them.
             child: MdOpenIcon(widget.icon,
                 size: 18,
+                strokeWidth: isWindows ? 1.5 : null,
                 color:
                     isWindows ? MdColors.textPrimary : MdColors.textSecondary),
           ),

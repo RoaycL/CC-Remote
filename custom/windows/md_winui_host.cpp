@@ -14,6 +14,7 @@
 #include <shlobj.h>
 
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -755,6 +756,66 @@ void ResetRuntimeFunctions(WinuiRuntime& rt) {
 
 constexpr ULONGLONG kNativeAttachBudgetMs = 3000;
 
+// Why the native UI fell back to Flutter, for support: appended to
+// %APPDATA%\<app>\log\md_winui.log (rotated at 512 KB). States and timings
+// only; never paths with user names, ids or other personal data.
+std::wstring& HostLogAppName() {
+  static std::wstring name = L"CC-Remote";
+  return name;
+}
+
+void HostLog(const char* format, ...) {
+  char message[512];
+  va_list args;
+  va_start(args, format);
+  std::vsnprintf(message, sizeof(message), format, args);
+  va_end(args);
+  OutputDebugStringA("mydesk: ");
+  OutputDebugStringA(message);
+  OutputDebugStringA("\n");
+
+  PWSTR appdata = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr,
+                                  &appdata)) ||
+      !appdata) {
+    if (appdata) CoTaskMemFree(appdata);
+    return;
+  }
+  std::wstring dir(appdata);
+  CoTaskMemFree(appdata);
+  dir += L"\\";
+  dir += HostLogAppName();
+  dir += L"\\log";
+  SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+  const std::wstring path = dir + L"\\md_winui.log";
+  WIN32_FILE_ATTRIBUTE_DATA file{};
+  if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &file) &&
+      (file.nFileSizeHigh || file.nFileSizeLow > 512 * 1024)) {
+    MoveFileExW(path.c_str(), (path + L".old").c_str(),
+                MOVEFILE_REPLACE_EXISTING);
+  }
+  HANDLE handle = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) return;
+  SYSTEMTIME now{};
+  GetLocalTime(&now);
+  char line[640];
+  const int length = std::snprintf(
+      line, sizeof(line),
+      "%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu build=%lu %s\r\n",
+      now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+      now.wMilliseconds, GetCurrentProcessId(), MdWindowsBuild(), message);
+  if (length > 0) {
+    const int max_length = static_cast<int>(sizeof(line)) - 1;
+    DWORD written = 0;
+    WriteFile(handle, line,
+              static_cast<DWORD>(length < max_length ? length : max_length),
+              &written, nullptr);
+  }
+  CloseHandle(handle);
+}
+
 bool CanUseWinuiDesktop() {
   DWORD session = 0;
   USEROBJECTFLAGS flags{};
@@ -796,16 +857,25 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name,
     return false;
   }
   rt.load_attempted = true;
+  if (app_name && *app_name) HostLogAppName() = app_name;
 
   if (MdWinuiHost::IsDisabledByLocalConfig(app_name)) {
-    OutputDebugStringA("mydesk: md-native-shell=N, skipping md_winui.dll.\n");
+    HostLog("md-native-shell=N, skipping md_winui.dll");
     return false;
   }
 
-  if (!CanUseWinuiDesktop()) return false;
+  if (!CanUseWinuiDesktop()) {
+    DWORD session = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    HostLog("WinUI unavailable here (needs build >= 17763, session %lu, "
+            "visible window station); using Flutter UI",
+            session);
+    return false;
+  }
 
   std::wstring dir = GetExecutableDirectory();
   if (dir.empty()) {
+    HostLog("executable directory unknown; using Flutter UI");
     return false;
   }
   std::wstring dll_path = dir + L"md_winui.dll";
@@ -818,20 +888,24 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name,
                               &file) ||
         (file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
         (!file.nFileSizeHigh && !file.nFileSizeLow)) {
-      OutputDebugStringA("mydesk: incomplete WinUI payload; using Flutter UI.\n");
+      HostLog("incomplete WinUI payload (%ls missing or empty, error %lu); "
+              "using Flutter UI",
+              name, GetLastError());
       return false;
     }
   }
 
   const ULONGLONG started = attach_started.value_or(GetTickCount64());
   if (attach_started && GetTickCount64() - started >= kNativeAttachBudgetMs) {
+    HostLog("attach budget used up before loading md_winui.dll");
     return false;
   }
   rt.module = LoadLibraryExW(dll_path.c_str(), nullptr,
                              LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
                                  LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (!rt.module) {
-    OutputDebugStringA("mydesk: md_winui.dll not loaded; using Flutter UI.\n");
+    HostLog("md_winui.dll not loaded (error %lu); using Flutter UI",
+            GetLastError());
     return false;
   }
 
@@ -860,14 +934,19 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name,
   rt.shutdown_fn = reinterpret_cast<md_winui_shutdown_fn>(
       GetProcAddress(rt.module, "md_winui_shutdown"));
 
-  if (!rt.init_fn || !rt.attach_fn || !rt.topbar_hwnd_fn || !rt.page_hwnd_fn ||
-      !rt.layout_fn || !rt.layout_shell_fn || !rt.layout_page_fn ||
-      !rt.set_event_callback_fn || !rt.call_fn || !rt.free_fn ||
-      !rt.pretranslate_fn || !rt.shutdown_fn ||
-      (attach_started && GetTickCount64() - started >= kNativeAttachBudgetMs) ||
-      !IsCompatibleWinui(rt) ||
-      GetTickCount64() - started >= kNativeAttachBudgetMs) {
-    OutputDebugStringA("mydesk: md_winui.dll handshake failed; using Flutter UI.\n");
+  const bool exports_ok =
+      rt.init_fn && rt.attach_fn && rt.topbar_hwnd_fn && rt.page_hwnd_fn &&
+      rt.layout_fn && rt.layout_shell_fn && rt.layout_page_fn &&
+      rt.set_event_callback_fn && rt.call_fn && rt.free_fn &&
+      rt.pretranslate_fn && rt.shutdown_fn;
+  const bool early_budget_ok =
+      !attach_started || GetTickCount64() - started < kNativeAttachBudgetMs;
+  const bool abi_ok = exports_ok && early_budget_ok && IsCompatibleWinui(rt);
+  if (!abi_ok || GetTickCount64() - started >= kNativeAttachBudgetMs) {
+    HostLog("md_winui.dll handshake failed (exports %d, abi %d, %llu ms); "
+            "using Flutter UI",
+            exports_ok ? 1 : 0, abi_ok ? 1 : 0,
+            static_cast<unsigned long long>(GetTickCount64() - started));
     FreeLibrary(rt.module);
     rt.module = nullptr;
     ResetRuntimeFunctions(rt);
@@ -876,7 +955,9 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name,
 
   const bool initialized = rt.init_fn() != 0;
   if (!initialized || GetTickCount64() - started >= kNativeAttachBudgetMs) {
-    OutputDebugStringA("mydesk: md_winui_init failed or returned late; using Flutter UI.\n");
+    HostLog("md_winui_init %s after %llu ms; using Flutter UI",
+            initialized ? "returned late" : "failed",
+            static_cast<unsigned long long>(GetTickCount64() - started));
     if (initialized) rt.shutdown_fn();
     FreeLibrary(rt.module);
     rt.module = nullptr;
@@ -886,6 +967,8 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name,
 
   rt.set_event_callback_fn(event_cb, nullptr);
   rt.initialized = true;
+  HostLog("md_winui loaded in %llu ms",
+          static_cast<unsigned long long>(GetTickCount64() - started));
   return true;
 }
 
@@ -2243,6 +2326,9 @@ void HandleFileTransferMethodCall(
     if (GetTickCount64() - started >= kNativeAttachBudgetMs ||
         !LayoutSessionFileTransfer(session.get()) ||
         GetTickCount64() - started >= kNativeAttachBudgetMs) {
+      HostLog("file transfer: layout failed or over budget (%llu ms); "
+              "using Flutter window",
+              static_cast<unsigned long long>(GetTickCount64() - started));
       if (session->file_transfer == transfer) {
         DetachSessionFileTransfer(session.get(), /*reply_pending=*/true,
                                   /*restore_view=*/true);
@@ -2748,6 +2834,12 @@ void HandleSessionMethodCall(
     if (!session || session->destroyed || !rt.initialized ||
         session->file_transfer_attached || !session->messenger ||
         !session->view_hwnd || !IsWindow(session->view_hwnd)) {
+      HostLog("remote chrome: not attached (session %d, runtime %d, "
+              "file transfer %d, view %d); using Flutter title bar",
+              session && !session->destroyed ? 1 : 0, rt.initialized ? 1 : 0,
+              session && session->file_transfer_attached ? 1 : 0,
+              session && session->view_hwnd && IsWindow(session->view_hwnd)
+                  ? 1 : 0);
       result->Success(flutter::EncodableValue(false));
       return;
     }
@@ -2791,6 +2883,9 @@ void HandleSessionMethodCall(
                          flutter::EncodableValue(std::move(req))),
                      &reply) ||
         !IsOkReply(reply)) {
+      HostLog("remote chrome: md_winui remoteChromeAttach failed after %llu ms; "
+              "using Flutter title bar",
+              static_cast<unsigned long long>(GetTickCount64() - started));
       RuntimeCall("remoteChromeDetach", MakeOwnerHwndJson(owner_hwnd));
       result->Success(flutter::EncodableValue(false));
       return;
@@ -2814,6 +2909,9 @@ void HandleSessionMethodCall(
       return;
     }
     if (!IsWindow(chrome_hwnd) || !InstallSessionSubclasses(*session)) {
+      HostLog("remote chrome: %s; using Flutter title bar",
+              IsWindow(chrome_hwnd) ? "window subclass failed"
+                                    : "no chrome window");
       RuntimeCall("remoteChromeDetach", MakeOwnerHwndJson(owner_hwnd));
       result->Success(flutter::EncodableValue(false));
       return;
@@ -2825,6 +2923,9 @@ void HandleSessionMethodCall(
     if (GetTickCount64() - started >= kNativeAttachBudgetMs ||
         !LayoutSessionRemoteChrome(session.get()) ||
         GetTickCount64() - started >= kNativeAttachBudgetMs) {
+      HostLog("remote chrome: layout failed or over budget (%llu ms); "
+              "using Flutter title bar",
+              static_cast<unsigned long long>(GetTickCount64() - started));
       if (!session->destroyed) {
         UnsubclassSessionRemoteChrome(session.get());
         RuntimeCall("remoteChromeDetach", MakeOwnerHwndJson(owner_hwnd));
@@ -3202,6 +3303,7 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
   }
 
   if (GetTickCount64() - started >= kNativeAttachBudgetMs) {
+    HostLog("main window: attach budget used up after loading");
     Shutdown();
     return false;
   }
@@ -3211,7 +3313,11 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
   if (!IsWindow(sidebar_hwnd_) || !IsWindow(topbar_hwnd_) ||
       !IsWindow(page_hwnd_) ||
       GetTickCount64() - started >= kNativeAttachBudgetMs) {
-    OutputDebugStringA("mydesk: md_winui_attach() failed; using Flutter UI.\n");
+    HostLog("main window: md_winui_attach failed (sidebar %d, topbar %d, "
+            "page %d, %llu ms); using Flutter UI",
+            IsWindow(sidebar_hwnd_) ? 1 : 0, IsWindow(topbar_hwnd_) ? 1 : 0,
+            IsWindow(page_hwnd_) ? 1 : 0,
+            static_cast<unsigned long long>(GetTickCount64() - started));
     Shutdown();
     return false;
   }
@@ -3223,8 +3329,7 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
     Call("shellConfig", cfg);
   }
   if (GetTickCount64() - started >= kNativeAttachBudgetMs) {
-    OutputDebugStringA(
-        "mydesk: WinUI attach budget exceeded during shell configuration.\n");
+    HostLog("main window: attach budget exceeded during shell configuration");
     Shutdown();
     return false;
   }
@@ -3275,6 +3380,9 @@ bool MdWinuiHost::LayoutShell(HWND host_hwnd,
   if (!IsAttached()) return false;
 
   const auto fail_layout = [this] {
+    if (sidebar_hwnd_) {
+      HostLog("main window: native layout failed; back to the Flutter shell");
+    }
     shell_active_ = false;
     page_active_ = false;
     HWND sidebar = std::exchange(sidebar_hwnd_, nullptr);

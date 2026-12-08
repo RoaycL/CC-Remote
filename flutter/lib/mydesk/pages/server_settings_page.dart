@@ -148,6 +148,7 @@ class _MenuIconButtonState extends State<_MenuIconButton> {
               children: [
                 MdOpenIcon(Icons.menu_rounded,
                     size: 18,
+                    strokeWidth: Platform.isWindows ? 1.5 : null,
                     color: Platform.isWindows
                         ? MdColors.textPrimary
                         : MdColors.textSecondary),
@@ -167,11 +168,11 @@ Future<void> showMdAbout(BuildContext context) async {
   // macOS: the standard About panel.
   if (Platform.isMacOS &&
       await mdNativeCall<bool>('aboutPanel', {
-        'name': mdAppName,
-        'version': version,
-        'credits': tr('基于 RustDesk 开源项目（AGPL-3.0）'),
-      }) ==
-      true) {
+            'name': mdAppName,
+            'version': version,
+            'credits': tr('基于 RustDesk 开源项目（AGPL-3.0）'),
+          }) ==
+          true) {
     return;
   }
   if (!context.mounted) return;
@@ -215,7 +216,8 @@ Future<void> showMdAbout(BuildContext context) async {
               if (Platform.isWindows) ...[
                 const SizedBox(height: 4),
                 const Text('MiSans © Xiaomi',
-                    style: TextStyle(fontSize: 11.5, color: MdColors.textMuted)),
+                    style:
+                        TextStyle(fontSize: 11.5, color: MdColors.textMuted)),
               ],
               const SizedBox(height: 18),
               SizedBox(
@@ -280,8 +282,7 @@ class MdServerSetupGate extends StatelessWidget {
                       children: [
                         if (!settings.loggedIn)
                           TextButton(
-                            onPressed:
-                                settings.busy ? null : () => mdLogin(),
+                            onPressed: settings.busy ? null : () => mdLogin(),
                             child: Text(tr('登录账号')),
                           ),
                         TextButton(

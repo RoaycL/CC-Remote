@@ -46,8 +46,7 @@ bool get _mac => Platform.isMacOS;
 Future<void> showMdSettings(BuildContext context,
     {MdSettingsTab tab = MdSettingsTab.general}) async {
   // macOS 11+ with the native shell: a real preferences window.
-  if (MdNativeSettings.available &&
-      await MdNativeSettings.open(context, tab)) {
+  if (MdNativeSettings.available && await MdNativeSettings.open(context, tab)) {
     return;
   }
   if (!context.mounted) return;
@@ -415,7 +414,7 @@ class _WinTabState extends State<_WinTab> {
                       color: sel || _hover
                           ? MdColors.textPrimary
                           : MdColors.textSecondary,
-                      fontWeight: sel ? FontWeight.w600 : FontWeight.w400))),
+                      fontWeight: FontWeight.w400))),
               const SizedBox(height: 7),
               AnimatedContainer(
                 duration: const Duration(milliseconds: 150),
@@ -1046,7 +1045,7 @@ class _Group extends StatelessWidget {
                 Text(header!,
                     style: mdWindowsUiWeight(TextStyle(
                         fontSize: _mac ? 13 : 14,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: _mac ? FontWeight.w600 : FontWeight.w400,
                         color: MdColors.textPrimary))),
               const Spacer(),
               if (trailingAction != null) trailingAction!,

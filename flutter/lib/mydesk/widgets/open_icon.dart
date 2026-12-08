@@ -1,13 +1,21 @@
+import 'dart:convert' show utf8;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_svg/flutter_svg.dart';
 
 /// MyDesk's licensed outline icons. Unmapped actions keep their existing glyph.
 class MdOpenIcon extends StatelessWidget {
-  const MdOpenIcon(this.icon, {super.key, this.size, this.color});
+  const MdOpenIcon(this.icon,
+      {super.key, this.size, this.color, this.strokeWidth});
 
   final IconData icon;
   final double? size;
   final Color? color;
+
+  /// Stroke width in the 24-unit viewBox (the assets use 2); null keeps it.
+  final double? strokeWidth;
 
   // IconData has value equality, so Dart rejects it as a const map key.
   static final _assets = Map<IconData, String>.unmodifiable({
@@ -79,8 +87,10 @@ class MdOpenIcon extends StatelessWidget {
     final dimension = size ?? theme.size ?? 24.0;
     final foreground = color ?? theme.color ?? Colors.black;
     final opacity = theme.opacity ?? 1.0;
-    return SvgPicture.asset(
-      'assets/mydesk_icons/$asset.svg',
+    final path = 'assets/mydesk_icons/$asset.svg';
+    final stroke = strokeWidth;
+    return SvgPicture(
+      stroke == null ? SvgAssetLoader(path) : _StrokeSvgLoader(path, stroke),
       width: dimension,
       height: dimension,
       colorFilter: ColorFilter.mode(
@@ -90,4 +100,31 @@ class MdOpenIcon extends StatelessWidget {
       excludeFromSemantics: true,
     );
   }
+}
+
+/// Loads an outline asset with its stroke-width replaced (cached per width).
+@immutable
+class _StrokeSvgLoader extends SvgLoader<ByteData> {
+  const _StrokeSvgLoader(this.assetName, this.strokeWidth);
+
+  final String assetName;
+  final double strokeWidth;
+
+  @override
+  Future<ByteData?> prepareMessage(BuildContext? context) =>
+      rootBundle.load(assetName);
+
+  @override
+  String provideSvg(ByteData? message) => utf8
+      .decode(Uint8List.sublistView(message!), allowMalformed: true)
+      .replaceAll('stroke-width="2"', 'stroke-width="$strokeWidth"');
+
+  @override
+  int get hashCode => Object.hash(assetName, strokeWidth);
+
+  @override
+  bool operator ==(Object other) =>
+      other is _StrokeSvgLoader &&
+      other.assetName == assetName &&
+      other.strokeWidth == strokeWidth;
 }

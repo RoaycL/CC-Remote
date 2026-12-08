@@ -303,7 +303,7 @@ MUXC::Border MakeKeycap(std::string_view key) {
   cap.Padding(MUX::Thickness{7, 2, 7, 2});
   cap.MinWidth(24.0);
   cap.VerticalAlignment(MUX::VerticalAlignment::Center);
-  auto tb = MakeText(key, 12.0, kWeightSemiBold, kColorTextPrimary);
+  auto tb = MakeText(key, 12.0, kWeightNormal, kColorTextPrimary);
   tb.HorizontalAlignment(MUX::HorizontalAlignment::Center);
   cap.Child(tb);
   return cap;
@@ -866,7 +866,7 @@ MUX::UIElement BuildGroup(const MdJsonValue& group, bool locked) {
     hdr.ColumnDefinitions().Append(c1);
 
     if (!header.empty()) {
-      auto h_tb = MakeText(header, 13.0, kWeightSemiBold, kColorTextSecondary);
+      auto h_tb = MakeText(header, 13.0, kWeightNormal, kColorTextSecondary);
       h_tb.VerticalAlignment(MUX::VerticalAlignment::Center);
       MUXC::Grid::SetColumn(h_tb, 0);
       hdr.Children().Append(h_tb);
@@ -985,7 +985,7 @@ void RebuildTabs(const MdJsonValue& state, std::string_view active_tab) {
     content.Children().Append(
         MakeIcon(symbol, 14.0, selected ? kColorAccent : kColorTextSecondary));
     content.Children().Append(
-        MakeText(label, 14.0, selected ? kWeightSemiBold : kWeightNormal,
+        MakeText(label, 14.0, kWeightNormal,
                  selected ? kColorTextPrimary : kColorTextSecondary));
     MUXC::Grid::SetRow(content, 0);
     inner.Children().Append(content);

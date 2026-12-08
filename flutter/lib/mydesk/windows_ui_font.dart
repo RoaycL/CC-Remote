@@ -38,13 +38,17 @@ ThemeData mdWindowsUiTheme(ThemeData theme) {
 
 // Flutter 3.24 selects a face with FontWeight, but needs the variable axis set
 // explicitly to render different weights from the single bundled face.
+// UU Windows uses Microsoft YaHei UI (Regular/Bold only) and MiSans reads
+// heavier at the same weight, so like the WinUI side (md_winui_internal.h)
+// Medium renders Regular and heavier weights one step lighter.
 TextStyle mdWindowsUiWeight(TextStyle style) {
   if (!_loaded) return style;
-  final weight = style.fontWeight ?? FontWeight.normal;
+  final weight =
+      (FontWeight.values.indexOf(style.fontWeight ?? FontWeight.normal) + 1) *
+          100;
+  final rendered = weight <= 500 ? 400 : weight - 100;
   return style.copyWith(
     fontFamily: _family,
-    fontVariations: [
-      FontVariation.weight((FontWeight.values.indexOf(weight) + 1) * 100.0)
-    ],
+    fontVariations: [FontVariation.weight(rendered.toDouble())],
   );
 }
