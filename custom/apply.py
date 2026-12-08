@@ -10786,6 +10786,41 @@ def patch_upstream_flutter_ui(overlay):
         overlay.literal(path, "Windows UI font and automatic transports in upstream Flutter UI", old, new)
 
 
+def patch_uu_default_shortcuts(overlay):
+    """UU Windows defaults: Ctrl+Alt+F toggles fullscreen and Ctrl+Alt+Right
+    switches to the next display until the user saves shortcut settings."""
+    rust = "src/keyboard/shortcuts.rs"
+    overlay.literal(
+        rust, "UU default shortcuts",
+        'const LOCAL_CONFIG_KEY: &str = "keyboard-shortcuts";\n',
+        'const LOCAL_CONFIG_KEY: &str = "keyboard-shortcuts";\n'
+        '// MYDESK: same JSON as kMdDefaultShortcutsRaw (flutter/lib/mydesk/remote/uu_shortcuts.dart).\n'
+        'const MYDESK_DEFAULT_SHORTCUTS: &str = r#"{"enabled":true,"pass_through":false,"bindings":['
+        '{"action":"toggle_fullscreen","mods":["primary","alt"],"key":"f"},'
+        '{"action":"switch_display_next","mods":["primary","alt"],"key":"arrow_right"}]}"#;\n')
+    overlay.literal(
+        rust, "UU default shortcuts",
+        "    let raw = hbb_common::config::LocalConfig::get_option(LOCAL_CONFIG_KEY);\n",
+        "    let mut raw = hbb_common::config::LocalConfig::get_option(LOCAL_CONFIG_KEY);\n"
+        "    // MYDESK: UU Windows shortcuts apply until the user saves their own.\n"
+        "    if raw.is_empty() && cfg!(windows) {\n"
+        "        raw = MYDESK_DEFAULT_SHORTCUTS.to_owned();\n"
+        "    }\n")
+    read = "bind.mainGetLocalOption(key: kShortcutLocalConfigKey)"
+    for path, imports, count in (
+        ("flutter/lib/models/shortcut_model.dart",
+         "import '../models/state_model.dart';\n", 3),
+        ("flutter/lib/common/widgets/keyboard_shortcuts/display.dart",
+         "import '../../../consts.dart';\nimport '../../../models/platform_model.dart';\n", 1),
+    ):
+        # display.dart used consts/platform_model only for the config read.
+        overlay.literal(
+            path, "UU default shortcuts", imports,
+            ("" if "display.dart" in path else imports)
+            + "import 'package:flutter_hbb/mydesk/remote/uu_shortcuts.dart';\n")
+        overlay.literal(path, "UU default shortcuts", read, "mdShortcutConfigRaw()", count)
+
+
 def patch_automatic_transports(overlay):
     common = "src/common.rs"
     client = "src/client.rs"
@@ -11016,6 +11051,7 @@ def main():
             patch_macos_remote_chrome(overlay)
             patch_automatic_transports(overlay)
             patch_upstream_flutter_ui(overlay)
+            patch_uu_default_shortcuts(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

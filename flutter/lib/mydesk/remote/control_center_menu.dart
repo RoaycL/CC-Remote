@@ -161,12 +161,18 @@ const _sep = _Sep();
 
 /// Separator: Windows 1 px full-width #EFEFEF; macOS an 11 px row with a
 /// 1 px black 10% line from the text column (31 px) to 17 px from the edge.
+/// The menu panel lays children out start-aligned, so the line must ask for
+/// the full width or it collapses to nothing.
 final Widget _sepWidget = _mac
     ? const Padding(
         padding: EdgeInsets.fromLTRB(31, 5, 17, 5),
-        child: SizedBox(height: 1, child: ColoredBox(color: Color(0x1a000000))),
+        child: SizedBox(
+            width: double.infinity,
+            height: 1,
+            child: ColoredBox(color: Color(0x1a000000))),
       )
     : const SizedBox(
+        width: double.infinity,
         height: 1,
         child: ColoredBox(color: Color(0xffefefef)),
       );
@@ -845,11 +851,13 @@ class _SessionMenu {
           _submenu(tr('缩放'), Icons.zoom_in, _scale(views, window, scale)),
         ],
       ),
-      if (pi.displays.length > 1 && myDeskCanSwitchDisplay(ffi))
+      // UU Windows lists 切换下一个屏幕 (Ctrl+Alt+→) even for one display.
+      if ((!_mac || pi.displays.length > 1) && myDeskCanSwitchDisplay(ffi))
         _item(
           tr('切换下一个屏幕'),
           icon: Icons.skip_next,
           hint: _shortcutHint(kShortcutActionSwitchDisplayNext),
+          // A single display makes this a no-op (switchDisplayBy).
           onPressed: () =>
               ffi.shortcutModel.onTriggered(kShortcutActionSwitchDisplayNext),
         ),

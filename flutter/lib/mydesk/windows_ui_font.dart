@@ -16,8 +16,9 @@ ThemeData mdWindowsUiTheme(ThemeData theme) {
   if (!_loaded) return theme;
   final tooltip = theme.tooltipTheme.textStyle;
   return theme.copyWith(
-    textTheme: theme.textTheme.apply(fontFamily: _family),
-    primaryTextTheme: theme.primaryTextTheme.apply(fontFamily: _family),
+    textTheme: _yaheiWeights(theme.textTheme.apply(fontFamily: _family)),
+    primaryTextTheme:
+        _yaheiWeights(theme.primaryTextTheme.apply(fontFamily: _family)),
     tooltipTheme: tooltip == null
         ? theme.tooltipTheme
         : theme.tooltipTheme.copyWith(textStyle: mdWindowsUiWeight(tooltip)),
@@ -37,3 +38,26 @@ TextStyle mdWindowsUiWeight(TextStyle style) {
         : FontWeight.w700,
   );
 }
+
+TextStyle? _yaheiWeight(TextStyle? style) =>
+    style == null ? null : mdWindowsUiWeight(style);
+
+// Theme text (buttons, dialogs, menus) gets the same two-weight mapping, so
+// no Windows text asks YaHei for a Medium or SemiBold it does not have.
+TextTheme _yaheiWeights(TextTheme t) => t.copyWith(
+      displayLarge: _yaheiWeight(t.displayLarge),
+      displayMedium: _yaheiWeight(t.displayMedium),
+      displaySmall: _yaheiWeight(t.displaySmall),
+      headlineLarge: _yaheiWeight(t.headlineLarge),
+      headlineMedium: _yaheiWeight(t.headlineMedium),
+      headlineSmall: _yaheiWeight(t.headlineSmall),
+      titleLarge: _yaheiWeight(t.titleLarge),
+      titleMedium: _yaheiWeight(t.titleMedium),
+      titleSmall: _yaheiWeight(t.titleSmall),
+      bodyLarge: _yaheiWeight(t.bodyLarge),
+      bodyMedium: _yaheiWeight(t.bodyMedium),
+      bodySmall: _yaheiWeight(t.bodySmall),
+      labelLarge: _yaheiWeight(t.labelLarge),
+      labelMedium: _yaheiWeight(t.labelMedium),
+      labelSmall: _yaheiWeight(t.labelSmall),
+    );
