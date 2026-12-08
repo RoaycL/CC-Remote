@@ -1008,6 +1008,9 @@ def patch_icons(overlay):
             raise PatchError(f"custom/icons/{filename}: expected a {size}×{size} PNG")
         sources[filename] = data
     overlay.asset("flutter/assets/icon.png", sources["icon-1024.png"])
+    # The Windows title bar shows UU's Windows-style logo (no rounded body).
+    overlay.asset("flutter/assets/icon-windows.png",
+                  (base / "png/win-icon-256.png").read_bytes())
     overlay.asset("flutter/assets/icon.svg", (base / "icon.svg").read_bytes(),
                   "4d6ecc2b45571382576049095435f41576c02e895b8766ef3f300623c35b3488")
     overlay.asset("res/mac-tray-dark-x2.png", sources["mac-tray-dark-x2.png"],
@@ -1384,7 +1387,9 @@ def patch_windows(overlay, brand):
         f'.join("{slug}-sciter");\n    let dst = dir.join("{name}.exe");',
     )
 
-    images = resize_brand_pngs((16, 24, 32, 48, 64, 128, 256))
+    # UU Remote's Windows icons: the logo alone on transparency (make_icons.sh).
+    images = {size: (ROOT / f"custom/icons/png/win-icon-{size}.png").read_bytes()
+              for size in (16, 24, 32, 48)}
     icon = (ROOT / "custom/icons/app_icon.ico").read_bytes()
     if icon[:4] != b"\x00\x00\x01\x00":
         raise PatchError("custom/icons/app_icon.ico: not an ICO file")

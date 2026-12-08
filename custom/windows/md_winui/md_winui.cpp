@@ -535,7 +535,7 @@ void TryLoadBrandAppIcon() {
     return;
   }
   std::wstring icon_path =
-      dir.substr(0, slash + 1) + L"data\\flutter_assets\\assets\\icon.png";
+      dir.substr(0, slash + 1) + L"data\\flutter_assets\\assets\\icon-windows.png";
   HANDLE file = CreateFileW(icon_path.c_str(), GENERIC_READ,
                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);

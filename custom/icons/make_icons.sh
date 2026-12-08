@@ -2,6 +2,8 @@
 # Rebuild the app icons from logo-source-1024.png (the brand package's
 # white-background master): UU Remote's shape, a white superellipse body
 # (848 px at 88 px in a 1024 px canvas) with a soft shadow and hairline edge.
+# Windows follows UU Remote's Windows icon instead: no body, the logo on a
+# transparent background filling the canvas (png/win-icon-*.png, app_icon.ico).
 # Needs ImageMagick (magick) and macOS iconutil.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -36,10 +38,23 @@ for size in 16 32 128 256 512; do
   magick icon-1024.png -filter Lanczos -resize ${double}x${double} -depth 8 "$set/icon_${size}x${size}@2x.png"
 done
 iconutil -c icns "$set" -o AppIcon.icns
+# Windows: alpha from the white background, colors un-blended from white.
+magick logo-source-1024.png -fx "min(1,(1-min(r,min(g,b)))/0.92)" -colorspace gray "$tmp/alpha.png"
+trim=$(magick "$tmp/alpha.png" -threshold 50% -format "%@" info:)
+magick logo-source-1024.png "$tmp/alpha.png" -fx "v.r<0.004 ? 1 : 1-(1-u)/v.r" \
+  -crop "$trim" +repage "$tmp/colors.png"
+magick "$tmp/alpha.png" -crop "$trim" +repage "$tmp/cut-alpha.png"
+magick "$tmp/colors.png" "$tmp/cut-alpha.png" -alpha off -compose CopyOpacity -composite \
+  -compose Over -background none -gravity center -resize 1016x1016 -extent 1024x1024 \
+  -depth 8 -define png:color-type=6 "$tmp/win-1024.png"
+for size in 16 24 32 48 64 128 256; do
+  magick "$tmp/win-1024.png" -filter Lanczos -resize ${size}x${size} -depth 8 \
+    -define png:color-type=6 png/win-icon-$size.png
+done
 python3 - <<'PY'
 import struct
 sizes = (16, 24, 32, 48, 64, 128, 256)
-images = [open(f"png/icon-{s}.png", "rb").read() for s in sizes]
+images = [open(f"png/win-icon-{s}.png", "rb").read() for s in sizes]
 offset = 6 + 16 * len(images)
 out = [struct.pack("<HHH", 0, 1, len(images))]
 for size, data in zip(sizes, images):

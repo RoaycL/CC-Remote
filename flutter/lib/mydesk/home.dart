@@ -343,7 +343,7 @@ class _WinBrand extends StatelessWidget {
       height: 48,
       child: Row(children: [
         const SizedBox(width: 17),
-        Image.asset('assets/icon.png', width: 16, height: 16),
+        Image.asset('assets/icon-windows.png', width: 16, height: 16),
         const SizedBox(width: 11),
         Text(mdAppName,
             style: mdWindowsUiWeight(const TextStyle(
