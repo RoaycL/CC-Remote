@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import struct
 import subprocess
@@ -1015,70 +1014,18 @@ def patch_icons(overlay):
                   "9cdb04fa68095414b536eb819314a1e018050a7f5ebd9e03771951946c525652")
     overlay.asset("res/mac-tray-light-x2.png", sources["mac-tray-light-x2.png"],
                   "19538515700f63b5a5d5c75d7c1f0dc25253cea37f71f8671be80d25f0839f76")
-    if sys.platform == "darwin":
-        missing = [tool for tool in ("sips", "iconutil") if not shutil.which(tool)]
-        if missing:
-            raise PatchError(f"{MACOS}/Runner/AppIcon.icns: missing macOS tools: {', '.join(missing)}")
-        overlay.asset(f"{MACOS}/Runner/AppIcon.icns", build_icns(base / "icon-1024.png"),
-                      "41800c48c9c4274477df43caff519219fc156414af7f13790ac347dfdf2a790f")
-    else:
-        print(f"{MACOS}/Runner/AppIcon.icns: skipped (macOS only)")
-
-
-def build_icns(png):
-    types = {
-        16: (b"icp4", b"ic11"), 32: (b"icp5", b"ic12"), 128: (b"ic07", b"ic13"),
-        256: (b"ic08", b"ic14"), 512: (b"ic09", b"ic10"),
-    }
-    with tempfile.TemporaryDirectory(prefix="mydesk-icon-") as temporary:
-        iconset = Path(temporary) / "AppIcon.iconset"
-        iconset.mkdir()
-        images = []
-        for size, variants in types.items():
-            for scale, kind in enumerate(variants, start=1):
-                pixels = str(size * scale)
-                suffix = "@2x" if scale == 2 else ""
-                output = iconset / f"icon_{size}x{size}{suffix}.png"
-                if pixels == "1024":
-                    output.write_bytes(png.read_bytes())
-                else:
-                    run_icon_tool("sips", "-z", pixels, pixels, str(png), "--out", str(output))
-                images.append((kind, output))
-        icns = iconset.with_suffix(".icns")
-        conversion = subprocess.run(
-            ["iconutil", "-c", "icns", str(iconset), "-o", str(icns)],
-            capture_output=True,
-        )
-        if conversion.returncode:
-            # Restricted macOS sessions can fail to compile even a valid iconset.
-            # Package the same PNG representations and ask iconutil to decode them.
-            chunks = []
-            for kind, image in images:
-                data = image.read_bytes()
-                chunks.append(struct.pack(">4sI", kind, len(data) + 8) + data)
-            payload = b"".join(chunks)
-            icns.write_bytes(struct.pack(">4sI", b"icns", len(payload) + 8) + payload)
-            decoded = Path(temporary) / "Decoded.iconset"
-            run_icon_tool("iconutil", "-c", "iconset", str(icns), "-o", str(decoded))
-            for _, image in images:
-                if not (decoded / image.name).is_file():
-                    raise PatchError(f"{MACOS}/Runner/AppIcon.icns: missing {image.name} after conversion")
-            print("iconutil could not encode the iconset. Used PNG representations verified by iconutil.",
-                  file=sys.stderr)
-        data = icns.read_bytes()
-        if data[:4] != b"icns":
-            raise PatchError(f"{MACOS}/Runner/AppIcon.icns: iconutil did not produce an ICNS")
-        return data
-
-
-def run_icon_tool(tool, *args):
-    try:
-        subprocess.run([tool, *args], check=True, stdout=subprocess.DEVNULL)
-    except (OSError, subprocess.CalledProcessError) as error:
-        raise PatchError(f"{MACOS}/Runner/AppIcon.icns: {tool} failed ({error})") from None
+    icns = (base / "AppIcon.icns").read_bytes()
+    if icns[:4] != b"icns":
+        raise PatchError("custom/icons/AppIcon.icns: not an ICNS file")
+    overlay.asset(f"{MACOS}/Runner/AppIcon.icns", icns,
+                  "41800c48c9c4274477df43caff519219fc156414af7f13790ac347dfdf2a790f")
 
 
 def resize_brand_pngs(sizes):
+    # Hand-exported sizes from the brand package win over resampling.
+    exported = {size: ROOT / f"custom/icons/png/icon-{size}.png" for size in sizes}
+    if all(path.is_file() for path in exported.values()):
+        return {size: path.read_bytes() for size, path in exported.items()}
     png = ROOT / "custom/icons/icon-1024.png"
     if sys.platform != "darwin":
         return resize_png_portably(png, sizes)
@@ -1438,7 +1385,9 @@ def patch_windows(overlay, brand):
     )
 
     images = resize_brand_pngs((16, 24, 32, 48, 64, 128, 256))
-    icon = build_ico(images)
+    icon = (ROOT / "custom/icons/app_icon.ico").read_bytes()
+    if icon[:4] != b"\x00\x00\x01\x00":
+        raise PatchError("custom/icons/app_icon.ico: not an ICO file")
     overlay.asset(f"{runner}/resources/app_icon.ico", icon,
                   "4df7655c74f6027bed31b266d69e6dbcf12f075ff0b0a316a2a5fe6f05c53edc")
     overlay.asset("res/icon.ico", icon,
