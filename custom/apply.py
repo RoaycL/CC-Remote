@@ -7304,6 +7304,9 @@ pub fn dispatch_cc_update_worker(args: &[String]) {{
         std::process::exit(0);
     }}
 }}''')
+    anchor = '    if let Err(err) = crate::ipc::start("_service") {\n'
+    overlay.literal(macos, "restart the daemon after a manual bundle swap", anchor,
+                    "    silent_update::watch_replaced_service(); // MYDESK\n" + anchor)
     anchor = "    update_me_from_app_dir(app_dir)\n}"
     overlay.literal(macos, "try the root service for bare macOS --update", anchor,
                     "    if silent_update::try_app(Path::new(&app_dir))? {\n"

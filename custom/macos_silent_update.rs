@@ -713,3 +713,54 @@ mod gui_restart_tests {
         reader.join().unwrap();
     }
 }
+
+/// The LaunchDaemon notices when its bundle was replaced outside the updater
+/// (a manual drag from the disk image) and exits once the new service binary
+/// has settled, so launchd (KeepAlive) starts the new build without a
+/// password. The update lock keeps it from racing an in-place update.
+pub(crate) fn watch_replaced_service() {
+    const CHECK: Duration = Duration::from_secs(10);
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let path = service(&installed());
+    let identity = |path: &Path| {
+        fs::metadata(path)
+            .ok()
+            .filter(|meta| meta.is_file() && meta.mode() & 0o100 != 0)
+            .map(|meta| (meta.dev(), meta.ino()))
+    };
+    let Some(started) = identity(&path) else {
+        return;
+    };
+    if std::env::current_exe().ok().as_deref() != Some(path.as_path()) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("md-service-replaced".into())
+        .spawn(move || {
+            let state = Path::new("/private/var/db").join(format!("{FULL_NAME}.update"));
+            let mut pending = None;
+            loop {
+                std::thread::sleep(CHECK);
+                let current = identity(&path);
+                if current.is_none() || current == Some(started) {
+                    pending = None;
+                    continue;
+                }
+                // Wait one more check so a copy in progress has finished.
+                if pending != current {
+                    pending = current;
+                    continue;
+                }
+                match obtain_lock(&state) {
+                    Ok(Some(_lock)) => {
+                        log::info!("Service binary was replaced; exiting so launchd starts the new build");
+                        std::process::exit(0);
+                    }
+                    Ok(None) => {}
+                    Err(err) => log::warn!("Replaced service could not take the update lock: {err:#}"),
+                }
+            }
+        });
+}
