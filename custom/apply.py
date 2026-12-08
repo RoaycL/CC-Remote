@@ -3902,9 +3902,9 @@ def patch_updater(overlay):
                     'Impersonate="no" Execute="rollback" Return="ignore" BinaryRef="Custom_Actions_Dll"/>\n'
                     '\t\t<CustomAction Id="CreateStartService" DllEntry=')
     actions = "res/msi/CustomActions/CustomActions.cpp"
-    overlay.literal(actions, "synchronous MSI updater service action",
-                    "UINT __stdcall CreateStartService(__in MSIHANDLE hInstall)",
-                    """static bool ChangeCcUpdateService(LPCWSTR name, LPCWSTR binary, LPCWSTR display, bool start)
+    # v1 polled once a second; the update path waits on stop and start, so
+    # poll every 100 ms (same 30 s budget) to relaunch the new build sooner.
+    service_wait_v1 = """static bool ChangeCcUpdateService(LPCWSTR name, LPCWSTR binary, LPCWSTR display, bool start)
 {
     for (int attempt = 0; attempt < 30; ++attempt) {
         SERVICE_STATUS_PROCESS status = {};
@@ -3932,7 +3932,16 @@ def patch_updater(overlay):
     return false;
 }
 
-UINT __stdcall CreateStartService(__in MSIHANDLE hInstall)""")
+UINT __stdcall CreateStartService(__in MSIHANDLE hInstall)"""
+    service_wait = service_wait_v1.replace(
+        "    for (int attempt = 0; attempt < 30; ++attempt) {",
+        "    for (int attempt = 0; attempt < 300; ++attempt) {").replace(
+        "        Sleep(1000);\n    }\n    WcaLog(LOGMSG_STANDARD, \"Timed out waiting for CC update service",
+        "        Sleep(100);\n    }\n    WcaLog(LOGMSG_STANDARD, \"Timed out waiting for CC update service")
+    assert service_wait != service_wait_v1
+    overlay.literal(actions, "synchronous MSI updater service action",
+                    "UINT __stdcall CreateStartService(__in MSIHANDLE hInstall)",
+                    service_wait, previous=service_wait_v1)
     overlay.literal(actions, "route checked MSI update and rollback service actions",
                     "    if (MyCreateServiceW(svcName, szSvcDisplayName, svcBinary)) {",
                     """    if (svcName[0] == L'+' || svcName[0] == L'-') {

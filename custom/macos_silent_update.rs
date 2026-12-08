@@ -334,11 +334,14 @@ pub(crate) fn try_dmg(dmg: &str, confirmed: bool) -> ResultType<bool> {
     if !available() {
         return Ok(false);
     }
+    let started = Instant::now();
     let stage = (|| {
         let mount = super::attach_dmg(dmg)?;
+        log::info!("macOS silent update: disk image attached in {:?}", started.elapsed());
         let source = Path::new(mount.mount_point()).join(format!("{APP_NAME}.app"));
         stage_user_bundle(&source)
     })();
+    log::info!("macOS silent update: bundle staged in {:?}", started.elapsed());
     let stage = match stage {
         Ok(stage) => stage,
         Err(err) => {
@@ -346,7 +349,13 @@ pub(crate) fn try_dmg(dmg: &str, confirmed: bool) -> ResultType<bool> {
             return Ok(false);
         }
     };
-    request_install(&stage.0.join(format!("{APP_NAME}.app")), !confirmed)
+    let result = request_install(&stage.0.join(format!("{APP_NAME}.app")), !confirmed);
+    log::info!(
+        "macOS silent update: service install answered {:?} after {:?}",
+        result.as_ref().map_err(|err| err.to_string()),
+        started.elapsed()
+    );
+    result
 }
 
 const OPEN_AFTER_EXIT: &str = r#"while IFS= read -r ignored; do :; done; exec "$@""#;

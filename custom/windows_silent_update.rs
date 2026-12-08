@@ -265,6 +265,8 @@ fn prepare(
         .env("CC_UPDATE_SERVICE", crate::get_app_name())
         .env("CC_UPDATE_EXE", &installed_exe)
         .env("CC_UPDATE_RESULT", stage.path.join(RESULT))
+        // Per-action timestamps of the last silent update, to see what is slow.
+        .env("CC_UPDATE_MSI_LOG", msi_log_path())
         .env("CC_UPDATE_PRINTER", if install_printer { "1" } else { "0" })
         .stdin(Stdio::piped())
         .spawn()
@@ -363,6 +365,13 @@ fn open_cached_msi(console: u32, peer: u32, filename: &str, size: u64) -> Option
         }
     }
     None
+}
+
+/// Overwritten by each silent update; lives in the service's log folder.
+fn msi_log_path() -> PathBuf {
+    let dir = hbb_common::config::Config::log_path();
+    let _ = fs::create_dir_all(&dir);
+    dir.join("msi-update.log")
 }
 
 fn printer_installed() -> bool {
@@ -984,10 +993,12 @@ try {
     $start.CreateNoWindow = $true
     $start.Arguments = '/i "' + $env:CC_UPDATE_MSI + '" /qn LAUNCH_TRAY_APP=N CC_KEEP_SERVICE=1 REBOOT=ReallySuppress /norestart'
     if ($env:CC_UPDATE_PRINTER -eq '0') { $start.Arguments += ' INSTALLPRINTER=0' }
+    if ($env:CC_UPDATE_MSI_LOG) { $start.Arguments += ' /l* "' + $env:CC_UPDATE_MSI_LOG + '"' }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     $msi = [Diagnostics.Process]::Start($start)
     $msi.WaitForExit()
     $code = $msi.ExitCode
-    [IO.File]::WriteAllText($env:CC_UPDATE_RESULT, "msiexec exit code: $code")
+    [IO.File]::WriteAllText($env:CC_UPDATE_RESULT, "msiexec exit code: $code, $($clock.ElapsedMilliseconds) ms")
     if ($code -notin 0, 1641, 3010) {
         # The old MSI's stop/delete action can leave the service missing after rollback.
         if ([IO.File]::Exists($env:CC_UPDATE_EXE)) { Restore-Service }
