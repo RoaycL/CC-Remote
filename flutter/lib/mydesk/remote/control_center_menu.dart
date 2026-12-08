@@ -888,7 +888,11 @@ class _SessionMenu {
         display == null ? <_Node>[] : _resolutions(displayIndex, display);
     return [
       _submenu(
-        display == null ? tr('显示屏') : myDeskDisplayLabel(displayIndex, display),
+        // UU Mac (Control.Menu.switchScreen) shows a bare 显示屏 here, which
+        // keeps the native menu as narrow as UU's.
+        display == null || _mac
+            ? tr('显示屏')
+            : myDeskDisplayLabel(displayIndex, display),
         Icons.monitor_outlined,
         // UU: resolutions live inside the display submenu, then zoom.
         [
