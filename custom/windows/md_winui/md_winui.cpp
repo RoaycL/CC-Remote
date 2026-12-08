@@ -1757,10 +1757,54 @@ void DetachIslands() {
 
 namespace md_winui_internal {
 
+// Also appended to the host's %APPDATA%\<exe name>\log\md_winui.log, so a
+// failure reason (e.g. the HRESULT of md_winui_init) reaches the user's log.
+static void AppendToHostLog(const char* message) {
+  wchar_t appdata[MAX_PATH];
+  DWORD len = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
+  wchar_t exe[MAX_PATH];
+  DWORD exe_len = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  if (len == 0 || len >= MAX_PATH || exe_len == 0 || exe_len >= MAX_PATH) {
+    return;
+  }
+  std::wstring name(exe, exe_len);
+  size_t slash = name.find_last_of(L"\\/");
+  if (slash != std::wstring::npos) name.erase(0, slash + 1);
+  size_t dot = name.find_last_of(L'.');
+  if (dot != std::wstring::npos) name.erase(dot);
+  if (name.empty()) return;
+  std::wstring dir = std::wstring(appdata, len) + L"\\" + name;
+  CreateDirectoryW(dir.c_str(), nullptr);
+  dir += L"\\log";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  HANDLE file = CreateFileW((dir + L"\\md_winui.log").c_str(), FILE_APPEND_DATA,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return;
+  SYSTEMTIME now{};
+  GetLocalTime(&now);
+  char line[640];
+  int n = std::snprintf(line, sizeof(line),
+                        "%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu dll: %s\r\n",
+                        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
+                        now.wSecond, now.wMilliseconds,
+                        static_cast<unsigned long>(GetCurrentProcessId()), message);
+  if (n > 0) {
+    DWORD written = 0;
+    WriteFile(file, line,
+              static_cast<DWORD>(n < static_cast<int>(sizeof(line))
+                                     ? n
+                                     : sizeof(line) - 1),
+              &written, nullptr);
+  }
+  CloseHandle(file);
+}
+
 void LogDebug(const char* message) {
   OutputDebugStringA("md_winui: ");
   OutputDebugStringA(message);
   OutputDebugStringA("\n");
+  AppendToHostLog(message);
 }
 
 void LogHresult(const char* context, HRESULT hr) {
