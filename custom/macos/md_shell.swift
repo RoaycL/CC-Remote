@@ -1155,10 +1155,11 @@ private final class MdToolCluster: NSView {
     weak var shell: MdShellController?
     private let surface: NSView
     private let content = MdFlippedView()
-    private var buttons: [NSButton] = []
+    private var buttons: [MdCircleToolButton] = []
     private var items: [[String: Any]] = []
-    private static let button = NSSize(width: 36, height: 28)
-    private static let gap: CGFloat = 8
+    // UU: round hover/press spots inside the 38-high capsule.
+    private static let button = NSSize(width: 32, height: 32)
+    private static let gap: CGFloat = 12
 
     override init(frame: NSRect) {
         if let type = NSClassFromString("NSGlassEffectView") as? NSView.Type {
@@ -1179,7 +1180,7 @@ private final class MdToolCluster: NSView {
 
     override var fittingSize: NSSize {
         let n = CGFloat(items.count)
-        return NSSize(width: n * Self.button.width + max(0, n - 1) * Self.gap + 2, height: 38)
+        return NSSize(width: n * Self.button.width + max(0, n - 1) * Self.gap + 6, height: 38)
     }
 
     func set(_ items: [[String: Any]]) {
@@ -1188,10 +1189,7 @@ private final class MdToolCluster: NSView {
         if buttons.count != items.count {
             buttons.forEach { $0.removeFromSuperview() }
             buttons = items.indices.map { index in
-                let button = NSButton(frame: .zero)
-                button.bezelStyle = .recessed
-                button.showsBorderOnlyWhileMouseInside = true
-                button.imagePosition = .imageOnly
+                let button = MdCircleToolButton(frame: .zero)
                 button.target = self
                 button.action = #selector(clicked(_:))
                 button.tag = index
@@ -1221,7 +1219,7 @@ private final class MdToolCluster: NSView {
         }
         let size = Self.button
         for (index, button) in buttons.enumerated() {
-            button.frame = NSRect(x: 1 + CGFloat(index) * (size.width + Self.gap),
+            button.frame = NSRect(x: 3 + CGFloat(index) * (size.width + Self.gap),
                                   y: ((bounds.height - size.height) / 2).rounded(),
                                   width: size.width, height: size.height)
         }
@@ -1248,18 +1246,62 @@ private final class MdToolCluster: NSView {
         button.layer?.addSublayer(dot)
     }
 
-    @objc private func clicked(_ sender: NSButton) {
+    @objc private func clicked(_ sender: MdCircleToolButton) {
         guard sender.tag < items.count, shell?.blocked == false else { return }
         let item = items[sender.tag]
         let id = item["id"] as? String ?? ""
         if let menu = item["menu"] as? [[String: Any]] {
             DispatchQueue.main.async { [weak self] in
+                // UU keeps the dark spot while the button's menu is open.
+                sender.held = true
+                defer { sender.held = false }
                 guard let chosen = MdNativeMenu.popUp(menu, below: sender, alignLeft: false) else { return }
                 self?.shell?.send("tool", id, chosen)
             }
         } else {
             shell?.send("tool", id)
         }
+    }
+}
+
+/// Toolbar capsule button: a borderless glyph with UU's round spot behind it,
+/// black 6% on hover (BG_Hover) and 16% pressed or with its menu open
+/// (color-view-mode-toolbar-pressed).
+private final class MdCircleToolButton: NSButton {
+    private var hovering = false { didSet { updateSpot() } }
+    var held = false { didSet { updateSpot() } }
+    override var isHighlighted: Bool { didSet { updateSpot() } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBordered = false
+        title = ""
+        imagePosition = .imageOnly
+        imageScaling = .scaleNone
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = min(bounds.width, bounds.height) / 2
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds,
+                                       options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    private func updateSpot() {
+        let alpha: CGFloat = held || isHighlighted ? 0.16 : (hovering ? 0.06 : 0)
+        layer?.backgroundColor = NSColor(white: 0, alpha: alpha).cgColor
     }
 }
 
