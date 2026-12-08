@@ -14,6 +14,31 @@ import '../wake/wake_model.dart' show mdWakeApiAllowed;
 
 typedef _Account = ({Uri server, String token});
 
+const _selfCloseKey = 'md-self-disconnect';
+const _selfCloseWindow = Duration(seconds: 20);
+
+/// The text the host sends when it ends a session on request.
+const _closedByPeer = 'Closed manually by the peer';
+
+/// This device asked the server to end its own sessions to [deviceId]
+/// (「断开远控」 on the device page): its session windows close quietly
+/// instead of reporting that the peer closed them.
+void _markSelfDisconnect(String deviceId) => bind.mainSetLocalOption(
+    key: _selfCloseKey,
+    value: '$deviceId|${DateTime.now().millisecondsSinceEpoch}');
+
+/// Session windows (separate engines) read the mark through the shared
+/// local config. Called from the upstream msgbox handler (custom/apply.py).
+bool mdSelfRequestedClose(String peerId, Object? text) {
+  if (text != _closedByPeer || peerId.isEmpty) return false;
+  final mark = bind.mainGetLocalOption(key: _selfCloseKey).split('|');
+  if (mark.length != 2 || mark[0] != peerId) return false;
+  final at = int.tryParse(mark[1]);
+  if (at == null) return false;
+  final age = DateTime.now().millisecondsSinceEpoch - at;
+  return age >= 0 && age < _selfCloseWindow.inMilliseconds;
+}
+
 class MdRemoteSession {
   const MdRemoteSession({
     required this.id,
@@ -215,6 +240,13 @@ class MdRemoteSessions extends ChangeNotifier {
 
   Future<bool> disconnect(String deviceId, {String? sessionId}) async {
     if (!_available || deviceId.isEmpty) return false;
+    final selfId = MdDevices.instance.selfId;
+    if (selfId.isNotEmpty &&
+        sessionsOf(deviceId).any((s) =>
+            s.controllerId == selfId &&
+            (sessionId == null || s.id == sessionId))) {
+      _markSelfDisconnect(deviceId);
+    }
     try {
       final account = await _account();
       if (account == null) return false;

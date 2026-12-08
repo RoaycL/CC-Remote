@@ -8349,6 +8349,20 @@ def patch_connecting_card(overlay):
 
 def patch_windows_session_dialogs(overlay):
     model = "flutter/lib/models/model.dart"
+    imp = "import 'package:tuple/tuple.dart';\n"
+    overlay.literal(
+        model, "MyDesk self-requested session close import", imp,
+        imp + "import 'package:flutter_hbb/mydesk/remote_sessions/remote_sessions.dart' show mdSelfRequestedClose;\n",
+    )
+    anchor = "    final text = evt['text'];\n"
+    overlay.literal(
+        model, "Close quietly when this device ended its own session", anchor,
+        anchor +
+        "    if (mdSelfRequestedClose(peerId, text)) { // MYDESK\n"
+        "      closeConnection(id: peerId);\n"
+        "      return;\n"
+        "    }\n",
+    )
     anchor = ("    final link = evt['link'];\n\n"
               "    // The peer-gone detector reconnects")
     overlay.literal(
