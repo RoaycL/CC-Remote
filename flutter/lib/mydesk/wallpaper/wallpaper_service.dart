@@ -12,6 +12,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../devices.dart' show MdDevices;
+import '../devices/device_actions.dart' show mdPeerOnline;
+
 const _shareOption = 'mydesk-share-wallpaper';
 const _captureInterval = Duration(minutes: 2);
 const _refreshInterval = Duration(minutes: 5);
@@ -223,6 +226,10 @@ class MdWallpapers extends ChangeNotifier {
         _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
           if (!_isCurrent(session)) return;
           for (final entry in session.remote.entries) {
+            // An offline device cannot have changed its wallpaper; keep the
+            // cached one until it is back online.
+            final peer = MdDevices.instance.byId(entry.key);
+            if (peer != null && !mdPeerOnline(peer)) continue;
             _scheduleRemote(session, entry.key, entry.value);
           }
         });

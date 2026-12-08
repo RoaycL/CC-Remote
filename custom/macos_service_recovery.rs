@@ -634,7 +634,7 @@ pub(crate) async fn quit_agent(stream: &mut ipc::Connection) {
     if let Err(err) = stream.send(&Data::MyDeskAgentQuit).await {
         log::warn!("Could not acknowledge macOS worker quit: {err:#}");
     }
-    std::process::exit(0);
+    crate::md_presence::exit_after_quit();
 }
 
 // Clients upgraded from the old Quit flow may have both jobs booted out.

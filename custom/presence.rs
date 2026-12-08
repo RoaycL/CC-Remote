@@ -22,30 +22,55 @@ pub(crate) fn quitting() -> bool {
 pub(crate) async fn announce_quit() {
     QUITTING.store(true, Ordering::Release);
     let token = crate::md_account_gate::token();
-    let Some(key) = auth::Key::from_slice(&crate::md_same_account::registration_binding(&token))
-    else {
-        return;
+    let key = auth::Key::from_slice(&crate::md_same_account::registration_binding(&token));
+    // Without the registration key only the session report can be withdrawn.
+    let hosts = if key.is_some() {
+        Config::get_rendezvous_servers()
+    } else {
+        Vec::new()
     };
-    let hosts = Config::get_rendezvous_servers();
     let id = Config::get_id();
     let _ = timeout(
         Duration::from_millis(750),
-        hbb_common::futures::future::join_all(
-            hosts
-                .iter()
-                .filter(|host| crate::md_account_gate::configured(host))
-                .map(|host| {
-                    let id = &id;
-                    let key = &key;
-                    async move {
-                        if let Err(err) = send_offline(host, id, key).await {
-                            hbb_common::log::debug!("Could not announce host offline: {err}");
+        hbb_common::futures::future::join(
+            withdraw_sessions(),
+            hbb_common::futures::future::join_all(
+                hosts
+                    .iter()
+                    .filter(|host| crate::md_account_gate::configured(host))
+                    .map(|host| {
+                        let id = &id;
+                        let key = key.as_ref();
+                        async move {
+                            let Some(key) = key else { return };
+                            if let Err(err) = send_offline(host, id, key).await {
+                                hbb_common::log::debug!("Could not announce host offline: {err}");
+                            }
                         }
-                    }
-                }),
+                    }),
+            ),
         ),
     )
     .await;
+}
+
+async fn withdraw_sessions() {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    crate::md_wake::clear_remote_sessions_on_quit().await;
+}
+
+/// Exit after a user-requested quit. Static destructors run by a normal exit
+/// can block while capture and network threads still hold their locks; the
+/// host must not keep serving (or reporting 被控中) once it announced offline.
+pub(crate) fn exit_after_quit() -> ! {
+    let _ = std::thread::Builder::new()
+        .name("md-quit-watchdog".into())
+        .spawn(|| {
+            std::thread::sleep(Duration::from_millis(1500));
+            hbb_common::log::warn!("Quit did not finish in time; terminating");
+            terminate_now()
+        });
+    std::process::exit(0)
 }
 
 async fn send_offline(host: &str, id: &str, key: &auth::Key) -> ResultType<()> {
@@ -78,4 +103,21 @@ async fn send_offline(host: &str, id: &str, key: &auth::Key) -> ResultType<()> {
         bail!("The rendezvous server did not accept the offline notification");
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn terminate_now() -> ! {
+    unsafe { hbb_common::libc::_exit(0) }
+}
+
+#[cfg(windows)]
+fn terminate_now() -> ! {
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+    }
+    unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    loop {
+        std::thread::park();
+    }
 }

@@ -19,6 +19,32 @@ const HEARTBEAT: Duration = Duration::from_secs(30);
 // most reports, so 被控中 appeared late or not at all.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// The last report the server holds, so a quitting host can withdraw it
+/// instead of leaving 被控中 visible until the server's report expires.
+static REPORTED: std::sync::Mutex<Option<(AgentConfig, String)>> = std::sync::Mutex::new(None);
+
+/// Withdraw this host's sessions before the process exits.
+pub(super) async fn clear_on_quit() {
+    let Some((config, instance)) = REPORTED.lock().unwrap().take() else {
+        return;
+    };
+    let mut builder = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_millis(700));
+    if config.server.scheme() == "http" {
+        builder = builder.no_proxy();
+    }
+    let Ok(client) = builder.build() else {
+        return;
+    };
+    if let Err(err) = exchange(&client, &config, json!({ "instance": instance, "sessions": [] }))
+        .send()
+        .await
+    {
+        log::debug!("Could not withdraw MyDesk remote sessions on quit: {err}");
+    }
+}
+
 #[derive(Deserialize)]
 struct Reply {
     device_id: String,
@@ -99,6 +125,7 @@ impl Reporter {
     }
 
     async fn clear(self, client: &Client) {
+        *REPORTED.lock().unwrap() = None;
         if let Some(instance) = self.reported_instance {
             if let Err(err) = exchange(
                 client,
@@ -294,6 +321,10 @@ pub(super) async fn run() {
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
+        // A quitting host withdraws its report (clear_on_quit); never re-add it.
+        if crate::md_presence::quitting() {
+            return;
+        }
         let next_config = config.load().await;
         if let Some(previous) = reporter.take() {
             if next_config
@@ -308,7 +339,12 @@ pub(super) async fn run() {
         }
         if let Some(next) = next_config {
             let reporter = reporter.get_or_insert_with(|| Reporter::new(next));
-            match reporter.step(client(&reporter.config)).await {
+            let result = reporter.step(client(&reporter.config)).await;
+            *REPORTED.lock().unwrap() = reporter
+                .reported_instance
+                .clone()
+                .map(|instance| (reporter.config.clone(), instance));
+            match result {
                 Ok(true) => interval.reset_immediately(),
                 Ok(false) => {}
                 Err(err) => log::trace!("MyDesk remote sessions exchange failed: {err}"),

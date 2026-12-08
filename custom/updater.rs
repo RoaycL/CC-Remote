@@ -653,12 +653,16 @@ fn install(state: &State, confirmed: bool) -> ResultType<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = path;
-        if !crate::platform::silent_update::try_install(&release.version, confirmed)? {
-            bail!("Silent Windows update is unavailable");
+        // Silent first; the elevated installer (UAC) only when the service cannot take it.
+        if crate::platform::silent_update::try_install(&release.version, confirmed)? {
+            crate::platform::quit_gui();
+            return Ok(());
         }
-        crate::platform::quit_gui();
-        return Ok(());
+        let (asset, _) = release.asset(std::env::consts::OS, std::env::consts::ARCH)?;
+        let path = path
+            .to_str()
+            .ok_or_else(|| hbb_common::anyhow::anyhow!("Invalid update file path"))?;
+        return crate::platform::install_cc_update(path, &asset.sha256, confirmed);
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -790,7 +794,8 @@ fn run_command(command: &str, background: bool) -> String {
                         .ok()
                 });
                 let eligible = newer && asset.is_some() && in_place;
-                let can_install = eligible && silent_available();
+                // The administrator prompt covers an unavailable silent install.
+                let can_install = eligible;
                 let same_release =
                     state
                         .release
@@ -827,7 +832,7 @@ fn run_command(command: &str, background: bool) -> String {
                     "publishedAt": release.as_ref().map(|r| &r.published_at),
                     "total": asset.as_ref().map(|(asset, _)| asset.size),
                     "canInstall": can_install,
-                    "silent": can_install,
+                    "silent": can_install && silent_available(),
                 });
                 state.release = release;
                 Ok(result)

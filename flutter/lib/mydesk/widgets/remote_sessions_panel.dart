@@ -112,7 +112,8 @@ class _MdRemoteSessionsPanelState extends State<MdRemoteSessionsPanel> {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: MdRemoteSessions.instance,
+      // Online changes hide or restore the panel (sessionsOf checks them).
+      animation: Listenable.merge([MdRemoteSessions.instance, MdDevices.instance]),
       builder: (context, _) {
         final sessions = MdRemoteSessions.instance.sessionsOf(widget.deviceId);
         final live = sessions.map((s) => s.id).toSet();

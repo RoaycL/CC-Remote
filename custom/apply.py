@@ -3729,8 +3729,18 @@ def patch_updater(overlay):
         + quit_update + "    unsafe { QuitCcUpdateGuiOnMainThread() };\n    Ok(())",
         "    silent_update::finish_gui_update()",
     )
+    # Silent first; the administrator prompt only when the service cannot take it.
+    prompt_fallback = handed_off.replace(
+        '    if !silent_update::try_dmg(verified_dmg_path(&verified)?, confirmed)? {\n'
+        '        bail!("Silent macOS update is unavailable");\n'
+        '    }\n',
+        '    let source = verified_dmg_update_source(&verified)?;\n'
+        '    if !silent_update::try_dmg(verified_dmg_path(&verified)?, confirmed)? {\n'
+        '        update_me_from_source_with_policy(source, Some(confirmed))?;\n'
+        '    }\n')
+    assert prompt_fallback != handed_off
     overlay.literal(macos, "explicit macOS release update", "fn update_from_verified_dmg(",
-                    handed_off, previous=(silent_only, cc_update_with_fallback, cc_update))
+                    prompt_fallback, previous=(handed_off, silent_only, cc_update_with_fallback, cc_update))
     authorization = 'extern "C" bool MacCheckAdminAuthorization() {'
     overlay.literal("src/platform/macos.mm", "remove the superseded AppKit update exit", authorization,
                     authorization, previous=(
@@ -4269,6 +4279,37 @@ def patch_macos_quit_for_run(overlay):
         overlay.literal(path, "quit prompt string", anchor,
                         f'        ("Pause the background service until the next restart or launch", "{text}"),\n'
                         + anchor)
+
+
+def patch_macos_window_close(overlay):
+    """macOS: closing the last window hides it (no Dock icon) instead of
+    closing it and quitting; the app keeps running until an explicit quit."""
+    common = "flutter/lib/common.dart"
+    anchor = ("  if (rustDeskWinManager.getActiveWindows().isEmpty) {\n"
+              "    // close all sub windows\n")
+    overlay.literal(common, "keep the macOS app running with every window hidden", anchor,
+                    "  if (rustDeskWinManager.getActiveWindows().isEmpty) {\n"
+                    "    // MYDESK: the main window was only hidden (custom/macos MdDockIcon\n"
+                    "    // drops the Dock icon); closing it for real left a window whose\n"
+                    "    // native channels were released, and quitting is ⌘Q / the menu.\n"
+                    "    if (isMacOS) {\n"
+                    "      try {\n"
+                    "        await rustDeskWinManager.closeAllSubWindows();\n"
+                    "      } catch (err) {\n"
+                    "        debugPrintStack(label: \"$err\");\n"
+                    "      }\n"
+                    "      return;\n"
+                    "    }\n"
+                    "    // close all sub windows\n")
+    delegate = "flutter/macos/Runner/AppDelegate.swift"
+    anchor = "    override func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {\n"
+    overlay.literal(delegate, "reopen shows the hidden main window", anchor,
+                    "    // MYDESK: launching the running app again (Finder, Launchpad, Dock)\n"
+                    "    // brings back the hidden main window.\n"
+                    "    override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {\n"
+                    "        if !flag { MdDockIcon.reopen() }\n"
+                    "        return true\n"
+                    "    }\n\n" + anchor)
 
 
 def patch_windows_silent_update(overlay):
@@ -8610,15 +8651,18 @@ mod md_presence {
                     '    #[cfg(windows)]\n    MyDeskHostQuit,\n' + anchor)
     anchor = ('                                    #[cfg(target_os = "macos")]\n'
               '                                    if postfix.is_empty() && matches!(&data, Data::MyDeskAgentQuit) {')
-    overlay.literal(ipc, "Announce offline only on a user-requested Windows quit", anchor,
-                    """                                    #[cfg(windows)]
+    windows_quit = """                                    #[cfg(windows)]
                                     if postfix.is_empty() && is_server() && matches!(&data, Data::MyDeskHostQuit) {
                                         crate::md_presence::announce_quit().await;
                                         crate::server::input_service::fix_key_down_timeout_at_exit();
                                         let _ = privacy_mode::turn_off_privacy(0, Some(PrivacyModeState::OffByPeer));
-                                        std::process::exit(0);
+                                        crate::md_presence::exit_after_quit();
                                     }
-""" + anchor)
+"""
+    overlay.literal(ipc, "Announce offline only on a user-requested Windows quit", anchor,
+                    windows_quit + anchor,
+                    previous=windows_quit.replace("crate::md_presence::exit_after_quit();",
+                                                  "std::process::exit(0);") + anchor)
     path = "src/client.rs"
     anchor = "pub mod peer_online {"
     overlay.literal(path, "Cache the last presence bitmap for long polling", anchor,
@@ -10892,6 +10936,7 @@ def main():
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
+        patch_macos_window_close(overlay)
         patch_macos_silent_update(overlay, brand)
         patch_macos_virtual_display(overlay)
         patch_wake(overlay, brand)

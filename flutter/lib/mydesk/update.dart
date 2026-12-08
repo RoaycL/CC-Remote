@@ -127,6 +127,7 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
         'message': m.error ?? tr('请检查网络连接后重试。'),
         'buttons': [
           button('close', tr('关闭'), cancel: true),
+          if (m.offerManualDownload) button('page', tr('前往下载')),
           button('retry', tr('重试'), primary: true),
         ],
       };
@@ -341,6 +342,14 @@ class _UpdateDialog extends StatelessWidget {
           subtitle: m.error ?? tr('请检查网络连接后重试。'),
           footer: [
             _Btn(label: tr('关闭'), onTap: close),
+            if (m.offerManualDownload)
+              _Btn(
+                  label: tr('前往下载'),
+                  onTap: () {
+                    close();
+                    unawaited(launchUrl(Uri.parse(_kReleasesPage),
+                        mode: LaunchMode.externalApplication));
+                  }),
             _Btn(
                 label: tr('重试'),
                 primary: true,

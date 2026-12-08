@@ -142,6 +142,9 @@ pub(super) async fn run() {
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
+        if crate::md_presence::quitting() {
+            return;
+        }
         let Some(config) = host.load().await else {
             continue;
         };

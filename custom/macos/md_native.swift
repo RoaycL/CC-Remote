@@ -5,6 +5,7 @@ enum MdNative {
     static func register(_ registrar: FlutterPluginRegistrar,
                          hostChannel: FlutterMethodChannel,
                          releaseRelativeCapture: @escaping () -> Void) {
+        MdDockIcon.install()
         if #available(macOS 11, *) { MdFileTransferWindowController.register(registrar) }
         let channel = FlutterMethodChannel(name: "mydesk/native", binaryMessenger: registrar.messenger)
         let rememberWindow = releaseOnClose(registrar) { window in
@@ -714,6 +715,62 @@ enum MdQuit {
             }
         }
         return .terminateCancel
+    }
+}
+/// The Dock icon follows the windows: closing the main window only hides it
+/// (common.dart via custom/apply.py), so with no window left on screen the
+/// app turns into an accessory (no Dock icon, still running); the first
+/// window that becomes key again brings the icon back.
+enum MdDockIcon {
+    private static var installed = false
+    private static var checkPending = false
+
+    static func install() {
+        guard !installed else { return }
+        installed = true
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { _ in
+            show()
+        }
+        for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification,
+                     NSWindow.didMiniaturizeNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in scheduleCheck() }
+        }
+    }
+
+    /// Launching the running app again with nothing on screen.
+    static func reopen() {
+        guard let window = NSApp.windows.first(where: { $0 is MainFlutterWindow }) else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        show()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private static func show() {
+        guard NSApp.activationPolicy() != .regular else { return }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// A user-facing window: titled, top-level, not a panel or sheet.
+    private static var hasWindow: Bool {
+        NSApp.windows.contains { window in
+            (window.isVisible || window.isMiniaturized) && window.styleMask.contains(.titled)
+                && !(window is NSPanel) && !window.isSheet && window.parent == nil
+        }
+    }
+
+    /// Hiding a window posts no notification of its own; look once the
+    /// close/hide that resigned key has finished.
+    private static func scheduleCheck() {
+        guard !checkPending else { return }
+        checkPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            checkPending = false
+            guard NSApp.activationPolicy() == .regular, !hasWindow else { return }
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 }
 // MYDESK_NATIVE_END

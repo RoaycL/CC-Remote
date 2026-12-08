@@ -8,6 +8,8 @@ import 'package:flutter_hbb/models/platform_model.dart' show bind;
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 
+import '../devices.dart' show MdDevices;
+import '../devices/device_actions.dart' show mdPeerOnline;
 import '../wake/wake_model.dart' show mdWakeApiAllowed;
 
 typedef _Account = ({Uri server, String token});
@@ -75,6 +77,10 @@ class MdRemoteSessions extends ChangeNotifier {
   List<MdRemoteSession> sessionsOf(String deviceId) {
     final token = _cacheAccount?.token;
     if (token == null || token != _token) return const [];
+    // An offline host cannot be controlled: its last report is stale until
+    // the server lets it expire (a quit or crash that could not withdraw it).
+    final peer = MdDevices.instance.byId(deviceId);
+    if (peer != null && !mdPeerOnline(peer)) return const [];
     return _sessions[deviceId] ?? const [];
   }
 

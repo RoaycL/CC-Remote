@@ -557,6 +557,12 @@ pub(super) fn release_foreground() {
     *FOREGROUND.lock().unwrap() = None;
 }
 
+/// A quitting host withdraws its reported remote sessions.
+pub(super) async fn clear_remote_sessions_on_quit() {
+    #[cfg(feature = "flutter")]
+    remote_sessions::clear_on_quit().await;
+}
+
 pub(super) fn start_background() {
     #[cfg(all(feature = "flutter", windows))]
     if !crate::platform::is_root() {

@@ -68,6 +68,11 @@ class MdUpdateModel extends ChangeNotifier {
   bool get silentInstall => _silentInstall;
   bool get manualOnly => _latestVersion != null && !_canInstallInPlace;
   String? get releasePageUrl => _releasePageUrl;
+
+  /// Installing failed even with the administrator prompt: the last resort is
+  /// downloading the installer by hand.
+  bool get offerManualDownload =>
+      _phase == MdUpdatePhase.failed && _failedAction == _FailedAction.install;
   bool get hasActiveSessions => _hasActiveSessions;
 
   /// Local verified installer for manual installation.
