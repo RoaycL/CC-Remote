@@ -707,7 +707,10 @@ fn installed_product(exe: &Path) -> ResultType<MsiIdentity> {
         bail!("Installed MSI cache entry is not a regular file");
     }
     let identity = read_identity(&cached)?;
-    if identity.name != crate::get_app_name()
+    // The branded MSI's ProductName is the display name (custom/brand.toml).
+    let app = crate::get_app_name();
+    let name_ok = identity.name == app || (app == "CC-Remote" && identity.name == "CC远程");
+    if !name_ok
         || identity.product_code != code.parse::<uuid::Uuid>()?
     {
         bail!("Cached MSI does not match the registered product");
