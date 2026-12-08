@@ -70,7 +70,7 @@ class MdSettingsMenu extends StatelessWidget {
               ),
               MdMenuItem(
                 icon: Icons.info_outline_rounded,
-                label: tr('关于 {0}', [mdAppName]),
+                label: tr('关于'),
                 onTap: () => run(() => showMdAbout(context)),
               ),
             ]);
@@ -99,7 +99,7 @@ List<Map<String, Object>> mdSettingsMenuNative() => [
       {
         't': 'item',
         'id': 5,
-        'label': tr('关于 {0}', [mdAppName]),
+        'label': tr('关于'),
         'symbol': 'info.circle',
       },
     ];
