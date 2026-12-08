@@ -760,6 +760,7 @@ Future<void> showMdTitleBarControlCenter(
       hint: ready ? _shortcutHint(kShortcutActionToggleFullscreen) : null,
       onPressed: () => stateGlobal.setFullscreen(!fullscreen),
     ),
+    if (_mac) _sep,
     _item(tr('退出远控'),
         icon: Icons.logout, color: _menuExit, onPressed: () => onExit()),
   ], actions));
@@ -906,7 +907,7 @@ class _SessionMenu {
           onPressed: () =>
               ffi.shortcutModel.onTriggered(kShortcutActionSwitchDisplayNext),
         ),
-      if (!_mac) _sep,
+      _sep,
       _submenu(
         tr('画质'),
         Icons.image_outlined,
@@ -1316,3 +1317,91 @@ String _menuLabel(Widget child, String fallback) => switch (child) {
       Text(data: final String label) => label,
       _ => fallback,
     };
+
+
+/// UU Mac title bar shield: the 安全状态 popover. Rows carry live values;
+/// [act] runs a row's change without closing the popover.
+class MdSecurityPanel {
+  MdSecurityPanel(this.context, this.ffi);
+
+  final BuildContext context;
+  final FFI ffi;
+  final _actions = <String, void Function(Object?)>{};
+
+  void act(String id, Object? value) => _actions[id]?.call(value);
+
+  Future<Map<String, Object?>> state() async {
+    final id = ffi.id;
+    final pi = ffi.ffiModel.pi;
+    final toggles = await toolbarDisplayToggle(context, id, ffi);
+    _actions.clear();
+    final rows = <Map<String, Object?>>[];
+    if (!context.mounted || ffi.closed) return {'rows': rows};
+
+    final privacy = PrivacyModeState.find(id);
+    final options = privacy.value.isEmpty &&
+            (!pi.features.privacyMode || !ffi.ffiModel.keyboard)
+        ? const <TToggleMenu>[]
+        : toolbarPrivacyMode(privacy, context, id, ffi);
+    if (options.isNotEmpty) {
+      final active = options.where((menu) => menu.value).firstOrNull;
+      final on = active != null || privacy.value.isNotEmpty;
+      final row = <String, Object?>{
+        'id': 'privacy',
+        'symbol': 'eye.slash',
+        'label': tr('防窥模式'),
+        'subtitle': on ? tr('被控端屏幕已熄屏，彻底防护隐私') : tr('开启后被控端屏幕熄屏，保护隐私'),
+      };
+      if (options.length == 1) {
+        final menu = options.single;
+        row.addAll({'type': 'toggle', 'on': menu.value, 'enabled': menu.onChanged != null});
+        _actions['privacy'] = (value) => menu.onChanged?.call(value == true);
+      } else {
+        row.addAll({
+          'type': 'choice',
+          'value': active == null ? tr('关闭') : _menuLabel(active.child, tr('防窥模式')),
+          'options': [
+            {'id': 0, 'label': tr('关闭'), 'checked': active == null},
+            for (final (index, menu) in options.indexed)
+              {
+                'id': index + 1,
+                'label': _menuLabel(menu.child, tr('防窥模式')),
+                'checked': menu.value,
+              },
+          ],
+        });
+        _actions['privacy'] = (value) {
+          final index = value is int ? value : -1;
+          if (index == 0) {
+            active?.onChanged?.call(false);
+          } else if (index > 0 && index <= options.length) {
+            options[index - 1].onChanged?.call(true);
+          }
+        };
+      }
+      rows.add(row);
+    }
+
+    final lock = toggles
+        .where((menu) => menu.actionId == kShortcutActionToggleLockAfterSessionEnd)
+        .firstOrNull;
+    if (lock != null) {
+      rows.add({
+        'id': 'lock',
+        'type': 'toggle',
+        'symbol': 'lock',
+        'label': tr('自动锁屏'),
+        'subtitle': tr('结束远程自动锁屏'),
+        'on': lock.value,
+        'enabled': lock.onChanged != null,
+      });
+      _actions['lock'] = (value) => lock.onChanged?.call(value == true);
+    }
+    return {
+      'title': tr('安全状态'),
+      'badge': tr('已防护'),
+      'empty': tr('连接已加密'),
+      'rows': rows,
+    };
+  }
+}

@@ -673,6 +673,8 @@ const Map<String, String> mdEn = {
   '退出远程连接': 'End remote session',
   '确定要退出与「{0}」的远程连接吗？': 'End the remote session with "{0}"?',
   '不再提示': 'Don\'t ask again',
+  '被控端屏幕已熄屏，彻底防护隐私': 'Remote screen is off, privacy fully protected',
+  '开启后被控端屏幕熄屏，保护隐私': 'Turns the remote screen off to protect privacy',
   '连接已加密': 'Connection encrypted',
   '显示屏 {0}': 'Display {0}',
   '显示屏 {0} ({1}×{2})': 'Display {0} ({1}×{2})',

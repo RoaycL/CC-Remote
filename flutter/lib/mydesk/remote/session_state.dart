@@ -11,6 +11,7 @@ import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 import '../connect.dart' show mdNameHintKey;
+import '../devices/device_names.dart' show mdSyncedDeviceName;
 import '../i18n/i18n.dart';
 
 class MyDeskSessionState extends ToolbarState {
@@ -63,6 +64,8 @@ String myDeskDeviceName(String id, FFI? ffi, {bool showId = false}) {
         : name;
   }
 
+  final synced = deviceName(mdSyncedDeviceName(rawId) ?? '');
+  if (synced.isNotEmpty) return synced;
   final alias = deviceName(bind.mainGetPeerOptionSync(id: id, key: 'alias'));
   if (alias.isNotEmpty) return alias;
   final hostname = deviceName(ffi?.ffiModel.pi.hostname ?? '');

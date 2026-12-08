@@ -31,6 +31,7 @@ class MdRemoteChrome {
   static const _channel = MethodChannel('mydesk/remote_chrome');
   static final canvasFocused = ValueNotifier(false);
   static Future<void> Function(MethodCall)? _action;
+  static Future<void> Function(Map)? _security;
 
   static SessionID newSessionId() => Uuid().v4obj();
 
@@ -50,6 +51,9 @@ class MdRemoteChrome {
           canvasFocused.value = call.arguments == true;
         case 'action':
           await _action?.call(call);
+        case 'securityAction':
+          final args = call.arguments;
+          if (args is Map) await _security?.call(args);
         default:
           throw MissingPluginException(call.method);
       }
@@ -447,6 +451,35 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
     if (action == 'home') {
       await DesktopMultiWindow.invokeMethod(
           kMainWindowId, kWindowMainWindowOnTop, '');
+      return;
+    }
+    if (action == 'security') {
+      if (!isMacOS || !ready || !unblocked()) return;
+      final panel = MdSecurityPanel(context, ffi);
+      Future<Map<String, Object?>> snapshot() async =>
+          {...await panel.state(), 'sessionID': sessionID};
+      late final Future<void> Function(Map) handler;
+      handler = (args) async {
+        if (args['sessionID'] != sessionID) return;
+        final id = args['id'];
+        if (id is String) panel.act(id, args['value']);
+        // Privacy mode answers from the peer; refresh until it settles.
+        for (final ms in const [150, 600, 1500]) {
+          await Future.delayed(Duration(milliseconds: ms));
+          if (!identical(MdRemoteChrome._security, handler) || !current()) {
+            return;
+          }
+          await MdRemoteChrome._send<void>('securityUpdate', await snapshot());
+        }
+      };
+      MdRemoteChrome._security = handler;
+      try {
+        await MdRemoteChrome._send<void>('security', await snapshot());
+      } finally {
+        if (identical(MdRemoteChrome._security, handler)) {
+          MdRemoteChrome._security = null;
+        }
+      }
       return;
     }
     if (action == 'controlCenter') {

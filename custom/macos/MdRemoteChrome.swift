@@ -149,7 +149,7 @@ final class MdRemoteChrome: NSVisualEffectView {
 
     private let background = NSView()
     private let device = MdRemoteChromeButton(symbol: nil)
-    private let shield = NSImageView()
+    private let shield = MdRemoteChromeButton(symbol: nil)
     private let separator = NSView()
     private let plus = MdRemoteChromeButton(symbol: "plus", size: 13)
     private let control = MdRemoteChromeButton(symbol: "switch.2", size: 13)
@@ -173,6 +173,7 @@ final class MdRemoteChrome: NSVisualEffectView {
     private let info = MdRemoteChromeButton(symbol: nil)
     private var panelsEnabled = false
     private var panel: MdRemotePanel?
+    private var security: MdSecurityPanel?
     private weak var trackedMenu: NSMenu?
     private let leading: NSLayoutConstraint
     private var buttons: [String: MdRemoteChromeButton] = [:]
@@ -211,6 +212,7 @@ final class MdRemoteChrome: NSVisualEffectView {
         bar.publishFocus(false)
         bar.trackedMenu?.cancelTracking()
         bar.panel?.close()
+        bar.security?.close()
         bar.pending = nil
         bar.channel.setMethodCallHandler(nil)
         bar.observers.forEach { NotificationCenter.default.removeObserver($0) }
@@ -277,6 +279,12 @@ final class MdRemoteChrome: NSVisualEffectView {
         } else {
             shield.image = NSImage(systemSymbolName: "bolt.shield", accessibilityDescription: nil)
             shield.contentTintColor = .secondaryLabelColor
+        }
+        shield.imagePosition = .imageOnly
+        // UU Mac: the shield opens 安全状态 (防窥模式, 自动锁屏).
+        shield.onPress = { [weak self] anchor in
+            guard let self = self, self.security == nil, let id = self.selected else { return }
+            self.perform("security", sessionID: id, anchor: anchor)
         }
         row.addArrangedSubview(shield)
         row.setCustomSpacing(13 - Self.flare, after: shield)
@@ -348,6 +356,13 @@ final class MdRemoteChrome: NSVisualEffectView {
                 self.showMenu(args, result: result)
             case "panel":
                 self.showPanel(args, result: result)
+            case "security":
+                self.showSecurity(args, result: result)
+            case "securityUpdate":
+                if args["sessionID"] as? String == self.pending?.sessionID {
+                    self.security?.update(args)
+                }
+                result(nil)
             case "panelUpdate":
                 if args["sessionID"] as? String == self.pending?.sessionID {
                     self.panel?.update(args)
@@ -389,10 +404,12 @@ final class MdRemoteChrome: NSVisualEffectView {
                     self.publishFocus(false)
                     self.trackedMenu?.cancelTracking()
                     self.panel?.close()
+                    self.security?.close()
                 case NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification:
                     self.publishFocus(false)
                     self.trackedMenu?.cancelTracking()
                     self.panel?.close()
+                    self.security?.close()
                 case NSWindow.didResizeNotification:
                     self.updateLeadingInset()
                 case NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification:
@@ -492,6 +509,7 @@ final class MdRemoteChrome: NSVisualEffectView {
             if switched {
                 trackedMenu?.cancelTracking()
                 panel?.close()
+                security?.close()
             }
             if switched { restoreCanvas() }
         }
@@ -524,6 +542,7 @@ final class MdRemoteChrome: NSVisualEffectView {
             let enabled = selected != nil && (ready || action != "plus")
             if button.isEnabled != enabled { button.isEnabled = enabled }
         }
+        if !ready { security?.close() }
         if panelsEnabled, !ready || (pending != nil && pending?.sessionID != selected) {
             panel?.close()
             if let window = window { _ = MdFormSheet.dismissRemoteForm(in: window) }
@@ -624,6 +643,26 @@ final class MdRemoteChrome: NSVisualEffectView {
             }
             self.panel = panel
             panel.show(below: anchor)
+        }
+    }
+
+    private func showSecurity(_ args: [String: Any], result: @escaping FlutterResult) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.closing, let window = self.window,
+                  window.isKeyWindow, !self.sheetBeginning, window.attachedSheet == nil,
+                  self.security == nil, let id = args["sessionID"] as? String,
+                  let pending = self.pending, pending.sessionID == id, self.selected == id,
+                  pending.anchor.window === window
+            else { result(nil); return }
+            let panel = MdSecurityPanel(args, act: { [weak self] row, value in
+                self?.channel.invokeMethod("securityAction",
+                                           arguments: ["sessionID": id, "id": row, "value": value])
+            }, done: { [weak self] in
+                self?.security = nil
+                result(nil)
+            })
+            self.security = panel
+            panel.show(below: pending.anchor)
         }
     }
 

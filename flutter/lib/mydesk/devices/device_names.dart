@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hbb/common.dart' show gFFI;
 import 'package:flutter_hbb/models/platform_model.dart' show bind;
@@ -8,6 +10,45 @@ import 'package:http/http.dart' as http;
 import '../wake/wake_model.dart' show mdWakeApiAllowed;
 
 typedef _Session = ({String username, String token});
+
+/// The account's synced names, mirrored into a local option so remote
+/// session windows (other isolates of this process) show the same name.
+const _syncedNamesKey = 'mydesk-synced-device-names';
+String _scopeOf(String token) =>
+    sha256.convert(utf8.encode(token)).toString().substring(0, 16);
+String? _syncedRaw;
+Map<String, dynamic> _syncedNames = const {};
+
+/// The account-wide name of [id], if this account renamed it.
+String? mdSyncedDeviceName(String id) {
+  try {
+    final raw = bind.mainGetLocalOption(key: _syncedNamesKey);
+    if (raw != _syncedRaw) {
+      _syncedRaw = raw;
+      _syncedNames = const {};
+      final token = bind.mainGetLocalOption(key: 'access_token');
+      if (raw.isNotEmpty && token.isNotEmpty) {
+        final data = jsonDecode(raw) as Map<String, dynamic>;
+        if (data['scope'] == _scopeOf(token)) {
+          _syncedNames = data['names'] as Map<String, dynamic>;
+        }
+      }
+    }
+    final name = _syncedNames[id];
+    return name is String && name.trim().isNotEmpty ? name.trim() : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+void _mirrorSyncedNames(Map<String, String> names) {
+  final token = bind.mainGetLocalOption(key: 'access_token');
+  unawaited(bind.mainSetLocalOption(
+      key: _syncedNamesKey,
+      value: names.isEmpty || token.isEmpty
+          ? ''
+          : jsonEncode({'scope': _scopeOf(token), 'names': names})));
+}
 
 class MdDeviceNames extends ChangeNotifier {
   MdDeviceNames._();
@@ -45,6 +86,7 @@ class MdDeviceNames extends ChangeNotifier {
   void _clearNames() {
     if (_names.isEmpty) return;
     _names = const {};
+    _mirrorSyncedNames(_names);
     notifyListeners();
   }
 
@@ -128,6 +170,7 @@ class MdDeviceNames extends ChangeNotifier {
         }
         if (id != null || !mapEquals(_names, next)) {
           _names = next;
+          _mirrorSyncedNames(next);
           notifyListeners();
         }
         return true;
