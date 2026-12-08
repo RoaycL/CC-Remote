@@ -475,6 +475,35 @@ class MdNativeSettings {
         }
       },
     );
+    // UU 仅控制端响应的快捷键: only the macOS grab can hand a chord back.
+    if (Platform.isMacOS) {
+      f.group(
+        header: tr('仅控制端响应的快捷键'),
+        footer: tr('远控时按下以下快捷键，仅在控制端本地响应，不会发送到被控端。'),
+        action: (
+          id: 'addLocalShortcut',
+          label: tr('添加控制端快捷键'),
+          run: (_) => _dialog((c) => s.editLocalShortcut(c)),
+        ),
+        rows: () {
+          final chords = s.localShortcuts;
+          if (chords.isEmpty) {
+            f.keys(tr('控制端快捷键'), const [], tr('未设置'), [
+              f.button('addLocalShortcutRow', tr('添加'),
+                  (_) => _dialog((c) => s.editLocalShortcut(c))),
+            ]);
+          }
+          for (var i = 0; i < chords.length; i++) {
+            f.keys(tr('控制端快捷键 {0}', ['${i + 1}']), chords[i], tr('未设置'), [
+              f.button('localKey:$i', tr('编辑'),
+                  (_) => _dialog((c) => s.editLocalShortcut(c, i))),
+              f.button('localDel:$i', tr('删除'),
+                  (_) => s.removeLocalShortcut(i)),
+            ]);
+          }
+        },
+      );
+    }
     if (s.keyboardModes.length > 1) {
       f.group(
           header: tr('远控时的键盘输入'),

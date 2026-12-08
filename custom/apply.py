@@ -3709,6 +3709,28 @@ def patch_microphone(overlay):
                     "                Some(message::Union::AudioFrame(frame)) => {\n"
                     "                    { // MYDESK: the controller's microphone\n")
 
+
+def patch_local_shortcuts(overlay):
+    """UU 仅控制端响应的快捷键 (macOS controllers): see custom/local_shortcuts.rs."""
+    keyboard = "src/keyboard.rs"
+    anchor = "static KEYBOARD_HOOKED: AtomicBool = AtomicBool::new(false);"
+    overlay.literal(keyboard, "MyDesk local-only shortcut module", anchor,
+                    anchor + """
+#[cfg(all(feature = "flutter", target_os = "macos"))]
+mod md_local_shortcuts {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/local_shortcuts.rs"));
+}""")
+    anchor = ("            let res = if KEYBOARD_HOOKED.load(Ordering::SeqCst) {\n"
+              "                client::process_event(&get_keyboard_mode(), &event, None);")
+    overlay.literal(keyboard, "MyDesk local-only shortcuts go back to macOS", anchor,
+                    """            // MYDESK: UU 仅控制端响应的快捷键.
+            #[cfg(all(feature = "flutter", target_os = "macos"))]
+            if KEYBOARD_HOOKED.load(Ordering::SeqCst) && md_local_shortcuts::passes(&event) {
+                return Some(event);
+            }
+
+""" + anchor)
+
 def patch_updater(overlay):
     desktop = 'any(target_os = "windows", target_os = "macos", target_os = "linux")'
     updater = "src/updater.rs"
@@ -11398,6 +11420,7 @@ def main():
         patch_linux(overlay, brand)
         patch_updater(overlay)
         patch_microphone(overlay)
+        patch_local_shortcuts(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)

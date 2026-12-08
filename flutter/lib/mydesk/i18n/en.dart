@@ -1111,4 +1111,10 @@ const Map<String, String> mdEn = {
   '删除虚拟屏': 'Remove virtual screen',
   '当前虚拟屏已达上限': 'Virtual screen limit reached',
   '当前远程连接仅有该虚拟屏，无法删除。': 'This is the only screen in the session, so it cannot be removed.',
+  '仅控制端响应的快捷键': 'Controller-only shortcuts',
+  '远控时按下以下快捷键，仅在控制端本地响应，不会发送到被控端。': 'While controlling, these shortcuts work on this computer only and are not sent to the remote device.',
+  '添加控制端快捷键': 'Add controller shortcut',
+  '编辑控制端快捷键': 'Edit controller shortcut',
+  '控制端快捷键': 'Controller shortcut',
+  '控制端快捷键 {0}': 'Controller shortcut {0}',
 };

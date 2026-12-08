@@ -132,6 +132,7 @@ class MdSettings extends ChangeNotifier {
   List<MdKeyboardMode> _keyboardModes = const [];
   MdKeyboardMode _keyboardMode = MdKeyboardMode.map;
   List<MdShortcut> _shortcuts = const [];
+  List<List<String>> _localShortcuts = const [];
   bool _shortcutsEnabled = false;
   String _proxySummary = '';
   ({String fingerprint, int port})? _ipDirectInfo;
@@ -181,6 +182,9 @@ class MdSettings extends ChangeNotifier {
   bool get canUseUnlockPin => _canUseUnlockPin;
   bool get shortcutsEnabled => _shortcutsEnabled;
   List<MdShortcut> get shortcuts => _shortcuts;
+
+  /// UU 仅控制端响应的快捷键 (macOS): keycaps of each chord.
+  List<List<String>> get localShortcuts => _localShortcuts;
   MdKeyboardMode get keyboardMode => _keyboardMode;
   List<MdKeyboardMode> get keyboardModes => _keyboardModes;
   String get proxySummary => _proxySummary;
@@ -367,6 +371,7 @@ class MdSettings extends ChangeNotifier {
         orElse: () => modes.isEmpty ? MdKeyboardMode.map : modes.first);
     _shortcutsEnabled = shortcutConfig['enabled'] == true;
     _shortcuts = shortcuts;
+    _localShortcuts = List.unmodifiable(_readLocalShortcuts().map(_chordCaps));
     _proxySummary = _formatProxy(socks);
     notifyListeners();
   }
@@ -661,6 +666,123 @@ class MdSettings extends ChangeNotifier {
       await _saveShortcuts(config, bindings);
     });
   }
+
+  static const _localShortcutsKey = 'md-local-shortcuts';
+  static const _localActionPrefix = 'md_local_only_';
+
+  List<Map<String, dynamic>> _readLocalShortcuts() {
+    final raw = bind.mainGetLocalOption(key: _localShortcutsKey);
+    if (raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw);
+      if (list is! List) return [];
+      return shortcutBindingMapsFrom(list.map((e) =>
+          e is Map ? {...e, 'action': _localActionPrefix} : e));
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _saveLocalShortcuts(List<Map<String, dynamic>> chords) =>
+      bind.mainSetLocalOption(
+          key: _localShortcutsKey,
+          value: jsonEncode([
+            for (final c in chords) {'mods': c['mods'], 'key': c['key']}
+          ]));
+
+  List<String> _chordCaps(Map<String, dynamic> chord) {
+    final mods = shortcutModSetFrom(chord['mods']);
+    const names = {
+      'primary': '⌘',
+      'ctrl': '⌃',
+      'alt': '⌥',
+      'shift': '⇧',
+    };
+    final key = chord['key'] as String;
+    const keys = {
+      'space': 'Space',
+      'enter': '↩',
+      'tab': 'Tab',
+      'delete': 'Del',
+      'backspace': '⌫',
+      'arrow_left': '←',
+      'arrow_right': '→',
+      'arrow_up': '↑',
+      'arrow_down': '↓',
+    };
+    return [
+      for (final m in ['ctrl', 'alt', 'shift', 'primary'])
+        if (mods.contains(m)) names[m]!,
+      keys[key] ??
+          (key.startsWith('digit') ? key.substring(5) : key.toUpperCase()),
+    ];
+  }
+
+  /// Adds a chord ([index] == null) or replaces the one at [index].
+  Future<void> editLocalShortcut(BuildContext context, [int? index]) async {
+    _requireUnlocked(kShortcutLocalConfigKey);
+    if (!context.mounted || _dialogOpen) return;
+    final actions = {
+      for (final action in _shortcutActions()) action.id: action.labelKey
+    };
+    final local = _readLocalShortcuts();
+    final existing = [
+      ...shortcutBindingMapsFrom(_readShortcutConfig()['bindings']),
+      for (var i = 0; i < local.length; i++)
+        if (i != index) {...local[i], 'action': '$_localActionPrefix$i'},
+    ];
+    _dialogOpen = true;
+    RecordingResult? result;
+    try {
+      result = await showMdShortcutRecorder(
+        context: context,
+        actionId: '$_localActionPrefix${index ?? local.length}',
+        actionLabel: tr(index == null ? '添加控制端快捷键' : '编辑控制端快捷键'),
+        existingBindings: existing,
+        actionLabelLookup: (id) => id.startsWith(_localActionPrefix)
+            ? tr('仅控制端响应的快捷键')
+            : translate(actions[id] ?? id),
+      );
+    } finally {
+      _dialogOpen = false;
+    }
+    final recorded = result;
+    if (recorded == null || !context.mounted) return;
+    await _write(kShortcutLocalConfigKey, () async {
+      final chords = _readLocalShortcuts();
+      final clear = recorded.clearActionId;
+      int? cleared;
+      if (clear != null && clear.startsWith(_localActionPrefix)) {
+        cleared = int.tryParse(clear.substring(_localActionPrefix.length));
+      } else if (clear != null) {
+        final config = _readShortcutConfig();
+        await _saveShortcuts(
+            config,
+            shortcutBindingMapsFrom(config['bindings'])
+              ..removeWhere((b) => b['action'] == clear));
+      }
+      final chord = {
+        'mods': recorded.binding['mods'],
+        'key': recorded.binding['key'],
+      };
+      if (index != null && index < chords.length) {
+        chords[index] = chord;
+      } else {
+        chords.add(chord);
+      }
+      if (cleared != null && cleared != index && cleared < chords.length) {
+        chords.removeAt(cleared);
+      }
+      await _saveLocalShortcuts(chords);
+    });
+  }
+
+  Future<void> removeLocalShortcut(int index) =>
+      _write(kShortcutLocalConfigKey, () async {
+        final chords = _readLocalShortcuts();
+        if (index < chords.length) chords.removeAt(index);
+        await _saveLocalShortcuts(chords);
+      });
 
   Future<void> resetShortcuts() => _write(kShortcutLocalConfigKey,
       () => _saveShortcuts(_readShortcutConfig(), _defaultBindings()));
