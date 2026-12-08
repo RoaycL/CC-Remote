@@ -471,7 +471,6 @@ const Map<String, String> mdEn = {
   '添加你的其他设备': 'Add your other devices',
   '在其他设备上安装 {0} 并登录同一账号，或将常用设备加入收藏，即可快速进行远程控制和文件传输。':
       'Install {0} on your other devices and sign in with the same account, or add devices to Favorites, for quick remote control and file transfer.',
-  'ID {0}{1}': 'ID {0}{1}',
   '本设备': 'This device',
   '本设备 ID': 'Device ID',
   '一次性验证码': 'One-time code',

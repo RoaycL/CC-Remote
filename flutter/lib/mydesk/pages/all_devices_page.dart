@@ -1,7 +1,6 @@
 // "All devices": grouped list (computers / phones & tablets).
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show gFFI;
-import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../connect.dart';
@@ -90,12 +89,9 @@ Map<String, Object> mdAllDevicesNative(List<Peer> all) {
                           item.value!: item.label,
                     },
                   },
-                  'tooltip': tr('ID {0}{1}', [
-                    formatID(p.id),
-                    p.id == selfId
-                        ? ' · ${tr('本机')}'
-                        : (p.online ? ' · ${tr('在线')}' : ' · ${tr('离线')}')
-                  ]),
+                  'tooltip': p.id == selfId
+                      ? tr('本机')
+                      : (p.online ? tr('在线') : tr('离线')),
                 },
             ],
           },
@@ -510,12 +506,9 @@ class _DeviceRowState extends State<_DeviceRow> {
                 ),
               ),
               _InfoIconButton(
-                tooltip: tr('ID {0}{1}', [
-                  formatID(p.id),
-                  isSelf
-                      ? ' · ${tr('本机')}'
-                      : (p.online ? ' · ${tr('在线')}' : ' · ${tr('离线')}')
-                ]),
+                tooltip: isSelf
+                    ? tr('本机')
+                    : (p.online ? tr('在线') : tr('离线')),
                 onTap: () => _showInfo(p, isSelf),
               ),
               const SizedBox(width: 6),

@@ -421,8 +421,8 @@ private struct MdSwiftDeviceCard: View, Equatable {
                     HStack(spacing: 4) {
                         Circle().fill(Color(online ? MdShellStyle.online : MdShellStyle.offlineTile))
                             .frame(width: 6, height: 6)
-                            .accessibility(label: Text(labels[online ? "online" : "offline"] ?? ""))
-                        Text(row.id).lineLimit(1).font(.system(size: 11))
+                            .accessibility(hidden: true)
+                        Text(labels[online ? "online" : "offline"] ?? "").lineLimit(1).font(.system(size: 11))
                             .foregroundColor(Color(MdShellStyle.textSecondary))
                     }
                 }
