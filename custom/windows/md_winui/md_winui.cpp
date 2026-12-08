@@ -104,6 +104,7 @@ struct WinuiState {
   std::shared_ptr<std::atomic<bool>> lifetime;
 
   MUD::DispatcherQueueController dispatcher_controller{nullptr};
+  MUD::DispatcherQueue dispatcher_queue{nullptr};
   winrt::com_ptr<MdXamlApplication> app;
   MUXH::WindowsXamlManager xaml_manager{nullptr};
 
@@ -446,9 +447,7 @@ void DecodeAndCacheImageAsync(std::string name,
   const auto request = ++g_state.next_image_request;
   g_state.pending_images[name] = request;
   auto alive = g_state.lifetime;
-  auto dq = g_state.dispatcher_controller
-                ? g_state.dispatcher_controller.DispatcherQueue()
-                : nullptr;
+  auto dq = GetDispatcherQueue();
   if (!dq) {
     return;
   }
@@ -2215,6 +2214,7 @@ MUXImaging::BitmapImage FindCachedImage(std::string_view key_or_name) {
 }
 
 MUD::DispatcherQueue GetDispatcherQueue() {
+  if (g_state.dispatcher_queue) return g_state.dispatcher_queue;
   return g_state.dispatcher_controller
              ? g_state.dispatcher_controller.DispatcherQueue()
              : nullptr;
@@ -2645,8 +2645,28 @@ MD_WINUI_API int md_winui_init(void) {
 
     g_state.lifetime = std::make_shared<std::atomic<bool>>(true);
     step = "DispatcherQueueController";
-    g_state.dispatcher_controller =
-        MUD::DispatcherQueueController::CreateOnCurrentThread();
+    // Some Windows builds (26300+) already attach a dispatcher queue to the
+    // Flutter UI thread, and creating a second one fails with E_INVALIDARG.
+    // Reuse the existing queue; if creation still fails, let
+    // WindowsXamlManager create its own and pick it up afterwards.
+    g_state.dispatcher_queue = MUD::DispatcherQueue::GetForCurrentThread();
+    if (g_state.dispatcher_queue) {
+      LogDebug("Reusing the existing dispatcher queue on this thread.");
+    } else {
+      try {
+        g_state.dispatcher_controller =
+            MUD::DispatcherQueueController::CreateOnCurrentThread();
+        g_state.dispatcher_queue = g_state.dispatcher_controller.DispatcherQueue();
+      } catch (winrt::hresult_error const& e) {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                 "DispatcherQueueController failed (hr=0x%08X); "
+                 "continuing with the XAML manager's queue.",
+                 static_cast<unsigned>(e.code().value));
+        LogDebug(buf);
+        g_state.dispatcher_controller = nullptr;
+      }
+    }
 
     step = "Application";
     if (!MUX::Application::Current()) {
@@ -2655,6 +2675,11 @@ MD_WINUI_API int md_winui_init(void) {
     }
     step = "WindowsXamlManager";
     g_state.xaml_manager = MUXH::WindowsXamlManager::InitializeForCurrentThread();
+    if (!g_state.dispatcher_queue) {
+      step = "DispatcherQueue";
+      g_state.dispatcher_queue = MUD::DispatcherQueue::GetForCurrentThread();
+      if (!g_state.dispatcher_queue) winrt::throw_hresult(E_FAIL);
+    }
     auto app = MUX::Application::Current();
     if (!app || !g_state.xaml_manager) winrt::throw_hresult(E_FAIL);
     step = "XamlControlsResources";
@@ -3949,6 +3974,7 @@ MD_WINUI_API void md_winui_shutdown(void) {
     }
     g_state.dispatcher_controller = nullptr;
   }
+  g_state.dispatcher_queue = nullptr;
 
   g_state.content_pretranslate = nullptr;
   if (g_state.windowing_core_owned) {
