@@ -444,7 +444,7 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
         ),
         textStyle: TextStyle(
           fontSize: flat ? 13 : 12,
-          fontWeight: flat ? FontWeight.w500 : FontWeight.w600,
+          fontWeight: flat ? FontWeight.w400 : FontWeight.w600,
         ),
       ),
       onPressed: _loading

@@ -42,7 +42,7 @@
               Text=""
               FontFamily="Microsoft YaHei UI"
               FontSize="12"
-              FontWeight="Medium"
+              FontWeight="Normal"
               Foreground="#FF8A8D91"
               VerticalAlignment="Center"/>
         </StackPanel>
@@ -52,7 +52,7 @@
           Text=""
           FontFamily="Microsoft YaHei UI"
           FontSize="16"
-          FontWeight="SemiBold"
+          FontWeight="Medium"
           Foreground="#FF262626"
           VerticalAlignment="Center"
           TextTrimming="CharacterEllipsis"/>

@@ -37,7 +37,7 @@
           Text="&#x6587;&#x4EF6;&#x4F20;&#x8F93;"
           FontFamily="Microsoft YaHei UI"
           FontSize="13"
-          FontWeight="SemiBold"
+          FontWeight="Medium"
           Foreground="#FF040B18"
           VerticalAlignment="Center"
           TextTrimming="CharacterEllipsis"/>
@@ -159,7 +159,7 @@
               x:Name="LocalNameText"
               FontFamily="Microsoft YaHei UI"
               FontSize="20"
-              FontWeight="Bold"
+              FontWeight="SemiBold"
               Foreground="#FF262626"
               VerticalAlignment="Center"
               MaxWidth="260"
@@ -267,7 +267,7 @@
               x:Name="RemoteNameText"
               FontFamily="Microsoft YaHei UI"
               FontSize="20"
-              FontWeight="Bold"
+              FontWeight="SemiBold"
               Foreground="#FF262626"
               VerticalAlignment="Center"
               MaxWidth="260"
@@ -618,7 +618,7 @@
               Text="&#x4F20;&#x8F93;&#x5217;&#x8868;"
               FontFamily="Microsoft YaHei UI"
               FontSize="14"
-              FontWeight="SemiBold"
+              FontWeight="Medium"
               Foreground="#FF262626"
               VerticalAlignment="Center"/>
           <StackPanel

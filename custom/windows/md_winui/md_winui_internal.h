@@ -92,10 +92,14 @@ inline constexpr WUI::Color kColorSignOutHoverBorder{255, 0xF6, 0xC9, 0xCA};
 inline constexpr WUI::Color kColorErrorText{255, 0xB4, 0x23, 0x2A};
 inline constexpr WUI::Color kColorTagOutline{255, 0xC9, 0xCD, 0xD4};
 
+// UU Windows sets Microsoft YaHei UI, which only has Regular and Bold; our
+// MiSans VF is visibly heavier at the same weight. Regular text everywhere
+// (like the device action bar), Medium reads as Regular, and emphasis goes
+// one step lighter: SemiBold -> 500, Bold -> 600.
 inline constexpr WUIT::FontWeight kWeightNormal{400};
-inline constexpr WUIT::FontWeight kWeightMedium{500};
-inline constexpr WUIT::FontWeight kWeightSemiBold{600};
-inline constexpr WUIT::FontWeight kWeightBold{700};
+inline constexpr WUIT::FontWeight kWeightMedium{400};
+inline constexpr WUIT::FontWeight kWeightSemiBold{500};
+inline constexpr WUIT::FontWeight kWeightBold{600};
 
 // The surrounding ScrollViewer supplies the viewport to the repeater.
 MUXC::ItemsRepeater MakeVirtualRows(

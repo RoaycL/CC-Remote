@@ -1873,9 +1873,10 @@ void PopulateMenuItems(WFC::IVector<MUXC::MenuFlyoutItemBase> const& target,
   if (!nodes.IsArray()) {
     return;
   }
+  // UU Windows QMenu items: 14px text (GameViewer.exe QSS, docs/T159).
   auto style_item = [](auto const& item, bool destructive) {
     item.FontFamily(UiFont());
-    item.FontSize(13.0);
+    item.FontSize(14.0);
     if (destructive) {
       item.Foreground(Brush(kColorDanger));
       auto res = item.Resources();
@@ -1922,7 +1923,7 @@ void PopulateMenuItems(WFC::IVector<MUXC::MenuFlyoutItemBase> const& target,
       MUXC::MenuFlyoutSubItem sub;
       sub.Text(Utf8ToWide(node.GetString("label")));
       sub.FontFamily(UiFont());
-      sub.FontSize(13.0);
+      sub.FontSize(14.0);
       if (auto icon = menu_icon(node)) sub.Icon(icon);
       if (const MdJsonValue* children = node.Find("children")) {
         PopulateMenuItems(sub.Items(), *children, on_pick);

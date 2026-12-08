@@ -109,7 +109,7 @@
               Text="&#x2014;"
               FontFamily="Microsoft YaHei UI"
               FontSize="12"
-              FontWeight="Medium"
+              FontWeight="Normal"
               Foreground="#FF8A8D91"
               VerticalAlignment="Center"
               MinWidth="34"/>
