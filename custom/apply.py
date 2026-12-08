@@ -9581,7 +9581,10 @@ def _c_utf8_literal(text):
 def patch_windows_ui_font(overlay):
     cmake = "flutter/windows/CMakeLists.txt"
     anchor = 'install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"\n  COMPONENT Runtime)\n'
-    overlay.literal(cmake, "bundle the Windows UI font", anchor, anchor + '''
+    # The Windows UI uses the system's Microsoft YaHei UI (like UU); MiSans
+    # is no longer bundled.
+    overlay.literal(cmake, "no bundled Windows UI font", anchor, anchor,
+                    previous=anchor + '''
 install(FILES
   "../../custom/windows/fonts/MiSansVF.ttf"
   "../../custom/windows/fonts/MiSans-License.pdf"

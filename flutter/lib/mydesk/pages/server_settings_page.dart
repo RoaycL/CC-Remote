@@ -218,12 +218,6 @@ Future<void> showMdAbout(BuildContext context) async {
               Text(tr('基于 RustDesk 开源项目（AGPL-3.0）'),
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 11.5, color: MdColors.textMuted)),
-              if (Platform.isWindows) ...[
-                const SizedBox(height: 4),
-                const Text('MiSans © Xiaomi',
-                    style:
-                        TextStyle(fontSize: 11.5, color: MdColors.textMuted)),
-              ],
               const SizedBox(height: 18),
               SizedBox(
                 width: double.infinity,

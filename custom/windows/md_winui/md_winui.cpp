@@ -361,8 +361,8 @@ const wchar_t* IconFontName() {
   return name;
 }
 
-constexpr wchar_t kUiFontFamily[] =
-    L"ms-appx:///data/fonts/MiSansVF.ttf#MiSans VF";
+// UU Remote's Windows UI font (system font, Regular and Bold).
+constexpr wchar_t kUiFontFamily[] = L"Microsoft YaHei UI";
 
 std::wstring LoadXamlResourceImpl(int resource_id) {
   if (!g_state.dll_module) {
@@ -1849,25 +1849,7 @@ MUXMedia::FontFamily UiFont() {
   return MUXMedia::FontFamily(kUiFontFamily);
 }
 
-const wchar_t* GdiUiFontName() {
-  static const bool registered = [] {
-    std::wstring path(32768, L'\0');
-    const DWORD length = GetModuleFileNameW(
-        nullptr, path.data(), static_cast<DWORD>(path.size()));
-    if (length == 0 || length >= path.size()) {
-      return false;
-    }
-    path.resize(length);
-    const size_t slash = path.find_last_of(L"\\/");
-    if (slash == std::wstring::npos) {
-      return false;
-    }
-    path.resize(slash + 1);
-    path += L"data\\fonts\\MiSansVF.ttf";
-    return AddFontResourceExW(path.c_str(), FR_PRIVATE, nullptr) > 0;
-  }();
-  return registered ? L"MiSans VF" : L"Microsoft YaHei UI";
-}
+const wchar_t* GdiUiFontName() { return L"Microsoft YaHei UI"; }
 
 MUXMedia::FontFamily IconFont() {
   return MUXMedia::FontFamily(IconFontName());
