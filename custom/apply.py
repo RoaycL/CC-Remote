@@ -3656,6 +3656,59 @@ def patch_ui(overlay, brand):
     )
 
 
+
+def patch_microphone(overlay):
+    """UU 麦克风: stream this computer's microphone to the remote side.
+
+    One way and without the voice-call prompt: the remote keeps sending its
+    own sound, and plays ours whether or not we muted it.
+    """
+    anchor = "    NewVoiceCall,\n    CloseVoiceCall,"
+    overlay.literal("src/client.rs", "MyDesk microphone queue item", anchor,
+                    anchor + "\n    MdMic(bool),")
+    anchor = ("pub fn session_set_common(session_id: SessionID, key: String, value: String) {\n"
+              "    if let Some(s) = sessions::get_session_by_session_id(&session_id) {\n")
+    overlay.literal("src/flutter_ffi.rs", "MyDesk microphone switch", anchor,
+                    anchor + """        if key == "md-mic" {
+            s.md_set_mic(value == "Y");
+            return;
+        }
+""")
+    anchor = "    pub fn close_voice_call(&self) {\n        self.send(Data::CloseVoiceCall);\n    }\n"
+    overlay.literal("src/ui_session_interface.rs", "MyDesk microphone session method", anchor,
+                    anchor + """
+    pub fn md_set_mic(&self, on: bool) {
+        #[cfg(target_os = "linux")]
+        if on {
+            std::thread::spawn(crate::ipc::start_pa);
+        }
+        self.send(Data::MdMic(on));
+    }
+""")
+    anchor = "            Data::CloseVoiceCall => {"
+    overlay.literal("src/client/io_loop.rs", "MyDesk microphone capture", anchor,
+                    """            Data::MdMic(on) => {
+                if on {
+                    if self.stop_voice_call_sender.is_none() {
+                        self.stop_voice_call_sender = self.start_voice_call();
+                    }
+                } else {
+                    self.stop_voice_call();
+                }
+            }
+""" + anchor)
+    connection = "src/server/connection.rs"
+    overlay.literal(connection, "MyDesk microphone format plays even when muted",
+                    "                    Some(misc::Union::AudioFormat(format)) => {\n"
+                    "                        if !self.disable_audio {\n",
+                    "                    Some(misc::Union::AudioFormat(format)) => {\n"
+                    "                        { // MYDESK: the controller's microphone\n")
+    overlay.literal(connection, "MyDesk microphone frames play even when muted",
+                    "                Some(message::Union::AudioFrame(frame)) => {\n"
+                    "                    if !self.disable_audio {\n",
+                    "                Some(message::Union::AudioFrame(frame)) => {\n"
+                    "                    { // MYDESK: the controller's microphone\n")
+
 def patch_updater(overlay):
     desktop = 'any(target_os = "windows", target_os = "macos", target_os = "linux")'
     updater = "src/updater.rs"
@@ -11344,6 +11397,7 @@ def main():
         patch_windows_setup(overlay)
         patch_linux(overlay, brand)
         patch_updater(overlay)
+        patch_microphone(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)

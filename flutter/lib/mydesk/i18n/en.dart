@@ -1102,4 +1102,9 @@ const Map<String, String> mdEn = {
   '使用被控端鼠标': 'Use remote mouse',
   '正在使用被控端鼠标，快捷键“{0}”可解锁鼠标': 'Using the remote mouse. Press "{0}" to release it.',
   '已关闭游戏鼠标模式': 'Game mouse mode is off',
+  '麦克风': 'Microphone',
+  '开启麦克风': 'Turn on microphone',
+  '当前无麦克风设备': 'No microphone found',
+  '已开启麦克风': 'Microphone on',
+  '已关闭麦克风': 'Microphone off',
 };

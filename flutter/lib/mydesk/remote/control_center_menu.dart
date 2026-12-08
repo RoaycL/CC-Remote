@@ -18,6 +18,7 @@ import 'package:flutter_hbb/utils/scale.dart';
 import 'auto_unlock.dart';
 import 'auto_unlock_ui.dart';
 import 'floating_ball.dart';
+import 'microphone.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
 import '../theme.dart';
@@ -1335,6 +1336,13 @@ class _SessionMenu {
         ]),
       for (final menu in mouse)
         _toggle(_menuLabel(menu.child, tr('鼠标选项')), menu),
+      if (enabled && ffi.ffiModel.pi.platform != kPeerPlatformAndroid) ...[
+        _sep,
+        _header(tr('麦克风')),
+        _item(tr('开启麦克风'),
+            checked: mdMicOn(ffi),
+            onPressed: () => mdSetMic(ffi, !mdMicOn(ffi))),
+      ],
     ];
   }
 }
