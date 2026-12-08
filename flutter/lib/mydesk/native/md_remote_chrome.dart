@@ -196,10 +196,34 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                       : MdAutoUnlockWatcher.attach(
                           context, ffi, () => myDeskDeviceName(ffi.id, ffi));
                 }
+                final pi = ready ? ffi.ffiModel.pi : null;
+                final session = page == null ? null : _session(page);
                 final snapshot = {
                   'tabs': rows,
                   'selected': page?.sessionId.toString(),
                   'ready': ready,
+                  if (isMacOS) ...{
+                    // UU Mac: one tab per display of the current device.
+                    'displays': [
+                      if (pi == null || pi.displays.isEmpty)
+                        {'index': 0, 'label': tr('显示屏 {0}', [1])}
+                      else
+                        for (final (index, display) in pi.displays.indexed)
+                          {
+                            'index': index,
+                            'label': myDeskDisplayLabel(index, display),
+                          },
+                    ],
+                    'currentDisplay': pi == null || pi.displays.isEmpty
+                        ? 0
+                        : pi.currentDisplay,
+                    if (ready && session != null && session.elapsed.isRunning)
+                      // Rounded so the snapshot stays equal between frames.
+                      'connectedAt': (DateTime.now().millisecondsSinceEpoch -
+                              session.elapsed.elapsedMilliseconds) ~/
+                          1000 *
+                          1000,
+                  },
                   'relative': relative,
                   if (isWindows) 'fullscreen': fullscreen,
                   if (delay != null && delay >= 0) ...{
@@ -209,9 +233,10 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                   'status': status.isEmpty ? tr('等待延迟数据') : status.join(' · '),
                   'labels': {
                     if (isMacOS) ...{
-                      'home': tr('显示主界面'),
                       'plus': tr('显示屏'),
                       'controlCenter': tr('控制中心'),
+                      'secure': tr('连接已加密'),
+                      'info': tr('网络延时'),
                     },
                     'display': translate('Select Monitor'),
                     if (MdRemotePanels.enabled) 'info': tr('网络延时'),
@@ -388,6 +413,37 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
           current: panelCurrent,
           run: run,
         );
+    if (action is String && action.startsWith('display:') && ready) {
+      final index = int.tryParse(action.substring('display:'.length));
+      final live = ffi.ffiModel.pi;
+      if (index != null &&
+          index < live.displays.length &&
+          live.currentDisplay != index &&
+          myDeskCanSwitchDisplay(ffi)) {
+        myDeskSwitchDisplay(ffi, index);
+      }
+      return;
+    }
+    if (action == 'sessions') {
+      // A window holding several devices: the device name switches between them.
+      if (_state.tabs.length < 2) return;
+      final choice = await present([
+        for (final (index, tab) in _state.tabs.indexed)
+          {
+            't': 'item',
+            'id': index,
+            'label': myDeskDeviceName(
+                tab.key, _session(tab.page as RemotePage).connected.value,
+                showId: false),
+            'enabled': true,
+            if (identical(tab, _selected)) 'checked': true,
+          },
+      ]);
+      if (choice != null && choice >= 0 && choice < _state.tabs.length) {
+        widget.controller.jumpToByKey(_state.tabs[choice].key);
+      }
+      return;
+    }
     if (action == 'home') {
       await DesktopMultiWindow.invokeMethod(
           kMainWindowId, kWindowMainWindowOnTop, '');

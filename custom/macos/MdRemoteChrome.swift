@@ -18,63 +18,158 @@ final class MdRemoteChrome: NSVisualEffectView {
         }
     }
 
-    /// UU Mac tab: control_icon_computer_24 screen glyph, the name and a
-    /// 24 pt control_icon_close.
-    private final class TabView: NSStackView {
+    private struct DisplayTab: Equatable {
+        let index: Int
+        let label: String
+
+        init?(_ row: [String: Any]) {
+            guard let index = row["index"] as? Int, let label = row["label"] as? String else {
+                return nil
+            }
+            self.index = index
+            self.label = label
+        }
+    }
+
+    // UU Mac title bar (measured 1:1 against its 40 pt bar): #DFE2E5; the
+    // selected display tab is a white 230×33 body 7 pt below the top with
+    // 8 pt top corners and 6 pt flares into the bar at the bottom; icon 9 pt
+    // in, label 34 pt in.
+    static let barColor = MdPalette.color(0xDFE2E5, 0x28292C)
+    static let tabColor = MdPalette.color(0xFFFFFF, 0x3A3B3F)
+    private static let tabBody: CGFloat = 230
+    private static let flare: CGFloat = 6
+
+    private final class DisplayTabView: NSView {
         let icon = NSImageView()
-        let name = MdRemoteChromeButton(symbol: nil)
-        let close = MdRemoteChromeButton(symbol: "xmark", size: 9)
-        private lazy var nameWidth = name.widthAnchor.constraint(equalToConstant: 52)
+        let label = NSTextField(labelWithString: "")
+        var onPress: (() -> Void)?
+        var selected = false {
+            didSet { if selected != oldValue { refresh() } }
+        }
+        private var hovering = false {
+            didSet { if hovering != oldValue { needsDisplay = true } }
+        }
 
         override init(frame: NSRect) {
             super.init(frame: frame)
-            orientation = .horizontal
-            spacing = 2
-            edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 0)
-            icon.image = NSImage(systemSymbolName: "rectangle", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
-            icon.contentTintColor = .secondaryLabelColor
-            icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
-            name.lineBreakMode = .byTruncatingTail
-            name.alignment = .left
-            addArrangedSubview(icon)
-            addArrangedSubview(name)
-            addArrangedSubview(close)
-            nameWidth.isActive = true
-            close.widthAnchor.constraint(equalToConstant: 24).isActive = true
-            wantsLayer = true
-            layer?.cornerRadius = 6
+            translatesAutoresizingMaskIntoConstraints = false
+            icon.image = NSImage(systemSymbolName: "display", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+            label.font = .systemFont(ofSize: 12)
+            label.lineBreakMode = .byTruncatingTail
+            label.cell?.truncatesLastVisibleLine = true
+            for view in [icon, label] as [NSView] {
+                view.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(view)
+            }
+            let inset = MdRemoteChrome.flare
+            NSLayoutConstraint.activate([
+                widthAnchor.constraint(equalToConstant: MdRemoteChrome.tabBody + inset * 2),
+                heightAnchor.constraint(equalToConstant: 33),
+                icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset + 9),
+                icon.widthAnchor.constraint(equalToConstant: 15),
+                icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+                label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset + 34),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor,
+                                                constant: -(inset + 9)),
+                label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited,
+                                                                  .activeInActiveApp, .inVisibleRect],
+                                           owner: self))
+            refresh()
         }
 
         required init?(coder: NSCoder) { return nil }
 
-        func update(_ tab: Tab, closeLabel: String, selected: Bool) {
-            let title = tab.unread > 0 ? "\(tab.name) (\(tab.unread))" : tab.name
-            if name.title != title {
-                name.title = title
-                name.toolTip = title
-                name.setAccessibilityLabel(title)
-                nameWidth.constant = min(135, max(52, name.intrinsicContentSize.width))
+        func update(_ tab: DisplayTab) {
+            if label.stringValue != tab.label {
+                label.stringValue = tab.label
+                toolTip = tab.label
+                setAccessibilityLabel(tab.label)
             }
-            close.toolTip = closeLabel
-            close.setAccessibilityLabel("\(closeLabel) \(tab.name)")
-            layer?.backgroundColor = selected ? MdPalette.rgb(0x3A7BFC, 0.16).cgColor : nil
+        }
+
+        private func refresh() {
+            label.textColor = selected ? .labelColor : .secondaryLabelColor
+            icon.contentTintColor = selected ? .labelColor : .secondaryLabelColor
+            setAccessibilityRole(.radioButton)
+            setAccessibilityValue(selected)
+            needsDisplay = true
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            let f = MdRemoteChrome.flare, r: CGFloat = 8
+            let body = bounds.insetBy(dx: f, dy: 0)
+            if selected {
+                // Flipped-agnostic: y = 0 is the bar's bottom edge here.
+                let path = NSBezierPath()
+                path.move(to: NSPoint(x: bounds.minX, y: bounds.minY))
+                path.appendArc(withCenter: NSPoint(x: bounds.minX, y: bounds.minY + f),
+                               radius: f, startAngle: 270, endAngle: 360)
+                path.line(to: NSPoint(x: body.minX, y: body.maxY - r))
+                path.appendArc(withCenter: NSPoint(x: body.minX + r, y: body.maxY - r),
+                               radius: r, startAngle: 180, endAngle: 90, clockwise: true)
+                path.line(to: NSPoint(x: body.maxX - r, y: body.maxY))
+                path.appendArc(withCenter: NSPoint(x: body.maxX - r, y: body.maxY - r),
+                               radius: r, startAngle: 90, endAngle: 0, clockwise: true)
+                path.line(to: NSPoint(x: body.maxX, y: bounds.minY + f))
+                path.appendArc(withCenter: NSPoint(x: bounds.maxX, y: bounds.minY + f),
+                               radius: f, startAngle: 180, endAngle: 270)
+                path.close()
+                MdRemoteChrome.tabColor.setFill()
+                path.fill()
+            } else if hovering {
+                NSColor.black.withAlphaComponent(0.05).setFill()
+                NSBezierPath(roundedRect: body.insetBy(dx: 0, dy: 3), xRadius: 6, yRadius: 6).fill()
+            }
+        }
+
+        override func mouseEntered(with event: NSEvent) { hovering = true }
+        override func mouseExited(with event: NSEvent) { hovering = false }
+        override func mouseDown(with event: NSEvent) {}
+        override func mouseUp(with event: NSEvent) {
+            if bounds.contains(convert(event.locationInWindow, from: nil)) { onPress?() }
+        }
+        override var acceptsFirstResponder: Bool { false }
+    }
+
+    /// UU's connection-quality bars: green / orange / red by delay.
+    private static func signalBars(_ color: NSColor) -> NSImage {
+        NSImage(size: NSSize(width: 11, height: 10), flipped: false) { _ in
+            color.setFill()
+            for (i, h) in [4.0, 7.0, 10.0].enumerated() {
+                NSBezierPath(roundedRect: NSRect(x: Double(i) * 4, y: 0, width: 2.4, height: h),
+                             xRadius: 1, yRadius: 1).fill()
+            }
+            return true
         }
     }
 
-    // UU Mac session title bar: control_icon_back_to_main (32x28) before the
-    // tabs, icon_window_tab_plus (28x28) after them, and on the right the
-    // connection state and fixed_floating_ball_image_normal (24x24, 控制中心).
-    // Everything else lives in the 控制中心 menu.
-    private let home = MdRemoteChromeButton(symbol: "arrow.up.backward.square", size: 15)
-    private let plus = MdRemoteChromeButton(symbol: "plus", size: 14)
+    private let background = NSView()
+    private let device = MdRemoteChromeButton(symbol: nil)
+    private let shield = NSImageView()
+    private let separator = NSView()
+    private let plus = MdRemoteChromeButton(symbol: "plus", size: 13)
+    private let control = MdRemoteChromeButton(symbol: "switch.2", size: 13)
+    private var displayRows: [DisplayTab] = []
+    private var displayViews: [DisplayTabView] = []
+    private var currentDisplay: Int?
+    private var connectedAt: Date?
+    private var clock: Timer?
+    private var signalColor = NSColor.secondaryLabelColor
+    private lazy var stripWidth: NSLayoutConstraint = {
+        let c = strip.widthAnchor.constraint(equalToConstant: 0)
+        c.priority = .defaultHigh
+        return c
+    }()
 
     private weak var flutterResponder: NSView?
     private let channel: FlutterMethodChannel
     private let releaseRelativeCapture: () -> Void
     private let strip = MdRemoteTabScrollView()
     private let tabs = NSStackView()
-    private let signal = NSTextField(labelWithString: "")
     private let info = MdRemoteChromeButton(symbol: nil)
     private var panelsEnabled = false
     private var panel: MdRemotePanel?
@@ -83,8 +178,6 @@ final class MdRemoteChrome: NSVisualEffectView {
     private var buttons: [String: MdRemoteChromeButton] = [:]
     private var observers: [NSObjectProtocol] = []
     private var rows: [Tab] = []
-    private var tabViews: [String: TabView] = [:]
-    private var tabCloseLabel = ""
     private var selected: String?
     private var pending: (sessionID: String, anchor: NSView)?
     private var canvasFocused: Bool?
@@ -122,6 +215,7 @@ final class MdRemoteChrome: NSVisualEffectView {
         bar.channel.setMethodCallHandler(nil)
         bar.observers.forEach { NotificationCenter.default.removeObserver($0) }
         bar.observers.removeAll()
+        bar.clock?.invalidate()
         bar.removeFromSuperview()
     }
 
@@ -134,13 +228,17 @@ final class MdRemoteChrome: NSVisualEffectView {
         super.init(frame: .zero)
 
         flutterResponder = responder
-        if #available(macOS 26, *) { material = .windowBackground }
-        else { material = .titlebar }
+        material = .titlebar
+        state = .inactive
         blendingMode = .withinWindow
         translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(self, positioned: .above, relativeTo: nil)
+        background.wantsLayer = true
+        background.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(background)
         row.orientation = .horizontal
-        row.spacing = 4
+        row.alignment = .centerY
+        row.spacing = 0
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         NSLayoutConstraint.activate([
@@ -148,49 +246,96 @@ final class MdRemoteChrome: NSVisualEffectView {
             leadingAnchor.constraint(equalTo: root.leadingAnchor),
             trailingAnchor.constraint(equalTo: root.trailingAnchor),
             heightAnchor.constraint(equalToConstant: height),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor),
-            strip.heightAnchor.constraint(equalToConstant: 32),
+            background.leadingAnchor.constraint(equalTo: leadingAnchor),
+            background.trailingAnchor.constraint(equalTo: trailingAnchor),
+            background.topAnchor.constraint(equalTo: topAnchor),
+            background.bottomAnchor.constraint(equalTo: bottomAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: topAnchor),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            strip.heightAnchor.constraint(equalToConstant: height),
         ])
+        updateColors()
 
+        // Device name (UU: 13 pt) and the encrypted-session shield.
+        device.font = .systemFont(ofSize: 13, weight: .medium)
+        device.contentTintColor = .secondaryLabelColor
+        device.onPress = { [weak self] anchor in
+            guard let self = self, let id = self.selected else { return }
+            self.perform("sessions", sessionID: id, anchor: anchor)
+        }
+        device.onContext = { [weak self] anchor in
+            guard let self = self, let id = self.selected else { return }
+            self.perform("tabMenu", sessionID: id, anchor: anchor)
+        }
+        row.addArrangedSubview(device)
+        row.setCustomSpacing(14, after: device)
+        if #available(macOS 12, *) {
+            shield.image = NSImage(systemSymbolName: "bolt.shield", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+                    .applying(.init(paletteColors: [.secondaryLabelColor, .systemOrange])))
+        } else {
+            shield.image = NSImage(systemSymbolName: "bolt.shield", accessibilityDescription: nil)
+            shield.contentTintColor = .secondaryLabelColor
+        }
+        row.addArrangedSubview(shield)
+        row.setCustomSpacing(13 - Self.flare, after: shield)
+
+        // Display tabs: the body's flares overlap the 6 pt gap between bodies.
         tabs.orientation = .horizontal
-        tabs.alignment = .centerY
-        tabs.spacing = 3
+        tabs.alignment = .bottom
+        tabs.spacing = 6 - Self.flare * 2
         strip.drawsBackground = false
         strip.hasHorizontalScroller = true
         strip.autohidesScrollers = true
         strip.scrollerStyle = .overlay
         strip.documentView = tabs
-        row.addArrangedSubview(home)
-        home.widthAnchor.constraint(equalToConstant: 32).isActive = true
-        home.heightAnchor.constraint(equalToConstant: 28).isActive = true
         row.addArrangedSubview(strip)
-        tabs.addArrangedSubview(plus)
-        plus.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        plus.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        for (action, button) in [("home", home), ("plus", plus)] {
+        row.setCustomSpacing(3 - Self.flare, after: strip)
+
+        separator.wantsLayer = true
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        separator.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        separator.heightAnchor.constraint(equalToConstant: 14).isActive = true
+        row.addArrangedSubview(separator)
+        row.setCustomSpacing(5, after: separator)
+
+        plus.contentTintColor = .secondaryLabelColor
+        row.addArrangedSubview(plus)
+        plus.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        plus.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        row.setCustomSpacing(13, after: plus)
+        buttons["plus"] = plus
+
+        // Signal bars and the session clock; a panel button when panels are on.
+        info.isEnabled = false
+        info.onPress = { [weak self] anchor in
+            guard let self = self, self.panelsEnabled, let id = self.selected else { return }
+            self.perform("info", sessionID: id, anchor: anchor)
+        }
+        row.addArrangedSubview(info)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        row.addArrangedSubview(spacer)
+
+        control.font = .systemFont(ofSize: 12)
+        control.imagePosition = .imageLeading
+        control.imageHugsTitle = true
+        control.contentTintColor = .secondaryLabelColor
+        row.addArrangedSubview(control)
+        buttons["controlCenter"] = control
+
+        for (action, button) in [("plus", plus), ("controlCenter", control)] {
             button.isEnabled = false
             button.onPress = { [weak self] anchor in
                 guard let self = self, let id = self.selected else { return }
                 self.perform(action, sessionID: id, anchor: anchor)
             }
-            buttons[action] = button
         }
-
-        signal.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        signal.alignment = .center
-        row.addArrangedSubview(signal)
-        signal.widthAnchor.constraint(equalToConstant: 58).isActive = true
-
-        let control = MdRemoteChromeButton(symbol: "switch.2", size: 15)
-        control.isEnabled = false
-        control.onPress = { [weak self] anchor in
-            guard let self = self, let id = self.selected else { return }
-            self.perform("controlCenter", sessionID: id, anchor: anchor)
-        }
-        row.addArrangedSubview(control)
-        control.widthAnchor.constraint(equalToConstant: 30).isActive = true
-        buttons["controlCenter"] = control
+        strip.setContentCompressionResistancePriority(.init(250), for: .horizontal)
+        stripWidth.isActive = true
 
         channel.setMethodCallHandler { [weak self] call, result in
             guard let self = self, !self.closing else { result(nil); return }
@@ -274,6 +419,21 @@ final class MdRemoteChrome: NSVisualEffectView {
 
     deinit {
         observers.forEach { NotificationCenter.default.removeObserver($0) }
+        clock?.invalidate()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            background.layer?.backgroundColor = Self.barColor.cgColor
+            separator.layer?.backgroundColor = MdPalette.color(0xC4C8CA, 0x4A4C50).cgColor
+        }
+        displayViews.forEach { $0.needsDisplay = true }
+        renderStatus()
     }
 
     private func updateLeadingInset() {
@@ -283,9 +443,9 @@ final class MdRemoteChrome: NSVisualEffectView {
             inset = 8
         } else if #available(macOS 26, *),
                   let zoom = window.standardWindowButton(.zoomButton), !zoom.isHidden {
-            inset = max(88, convert(zoom.convert(zoom.bounds, to: nil), from: nil).maxX + 8)
+            inset = max(92, convert(zoom.convert(zoom.bounds, to: nil), from: nil).maxX + 24)
         } else {
-            inset = 88
+            inset = 92
         }
         if leading.constant != inset { leading.constant = inset }
     }
@@ -325,8 +485,7 @@ final class MdRemoteChrome: NSVisualEffectView {
         let nextRows = (args["tabs"] as? [[String: Any]] ?? []).compactMap(Tab.init)
         let nextSelected = args["selected"] as? String
         let labels = args["labels"] as? [String: String] ?? [:]
-        let closeLabel = labels["close"] ?? ""
-        if rows != nextRows || selected != nextSelected || tabCloseLabel != closeLabel {
+        if rows != nextRows || selected != nextSelected {
             let switched = selected != nextSelected
             rows = nextRows
             selected = nextSelected
@@ -334,10 +493,28 @@ final class MdRemoteChrome: NSVisualEffectView {
                 trackedMenu?.cancelTracking()
                 panel?.close()
             }
-            tabCloseLabel = closeLabel
-            updateTabs(closeLabel: closeLabel)
             if switched { restoreCanvas() }
         }
+        let name = rows.first(where: { $0.id == selected }).map { tab in
+            tab.unread > 0 ? "\(tab.name) (\(tab.unread))" : tab.name
+        } ?? ""
+        if device.title != name {
+            device.title = name
+            device.toolTip = name
+            device.setAccessibilityLabel(name)
+        }
+        if shield.toolTip != labels["secure"] { shield.toolTip = labels["secure"] }
+        if control.title != labels["controlCenter"] ?? "" {
+            control.title = labels["controlCenter"] ?? ""
+        }
+        let nextDisplays = (args["displays"] as? [[String: Any]] ?? []).compactMap(DisplayTab.init)
+        let nextCurrent = args["currentDisplay"] as? Int
+        if nextDisplays != displayRows || nextCurrent != currentDisplay {
+            displayRows = nextDisplays
+            currentDisplay = nextCurrent
+            updateDisplayTabs()
+        }
+
         let ready = args["ready"] as? Bool ?? false
         for (action, button) in buttons {
             if button.toolTip != labels[action] {
@@ -347,54 +524,61 @@ final class MdRemoteChrome: NSVisualEffectView {
             let enabled = selected != nil && (ready || action != "plus")
             if button.isEnabled != enabled { button.isEnabled = enabled }
         }
-        if panelsEnabled {
-            if !ready || (pending != nil && pending?.sessionID != selected) {
-                panel?.close()
-                if let window = window { _ = MdFormSheet.dismissRemoteForm(in: window) }
-            }
-            info.isEnabled = selected != nil && ready
-            info.toolTip = args["status"] as? String
-            info.setAccessibilityLabel(labels["info"])
+        if panelsEnabled, !ready || (pending != nil && pending?.sessionID != selected) {
+            panel?.close()
+            if let window = window { _ = MdFormSheet.dismissRemoteForm(in: window) }
         }
+        info.isEnabled = selected != nil && ready
+        info.toolTip = args["status"] as? String
+        info.setAccessibilityLabel(labels["info"] ?? info.toolTip)
+
         let delay = args["delay"] as? Int
-        let delayText = args["delayText"] as? String ?? delay.map { "\($0) ms" } ?? "—"
-        let signalText = args["relative"] as? Bool == true ? "⌘G" : delayText
-        if signal.stringValue != signalText { signal.stringValue = signalText }
-        signal.toolTip = args["status"] as? String
-        signal.setAccessibilityLabel(signal.toolTip)
         switch delay {
-        case let value? where value <= 120:
-            signal.textColor = MdPalette.color(0x00B675, 0x00B675)
-        case let value? where value <= 250:
-            signal.textColor = MdPalette.color(0xE57C00, 0xE57C00)
-        case .some:
-            signal.textColor = MdPalette.color(0xED293A, 0xED293A)
-        case .none:
-            signal.textColor = .secondaryLabelColor
+        case let value? where value <= 120: signalColor = MdPalette.color(0x34C759, 0x34C759)
+        case let value? where value <= 250: signalColor = MdPalette.color(0xE57C00, 0xE57C00)
+        case .some: signalColor = MdPalette.color(0xED293A, 0xED293A)
+        case .none: signalColor = .tertiaryLabelColor
         }
-        if panelsEnabled {
-            let title = NSAttributedString(string: signalText, attributes: [
-                .font: signal.font ?? NSFont.systemFont(ofSize: 11),
-                .foregroundColor: info.isEnabled ? (signal.textColor ?? NSColor.labelColor) : NSColor.secondaryLabelColor,
-            ])
-            if info.attributedTitle != title { info.attributedTitle = title }
+        let since = (args["connectedAt"] as? NSNumber).map {
+            Date(timeIntervalSince1970: $0.doubleValue / 1000)
         }
+        if since != connectedAt {
+            connectedAt = since
+            clock?.invalidate()
+            clock = nil
+            if since != nil {
+                let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                    self?.renderStatus()
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                clock = timer
+            }
+        }
+        renderStatus()
+    }
+
+    /// Signal bars and the session clock (UU: 00:00:12, 11 pt, monospaced).
+    private func renderStatus() {
+        let text = NSMutableAttributedString()
+        let bars = NSTextAttachment()
+        bars.image = Self.signalBars(signalColor)
+        bars.bounds = NSRect(x: 0, y: 0, width: 11, height: 10)
+        text.append(NSAttributedString(attachment: bars))
+        if let since = connectedAt {
+            let seconds = max(0, Int(Date().timeIntervalSince(since)))
+            let clock = String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60,
+                               seconds % 60)
+            text.append(NSAttributedString(string: "   " + clock, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .baselineOffset: 0.5,
+            ]))
+        }
+        if info.attributedTitle != text { info.attributedTitle = text }
     }
 
     private func enablePanels() -> Bool {
-        if panelsEnabled { return true }
-        guard let row = subviews.compactMap({ $0 as? NSStackView }).first,
-              let index = row.arrangedSubviews.firstIndex(of: signal) else { return false }
         panelsEnabled = true
-        row.removeArrangedSubview(signal)
-        signal.removeFromSuperview()
-        row.insertArrangedSubview(info, at: index)
-        info.widthAnchor.constraint(equalToConstant: 58).isActive = true
-        info.isEnabled = false
-        info.onPress = { [weak self] anchor in
-            guard let self = self, let id = self.selected else { return }
-            self.perform("info", sessionID: id, anchor: anchor)
-        }
         return true
     }
 
@@ -443,37 +627,35 @@ final class MdRemoteChrome: NSVisualEffectView {
         }
     }
 
-    private func updateTabs(closeLabel: String) {
-        let ids = Set(rows.map(\.id))
-        for id in tabViews.keys.filter({ !ids.contains($0) }) {
-            guard let view = tabViews.removeValue(forKey: id) else { continue }
+    private func updateDisplayTabs() {
+        while displayViews.count > displayRows.count {
+            let view = displayViews.removeLast()
             tabs.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-        for (index, tab) in rows.enumerated() {
-            let view: TabView
-            if let existing = tabViews[tab.id] {
-                view = existing
-            } else {
-                view = TabView(frame: .zero)
-                let id = tab.id
-                view.name.onPress = { [weak self] in self?.perform("select", sessionID: id, anchor: $0) }
-                view.name.onContext = { [weak self] in self?.perform("tabMenu", sessionID: id, anchor: $0) }
-                view.close.onPress = { [weak self] in self?.perform("close", sessionID: id, anchor: $0) }
-                tabViews[id] = view
+        while displayViews.count < displayRows.count {
+            let view = DisplayTabView(frame: .zero)
+            let slot = displayViews.count
+            view.onPress = { [weak self] in
+                guard let self = self, let id = self.selected,
+                      self.displayRows.indices.contains(slot) else { return }
+                let index = self.displayRows[slot].index
+                guard index != self.currentDisplay else { return }
+                self.perform("display:\(index)", sessionID: id, anchor: view)
             }
-            view.update(tab, closeLabel: closeLabel, selected: tab.id == selected)
-            let arranged = tabs.arrangedSubviews
-            if !arranged.indices.contains(index) || arranged[index] !== view {
-                // icon_window_tab_plus stays after the last tab.
-                if view.superview != nil { tabs.removeArrangedSubview(view) }
-                tabs.insertArrangedSubview(view, at: index)
-            }
+            displayViews.append(view)
+            tabs.addArrangedSubview(view)
         }
-        let size = NSSize(width: tabs.fittingSize.width, height: 32)
+        for (view, row) in zip(displayViews, displayRows) {
+            view.update(row)
+            view.selected = row.index == currentDisplay
+        }
+        let size = NSSize(width: tabs.fittingSize.width, height: strip.frame.height > 0
+                          ? strip.frame.height : bounds.height)
         if tabs.frame.size != size { tabs.frame.size = size }
+        if stripWidth.constant != size.width { stripWidth.constant = size.width }
         tabs.layoutSubtreeIfNeeded()
-        if let id = selected, let view = tabViews[id] { view.scrollToVisible(view.bounds) }
+        if let view = displayViews.first(where: \.selected) { view.scrollToVisible(view.bounds) }
     }
 
     private func perform(_ action: String, sessionID: String, anchor: NSView) {
