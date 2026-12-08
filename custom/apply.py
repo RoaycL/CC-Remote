@@ -1394,9 +1394,9 @@ def patch_windows(overlay, brand):
     if icon[:4] != b"\x00\x00\x01\x00":
         raise PatchError("custom/icons/app_icon.ico: not an ICO file")
     overlay.asset(f"{runner}/resources/app_icon.ico", icon,
-                  "4df7655c74f6027bed31b266d69e6dbcf12f075ff0b0a316a2a5fe6f05c53edc")
+                  "5a803ca35bd0ac91235706a34c9b27aef6a8d6abd00d351ad51da104a021db5e")
     overlay.asset("res/icon.ico", icon,
-                  "202b8adaaad92b15bb43f587b11ed131a805dbc27ddabab38f836ecb71e5b267")
+                  "b8df0a6083a43f5602f7bfca1119fdc39ec5a83c3e89198831fe3416d678eb5b")
     overlay.asset("res/tray-icon.ico", build_ico({size: images[size] for size in (16, 24, 32, 48)}),
                   "47c04c61824bfeb5916945d74232af798151994251bb4ec58caa4c4897cffe47")
 
@@ -4796,7 +4796,7 @@ def patch_macos_native(overlay):
                (ROOT / "custom/macos/MdRemotePanel.swift").read_text() +
                "// MYDESK_NATIVE_END\n")
     overlay.literal(swift, "MyDesk Touch ID framework", "import AVFoundation\n",
-                    "import AVFoundation\nimport LocalAuthentication // MYDESK_NATIVE: 触控 ID\n")
+                    "import AVFoundation\nimport LocalAuthentication // MyDesk: 触控 ID\n")
     overlay.block(swift, "MyDesk native bridge",
                   "// MYDESK_UI: traffic lights centred in the custom title bars.\n",
                   content, "// MYDESK_NATIVE:", "// MYDESK_NATIVE_END")
@@ -8757,15 +8757,6 @@ def patch_macos_clipboard(overlay):
     source = "src/clipboard.rs"
     context = "libs/clipboard/src/platform/unix/macos/pasteboard_context.rs"
     lock = "        let _lock = ARBOARD_MTX.lock().unwrap();\n"
-    file_owner = """        #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
-        {
-            if formats.iter().any(|f| matches!(f, ClipboardFormat::FileUrl))
-                && clipboard::platform::unix::macos::has_rustdesk_file_url_owner()
-            {
-                return Ok(vec![]);
-            }
-        }
-"""
     host_owner = """        #[cfg(target_os = "macos")]
         if side == ClipboardSide::Host
             && !force
@@ -8782,12 +8773,10 @@ def patch_macos_clipboard(overlay):
 """
     read = """        let data = self.get_formats(formats)?;
         if data.is_empty() {"""
+    # Upstream 1.5.5 dropped the file-url ownership probe (#17476: it crashed
+    # AppKit); only our own host-owner check remains, under the lock.
     overlay.literal(source, "serialize macOS ownership checks and format reads",
-                    file_owner + lock + read,
-                    lock + file_owner.replace("has_rustdesk_file_url_owner()",
-                                              "has_rustdesk_file_url_owner(&_lock)")
-                    + host_owner + read,
-                    previous=file_owner + lock + host_owner + read)
+                    lock + read, lock + host_owner + read)
 
     overlay.literal("libs/clipboard/src/lib.rs", "share the macOS pasteboard mutex",
                     "pub mod platform;\n",
@@ -8819,9 +8808,6 @@ lazy_static::lazy_static! {""")
                     """            #[cfg(target_os = "macos")]
             let _lock = ARBOARD_MTX.lock().unwrap();
             board = arboard::Clipboard::new()?;""")
-    overlay.literal(source, "reuse the pasteboard guard when clearing copied files",
-                    "            if clipboard::platform::unix::macos::has_rustdesk_file_url_owner() {",
-                    "            if clipboard::platform::unix::macos::has_rustdesk_file_url_owner(&_lock) {")
     overlay.literal(source, "select the macOS polling backend",
                     "    use clipboard_master::{CallbackResult, ClipboardHandler, Master, Shutdown};",
                     """    #[cfg(target_os = "macos")]
@@ -8844,22 +8830,6 @@ lazy_static::lazy_static! {""")
                     "            self.pasteboard.clearContents();",
                     """            let _lock = crate::MACOS_PASTEBOARD_LOCK.lock().unwrap();
             self.pasteboard.clearContents();""")
-    overlay.literal(context, "require the caller's pasteboard guard for the file ownership probe",
-                    "pub fn has_rustdesk_file_url_owner() -> bool {",
-                    "pub fn has_rustdesk_file_url_owner(_lock: &std::sync::MutexGuard<'_, ()>) -> bool {")
-    overlay.literal(context, "guard pasteboard acquisition in the lazy file URL test",
-                    """        let pasteboard: Option<Id<NSPasteboard>> =
-            unsafe { msg_send_id![NSPasteboard::class(), generalPasteboard] };
-        let pasteboard = pasteboard.expect""",
-                    """        let pasteboard: Option<Id<NSPasteboard>> = {
-            let _lock = crate::MACOS_PASTEBOARD_LOCK.lock().unwrap();
-            unsafe { msg_send_id![NSPasteboard::class(), generalPasteboard] }
-        };
-        let pasteboard = pasteboard.expect""")
-    overlay.literal(context, "guard ownership and URL reads in the lazy file URL test",
-                    "        assert!(has_rustdesk_file_url_owner());",
-                    """        let lock = crate::MACOS_PASTEBOARD_LOCK.lock().unwrap();
-        assert!(has_rustdesk_file_url_owner(&lock));""")
 
 
 def patch_crash_restart(overlay):

@@ -47,13 +47,13 @@ magick "$tmp/alpha.png" -crop "$trim" +repage "$tmp/cut-alpha.png"
 magick "$tmp/colors.png" "$tmp/cut-alpha.png" -alpha off -compose CopyOpacity -composite \
   -compose Over -background none -gravity center -resize 1016x1016 -extent 1024x1024 \
   -depth 8 -define png:color-type=6 "$tmp/win-1024.png"
-for size in 16 24 32 48 64 128 256; do
+for size in 16 20 24 32 40 48 64 96 128 256; do
   magick "$tmp/win-1024.png" -filter Lanczos -resize ${size}x${size} -depth 8 \
     -define png:color-type=6 png/win-icon-$size.png
 done
 python3 - <<'PY'
 import struct
-sizes = (16, 24, 32, 48, 64, 128, 256)
+sizes = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
 images = [open(f"png/win-icon-{s}.png", "rb").read() for s in sizes]
 offset = 6 + 16 * len(images)
 out = [struct.pack("<HHH", 0, 1, len(images))]
