@@ -36,8 +36,10 @@ import 'brand.dart';
 import 'home_shell.dart';
 import 'widgets/remote_config_guard.dart';
 
-/// 主窗口固定 920×680（与 UU 一致，不可拉伸）。名字沿用旧的以免改动上游 main.dart 的调用。
-const mdMainWindowSize = Size(920, 680);
+/// 主窗口固定尺寸，不可拉伸：macOS 920×680 同 UU Mac；Windows 932×686，
+/// 按 UU Windows 4.50 主窗口实测（侧栏宽度和行距两边一致，只是窗口更大）。
+final mdMainWindowSize =
+    Platform.isWindows ? const Size(932, 686) : const Size(920, 680);
 
 Future<void> ensureMyDeskMinSize() async {
   try {

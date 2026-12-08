@@ -109,7 +109,9 @@ class _MdSidebarState extends State<MdSidebar> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(child: list),
-        Container(height: 1, color: MdColors.divider),
+        // UU Windows: a visible light-grey rule over the #F1F5F9 sidebar
+        // (MdColors.divider #F0F0F0 vanishes against it).
+        Container(height: 1, color: const Color(0xFFE1E4E8)),
         // UU (Windows): 设置 sits in the section-header column (18 px icon
         // 13 in, label 9 after it) below a full-width line, no chevron.
         Padding(
