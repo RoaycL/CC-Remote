@@ -535,17 +535,25 @@ async fn restart_jobs(agent: &str, daemon: &str, uid: u32) -> ResultType<()> {
     let agent_pid = kickstart(agent).await;
     // Try the daemon even if the agent failed, including when restoring the old bundle.
     let daemon_pid = kickstart(daemon).await;
-    let (agent_pid, daemon_pid) = (agent_pid?, daemon_pid?);
+    let _ = (agent_pid?, daemon_pid?);
     timeout(RESTART_WAIT, async {
         loop {
-            let (agent, daemon) = tokio::join!(
+            // The first spawn from a swapped bundle can die on a launch
+            // constraint check; KeepAlive then respawns it under a new pid,
+            // so match launchd's current pid rather than kickstart's.
+            let (agent_pid, daemon_pid) = tokio::join!(job_pid(agent), job_pid(daemon));
+            let (agent_conn, daemon_conn) = tokio::join!(
                 ipc::connect_for_uid(IPC_MS, uid, ""),
                 ipc::connect_service(IPC_MS),
             );
-            if agent.ok().and_then(|conn| conn.macos_peer_process()) == Some((uid, agent_pid))
-                && daemon.ok().and_then(|conn| conn.macos_peer_process()) == Some((0, daemon_pid))
-            {
-                break;
+            if let (Ok(agent_pid), Ok(daemon_pid)) = (agent_pid, daemon_pid) {
+                if agent_conn.ok().and_then(|conn| conn.macos_peer_process())
+                    == Some((uid, agent_pid))
+                    && daemon_conn.ok().and_then(|conn| conn.macos_peer_process())
+                        == Some((0, daemon_pid))
+                {
+                    break;
+                }
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
         }

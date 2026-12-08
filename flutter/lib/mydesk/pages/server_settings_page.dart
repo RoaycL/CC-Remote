@@ -145,6 +145,7 @@ class _MenuIconButtonState extends State<_MenuIconButton> {
             hover: _hover,
             child: Stack(
               alignment: Alignment.center,
+              clipBehavior: Clip.none,
               children: [
                 MdOpenIcon(Icons.menu_rounded,
                     size: 18,
@@ -152,7 +153,11 @@ class _MenuIconButtonState extends State<_MenuIconButton> {
                     color: Platform.isWindows
                         ? MdColors.textPrimary
                         : MdColors.textSecondary),
-                const Positioned(top: 3, right: 3, child: MdUpdateDot()),
+                // Windows: outside the glyph's top-right corner, not on the top bar.
+                Positioned(
+                    top: Platform.isWindows ? -1 : 3,
+                    right: Platform.isWindows ? -4 : 3,
+                    child: const MdUpdateDot()),
               ],
             ),
           ),
