@@ -215,17 +215,24 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     return hide;
   }
 
-  /// The expanded being-controlled page shows running timers.
-  void _incomingTick() {
-    if (shellOn && _incomingNative && !MdLockNative.showing) {
-      MdShell.incomingTimers(MdIncomingState.instance.nativeTimers());
+  /// The expanded being-controlled view is rendered natively (macOS full-window
+  /// overlay; Windows page-area overlay).
+  bool get shellIncomingNative {
+    final incoming = MdIncomingState.instance;
+    if (MdAppLock.instance.locked || !incoming.expanded || incoming.count <= 0) {
+      return false;
     }
+    if (isWindows && bind.mainGetLocalOption(key: 'md-hide-flutter') == 'N') {
+      return false;
+    }
+    return (MdLockNative.supported || isWindows) && mdNativeIncomingAvailable;
   }
 
-  /// macOS: the expanded being-controlled view is a native page.
-  bool get _incomingNative {
-    final incoming = MdIncomingState.instance;
-    return MdLockNative.supported && incoming.expanded && incoming.count > 0;
+  /// The expanded being-controlled page shows running timers.
+  void _incomingTick() {
+    if (shellOn && shellIncomingNative && !MdLockNative.showing) {
+      MdShell.incomingTimers(MdIncomingState.instance.nativeTimers());
+    }
   }
 
   /// Re-sends the state after the current burst of changes.
@@ -249,7 +256,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       });
       return;
     }
-    if (_incomingNative) {
+    if (shellIncomingNative) {
       MdShell.update({
         'on': true,
         'blocked': routes.blocked,
@@ -464,11 +471,19 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       if (type == 'page') await MdLockNative.instance.onEvent(context, id);
       return;
     }
-    if (_incomingNative) {
+    if (shellIncomingNative) {
       if (type == 'page') {
         await MdIncomingState.instance.nativeEvent(id, value, mdRemoteBlocked);
+        return;
       }
-      return;
+      if (!isWindows) return;
+      if (type == 'banner') {
+        MdIncomingState.instance.collapse();
+        return;
+      }
+      if (type == 'nav' || type == 'tool' || type == 'peerMenu') {
+        MdIncomingState.instance.collapse();
+      }
     }
     switch (type) {
       case 'nav':

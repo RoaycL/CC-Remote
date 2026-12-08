@@ -120,6 +120,9 @@ struct WinuiState {
   MUXC::Border brand_icon_host{nullptr};
   MUXC::TextBlock brand_title_text{nullptr};
   MUXC::StackPanel cards_host{nullptr};
+  MUXC::Button banner_button{nullptr};
+  MUXC::TextBlock banner_title_text{nullptr};
+  MUXC::TextBlock banner_subtitle_text{nullptr};
   MUXC::StackPanel sections_host{nullptr};
   MUXC::Border sidebar_dim_overlay{nullptr};
 
@@ -642,7 +645,7 @@ MUXC::Grid BuildFallbackSidebar() {
   MUXC::StackPanel cards;
   cards.Name(L"CardsHost");
   cards.Spacing(6.0);
-  cards.Margin(MUX::Thickness{10, 4, 10, 4});
+  cards.Margin(MUX::Thickness{6, 4, 6, 4});
   cards.Visibility(MUX::Visibility::Collapsed);
   MUXC::Grid::SetRow(cards, 1);
   root.Children().Append(cards);
@@ -826,51 +829,74 @@ MUXC::Grid BuildFallbackTopBar() {
 // Sidebar rendering (banner, notice, collapsible sections & device/assist items)
 // ---------------------------------------------------------------------------
 
-MUX::UIElement BuildBannerCard(const MdJsonValue& banner) {
+MUXMedia::LinearGradientBrush MakeHorizontalGradient(WUI::Color start,
+                                                     WUI::Color end) {
   MUXMedia::LinearGradientBrush grad;
-  grad.StartPoint(winrt::Windows::Foundation::Point{0.0f, 1.0f});
-  grad.EndPoint(winrt::Windows::Foundation::Point{1.0f, 0.0f});
+  grad.StartPoint(winrt::Windows::Foundation::Point{0.0f, 0.5f});
+  grad.EndPoint(winrt::Windows::Foundation::Point{1.0f, 0.5f});
   MUXMedia::GradientStop s0;
-  s0.Color(kColorBannerStart);
+  s0.Color(start);
   s0.Offset(0.0);
   MUXMedia::GradientStop s1;
-  s1.Color(kColorBannerEnd);
+  s1.Color(end);
   s1.Offset(1.0);
   grad.GradientStops().Append(s0);
   grad.GradientStops().Append(s1);
+  return grad;
+}
+
+MUX::UIElement BuildBannerCard(const MdJsonValue& banner) {
+  // UU Windows 4.50 ControlledMessageCard (controlled_mini_bk_{normal,hover,clicked}.svg):
+  // 228x88, radius 4, horizontal #318AFF -> #4D9AFF gradient, 1px #0F000000 normal border,
+  // hover +10% white & 2px #0B66DD border, pressed +3% black & 2px #0B66DD border.
+  auto grad = MakeHorizontalGradient(kColorControlledStart, kColorControlledEnd);
+  auto grad_hover =
+      MakeHorizontalGradient(kColorControlledHoverStart, kColorControlledHoverEnd);
+  auto grad_pressed = MakeHorizontalGradient(kColorControlledPressedStart,
+                                             kColorControlledPressedEnd);
 
   MUXC::Button btn;
   btn.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
   btn.HorizontalContentAlignment(MUX::HorizontalAlignment::Stretch);
   btn.VerticalContentAlignment(MUX::VerticalAlignment::Stretch);
   btn.Padding(MUX::Thickness{0, 0, 0, 0});
-  btn.BorderThickness(MUX::Thickness{0, 0, 0, 0});
-  btn.CornerRadius(UniformRadius(8.0));
+  btn.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  btn.CornerRadius(UniformRadius(4.0));
   btn.Background(grad);
-  auto clear = Brush(kColorTransparent);
-  btn.BorderBrush(clear);
+  auto normal_border = Brush(kColorSoftBorder);
+  auto hot_border = Brush(kColorControlledBlue);
+  btn.BorderBrush(normal_border);
   auto res = btn.Resources();
-  res.Insert(winrt::box_value(L"ButtonBackgroundPointerOver"), grad);
-  res.Insert(winrt::box_value(L"ButtonBackgroundPressed"), grad);
-  res.Insert(winrt::box_value(L"ButtonBorderBrushPointerOver"), clear);
-  res.Insert(winrt::box_value(L"ButtonBorderBrushPressed"), clear);
+  res.Insert(winrt::box_value(L"ButtonBackgroundPointerOver"), grad_hover);
+  res.Insert(winrt::box_value(L"ButtonBackgroundPressed"), grad_pressed);
+  res.Insert(winrt::box_value(L"ButtonBorderBrushPointerOver"), hot_border);
+  res.Insert(winrt::box_value(L"ButtonBorderBrushPressed"), hot_border);
 
   SetTooltipIfNonEmpty(btn, banner.GetString("tooltip"));
 
   MUXC::Grid inner;
-  inner.Height(72.0);
-  inner.Padding(MUX::Thickness{14, 12, 12, 12});
+  inner.Height(86.0);
 
-  // Subtle watermark monitor glyph on bottom-right.
+  // Subtle watermark monitor glyph on bottom-right (controlled_decorate white 0.15).
   MUXC::FontIcon watermark;
   watermark.FontFamily(IconFont());
   watermark.Glyph(MdMapSfSymbol("display"));
-  watermark.FontSize(40.0);
-  watermark.Foreground(Brush(WUI::Color{0x22, 0xFF, 0xFF, 0xFF}));
+  watermark.FontSize(46.0);
+  watermark.Foreground(Brush(WUI::Color{0x26, 0xFF, 0xFF, 0xFF}));
   watermark.HorizontalAlignment(MUX::HorizontalAlignment::Right);
   watermark.VerticalAlignment(MUX::VerticalAlignment::Bottom);
-  watermark.Margin(MUX::Thickness{0, 0, -4, -8});
+  watermark.Margin(MUX::Thickness{0, 0, 4, -8});
+  watermark.IsHitTestVisible(false);
   inner.Children().Append(watermark);
+
+  // Inner 1px ring shown on hover/press to achieve UU's 2px #0B66DD outline.
+  MUXC::Border hot_ring;
+  hot_ring.BorderBrush(hot_border);
+  hot_ring.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  hot_ring.CornerRadius(UniformRadius(3.0));
+  hot_ring.Visibility(MUX::Visibility::Collapsed);
+  hot_ring.IsHitTestVisible(false);
+  inner.Children().Append(hot_ring);
 
   // Top-right expand icon.
   MUXC::FontIcon expand_icon;
@@ -880,17 +906,20 @@ MUX::UIElement BuildBannerCard(const MdJsonValue& banner) {
   expand_icon.Foreground(Brush(kColorWhite));
   expand_icon.HorizontalAlignment(MUX::HorizontalAlignment::Right);
   expand_icon.VerticalAlignment(MUX::VerticalAlignment::Top);
+  expand_icon.Margin(MUX::Thickness{0, 10, 10, 0});
+  expand_icon.IsHitTestVisible(false);
   inner.Children().Append(expand_icon);
 
   MUXC::StackPanel text_col;
   text_col.VerticalAlignment(MUX::VerticalAlignment::Center);
-  text_col.Spacing(4.0);
-  text_col.Margin(MUX::Thickness{0, 0, 22, 0});
+  text_col.Spacing(6.0);
+  text_col.Margin(MUX::Thickness{14, 12, 30, 12});
 
+  // UU Windows ControlledMessageCard (@0x408f5f0 & @0x408f650): 16px Bold / 12px.
   MUXC::TextBlock title;
   title.Text(Utf8ToWide(banner.GetString("title")));
   title.FontFamily(UiFont());
-  title.FontSize(15.0);
+  title.FontSize(16.0);
   title.FontWeight(kWeightBold);
   title.Foreground(Brush(kColorWhite));
   title.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
@@ -898,7 +927,7 @@ MUX::UIElement BuildBannerCard(const MdJsonValue& banner) {
   MUXC::TextBlock subtitle;
   subtitle.Text(Utf8ToWide(banner.GetString("subtitle")));
   subtitle.FontFamily(UiFont());
-  subtitle.FontSize(11.5);
+  subtitle.FontSize(12.0);
   subtitle.Foreground(Brush(WUI::Color{0xEB, 0xFF, 0xFF, 0xFF}));
   subtitle.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
 
@@ -907,8 +936,25 @@ MUX::UIElement BuildBannerCard(const MdJsonValue& banner) {
   inner.Children().Append(text_col);
 
   btn.Content(inner);
+  auto weak_ring = winrt::make_weak(hot_ring);
+  btn.PointerEntered([weak_ring](winrt::Windows::Foundation::IInspectable const&,
+                                 MUXI::PointerRoutedEventArgs const&) {
+    if (auto ring = weak_ring.get()) {
+      ring.Visibility(MUX::Visibility::Visible);
+    }
+  });
+  btn.PointerExited([weak_ring](winrt::Windows::Foundation::IInspectable const&,
+                                MUXI::PointerRoutedEventArgs const&) {
+    if (auto ring = weak_ring.get()) {
+      ring.Visibility(MUX::Visibility::Collapsed);
+    }
+  });
   btn.Click([](winrt::Windows::Foundation::IInspectable const&,
                MUX::RoutedEventArgs const&) { EmitShellEvent("banner"); });
+
+  g_state.banner_button = btn;
+  g_state.banner_title_text = title;
+  g_state.banner_subtitle_text = subtitle;
   return btn;
 }
 
@@ -1119,12 +1165,15 @@ MUX::FrameworkElement BuildSidebarItemIcon(const MdJsonValue& item,
 
 MUX::FrameworkElement BuildControlledBadge(int64_t count,
                                            std::string_view tooltip) {
-  // UU Windows: 16px outlined accent badge (radius 3, 1px #3A7BFC border).
+  // UU Windows 4.50 device/devicelist/controlled_cnt_1.svg:
+  // 26x16 outlined tag, radius 4 (rx=3.5 stroke), white 30% fill, 1px #0B66DD border/fg.
   MUXC::Border badge;
+  badge.MinWidth(26.0);
   badge.Height(16.0);
   badge.Padding(MUX::Thickness{4, 0, 4, 0});
-  badge.CornerRadius(UniformRadius(3.0));
-  badge.BorderBrush(Brush(kColorAccent));
+  badge.CornerRadius(UniformRadius(4.0));
+  badge.Background(Brush(kColorControlledBadgeBg));
+  badge.BorderBrush(Brush(kColorControlledBlue));
   badge.BorderThickness(MUX::Thickness{1, 1, 1, 1});
   badge.VerticalAlignment(MUX::VerticalAlignment::Center);
   badge.Margin(MUX::Thickness{6, 0, 0, 0});
@@ -1133,21 +1182,22 @@ MUX::FrameworkElement BuildControlledBadge(int64_t count,
   MUXC::StackPanel row;
   row.Orientation(MUXC::Orientation::Horizontal);
   row.Spacing(3.0);
+  row.HorizontalAlignment(MUX::HorizontalAlignment::Center);
   row.VerticalAlignment(MUX::VerticalAlignment::Center);
 
   MUXC::FontIcon icon;
   icon.FontFamily(IconFont());
   icon.Glyph(MdMapSfSymbol("rectangle.on.rectangle"));
   icon.FontSize(9.5);
-  icon.Foreground(Brush(kColorAccent));
+  icon.Foreground(Brush(kColorControlledBlue));
   icon.VerticalAlignment(MUX::VerticalAlignment::Center);
 
   MUXC::TextBlock text;
   text.Text(std::to_wstring(count));
   text.FontFamily(UiFont());
-  text.FontSize(10.5);
+  text.FontSize(11.0);
   text.FontWeight(kWeightSemiBold);
-  text.Foreground(Brush(kColorAccent));
+  text.Foreground(Brush(kColorControlledBlue));
   text.VerticalAlignment(MUX::VerticalAlignment::Center);
 
   row.Children().Append(icon);
@@ -1265,12 +1315,24 @@ void UpdateSidebar(const MdJsonValue& state) {
   const auto& notice = get("notice");
   if (g_state.last_sections.IsNull() ||
       !(banner == g_state.last_banner && notice == g_state.last_notice)) {
-    auto cards = g_state.cards_host.Children();
-    cards.Clear();
-    if (banner.IsObject()) cards.Append(BuildBannerCard(banner));
-    if (notice.IsObject()) cards.Append(BuildNoticeCard(notice));
-    g_state.cards_host.Visibility(cards.Size() ? MUX::Visibility::Visible
-                                               : MUX::Visibility::Collapsed);
+    if (banner.IsObject() && g_state.last_banner.IsObject() &&
+        notice == g_state.last_notice && g_state.banner_button &&
+        g_state.banner_title_text && g_state.banner_subtitle_text) {
+      g_state.banner_title_text.Text(Utf8ToWide(banner.GetString("title")));
+      g_state.banner_subtitle_text.Text(
+          Utf8ToWide(banner.GetString("subtitle")));
+      SetTooltipIfNonEmpty(g_state.banner_button, banner.GetString("tooltip"));
+    } else {
+      g_state.banner_button = nullptr;
+      g_state.banner_title_text = nullptr;
+      g_state.banner_subtitle_text = nullptr;
+      auto cards = g_state.cards_host.Children();
+      cards.Clear();
+      if (banner.IsObject()) cards.Append(BuildBannerCard(banner));
+      if (notice.IsObject()) cards.Append(BuildNoticeCard(notice));
+      g_state.cards_host.Visibility(cards.Size() ? MUX::Visibility::Visible
+                                                 : MUX::Visibility::Collapsed);
+    }
     g_state.last_banner = banner;
     g_state.last_notice = notice;
   }
@@ -1622,6 +1684,9 @@ void DetachIslands() {
   g_state.brand_icon_host = nullptr;
   g_state.brand_title_text = nullptr;
   g_state.cards_host = nullptr;
+  g_state.banner_button = nullptr;
+  g_state.banner_title_text = nullptr;
+  g_state.banner_subtitle_text = nullptr;
   g_state.sections_host = nullptr;
   g_state.sidebar_dim_overlay = nullptr;
 
@@ -2869,7 +2934,8 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
         return AllocUtf8("{}");
       }
       return AllocUtf8(
-          "{\"sheet\":true,\"alert\":true,\"menu\":true,\"toast\":true}");
+          "{\"sheet\":true,\"alert\":true,\"menu\":true,\"toast\":true,"
+          "\"incoming\":true}");
     }
 
     if (name == "shellConfig") {
@@ -2909,6 +2975,15 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       return AllocUtf8("{\"ok\":true}");
     }
 
+    if (name == "shellIncomingTimers") {
+      MdJsonValue args;
+      if (g_state.page_hwnd && json_args &&
+          MdJsonParse(json_args, &args) && args.IsObject()) {
+        UpdateIncomingTimers(args);
+      }
+      return AllocUtf8("{\"ok\":true}");
+    }
+
     if (name == "shellUpdate") {
       if (!g_state.sidebar_hwnd || !g_state.topbar_hwnd || !g_state.page_hwnd) {
         return AllocUtf8("{\"ok\":false,\"error\":\"not_attached\"}");
@@ -2920,9 +2995,16 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       bool enable = state.GetBool("on", false);
       const MdJsonValue* page = state.Find("page");
       bool has_page = page && page->IsObject();
+      const MdJsonValue* full = state.Find("full");
+      bool has_full = full && full->IsObject();
+      bool has_incoming =
+          has_full && full->GetString("kind") == "incoming";
+      if (enable && has_full && !has_incoming) {
+        return AllocUtf8("{\"ok\":false,\"error\":\"unsupported_full\"}");
+      }
       bool blocked = enable && state.GetBool("blocked", false);
-      bool hide_flutter =
-          enable && has_page && !blocked && state.GetBool("hideFlutter", false);
+      bool hide_flutter = enable && (has_page || has_incoming) && !blocked &&
+                          state.GetBool("hideFlutter", false);
 
       bool prev_hide_flutter = g_state.hide_flutter;
       g_state.shell_on = enable;
@@ -2941,8 +3023,17 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
             g_state.brand_title_text.Text(Utf8ToWide(g_state.brand_name));
           }
         }
-        UpdateSidebar(state);
-        UpdateTopBar(state);
+        if (!has_incoming || state.Find("sections") != nullptr) {
+          UpdateSidebar(state);
+        } else if (g_state.banner_subtitle_text) {
+          auto sub = full->GetString("subtitle");
+          if (!sub.empty()) {
+            g_state.banner_subtitle_text.Text(Utf8ToWide(sub));
+          }
+        }
+        if (!has_incoming || state.Find("bar") != nullptr) {
+          UpdateTopBar(state);
+        }
         UpdateNativePage(state);
       } else {
         OnMainShellDeactivated(state.GetBool("layoutFailed", false));
@@ -3600,7 +3691,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
     }
 
     if (name == "ping") {
-      std::string reply = "{\"ok\":true,\"phase\":\"W8\",\"abi\":\""
+      std::string reply = "{\"ok\":true,\"phase\":\"W9\",\"abi\":\""
                           MD_WINUI_ABI "\",\"attached\":";
       reply += (g_state.sidebar_hwnd && g_state.topbar_hwnd && g_state.page_hwnd)
                    ? "true"

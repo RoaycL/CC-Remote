@@ -77,6 +77,7 @@ bool get mdNativeSheetsAvailable =>
 bool get mdNativeAlertsAvailable => _mdCap('alert');
 bool get mdNativeMenusAvailable => _mdCap('menu');
 bool get mdNativeToastsAvailable => _mdCap('toast');
+bool get mdNativeIncomingAvailable => _mdCap('incoming');
 
 /// md-native-shell=N (read once per engine) turns every native piece off —
 /// shell, settings, sheets, alerts and menus — in all windows.

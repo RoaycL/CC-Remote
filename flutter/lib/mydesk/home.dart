@@ -144,8 +144,10 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
               return _opaque(const MdLockView());
             }
             if (incoming.expanded && incoming.count > 0) {
-              if (shellOn && MdLockNative.supported) {
-                return const SizedBox.expand();
+              if (shellOn && shellIncomingNative) {
+                return MdWin.on
+                    ? const ColoredBox(color: MdWin.content)
+                    : const SizedBox.expand();
               }
               return _opaque(const BeingControlledView());
             }
@@ -233,7 +235,10 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
   /// over every home state (devices, lock screen, being-controlled view).
   Widget _withCaptions(Widget Function() build) {
     final child = build();
-    if (!MdWindowCaptions.shown || (shellOn && !shellFullWindow)) return child;
+    if (!MdWindowCaptions.shown ||
+        (shellOn && (!shellFullWindow || shellIncomingNative))) {
+      return child;
+    }
     return Stack(fit: StackFit.expand, children: [
       child,
       const Positioned(top: 0, right: 0, child: MdWindowCaptions()),

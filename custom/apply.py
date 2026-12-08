@@ -10384,11 +10384,58 @@ def patch_windows_native(overlay, brand):
             '          result->Success(flutter::EncodableValue(ok && winui_host_->IsAttached()));\n',
         )
     )
+    w9_channel = (
+        flutter_first_channel.replace(
+            '          bool has_page = false;\n',
+            '          bool has_page = false;\n'
+            '          bool has_incoming = false;\n',
+            1,
+        ).replace(
+            '              auto pit = map->find(flutter::EncodableValue("page"));\n'
+            '              if (pit != map->end()) {\n'
+            '                has_page = std::holds_alternative<flutter::EncodableMap>(pit->second);\n'
+            '              }\n',
+            '              auto pit = map->find(flutter::EncodableValue("page"));\n'
+            '              if (pit != map->end()) {\n'
+            '                has_page = std::holds_alternative<flutter::EncodableMap>(pit->second);\n'
+            '              }\n'
+            '              auto fit = map->find(flutter::EncodableValue("full"));\n'
+            '              if (fit != map->end()) {\n'
+            '                if (const auto* fmap = std::get_if<flutter::EncodableMap>(&fit->second)) {\n'
+            '                  auto kit = fmap->find(flutter::EncodableValue("kind"));\n'
+            '                  if (kit != fmap->end()) {\n'
+            '                    if (const auto* ks = std::get_if<std::string>(&kit->second)) {\n'
+            '                      has_incoming = (*ks == "incoming");\n'
+            '                    }\n'
+            '                  }\n'
+            '                }\n'
+            '              }\n',
+            1,
+        ).replace(
+            '          bool next_page_active =\n'
+            '              next_active && has_page && hide_flutter && !blocked;\n',
+            '          bool next_page_active =\n'
+            '              next_active && (has_page || has_incoming) && hide_flutter && !blocked;\n',
+            1,
+        ).replace(
+            '        if (method == "shellImage") {\n',
+            '        if (method == "shellIncomingTimers") {\n'
+            '          if (winui_host_ && winui_host_->IsAttached() && call.arguments()) {\n'
+            '            std::string json = MdWinuiHost::EncodableToJson(*call.arguments());\n'
+            '            winui_host_->Call("shellIncomingTimers", json);\n'
+            '          }\n'
+            '          result->Success();\n'
+            '          return;\n'
+            '        }\n'
+            '        if (method == "shellImage") {\n',
+            1,
+        )
+    )
     overlay.literal(
         cpp, "register mydesk/native channel and lay out island beside Flutter",
         child_content,
-        flutter_first_channel,
-        previous=(w1_channel, w2_channel, w3_channel, w4_channel, w7_channel),
+        w9_channel,
+        previous=(w1_channel, w2_channel, w3_channel, w4_channel, w7_channel, flutter_first_channel),
     )
     w0_on_destroy = (
         'void FlutterWindow::OnDestroy() {\n'

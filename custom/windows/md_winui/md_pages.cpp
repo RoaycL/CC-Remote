@@ -12,10 +12,17 @@ struct ElapsedEntry {
   std::string format;
 };
 
+struct IncomingDurationRef {
+  std::string id;
+  MUXC::TextBlock label{nullptr};
+  std::string cached_text;
+};
+
 struct PageState {
   MUXC::Grid root{nullptr};
   MUXC::ScrollViewer scroll{nullptr};
   MUXC::Grid content_host{nullptr};
+  MUXC::Grid incoming_host{nullptr};
 
   std::string current_kind;
   MdJsonValue last_page;
@@ -30,6 +37,36 @@ struct PageState {
   MUD::DispatcherQueueTimer session_clock{nullptr};
   MUD::DispatcherQueueTimer::Tick_revoker session_clock_revoker;
   std::vector<ElapsedEntry> elapsed_entries;
+
+  // Expanded incoming being-controlled overlay state (PageHost Layer 1).
+  MUXC::Border incoming_panel{nullptr};
+  MUXMedia::ScaleTransform incoming_scale{nullptr};
+  MUXC::TextBlock incoming_title_text{nullptr};
+  MUXC::TextBlock incoming_subtitle_text{nullptr};
+  MUXC::Button incoming_collapse_btn{nullptr};
+  MUXC::Button::Click_revoker incoming_collapse_revoker;
+  MUXC::Button incoming_disconnect_all_btn{nullptr};
+  MUXC::Button::Click_revoker incoming_disconnect_all_revoker;
+  MUXC::ScrollViewer incoming_scroll{nullptr};
+  MUXC::StackPanel incoming_list_host{nullptr};
+  MUXA::Storyboard incoming_anim{nullptr};
+  MUXA::Storyboard::Completed_revoker incoming_anim_revoker;
+  uint64_t incoming_anim_token = 0;
+  std::chrono::steady_clock::time_point incoming_anim_start{};
+  double incoming_anim_from_opacity = 0.0;
+  double incoming_anim_to_opacity = 0.0;
+  double incoming_anim_from_scale = 0.96;
+  double incoming_anim_to_scale = 0.96;
+  bool incoming_anim_expanding = false;
+  bool incoming_expanded = false;
+  std::string incoming_title_cached;
+  std::string incoming_subtitle_cached;
+  std::string incoming_collapse_tip_cached;
+  std::string incoming_disconnect_all_cached;
+  bool incoming_busy_cached = false;
+  MdJsonValue incoming_last_structure;
+  std::vector<IncomingDurationRef> incoming_duration_labels;
+  std::unordered_map<std::string, std::string> incoming_timer_durations;
 
   // AssistPage local UI state (kept across rebuilds so typing/focus survive).
   bool assist_show_code = true;
@@ -2708,6 +2745,649 @@ void RebuildCurrentPage(bool reset_scroll) {
   StartSessionClockIfNeeded();
 }
 
+// ---------------------------------------------------------------------------
+// Expanded incoming being-controlled overlay (本机被控中)
+// ---------------------------------------------------------------------------
+
+constexpr double kIncomingZoomScale = 0.96;
+constexpr int kIncomingAnimDurationMs = 240;
+
+bool ClientAnimationsEnabled() {
+  BOOL enabled = TRUE;
+  if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) {
+    return enabled != FALSE;
+  }
+  return true;
+}
+
+void StopIncomingAnimation() {
+  ++g_pages.incoming_anim_token;
+  g_pages.incoming_anim_revoker.revoke();
+  if (g_pages.incoming_anim) {
+    try {
+      g_pages.incoming_anim.Stop();
+    } catch (...) {
+    }
+    g_pages.incoming_anim = nullptr;
+  }
+}
+
+MUXMedia::LinearGradientBrush MakeIncomingGradient(WUI::Color start,
+                                                   WUI::Color end,
+                                                   float x0,
+                                                   float y0,
+                                                   float x1,
+                                                   float y1) {
+  MUXMedia::LinearGradientBrush grad;
+  grad.StartPoint(winrt::Windows::Foundation::Point{x0, y0});
+  grad.EndPoint(winrt::Windows::Foundation::Point{x1, y1});
+  MUXMedia::GradientStop s0;
+  s0.Color(start);
+  s0.Offset(0.0);
+  MUXMedia::GradientStop s1;
+  s1.Color(end);
+  s1.Offset(1.0);
+  grad.GradientStops().Append(s0);
+  grad.GradientStops().Append(s1);
+  return grad;
+}
+
+MUXC::Button MakeIncomingPillButton(std::string_view label,
+                                    WUI::Color normal_bg,
+                                    WUI::Color hover_bg,
+                                    WUI::Color pressed_bg,
+                                    double min_width,
+                                    bool enabled) {
+  // UU Windows controlled/disconnect_btn: height 28, min-width 80, radius 4.
+  MUXC::Button btn;
+  btn.Height(28.0);
+  if (min_width > 0.0) {
+    btn.MinWidth(min_width);
+  }
+  btn.Padding(MUX::Thickness{10, 0, 10, 0});
+  btn.CornerRadius(UniformRadius(4.0));
+  btn.FontFamily(UiFont());
+  btn.FontSize(12.5);
+  btn.FontWeight(kWeightMedium);
+  btn.VerticalAlignment(MUX::VerticalAlignment::Center);
+  btn.Content(winrt::box_value(Utf8ToWide(label)));
+  btn.IsEnabled(enabled);
+
+  auto fg = enabled ? kColorTextPrimary : kColorTextMuted;
+  StyleFlatButton(btn, normal_bg, hover_bg, pressed_bg, fg, fg, fg);
+  auto res = btn.Resources();
+  res.Insert(winrt::box_value(L"ButtonBackgroundDisabled"), Brush(normal_bg));
+  res.Insert(winrt::box_value(L"ButtonForegroundDisabled"),
+             Brush(kColorTextMuted));
+  res.Insert(winrt::box_value(L"ButtonBorderBrushDisabled"),
+             Brush(kColorTransparent));
+  return btn;
+}
+
+void UpdateIncomingPillStyle(MUXC::Button const& btn,
+                             WUI::Color normal_bg,
+                             WUI::Color hover_bg,
+                             WUI::Color pressed_bg,
+                             bool enabled) {
+  btn.IsEnabled(enabled);
+  auto fg = enabled ? kColorTextPrimary : kColorTextMuted;
+  StyleFlatButton(btn, normal_bg, hover_bg, pressed_bg, fg, fg, fg);
+  auto res = btn.Resources();
+  res.Insert(winrt::box_value(L"ButtonBackgroundDisabled"), Brush(normal_bg));
+  res.Insert(winrt::box_value(L"ButtonForegroundDisabled"),
+             Brush(kColorTextMuted));
+  res.Insert(winrt::box_value(L"ButtonBorderBrushDisabled"),
+             Brush(kColorTransparent));
+}
+
+void EnsureIncomingOverlayBuilt() {
+  if (g_pages.incoming_panel || !g_pages.incoming_host) {
+    return;
+  }
+
+  g_pages.incoming_scale = MUXMedia::ScaleTransform();
+  g_pages.incoming_scale.ScaleX(kIncomingZoomScale);
+  g_pages.incoming_scale.ScaleY(kIncomingZoomScale);
+  g_pages.incoming_host.RenderTransformOrigin(
+      winrt::Windows::Foundation::Point{0.5f, 0.5f});
+  g_pages.incoming_host.RenderTransform(g_pages.incoming_scale);
+  g_pages.incoming_host.Opacity(0.0);
+
+  // Inset bordered white panel over the page area.
+  MUXC::Border panel;
+  panel.Margin(MUX::Thickness{5, 5, 5, 5});
+  panel.Background(Brush(kColorWhite));
+  panel.BorderBrush(Brush(kColorCardBorder));
+  panel.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  panel.CornerRadius(UniformRadius(6.0));
+
+  MUXC::Grid panel_grid;
+  MUXC::RowDefinition r_hero;
+  r_hero.Height(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+  MUXC::RowDefinition r_body;
+  r_body.Height(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+  panel_grid.RowDefinitions().Append(r_hero);
+  panel_grid.RowDefinitions().Append(r_body);
+
+  // Hero: 140px high, horizontal #318AFF -> #4D9AFF gradient (UU Windows 4.50).
+  MUXC::Border hero_border;
+  hero_border.Height(140.0);
+  hero_border.CornerRadius(MUX::CornerRadius{6.0, 6.0, 0.0, 0.0});
+  hero_border.Background(MakeIncomingGradient(
+      kColorControlledStart, kColorControlledEnd, 0.0f, 0.5f, 1.0f, 0.5f));
+  MUXC::Grid::SetRow(hero_border, 0);
+
+  MUXC::Grid hero_grid;
+
+  // Faint watermark on bottom-right (UU controlled_decorate.svg white 0.15).
+  MUXC::FontIcon watermark;
+  watermark.FontFamily(IconFont());
+  watermark.Glyph(MdMapSfSymbol("display"));
+  watermark.FontSize(112.0);
+  watermark.Foreground(Brush(WUI::Color{0x24, 0xFF, 0xFF, 0xFF}));
+  watermark.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+  watermark.VerticalAlignment(MUX::VerticalAlignment::Bottom);
+  watermark.Margin(MUX::Thickness{0, 0, 44, -22});
+  watermark.IsHitTestVisible(false);
+  hero_grid.Children().Append(watermark);
+
+  MUXC::StackPanel title_col;
+  title_col.VerticalAlignment(MUX::VerticalAlignment::Center);
+  title_col.Spacing(8.0);
+  title_col.Margin(MUX::Thickness{32, 0, 152, 0});
+
+  auto title = MakeText("", 24.0, kWeightBold, kColorWhite);
+  title.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  title.MaxLines(1);
+  MUXD::Typography::SetNumeralAlignment(title,
+                                        MUX::FontNumeralAlignment::Tabular);
+
+  auto subtitle =
+      MakeText("", 14.0, kWeightMedium, WUI::Color{0xF2, 0xFF, 0xFF, 0xFF});
+  subtitle.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  subtitle.MaxLines(1);
+
+  title_col.Children().Append(title);
+  title_col.Children().Append(subtitle);
+  hero_grid.Children().Append(title_col);
+
+  // UU Windows controlled_collapse_{normal,hover,clicked}.svg: 32x32, radius 4.
+  MUXC::Button collapse_btn;
+  collapse_btn.Width(32.0);
+  collapse_btn.Height(32.0);
+  collapse_btn.Padding(MUX::Thickness{0, 0, 0, 0});
+  collapse_btn.CornerRadius(UniformRadius(4.0));
+  collapse_btn.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+  collapse_btn.VerticalAlignment(MUX::VerticalAlignment::Top);
+  collapse_btn.Margin(MUX::Thickness{0, 10, 12, 0});
+  StyleFlatButton(collapse_btn, kColorTransparent,
+                  WUI::Color{0x1A, 0xFF, 0xFF, 0xFF},
+                  WUI::Color{0x08, 0x00, 0x00, 0x00}, kColorWhite, kColorWhite,
+                  kColorWhite);
+  collapse_btn.Content(
+      MakeIcon("arrow.down.right.and.arrow.up.left", 14.0, kColorWhite));
+  g_pages.incoming_collapse_revoker = collapse_btn.Click(
+      winrt::auto_revoke,
+      [](winrt::Windows::Foundation::IInspectable const&,
+         MUX::RoutedEventArgs const&) { EmitPageEvent("collapse"); });
+  hero_grid.Children().Append(collapse_btn);
+
+  auto disconnect_all_btn = MakeIncomingPillButton(
+      "", kColorWhite, kColorIncomingPillWhiteHover,
+      kColorIncomingPillWhitePressed, 88.0, true);
+  disconnect_all_btn.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+  disconnect_all_btn.VerticalAlignment(MUX::VerticalAlignment::Bottom);
+  disconnect_all_btn.Margin(MUX::Thickness{0, 0, 32, 34});
+  disconnect_all_btn.Visibility(MUX::Visibility::Collapsed);
+  g_pages.incoming_disconnect_all_revoker = disconnect_all_btn.Click(
+      winrt::auto_revoke,
+      [](winrt::Windows::Foundation::IInspectable const&,
+         MUX::RoutedEventArgs const&) {
+        if (!g_pages.incoming_busy_cached) {
+          EmitPageEvent("disconnectAll");
+        }
+      });
+  hero_grid.Children().Append(disconnect_all_btn);
+
+  hero_border.Child(hero_grid);
+  panel_grid.Children().Append(hero_border);
+
+  MUXC::ScrollViewer body_scroll;
+  body_scroll.VerticalScrollBarVisibility(MUXC::ScrollBarVisibility::Auto);
+  body_scroll.HorizontalScrollBarVisibility(
+      MUXC::ScrollBarVisibility::Disabled);
+  MUXC::Grid::SetRow(body_scroll, 1);
+
+  MUXC::StackPanel list_host;
+  list_host.Padding(MUX::Thickness{32, 22, 32, 24});
+  body_scroll.Content(list_host);
+  panel_grid.Children().Append(body_scroll);
+
+  panel.Child(panel_grid);
+  g_pages.incoming_host.Children().Clear();
+  g_pages.incoming_host.Children().Append(panel);
+
+  g_pages.incoming_panel = panel;
+  g_pages.incoming_title_text = title;
+  g_pages.incoming_subtitle_text = subtitle;
+  g_pages.incoming_collapse_btn = collapse_btn;
+  g_pages.incoming_disconnect_all_btn = disconnect_all_btn;
+  g_pages.incoming_scroll = body_scroll;
+  g_pages.incoming_list_host = list_host;
+}
+
+MdJsonValue BuildIncomingStructureKey(const MdJsonValue& full) {
+  MdJsonValue key;
+  key.type = MdJsonValue::Type::kObject;
+  auto copy_field = [&](std::string_view name) {
+    if (const MdJsonValue* v = full.Find(name)) {
+      key.object_val[std::string(name)] = *v;
+    }
+  };
+  copy_field("heading");
+  copy_field("notice");
+  copy_field("busy");
+  if (const MdJsonValue* sessions = full.Find("sessions");
+      sessions && sessions->IsArray()) {
+    MdJsonValue arr;
+    arr.type = MdJsonValue::Type::kArray;
+    arr.array_val.reserve(sessions->array_val.size());
+    for (const auto& row : sessions->array_val) {
+      if (!row.IsObject()) continue;
+      MdJsonValue stripped = row;
+      stripped.object_val.erase("duration");
+      arr.array_val.push_back(std::move(stripped));
+    }
+    key.object_val["sessions"] = std::move(arr);
+  }
+  return key;
+}
+
+MUX::UIElement BuildIncomingSessionCard(const MdJsonValue& row, bool busy) {
+  // 82px grey card (#F7F8FA bg, 1px #EDEFF2 border, radius 6).
+  MUXC::Border card;
+  card.Height(82.0);
+  card.Margin(MUX::Thickness{0, 0, 0, 10});
+  card.Padding(MUX::Thickness{16, 0, 16, 0});
+  card.Background(Brush(kColorFavRowBg));
+  card.BorderBrush(Brush(kColorIncomingCardBorder));
+  card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  card.CornerRadius(UniformRadius(6.0));
+
+  MUXC::Grid grid;
+  MUXC::ColumnDefinition c0;
+  c0.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+  MUXC::ColumnDefinition c1;
+  c1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
+  MUXC::ColumnDefinition c2;
+  c2.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+  grid.ColumnDefinitions().Append(c0);
+  grid.ColumnDefinitions().Append(c1);
+  grid.ColumnDefinitions().Append(c2);
+
+  // 40x40 blue gradient platform tile.
+  MUXC::Border tile;
+  tile.Width(40.0);
+  tile.Height(40.0);
+  tile.CornerRadius(UniformRadius(8.0));
+  tile.Background(MakeIncomingGradient(
+      kColorControlledEnd, kColorControlledStart, 0.0f, 0.0f, 1.0f, 1.0f));
+  tile.VerticalAlignment(MUX::VerticalAlignment::Center);
+  tile.Child(
+      MakeIcon(row.GetString("symbol", "desktopcomputer"), 20.0, kColorWhite));
+  MUXC::Grid::SetColumn(tile, 0);
+
+  MUXC::StackPanel info_col;
+  info_col.VerticalAlignment(MUX::VerticalAlignment::Center);
+  info_col.Spacing(5.0);
+  info_col.Margin(MUX::Thickness{12, 0, 12, 0});
+
+  auto name = MakeText(row.GetString("title"), 14.0, kWeightMedium,
+                       kColorTextPrimary);
+  name.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  name.MaxLines(1);
+
+  MUXC::StackPanel meta_row;
+  meta_row.Orientation(MUXC::Orientation::Horizontal);
+  meta_row.VerticalAlignment(MUX::VerticalAlignment::Center);
+
+  auto kind_txt =
+      MakeText(row.GetString("kind"), 12.0, kWeightNormal, kColorTextSecondary);
+
+  MUXC::Border sep;
+  sep.Width(1.0);
+  sep.Height(10.0);
+  sep.Background(Brush(kColorIncomingSep));
+  sep.VerticalAlignment(MUX::VerticalAlignment::Center);
+  sep.Margin(MUX::Thickness{8, 0, 8, 0});
+
+  int64_t session_id = row.GetInt("id", -1);
+  std::string id_key = std::to_string(session_id);
+  std::string dur_str = row.GetString("duration");
+  if (auto it = g_pages.incoming_timer_durations.find(id_key);
+      it != g_pages.incoming_timer_durations.end() && !it->second.empty()) {
+    dur_str = it->second;
+  }
+  auto duration_txt =
+      MakeText(dur_str, 12.0, kWeightNormal, kColorTextSecondary);
+  duration_txt.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  duration_txt.MaxLines(1);
+  MUXD::Typography::SetNumeralAlignment(duration_txt,
+                                        MUX::FontNumeralAlignment::Tabular);
+  g_pages.incoming_duration_labels.push_back(
+      IncomingDurationRef{id_key, duration_txt, dur_str});
+
+  meta_row.Children().Append(kind_txt);
+  meta_row.Children().Append(sep);
+  meta_row.Children().Append(duration_txt);
+
+  info_col.Children().Append(name);
+  info_col.Children().Append(meta_row);
+  MUXC::Grid::SetColumn(info_col, 1);
+
+  grid.Children().Append(tile);
+  grid.Children().Append(info_col);
+
+  std::string disc_label = row.GetString("disconnect");
+  const MdJsonValue* id_val = row.Find("id");
+  if (!disc_label.empty() && id_val && id_val->IsNumber()) {
+    auto pill = MakeIncomingPillButton(
+        disc_label, kColorIncomingPillGrey, kColorIncomingPillGreyHover,
+        kColorIncomingPillGreyPressed, 80.0, !busy);
+    if (!busy) {
+      pill.Click([session_id](winrt::Windows::Foundation::IInspectable const&,
+                              MUX::RoutedEventArgs const&) {
+        EmitPageEventInt("disconnect", session_id);
+      });
+    }
+    MUXC::Grid::SetColumn(pill, 2);
+    grid.Children().Append(pill);
+  } else {
+    std::string trailing = row.GetString("trailing");
+    if (!trailing.empty()) {
+      auto hint = MakeText(trailing, 12.0, kWeightNormal, kColorTextMuted);
+      hint.VerticalAlignment(MUX::VerticalAlignment::Center);
+      hint.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+      hint.MaxLines(1);
+      MUXC::Grid::SetColumn(hint, 2);
+      grid.Children().Append(hint);
+    }
+  }
+
+  card.Child(grid);
+  return card;
+}
+
+void UpdateIncomingOverlayContent(const MdJsonValue& full) {
+  EnsureIncomingOverlayBuilt();
+  if (!g_pages.incoming_panel || !g_pages.incoming_list_host) {
+    return;
+  }
+
+  g_pages.incoming_timer_durations.clear();
+
+  std::string title = full.GetString("title");
+  if (title != g_pages.incoming_title_cached && g_pages.incoming_title_text) {
+    g_pages.incoming_title_text.Text(Utf8ToWide(title));
+    g_pages.incoming_title_cached = title;
+  }
+  std::string subtitle = full.GetString("subtitle");
+  if (subtitle != g_pages.incoming_subtitle_cached &&
+      g_pages.incoming_subtitle_text) {
+    g_pages.incoming_subtitle_text.Text(Utf8ToWide(subtitle));
+    g_pages.incoming_subtitle_cached = subtitle;
+  }
+  std::string collapse_tip = full.GetString("collapse");
+  if (collapse_tip != g_pages.incoming_collapse_tip_cached &&
+      g_pages.incoming_collapse_btn) {
+    SetTooltipIfNonEmpty(g_pages.incoming_collapse_btn, collapse_tip);
+    g_pages.incoming_collapse_tip_cached = collapse_tip;
+  }
+
+  bool busy = full.GetBool("busy", false);
+  std::string disc_all = full.GetString("disconnectAll");
+  if (g_pages.incoming_disconnect_all_btn) {
+    if (disc_all.empty()) {
+      g_pages.incoming_disconnect_all_btn.Visibility(MUX::Visibility::Collapsed);
+    } else {
+      if (disc_all != g_pages.incoming_disconnect_all_cached) {
+        g_pages.incoming_disconnect_all_btn.Content(
+            winrt::box_value(Utf8ToWide(disc_all)));
+      }
+      if (disc_all != g_pages.incoming_disconnect_all_cached ||
+          busy != g_pages.incoming_busy_cached ||
+          g_pages.incoming_disconnect_all_btn.Visibility() !=
+              MUX::Visibility::Visible) {
+        UpdateIncomingPillStyle(g_pages.incoming_disconnect_all_btn,
+                                kColorWhite, kColorIncomingPillWhiteHover,
+                                kColorIncomingPillWhitePressed, !busy);
+      }
+      g_pages.incoming_disconnect_all_btn.Visibility(MUX::Visibility::Visible);
+    }
+    g_pages.incoming_disconnect_all_cached = disc_all;
+    g_pages.incoming_busy_cached = busy;
+  }
+
+  MdJsonValue structure = BuildIncomingStructureKey(full);
+  const MdJsonValue* sessions = full.Find("sessions");
+  size_t session_count = 0;
+  if (sessions && sessions->IsArray()) {
+    for (const auto& r : sessions->array_val) {
+      if (r.IsObject()) ++session_count;
+    }
+  }
+
+  if (structure == g_pages.incoming_last_structure &&
+      g_pages.incoming_duration_labels.size() == session_count) {
+    if (sessions && sessions->IsArray()) {
+      size_t idx = 0;
+      for (const auto& r : sessions->array_val) {
+        if (!r.IsObject() || idx >= g_pages.incoming_duration_labels.size()) {
+          continue;
+        }
+        auto& entry = g_pages.incoming_duration_labels[idx++];
+        std::string next = r.GetString("duration");
+        if (entry.label && next != entry.cached_text) {
+          entry.label.Text(Utf8ToWide(next));
+          entry.cached_text = std::move(next);
+        }
+      }
+    }
+    return;
+  }
+
+  g_pages.incoming_last_structure = std::move(structure);
+  g_pages.incoming_duration_labels.clear();
+  auto children = g_pages.incoming_list_host.Children();
+  children.Clear();
+
+  std::string heading = full.GetString("heading");
+  if (!heading.empty()) {
+    auto h = MakeText(heading, 14.0, kWeightSemiBold, kColorTextPrimary);
+    h.Margin(MUX::Thickness{0, 0, 0, 12});
+    children.Append(h);
+  }
+  std::string notice = full.GetString("notice");
+  if (!notice.empty()) {
+    auto n = MakeText(notice, 12.0, kWeightNormal, kColorTextSecondary);
+    n.TextWrapping(MUX::TextWrapping::Wrap);
+    n.Margin(MUX::Thickness{0, 0, 0, 12});
+    children.Append(n);
+  }
+  if (sessions && sessions->IsArray()) {
+    for (const auto& r : sessions->array_val) {
+      if (!r.IsObject()) continue;
+      children.Append(BuildIncomingSessionCard(r, busy));
+    }
+  }
+}
+
+void SettleIncomingOverlay(bool expanded) {
+  if (!g_pages.incoming_host || g_pages.incoming_expanded != expanded) {
+    return;
+  }
+  g_pages.incoming_host.Opacity(expanded ? 1.0 : 0.0);
+  if (g_pages.incoming_scale) {
+    g_pages.incoming_scale.ScaleX(expanded ? 1.0 : kIncomingZoomScale);
+    g_pages.incoming_scale.ScaleY(expanded ? 1.0 : kIncomingZoomScale);
+  }
+  if (expanded) {
+    if (g_pages.scroll) {
+      g_pages.scroll.Visibility(MUX::Visibility::Collapsed);
+    }
+  } else {
+    g_pages.incoming_host.Visibility(MUX::Visibility::Collapsed);
+    if (g_pages.scroll) {
+      g_pages.scroll.Visibility(MUX::Visibility::Visible);
+    }
+  }
+}
+
+void TransitionIncomingOverlay(bool expanded, bool animated) {
+  if (!g_pages.incoming_host) {
+    return;
+  }
+  if (expanded) {
+    EnsureIncomingOverlayBuilt();
+  }
+
+  double from_opacity = expanded ? 0.0 : 1.0;
+  double from_scale = expanded ? kIncomingZoomScale : 1.0;
+  if (g_pages.incoming_anim) {
+    auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() -
+                          g_pages.incoming_anim_start)
+                          .count();
+    double t = std::clamp(
+        static_cast<double>(elapsed_ms) / kIncomingAnimDurationMs, 0.0, 1.0);
+    double eased = g_pages.incoming_anim_expanding
+                       ? (1.0 - std::pow(1.0 - t, 3.0))
+                       : (t < 0.5 ? 4.0 * t * t * t
+                                  : 1.0 - std::pow(-2.0 * t + 2.0, 3.0) / 2.0);
+    from_opacity = g_pages.incoming_anim_from_opacity +
+                   (g_pages.incoming_anim_to_opacity -
+                    g_pages.incoming_anim_from_opacity) *
+                       eased;
+    from_scale =
+        g_pages.incoming_anim_from_scale +
+        (g_pages.incoming_anim_to_scale - g_pages.incoming_anim_from_scale) *
+            eased;
+  } else if (g_pages.incoming_host.Visibility() == MUX::Visibility::Visible) {
+    from_opacity = std::clamp(g_pages.incoming_host.Opacity(), 0.0, 1.0);
+    from_scale = g_pages.incoming_scale
+                     ? std::clamp(g_pages.incoming_scale.ScaleX(),
+                                  kIncomingZoomScale, 1.0)
+                     : (from_opacity <= 0.01 ? kIncomingZoomScale : 1.0);
+  }
+
+  StopIncomingAnimation();
+
+  g_pages.incoming_host.IsHitTestVisible(expanded);
+  if (expanded) {
+    g_pages.incoming_host.Visibility(MUX::Visibility::Visible);
+    if (g_pages.incoming_scroll) {
+      try {
+        g_pages.incoming_scroll.ChangeView(
+            nullptr, winrt::Windows::Foundation::IReference<double>(0.0),
+            nullptr, true);
+      } catch (...) {
+      }
+    }
+  } else if (g_pages.scroll) {
+    g_pages.scroll.Visibility(MUX::Visibility::Visible);
+  }
+
+  if (!animated || !ClientAnimationsEnabled() || !g_pages.incoming_scale) {
+    SettleIncomingOverlay(expanded);
+    return;
+  }
+
+  try {
+    double to_opacity = expanded ? 1.0 : 0.0;
+    double to_scale = expanded ? 1.0 : kIncomingZoomScale;
+
+    g_pages.incoming_host.Opacity(from_opacity);
+    g_pages.incoming_scale.ScaleX(from_scale);
+    g_pages.incoming_scale.ScaleY(from_scale);
+
+    auto duration = MUX::DurationHelper::FromTimeSpan(
+        winrt::Windows::Foundation::TimeSpan{
+            std::chrono::milliseconds(kIncomingAnimDurationMs)});
+
+    auto make_ease = [expanded]() {
+      MUXA::CubicEase ease;
+      ease.EasingMode(expanded ? MUXA::EasingMode::EaseOut
+                               : MUXA::EasingMode::EaseInOut);
+      return ease;
+    };
+
+    MUXA::DoubleAnimation fade;
+    fade.From(winrt::Windows::Foundation::IReference<double>(from_opacity));
+    fade.To(winrt::Windows::Foundation::IReference<double>(to_opacity));
+    fade.Duration(duration);
+    fade.EasingFunction(make_ease());
+    MUXA::Storyboard::SetTarget(fade, g_pages.incoming_host);
+    MUXA::Storyboard::SetTargetProperty(fade, L"Opacity");
+
+    MUXA::DoubleAnimation scale_x;
+    scale_x.From(winrt::Windows::Foundation::IReference<double>(from_scale));
+    scale_x.To(winrt::Windows::Foundation::IReference<double>(to_scale));
+    scale_x.Duration(duration);
+    scale_x.EasingFunction(make_ease());
+    MUXA::Storyboard::SetTarget(scale_x, g_pages.incoming_scale);
+    MUXA::Storyboard::SetTargetProperty(scale_x, L"ScaleX");
+
+    MUXA::DoubleAnimation scale_y;
+    scale_y.From(winrt::Windows::Foundation::IReference<double>(from_scale));
+    scale_y.To(winrt::Windows::Foundation::IReference<double>(to_scale));
+    scale_y.Duration(duration);
+    scale_y.EasingFunction(make_ease());
+    MUXA::Storyboard::SetTarget(scale_y, g_pages.incoming_scale);
+    MUXA::Storyboard::SetTargetProperty(scale_y, L"ScaleY");
+
+    MUXA::Storyboard sb;
+    sb.Children().Append(fade);
+    sb.Children().Append(scale_x);
+    sb.Children().Append(scale_y);
+
+    g_pages.incoming_anim_start = std::chrono::steady_clock::now();
+    g_pages.incoming_anim_from_opacity = from_opacity;
+    g_pages.incoming_anim_to_opacity = to_opacity;
+    g_pages.incoming_anim_from_scale = from_scale;
+    g_pages.incoming_anim_to_scale = to_scale;
+    g_pages.incoming_anim_expanding = expanded;
+
+    auto alive = GetLifetime();
+    uint64_t gen = g_pages.generation;
+    uint64_t token = ++g_pages.incoming_anim_token;
+    g_pages.incoming_anim_revoker = sb.Completed(
+        winrt::auto_revoke,
+        [alive, gen, token, expanded](
+            winrt::Windows::Foundation::IInspectable const&,
+            winrt::Windows::Foundation::IInspectable const&) {
+          if (!alive || !alive->load() || g_pages.generation != gen ||
+              g_pages.incoming_anim_token != token) {
+            return;
+          }
+          auto active = g_pages.incoming_anim;
+          g_pages.incoming_anim_revoker.revoke();
+          g_pages.incoming_anim = nullptr;
+          SettleIncomingOverlay(expanded);
+          if (active) {
+            try {
+              active.Stop();
+            } catch (...) {
+            }
+          }
+        });
+    g_pages.incoming_anim = sb;
+    sb.Begin();
+  } catch (...) {
+    StopIncomingAnimation();
+    SettleIncomingOverlay(expanded);
+  }
+}
+
 }  // namespace
 
 MUXC::Grid BuildFallbackPageHost() {
@@ -2725,21 +3405,36 @@ MUXC::Grid BuildFallbackPageHost() {
   content.Name(L"PageContentHost");
   scroll.Content(content);
   root.Children().Append(scroll);
+
+  MUXC::Grid incoming_host;
+  incoming_host.Name(L"IncomingOverlayHost");
+  incoming_host.Background(Brush(kColorContentBg));
+  incoming_host.Visibility(MUX::Visibility::Collapsed);
+  incoming_host.IsHitTestVisible(false);
+  root.Children().Append(incoming_host);
   return root;
 }
 
 void InitPageHost(MUX::FrameworkElement const& page_fe) {
   g_pages.root = page_fe.try_as<MUXC::Grid>();
-  g_pages.scroll = nullptr;
-  g_pages.content_host = nullptr;
-  if (g_pages.root && g_pages.root.Children().Size() == 1) {
+  g_pages.scroll = page_fe.FindName(L"PageScroll").try_as<MUXC::ScrollViewer>();
+  g_pages.content_host =
+      page_fe.FindName(L"PageContentHost").try_as<MUXC::Grid>();
+  g_pages.incoming_host =
+      page_fe.FindName(L"IncomingOverlayHost").try_as<MUXC::Grid>();
+  if (!g_pages.scroll && g_pages.root && g_pages.root.Children().Size() >= 1) {
     g_pages.scroll =
         g_pages.root.Children().GetAt(0).try_as<MUXC::ScrollViewer>();
-    if (g_pages.scroll) {
-      g_pages.content_host = g_pages.scroll.Content().try_as<MUXC::Grid>();
-    }
   }
-  if (!g_pages.scroll || !g_pages.content_host) {
+  if (!g_pages.content_host && g_pages.scroll) {
+    g_pages.content_host = g_pages.scroll.Content().try_as<MUXC::Grid>();
+  }
+  if (!g_pages.incoming_host && g_pages.root &&
+      g_pages.root.Children().Size() >= 2) {
+    g_pages.incoming_host =
+        g_pages.root.Children().GetAt(1).try_as<MUXC::Grid>();
+  }
+  if (!g_pages.scroll || !g_pages.content_host || !g_pages.incoming_host) {
     throw winrt::hresult_error(E_FAIL, L"Invalid PageHost content");
   }
   g_pages.current_kind.clear();
@@ -2749,18 +3444,52 @@ void InitPageHost(MUX::FrameworkElement const& page_fe) {
   g_pages.device_id.clear();
   g_pages.device_sessions_open = false;
   g_pages.assist_show_code = true;
+  g_pages.incoming_expanded = false;
+  g_pages.incoming_last_structure.Clear();
+  g_pages.incoming_duration_labels.clear();
+  g_pages.incoming_timer_durations.clear();
+  g_pages.incoming_title_cached.clear();
+  g_pages.incoming_subtitle_cached.clear();
+  g_pages.incoming_collapse_tip_cached.clear();
+  g_pages.incoming_disconnect_all_cached.clear();
+  g_pages.incoming_busy_cached = false;
 }
 
 void UpdateNativePage(const MdJsonValue& full_shell_state) {
   if (!g_pages.content_host) {
     return;
   }
+  const MdJsonValue* full = full_shell_state.Find("full");
+  const bool has_incoming =
+      full && full->IsObject() && full->GetString("kind") == "incoming";
+  const bool enable = full_shell_state.GetBool("on", false);
+  const bool blocked = enable && full_shell_state.GetBool("blocked", false);
+  const bool was_expanded = g_pages.incoming_expanded;
+
+  if (has_incoming) {
+    g_pages.incoming_expanded = true;
+    UpdateIncomingOverlayContent(*full);
+    if (!was_expanded) {
+      TransitionIncomingOverlay(/*expanded=*/true,
+                                /*animated=*/enable && !blocked);
+    }
+    return;
+  }
+
+  if (was_expanded) {
+    g_pages.incoming_expanded = false;
+    g_pages.incoming_timer_durations.clear();
+  }
+
   const MdJsonValue* page = full_shell_state.Find("page");
   if (!page || !page->IsObject()) {
     if (!g_pages.last_page.IsNull()) {
       g_pages.last_page.Clear();
       g_pages.last_device_bar.Clear();
       RebuildCurrentPage(true);
+    }
+    if (was_expanded) {
+      TransitionIncomingOverlay(/*expanded=*/false, /*animated=*/false);
     }
     return;
   }
@@ -2769,12 +3498,46 @@ void UpdateNativePage(const MdJsonValue& full_shell_state) {
   const auto* bar = kind == "device" ? full_shell_state.Find("bar") : nullptr;
   const MdJsonValue empty;
   const auto& device_bar = bar ? *bar : empty;
-  if (*page == g_pages.last_page && device_bar == g_pages.last_device_bar) {
+  if (!(*page == g_pages.last_page && device_bar == g_pages.last_device_bar)) {
+    g_pages.last_page = *page;
+    g_pages.last_device_bar = device_bar;
+    RebuildCurrentPage(kind != g_pages.current_kind);
+  }
+  if (was_expanded) {
+    TransitionIncomingOverlay(/*expanded=*/false,
+                              /*animated=*/enable && !blocked);
+  }
+}
+
+void UpdateIncomingTimers(const MdJsonValue& timers) {
+  if (!g_pages.incoming_expanded) {
     return;
   }
-  g_pages.last_page = *page;
-  g_pages.last_device_bar = device_bar;
-  RebuildCurrentPage(kind != g_pages.current_kind);
+  if (const MdJsonValue* title_val = timers.Find("title");
+      title_val && title_val->IsString()) {
+    const std::string& next = title_val->string_val;
+    if (g_pages.incoming_title_text && next != g_pages.incoming_title_cached) {
+      g_pages.incoming_title_text.Text(Utf8ToWide(next));
+      g_pages.incoming_title_cached = next;
+    }
+  }
+  if (const MdJsonValue* durations = timers.Find("durations");
+      durations && durations->IsObject()) {
+    for (const auto& kv : durations->object_val) {
+      if (kv.second.IsString()) {
+        g_pages.incoming_timer_durations[kv.first] = kv.second.string_val;
+      }
+    }
+    for (auto& entry : g_pages.incoming_duration_labels) {
+      if (!entry.label) continue;
+      const MdJsonValue* next_val = durations->Find(entry.id);
+      if (next_val && next_val->IsString() &&
+          next_val->string_val != entry.cached_text) {
+        entry.label.Text(Utf8ToWide(next_val->string_val));
+        entry.cached_text = next_val->string_val;
+      }
+    }
+  }
 }
 
 void OnPageImageUpdated(std::string_view name, std::string_view key) {
@@ -2797,16 +3560,43 @@ void DetachPageHost() {
   ++g_pages.generation;
   StopClickTimer();
   StopSessionClock();
+  StopIncomingAnimation();
   ResetAssistPartnerBox();
+  g_pages.incoming_collapse_revoker.revoke();
+  g_pages.incoming_disconnect_all_revoker.revoke();
   if (g_pages.content_host) {
     try {
       g_pages.content_host.Children().Clear();
     } catch (...) {
     }
   }
+  if (g_pages.incoming_host) {
+    try {
+      g_pages.incoming_host.Children().Clear();
+    } catch (...) {
+    }
+  }
   g_pages.root = nullptr;
   g_pages.scroll = nullptr;
   g_pages.content_host = nullptr;
+  g_pages.incoming_host = nullptr;
+  g_pages.incoming_panel = nullptr;
+  g_pages.incoming_scale = nullptr;
+  g_pages.incoming_title_text = nullptr;
+  g_pages.incoming_subtitle_text = nullptr;
+  g_pages.incoming_collapse_btn = nullptr;
+  g_pages.incoming_disconnect_all_btn = nullptr;
+  g_pages.incoming_scroll = nullptr;
+  g_pages.incoming_list_host = nullptr;
+  g_pages.incoming_expanded = false;
+  g_pages.incoming_title_cached.clear();
+  g_pages.incoming_subtitle_cached.clear();
+  g_pages.incoming_collapse_tip_cached.clear();
+  g_pages.incoming_disconnect_all_cached.clear();
+  g_pages.incoming_busy_cached = false;
+  g_pages.incoming_last_structure.Clear();
+  g_pages.incoming_duration_labels.clear();
+  g_pages.incoming_timer_durations.clear();
   g_pages.current_kind.clear();
   g_pages.last_page.Clear();
   g_pages.last_device_bar.Clear();
