@@ -163,6 +163,16 @@ class MdSettings extends ChangeNotifier {
 
   /// UU 关闭窗口时: 隐藏 (default) or 退出主程序 (macOS/Windows). Read by
   /// onActiveWindowChanged() in common.dart.
+  /// UU 开机自启动: only whether the app opens (hidden) at login; the
+  /// background service keeps running either way (允许他人远程协助 stops it).
+  /// Read by custom/macos_service_recovery.rs and custom/windows_tray.rs.
+  static const autoLaunchKey = 'mydesk-auto-launch';
+  bool get autoLaunch => bind.mainGetLocalOption(key: autoLaunchKey) != 'N';
+
+  Future<void> setAutoLaunch(bool on) => _write(autoLaunchKey,
+      () async => await bind.mainSetLocalOption(
+          key: autoLaunchKey, value: on ? '' : 'N'));
+
   static const closeWindowKey = 'mydesk-close-window';
   bool get closeWindowQuits =>
       bind.mainGetLocalOption(key: closeWindowKey) == 'quit';

@@ -92,11 +92,18 @@ fn migrate_tray_autostart(name: &str) -> ResultType<()> {
     let Some(shortcut) = startup_shortcut(name) else {
         return Ok(());
     };
+    let exe = std::env::current_exe()?;
+    let value = format!("\"{}\" --tray --auto-run", exe.display());
     if !shortcut.exists() {
+        // A Run value written before `--auto-run` (b111 test builds).
+        let run = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(RUN_KEY, KEY_ALL_ACCESS);
+        if let Ok(run) = run {
+            if run.get_value::<String, _>(name).is_ok_and(|old| old == format!("\"{}\" --tray", exe.display())) {
+                run.set_value(name, &value)?;
+            }
+        }
         return Ok(());
     }
-    let exe = std::env::current_exe()?;
-    let value = format!("\"{}\" --tray", exe.display());
     let (run, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey(RUN_KEY)?;
     run.set_value(name, &value)?;
     std::fs::remove_file(&shortcut)?;

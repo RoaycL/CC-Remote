@@ -470,13 +470,14 @@ class _TabBody extends StatelessWidget {
         _Group(children: [
           _Row(
             icon: Icons.power_settings_new_rounded,
-            title: s.serviceInstalled ? tr('开机自动启动') : tr('安装后台服务'),
+            title: s.serviceInstalled
+                ? (_mac ? tr('开机自启动') : tr('开机自动启动'))
+                : tr('安装后台服务'),
             desc: s.serviceInstalled
-                ? tr('开机后自动运行，未登录桌面时也能被远程协助。')
+                ? null
                 : tr('安装后可开机自启，并在锁屏或未登录时接受远程协助。'),
             trailing: s.serviceInstalled
-                ? _Toggle(
-                    value: s.serviceRunning, onChanged: s.setServiceRunning)
+                ? _Toggle(value: s.autoLaunch, onChanged: s.setAutoLaunch)
                 : _Button(label: tr('安装'), onTap: s.installService),
           ),
         ]),

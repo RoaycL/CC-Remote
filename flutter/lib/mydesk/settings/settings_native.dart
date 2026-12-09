@@ -286,9 +286,11 @@ class MdNativeSettings {
     if (s.canManageService) {
       f.group(rows: () {
         if (s.serviceInstalled) {
-          f.toggle('service', tr('开机自动启动'), s.serviceRunning,
-              (v) => s.setServiceRunning(v == true),
-              desc: tr('开机后自动运行，未登录桌面时也能被远程协助。'));
+          f.toggle(
+              'service',
+              Platform.isMacOS ? tr('开机自启动') : tr('开机自动启动'),
+              s.autoLaunch,
+              (v) => s.setAutoLaunch(v == true));
         } else {
           f.buttons(tr('安装后台服务'),
               [f.button('install', tr('安装'), (_) => s.installService())],

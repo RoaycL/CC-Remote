@@ -131,6 +131,13 @@ fn hosts_tray() -> bool {
 /// the tray (so this process has nothing more to do). A main window that is
 /// still starting gets a moment to appear; one that runs without a tray (the
 /// service was started later) leaves the tray to this process.
+/// The logon start (HKLM Run: `--tray --auto-run`, like UU's `--auto-run`)
+/// with 开机自动启动 off: nothing opens; the service keeps running.
+pub fn auto_run_disabled(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--auto-run")
+        && hbb_common::config::LocalConfig::get_option("mydesk-auto-launch") == "N"
+}
+
 pub fn delegate_tray_to_main() -> bool {
     if !hosts_tray() {
         return false;

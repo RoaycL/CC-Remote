@@ -223,7 +223,8 @@ const Map<String, String> mdEn = {
   '网络': 'Network',
   '关闭设置': 'Close settings',
   '设置': 'Settings',
-  '开机自动启动': 'Start at login',
+  '开机自动启动': 'Auto-start on Boot',
+  '开机自启动': 'Auto-start on Boot',
   '安装后台服务': 'Install background service',
   '开机后自动运行，未登录桌面时也能被远程协助。':
       'Runs at startup so this device can be assisted even before anyone signs in.',

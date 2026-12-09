@@ -3958,11 +3958,17 @@ def patch_windows_tray_preload(overlay):
                     "    crate::platform::windows::md_tray::host_tray_in_main();\n")
     core = "src/core_main.rs"
     anchor = '        } else if args[0] == "--tray" {\n'
+    tray_delegate = ("            #[cfg(windows)]\n"
+                     "            if crate::platform::windows::md_tray::delegate_tray_to_main() {\n"
+                     "                return None;\n"
+                     "            }\n")
+    tray_gate = ("            #[cfg(windows)]\n"
+                 "            if crate::platform::windows::md_tray::auto_run_disabled(&args) {\n"
+                 "                return None;\n"
+                 "            }\n")
     overlay.literal(core, "--tray starts the hidden main window that hosts the tray", anchor,
-                    anchor + "            #[cfg(windows)]\n"
-                    "            if crate::platform::windows::md_tray::delegate_tray_to_main() {\n"
-                    "                return None;\n"
-                    "            }\n")
+                    anchor + tray_gate + tray_delegate,
+                    previous=anchor + tray_delegate)
     anchor = ("            && crate::platform::is_cur_exe_the_installed();\n"
               "        if should_check_start_tray && !crate::check_process(\"--tray\", true) {\n")
     overlay.literal(core, "Opening the app spawns no tray process on Windows", anchor,
@@ -3992,10 +3998,13 @@ def patch_windows_autostart(overlay):
         ("install", 'copy /Y \\"{tmp_path}\\\\{app_name} Tray.lnk\\" ' + startup + '\\"\n'),
         ("start service", 'copy /Y \\"%RUSTDESK_OUTPUT_DIR%\\\\{app_name} Tray.lnk\\" ' + startup + '\\"\n'),
     ):
-        add = (f'rem MyDesk: tray autostart from the Run key ({name})\n'
-               f'del /f /q {startup}{{app_name}} Tray.lnk\\" 2>nul\n'
-               f'reg add {run} /f /v \\"{{app_name}}\\" /t REG_SZ /d \\"\\\\\\"{{md_run_exe}}\\\\\\" --tray\\"\n')
-        overlay.literal(windows, f"Tray autostart from the Run key ({name})", old, add)
+        def add_text(args):
+            return (f'rem MyDesk: tray autostart from the Run key ({name})\n'
+                    f'del /f /q {startup}{{app_name}} Tray.lnk\\" 2>nul\n'
+                    f'reg add {run} /f /v \\"{{app_name}}\\" /t REG_SZ /d \\"\\\\\\"{{md_run_exe}}\\\\\\" {args}\\"\n')
+        # `--auto-run` (UU's flag): only this start honours 开机自动启动.
+        overlay.literal(windows, f"Tray autostart from the Run key ({name})", old,
+                        add_text("--tray --auto-run"), previous=add_text("--tray"))
     anchor = "    let tray_shortcuts = if config::is_outgoing_only() {\n"
     overlay.literal(windows, "Run key value for install", anchor,
                     "    let md_run_exe = escape_nested_cmd_ampersands(&exe);\n" + anchor)
@@ -4013,12 +4022,14 @@ def patch_windows_autostart(overlay):
            'Icon="AppIcon" WorkingDirectory="INSTALLFOLDER_INNER" />\n'
            '\t\t\t\t<RegistryValue Root="HKCU" Key="Software\\$(var.Product)" '
            'Name="App.StartupFolder.ShortcutTray" Type="string" Value="1" KeyPath="yes" />\n')
+    def msi_run(args):
+        return ('\t\t\t\t<RegistryValue Root="HKLM" Key="Software\\Microsoft\\Windows\\CurrentVersion\\Run" '
+                f'Name="$(var.Product)" Type="string" Value="&quot;[!App.exe]&quot; {args}" />\n'
+                '\t\t\t\t<RemoveFile Id="App.StartupFolder.RemoveTrayShortcut" Name="!(loc.SC_Client_Tray).lnk" On="install" />\n'
+                '\t\t\t\t<RegistryValue Root="HKCU" Key="Software\\$(var.Product)" '
+                'Name="App.StartupFolder.RunTray" Type="string" Value="1" KeyPath="yes" />\n')
     overlay.literal(components, "MSI tray autostart from the Run key", old,
-                    '\t\t\t\t<RegistryValue Root="HKLM" Key="Software\\Microsoft\\Windows\\CurrentVersion\\Run" '
-                    'Name="$(var.Product)" Type="string" Value="&quot;[!App.exe]&quot; --tray" />\n'
-                    '\t\t\t\t<RemoveFile Id="App.StartupFolder.RemoveTrayShortcut" Name="!(loc.SC_Client_Tray).lnk" On="install" />\n'
-                    '\t\t\t\t<RegistryValue Root="HKCU" Key="Software\\$(var.Product)" '
-                    'Name="App.StartupFolder.RunTray" Type="string" Value="1" KeyPath="yes" />\n')
+                    msi_run("--tray --auto-run"), previous=msi_run("--tray"))
     old = '\t\t\t<Component Id="App.StartupFolder.ShortcutTray" Guid="B1D1E2BB-E53E-E159-DB7C-744D5C726A8C" '
     overlay.literal(components, "MSI Run key component has its own GUID", old,
                     '\t\t\t<Component Id="App.StartupFolder.ShortcutTray" Guid="6F1C9A52-3D7E-4B8A-9E21-C4A7D0B5E913" ')

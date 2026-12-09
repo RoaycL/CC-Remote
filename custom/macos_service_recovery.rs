@@ -678,7 +678,11 @@ fn close_user_apps() {
     }
 }
 
-/// UU Remote (`com.netease.uuremote.plist`: `UURemote -startup` at load):
+/// 开机自启动 (settings_model.dart): 'N' keeps the app closed at login.
+const AUTO_LAUNCH: &str = "mydesk-auto-launch";
+
+/// UU Remote (its agent opens `UURemote -startup-by-server` at login when
+/// auto_launch is on; the switch never stops the agent or the daemon):
 /// once the user logs in, the main app starts hidden, so 显示主界面 later
 /// shows a device list that is already loaded. The --server LaunchAgent does
 /// it once per login session; a main app that already runs (or is starting)
@@ -695,6 +699,10 @@ pub(crate) fn preload_main_app() {
     }
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(5));
+        // 开机自启动 off: the service still runs, the app just stays closed.
+        if config::LocalConfig::get_option(AUTO_LAUNCH) == "N" {
+            return;
+        }
         let Some(session) = login_session_mark() else {
             return;
         };
