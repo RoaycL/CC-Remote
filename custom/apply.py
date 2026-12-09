@@ -6769,6 +6769,47 @@ def patch_md_legacy_dialogs(overlay):
                     '("No displays", "對方電腦目前沒有可用的顯示器，無法顯示畫面。請接上顯示器或 HDMI 顯示器模擬器（欺騙器）後重新連線。")')
 
 
+def patch_display_names(overlay):
+    """UU display tabs name the monitor model: 「显示屏 1 (VX2757-2K-PRO)」."""
+    overlay.literal("libs/base/protos/message.proto", "DisplayInfo carries the monitor model",
+                    "  Resolution original_resolution = 8;\n  double scale = 9;\n}",
+                    "  Resolution original_resolution = 8;\n  double scale = 9;\n"
+                    "  string md_friendly_name = 100;\n}")
+    overlay.literal("src/lib.rs", "MyDesk display names module", "mod client;\n",
+                    'mod client;\n#[path = "../custom/display_names.rs"]\nmod md_display_names;\n')
+    overlay.literal("src/server/display_service.rs", "host reports each monitor's model",
+                    "                name: display_name,\n                online: d.is_online(),",
+                    "                md_friendly_name: crate::md_display_names::friendly_name(&display_name),\n"
+                    "                name: display_name,\n                online: d.is_online(),")
+    overlay.literal("src/flutter.rs", "displays JSON carries the monitor model",
+                    "    fn make_displays_msg(displays: &Vec<DisplayInfo>) -> String {\n",
+                    "    fn make_displays_msg(displays: &Vec<DisplayInfo>) -> String {\n"
+                    "        let msg = Self::make_displays_msg_upstream(displays);\n"
+                    "        crate::md_display_names::with_names(&msg, displays)\n"
+                    "    }\n\n"
+                    "    fn make_displays_msg_upstream(displays: &Vec<DisplayInfo>) -> String {\n")
+    model = "flutter/lib/models/model.dart"
+    overlay.literal(model, "Display keeps the monitor model",
+                    "  bool cursorEmbedded = false;\n  int originalWidth",
+                    "  bool cursorEmbedded = false;\n"
+                    "  String friendlyName = ''; // MYDESK_UI: monitor model, '' on old hosts\n"
+                    "  int originalWidth")
+    overlay.literal(model, "parse the monitor model",
+                    "    d.cursorEmbedded = evt['cursor_embedded'] == 1;\n",
+                    "    d.cursorEmbedded = evt['cursor_embedded'] == 1;\n"
+                    "    d.friendlyName = '${evt['friendly_name'] ?? ''}';\n")
+    overlay.literal(model, "switching displays keeps the monitor model",
+                    "    newDisplay._scale = _pi.scaleOfDisplay(display);\n",
+                    "    newDisplay._scale = _pi.scaleOfDisplay(display);\n"
+                    "    if (display >= 0 && display < _pi.displays.length) {\n"
+                    "      newDisplay.friendlyName = _pi.displays[display].friendlyName;\n"
+                    "    }\n")
+    overlay.literal(model, "a renamed monitor counts as a display change",
+                    "      other.cursorEmbedded == cursorEmbedded;\n",
+                    "      other.cursorEmbedded == cursorEmbedded &&\n"
+                    "      other.friendlyName == friendlyName;\n")
+
+
 def patch_same_account(overlay):
     peer_proto = "libs/base/protos/message.proto"
     for name, legacy, https in (
@@ -11989,6 +12030,7 @@ def main():
             patch_lan(overlay)
             patch_rendezvous_lan(overlay)
             patch_same_account(overlay)
+            patch_display_names(overlay)
             patch_same_account_cm(overlay)
             patch_auto_unlock(overlay)
             patch_ip_direct(overlay)

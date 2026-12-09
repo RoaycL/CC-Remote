@@ -80,8 +80,12 @@ String myDeskDeviceName(String id, FFI? ffi, {bool showId = false}) {
   return showId ? formatID(id) : tr('远程设备');
 }
 
+/// UU names the monitor model (「显示屏 1 (VX2757-2K-PRO)」); hosts older
+/// than 1.5.5+110 send none, so those keep the resolution.
 String myDeskDisplayLabel(int index, Display display) =>
-    tr('显示屏 {0} ({1}×{2})', [index + 1, display.width, display.height]);
+    display.friendlyName.isNotEmpty
+        ? tr('显示屏 {0} ({1})', [index + 1, display.friendlyName])
+        : tr('显示屏 {0} ({1}×{2})', [index + 1, display.width, display.height]);
 
 bool myDeskCanSwitchDisplay(FFI ffi) {
   final privacy = PrivacyModeState.find(ffi.id).value;

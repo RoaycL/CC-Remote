@@ -688,6 +688,7 @@ const Map<String, String> mdEn = {
   '连接已加密': 'Connection encrypted',
   '显示屏 {0}': 'Display {0}',
   '显示屏 {0} ({1}×{2})': 'Display {0} ({1}×{2})',
+  '显示屏 {0} ({1})': 'Display {0} ({1})',
   '加密连接': 'Encrypted connection',
   '未加密连接': 'Unencrypted connection',
   '直连': 'Direct',
