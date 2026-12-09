@@ -3,7 +3,7 @@ use hbb_common::{
     log,
     tokio::{
         task::spawn_blocking,
-        time::{self, MissedTickBehavior},
+        time,
     },
 };
 use reqwest::{Client, StatusCode};
@@ -14,6 +14,13 @@ use std::time::{Duration, Instant};
 const OPTION: &str = "mydesk-allow-remote-power";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(1700);
+/// The server holds `?wait=1` polls for up to 25 s and answers the moment a
+/// command is queued (push), so an idle host makes ~2 requests a minute and
+/// a closed connection tells the server at once that the host is gone.
+const HOLD_TIMEOUT: Duration = Duration::from_secs(40);
+/// An answer slower than this was held: poll again straight away. Faster ones
+/// come from a server without holding, which keeps the 2 s pace.
+const HELD: Duration = Duration::from_secs(10);
 const PLATFORM: &str = if cfg!(target_os = "macos") {
     "mac"
 } else {
@@ -142,6 +149,8 @@ async fn poll(
     let sent_at = Instant::now();
     let response = client
         .post(config.url(&["devices", &config.device_id, "power", "poll"]))
+        .query(&[("wait", "1")])
+        .timeout(HOLD_TIMEOUT)
         .bearer_auth(&config.token)
         .json(
             &json!({"instance": instance, "platform": PLATFORM, "allowed": allowed(&preferences)}),
@@ -209,10 +218,14 @@ pub(super) async fn run() {
     let instance = uuid::Uuid::new_v4().to_string();
     let mut host = HostConfig::default();
     let mut retry = None;
-    let mut interval = time::interval(POLL_INTERVAL);
-    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut started = Instant::now() - POLL_INTERVAL;
     loop {
-        interval.tick().await;
+        // Held polls go round at once; quick answers keep the 2 s pace.
+        let since = started.elapsed();
+        if since < HELD {
+            time::sleep(POLL_INTERVAL.saturating_sub(since)).await;
+        }
+        started = Instant::now();
         let Some(config) = host.load().await else {
             retry = None;
             continue;

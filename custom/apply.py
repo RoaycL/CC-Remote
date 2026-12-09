@@ -5761,6 +5761,23 @@ def patch_relay(overlay):
     )
 
     model = "flutter/lib/models/model.dart"
+    peer_import = "import 'package:flutter_hbb/models/peer_model.dart';\n"
+    overlay.literal(
+        model, "Import the MyDesk session-ended report",
+        peer_import, peer_import + "import 'package:flutter_hbb/mydesk/remote_sessions/remote_sessions.dart' show mdReportSessionEnded; // MYDESK_UI\n",
+    )
+    overlay.literal(
+        model, "Report a closed controller session so 被控中 clears at once",
+        "    chatModel.close();\n    // Close all terminal models\n",
+        "    mdReportSessionEnded(id, switch (connType) { // MYDESK_UI\n"
+        "      ConnType.defaultConn => 'remote',\n"
+        "      ConnType.fileTransfer => 'file',\n"
+        "      ConnType.viewCamera => 'view',\n"
+        "      ConnType.terminal => 'terminal',\n"
+        "      ConnType.portForward || ConnType.rdp => 'port-forward',\n"
+        "    });\n"
+        "    chatModel.close();\n    // Close all terminal models\n",
+    )
     import_line = "import 'package:flutter_hbb/consts.dart';\n"
     overlay.literal(
         model, "Recognize MyDesk relay events in the session handler",

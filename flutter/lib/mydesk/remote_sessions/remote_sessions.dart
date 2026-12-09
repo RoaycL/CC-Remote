@@ -44,6 +44,28 @@ bool mdSelfRequestedClose(String peerId, Object? text) {
   return age >= 0 && age < _selfCloseWindow.inMilliseconds;
 }
 
+/// A session window of this controller closed (the host may have vanished:
+/// quit, crash, update). Tell the server so 被控中 clears at once instead of
+/// waiting for the host's report to lapse; a host still serving the session
+/// re-adds it with its next report. Called from FFI.close (custom/apply.py).
+void mdReportSessionEnded(String peerId, String? type) {
+  final rs = MdRemoteSessions.instance;
+  if (!rs._available || peerId.isEmpty) return;
+  unawaited(() async {
+    try {
+      final self = (await bind.mainGetMyId()).trim();
+      final account = await rs._account();
+      if (self.isEmpty || account == null) return;
+      await rs._request(
+        'POST',
+        ['devices', peerId, 'sessions', 'ended'],
+        account,
+        body: {'controller_id': self, if (type != null) 'type': type},
+      );
+    } catch (_) {}
+  }());
+}
+
 class MdRemoteSession {
   const MdRemoteSession({
     required this.id,
