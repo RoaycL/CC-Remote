@@ -625,12 +625,44 @@ final class MdNativeAlert: NSObject {
         }
     }
 
+    /// Drawn here (not UU's asset): blue #539EFD→#3C82F7 disc, white rim,
+    /// soft shadow and a white exclamation mark; 66 pt like UU's.
+    static let noticeIcon: NSImage = NSImage(size: NSSize(width: 66, height: 66),
+                                             flipped: false) { rect in
+        let disc = rect.insetBy(dx: 4.5, dy: 4.5)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.18)
+        shadow.shadowBlurRadius = 3
+        shadow.shadowOffset = NSSize(width: 0, height: -1)
+        shadow.set()
+        NSColor.white.setFill()
+        NSBezierPath(ovalIn: disc).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let inner = NSBezierPath(ovalIn: disc.insetBy(dx: 2.5, dy: 2.5))
+        NSGradient(starting: NSColor(srgbRed: 0x53 / 255.0, green: 0x9E / 255.0,
+                                     blue: 0xFD / 255.0, alpha: 1),
+                   ending: NSColor(srgbRed: 0x3C / 255.0, green: 0x82 / 255.0,
+                                   blue: 0xF7 / 255.0, alpha: 1))?
+            .draw(in: inner, angle: -90)
+        NSColor.white.setFill()
+        let cx = rect.midX
+        NSBezierPath(roundedRect: NSRect(x: cx - 3, y: rect.midY - 5, width: 6, height: 20),
+                     xRadius: 3, yRadius: 3).fill()
+        NSBezierPath(ovalIn: NSRect(x: cx - 3.5, y: rect.midY - 16, width: 7, height: 7)).fill()
+        return true
+    }
+
     private func configure(_ args: [String: Any]) {
         alert.messageText = args["title"] as? String ?? ""
         alert.informativeText = args["message"] as? String ?? ""
         switch args["style"] as? String {
         case "warning": alert.alertStyle = .warning
         case "critical": alert.alertStyle = .critical
+        case "notice":
+            // UU's icon_alert_warning look: a white-rimmed blue disc with "!".
+            alert.alertStyle = .informational
+            alert.icon = Self.noticeIcon
         default: alert.alertStyle = .informational
         }
         let titles = args["buttons"] as? [String] ?? ["OK"]

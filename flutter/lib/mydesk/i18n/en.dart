@@ -501,6 +501,8 @@ const Map<String, String> mdEn = {
   '请先设置解锁 PIN': 'Set an unlock PIN first',
   '安全锁定': 'Lock',
   '检查更新': 'Check for updates',
+  '当前已是最新版本': 'You are on the latest version.',
+  '知道了': 'Got it',
   '新版本': 'New version',
   '关于 {0}': 'About {0}',
   '系统版本': 'OS version',

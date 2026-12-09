@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'brand.dart';
 import 'native/md_sheet.dart';
+import 'native/md_native.dart' show mdNativeAlert, mdNativeAlertsAvailable;
 import 'theme.dart';
 import 'updater/update_model.dart';
 import 'i18n/i18n.dart';
@@ -21,8 +22,25 @@ const _kOrange = Color(0xFFF57C2C); // UU Functional_Ready
 bool _dialogOpen = false;
 
 /// Menu entry 「检查更新」: runs a visible check and shows the dialog.
-Future<void> showMdCheckUpdate(BuildContext context) {
+Future<void> showMdCheckUpdate(BuildContext context) async {
   final m = MdUpdateModel.instance;
+  // UU macOS: the check runs quietly; 「已是最新版本」 is a small alert
+  // (HomeUpdate.Manual.Latest) and a new version opens the update dialog.
+  if (Platform.isMacOS && mdNativeAlertsAvailable && !mdUpdatePending) {
+    if (_dialogOpen) return;
+    await m.check();
+    if (!context.mounted) return;
+    if (m.phase == MdUpdatePhase.upToDate) {
+      await mdNativeAlert(
+        title: tr('检查更新'),
+        message: tr('当前已是最新版本'),
+        buttons: [tr('知道了')],
+        style: 'notice',
+      );
+      return;
+    }
+    return showMdUpdateDialog(context);
+  }
   if (m.phase != MdUpdatePhase.downloading &&
       m.phase != MdUpdatePhase.ready &&
       m.phase != MdUpdatePhase.installing) {
@@ -40,7 +58,9 @@ Future<void> showMdUpdateDialog(BuildContext context) async {
   if (MdSheet.available && MdSheet.busy) return;
   _dialogOpen = true;
   try {
-    if (await _showNative()) return;
+    // macOS keeps the native sheet for checking / failed only: the new-version
+    // dialog is UU's own layout (art, changelog, 118×36 buttons).
+    if (!(Platform.isMacOS && mdUpdatePending) && await _showNative()) return;
     if (!context.mounted) return;
     await showDialog<void>(
       context: context,
@@ -811,7 +831,8 @@ class _Changelog extends StatelessWidget {
     }
     return Container(
       decoration: BoxDecoration(
-        color: _win ? const Color(0xFFF4F6FB) : const Color(0xFFF7F8FA),
+        // UU macOS color-home-update-confirm-log-bg: #C1CEE8 at 10%.
+        color: _win ? const Color(0xFFF4F6FB) : const Color(0x1AC1CEE8),
         borderRadius: BorderRadius.circular(8),
       ),
       child: SingleChildScrollView(
@@ -874,6 +895,62 @@ class _Btn extends StatefulWidget {
 
 class _BtnState extends State<_Btn> {
   bool _hover = false;
+  bool _down = false;
+
+  /// UU macOS home_alert_version_*_btn (118×36 with shadow): a 110×28 body,
+  /// blue #2B91FF→#007BFE (pressed #0B6DEB) or white (pressed #F0F0F0).
+  Widget _macButton(bool enabled) {
+    final pressed = _hover && _down;
+    final primary = widget.primary;
+    final decoration = BoxDecoration(
+      borderRadius: BorderRadius.circular(6),
+      color: primary
+          ? (pressed ? const Color(0xFF0B6DEB) : null)
+          : (pressed ? const Color(0xFFF0F0F0) : Colors.white),
+      gradient: primary && !pressed
+          ? const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xFF2B91FF), Color(0xFF007BFE)],
+            )
+          : null,
+      boxShadow: const [
+        BoxShadow(color: Color(0x29000000), blurRadius: 2.5, offset: Offset(0, 0.5)),
+        BoxShadow(color: Color(0x0D000000), blurRadius: 0, spreadRadius: 0.5),
+      ],
+    );
+    return Opacity(
+      opacity: enabled ? 1 : 0.5,
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() {
+          _hover = false;
+          _down = false;
+        }),
+        child: GestureDetector(
+          onTapDown: enabled ? (_) => setState(() => _down = true) : null,
+          onTapCancel: () => setState(() => _down = false),
+          onTapUp: (_) => setState(() => _down = false),
+          onTap: widget.onTap,
+          child: Container(
+            height: 28,
+            constraints: const BoxConstraints(minWidth: 110),
+            margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            alignment: Alignment.center,
+            decoration: decoration,
+            child: Text(widget.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: 13,
+                    color: primary ? Colors.white : _kText)),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -899,6 +976,7 @@ class _BtnState extends State<_Btn> {
           _hover && enabled ? const Color(0xFFB5D3FF) : const Color(0xFFDEEAFF);
       fg = enabled ? const Color(0xFF3A7BFC) : const Color(0xFF8CB8FF);
     }
+    if (!_win) return _macButton(enabled);
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hover = true),
