@@ -362,7 +362,7 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
 
   void _fill(MdServerConfig config) {
     _shown = config;
-    _account.text = config.apiServer;
+    _account.text = mdApiServerFieldText(config.apiServer);
     _id.text = config.idServer;
     _relay.text = config.relayServer;
     _relayKey.text = config.relayKey ?? '';
@@ -370,7 +370,7 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
   }
 
   MdServerConfig _draft() => MdServerConfig(
-        apiServer: _account.text,
+        apiServer: mdApiServerFromField(_account.text),
         idServer: _id.text,
         relayServer: _relay.text,
         relayKey: _relayKey.text,
@@ -446,7 +446,8 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
                           ? tr('留空使用内置服务器')
                           : tr('host 或 host:21116')),
                   _field('Key', _key, enabled, secret: true),
-                  _field(tr('账号服务器'), _account, enabled, hint: 'https://…'),
+                  _field(tr('账号服务器'), _account, enabled,
+                      hint: tr('留空使用内置服务器')),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,

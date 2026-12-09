@@ -601,7 +601,7 @@ class MdNativeSettings {
         relayServer: text('relay'),
         relayKey: text('relayKey'),
         key: text('key'),
-        apiServer: text('api'),
+        apiServer: mdApiServerFromField(text('api')),
       );
     }
 
@@ -639,7 +639,8 @@ class MdNativeSettings {
             local?.idServer ?? '',
             rev);
         f.field('key', tr('Key'), tr('服务器公钥'), local?.key ?? '', rev, secure: true);
-        f.field('api', tr('账号服务器'), 'https://…', local?.apiServer ?? '', rev);
+        f.field('api', tr('账号服务器'), tr('留空使用内置服务器'),
+            mdApiServerFieldText(local?.apiServer ?? ''), rev);
         f.buttons(
             srv.message ?? (busy ? tr('正在处理…') : ''),
             [

@@ -870,7 +870,7 @@ class _NetworkTabState extends State<_NetworkTab> {
     _relay.text = l.relayServer;
     _relayKey.text = l.relayKey ?? '';
     _key.text = l.key;
-    _api.text = l.apiServer;
+    _api.text = mdApiServerFieldText(l.apiServer);
   }
 
   @override
@@ -886,7 +886,7 @@ class _NetworkTabState extends State<_NetworkTab> {
         relayServer: _relay.text.trim(),
         relayKey: _relayKey.text.trim(),
         key: _key.text.trim(),
-        apiServer: _api.text.trim(),
+        apiServer: mdApiServerFromField(_api.text),
       );
 
   @override
@@ -934,7 +934,10 @@ class _NetworkTabState extends State<_NetworkTab> {
               controller: _id),
           _FieldRow(
               label: 'Key', hint: tr('服务器公钥'), controller: _key, obscure: true),
-          _FieldRow(label: tr('账号服务器'), hint: 'https://…', controller: _api),
+          _FieldRow(
+              label: tr('账号服务器'),
+              hint: tr('留空使用内置服务器'),
+              controller: _api),
           _Row(
             title: _srv.message ?? (busy ? tr('正在处理…') : ''),
             muted: true,

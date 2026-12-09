@@ -18,6 +18,29 @@ const _configPath = '/api/mydesk/server-config';
 String _withoutTrailingSlash(String value) =>
     value.trim().replaceFirst(RegExp(r'/+$'), '');
 
+/// The account server this build uses when none is set ('' if unknown).
+String mdBuiltInApiServer() {
+  try {
+    final reply = jsonDecode(bind.mainGetCommonSync(
+        key: 'resolve-api-server:${jsonEncode(['', ''])}'));
+    return _withoutTrailingSlash('${reply['url'] ?? ''}');
+  } catch (_) {
+    return '';
+  }
+}
+
+/// 账号服务器 field text: empty while the built-in server is in use.
+String mdApiServerFieldText(String api) {
+  final value = _withoutTrailingSlash(api);
+  return value.isEmpty || value == mdBuiltInApiServer() ? '' : value;
+}
+
+/// The server an empty 账号服务器 field stands for: the built-in one.
+String mdApiServerFromField(String text) {
+  final value = text.trim();
+  return value.isEmpty ? mdBuiltInApiServer() : value;
+}
+
 Uri? _apiUri(String value) {
   final uri = Uri.tryParse(value);
   if (uri == null ||
