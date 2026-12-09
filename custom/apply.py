@@ -6925,6 +6925,55 @@ def patch_md_setup_page(overlay):
                     old + "    windowManager.setResizable(false); // MYDESK_UI\n")
 
 
+def patch_egress(overlay):
+    """UDP past a proxy's TUN (custom/egress.rs): with the default route on a
+    tunnel, the NAT test and the punch go out the physical card, and a fake
+    address from the proxy's resolver is resolved again through that card."""
+    cargo = "libs/hbb_common/Cargo.toml"
+    anchor = 'default_net = { git = "https://github.com/rustdesk-org/default_net" }\n'
+    overlay.literal(cargo, "netdev for picking the physical card", anchor,
+                    anchor + 'md_netdev = { package = "default-net", git = "https://github.com/rustdesk-org/netdev", branch = "rustdesk-0.22" }\n')
+    lib = "libs/hbb_common/src/lib.rs"
+    anchor = "pub mod socket_client;\n"
+    overlay.literal(lib, "MyDesk egress module", anchor,
+                    anchor + "pub mod md_egress {\n"
+                    '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../custom/egress.rs"));\n'
+                    "}\n")
+    sc = "libs/hbb_common/src/socket_client.rs"
+    hook = ("    // MyDesk: past a proxy's TUN (custom/egress.rs).\n"
+            "    if let Some((socket, real)) = crate::md_egress::punch_socket(target, peer_addr).await {\n"
+            "        return Ok((Arc::new(UdpSocket::from_std(socket)?), real));\n"
+            "    }\n")
+    tail = ("    let local_addr = Config::get_any_listen_addr(peer_addr.is_ipv4());\n"
+            "    let socket = UdpSocket::bind(local_addr).await?;\n")
+    for name, first in (
+        ("NAT test socket past a proxy's TUN",
+         "    let peer_addr = super::timeout(1000, resolve_target(target)).await??;\n"),
+        ("Punch socket past a proxy's TUN", "    let peer_addr = test_target(target).await?;\n"),
+    ):
+        overlay.literal(sc, name, first + tail, first + hook + tail)
+
+
+def patch_webrtc_srflx_hook(overlay):
+    """WebRTC's server-reflexive sockets past a proxy's TUN: webrtc-ice is
+    patched to a vendored copy (custom/vendor/webrtc-ice, rustdesk-org's rev
+    plus a socket hook), which hbb_common points at custom/egress.rs."""
+    rev = 'rev = "49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63"'
+    patch = ('\n# MyDesk: webrtc-ice with a hook for its server-reflexive socket (custom/egress.rs).\n'
+             '[patch."https://github.com/rustdesk-org/webrtc"]\n'
+             'webrtc-ice = { path = "@PATH@" }\n')
+    for cargo, path in (("Cargo.toml", "custom/vendor/webrtc-ice"),
+                        ("libs/hbb_common/Cargo.toml", "../../custom/vendor/webrtc-ice")):
+        anchor = f'webrtc-sctp = {{ git = "https://github.com/rustdesk-org/webrtc", {rev} }}\n'
+        overlay.literal(cargo, "vendored webrtc-ice", anchor, anchor + patch.replace("@PATH@", path))
+    webrtc = "libs/hbb_common/src/webrtc.rs"
+    anchor = "        // Create a SettingEngine and enable Detach\n        let mut s = SettingEngine::default();\n"
+    overlay.literal(webrtc, "server-reflexive sockets from custom/egress.rs", anchor,
+                    "        // MyDesk: STUN through the physical card under a proxy's TUN.\n"
+                    "        webrtc::ice::agent::agent_gather::set_srflx_socket(crate::md_egress::srflx_socket);\n"
+                    + anchor)
+
+
 def patch_webrtc_close_drain(overlay):
     """The host ends a session with a CloseReason (「断开所有远控」: 已在同账号的其他
     设备上断开, no retry) and then closes. Over WebRTC the close could beat the
@@ -12272,6 +12321,8 @@ def main():
         patch_windows_autostart(overlay)
         patch_resume_service_on_launch(overlay)
         patch_webrtc_close_drain(overlay)
+        patch_egress(overlay)
+        patch_webrtc_srflx_hook(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
