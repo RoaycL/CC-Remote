@@ -2647,8 +2647,8 @@ MD_WINUI_API int md_winui_init(void) {
     step = "DispatcherQueueController";
     // Some Windows builds (26300+) fail here with E_INVALIDARG: already when
     // asking for the thread's queue, or when creating one. Try each way in
-    // turn and log what each one said; WindowsXamlManager creates its own
-    // queue when neither works, and we pick that one up afterwards.
+    // turn and log what each one said; when neither works, fall back to the
+    // Flutter UI (see below).
     auto log_hr = [](const char* what, winrt::hresult_error const& e) {
       char buf[200];
       std::snprintf(buf, sizeof(buf), "%s failed (hr=0x%08X); trying the next way.",
@@ -2681,6 +2681,10 @@ MD_WINUI_API int md_winui_init(void) {
                      : "This thread has no system dispatcher queue.");
     } catch (...) {
     }
+    // Without a queue of our own, WindowsXamlManager crashes inside
+    // Microsoft.UI.Xaml.dll on those builds (access violation, the process
+    // dies before it can fall back). Give up here so the Flutter UI is used.
+    if (!g_state.dispatcher_queue) winrt::throw_hresult(E_INVALIDARG);
 
     step = "Application";
     if (!MUX::Application::Current()) {
@@ -2689,12 +2693,6 @@ MD_WINUI_API int md_winui_init(void) {
     }
     step = "WindowsXamlManager";
     g_state.xaml_manager = MUXH::WindowsXamlManager::InitializeForCurrentThread();
-    if (!g_state.dispatcher_queue) {
-      step = "DispatcherQueue (after WindowsXamlManager)";
-      g_state.dispatcher_queue = MUD::DispatcherQueue::GetForCurrentThread();
-      if (!g_state.dispatcher_queue) winrt::throw_hresult(E_FAIL);
-      LogDebug("Using the dispatcher queue WindowsXamlManager created.");
-    }
     auto app = MUX::Application::Current();
     if (!app || !g_state.xaml_manager) winrt::throw_hresult(E_FAIL);
     step = "XamlControlsResources";
