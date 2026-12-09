@@ -3928,6 +3928,59 @@ def patch_windows_tray_preload(overlay):
                     "    crate::platform::windows::md_tray::preload_main_window();\n")
 
 
+def patch_windows_autostart(overlay):
+    """UU Remote's start-up (its 4.50 NSIS script): the service has failure
+    actions and the RpcSs/Tcpip/NDIS/AFD dependencies, and the program starts
+    at logon from HKLM\...\Run instead of a Startup-folder shortcut
+    (custom/windows_autostart.rs)."""
+    windows = "src/platform/windows.rs"
+    anchor = "fn service_main(arguments: Vec<OsString>) {\n"
+    overlay.literal(windows, "MyDesk autostart module", anchor,
+                    'mod md_autostart {\n'
+                    '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/windows_autostart.rs"));\n'
+                    '}\n\n' + anchor)
+    anchor = ("    // Tell the system that the service is running now\n"
+              "    status_handle.set_service_status(next_status)?;\n")
+    overlay.literal(windows, "Service sets its recovery and tray autostart", anchor,
+                    anchor + "    md_autostart::on_service_start();\n")
+    run = '\\"HKLM\\\\SOFTWARE\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run\\"'
+    startup = '\\"%PROGRAMDATA%\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs\\\\Startup\\\\'
+    for name, old in (
+        ("install", 'copy /Y \\"{tmp_path}\\\\{app_name} Tray.lnk\\" ' + startup + '\\"\n'),
+        ("start service", 'copy /Y \\"%RUSTDESK_OUTPUT_DIR%\\\\{app_name} Tray.lnk\\" ' + startup + '\\"\n'),
+    ):
+        add = (f'rem MyDesk: tray autostart from the Run key ({name})\n'
+               f'del /f /q {startup}{{app_name}} Tray.lnk\\" 2>nul\n'
+               f'reg add {run} /f /v \\"{{app_name}}\\" /t REG_SZ /d \\"\\\\\\"{{md_run_exe}}\\\\\\" --tray\\"\n')
+        overlay.literal(windows, f"Tray autostart from the Run key ({name})", old, add)
+    anchor = "    let tray_shortcuts = if config::is_outgoing_only() {\n"
+    overlay.literal(windows, "Run key value for install", anchor,
+                    "    let md_run_exe = escape_nested_cmd_ampersands(&exe);\n" + anchor)
+    anchor = ('    let filter = format!(" /FI \\"PID ne {}\\"", get_current_pid());\n'
+              '    let script = format!(\n')
+    overlay.literal(windows, "Run key value for start service", anchor,
+                    "    let md_run_exe = escape_nested_cmd_ampersands(exe);\n" + anchor)
+    old = (f'if exist {startup}{{app_name}} Tray.lnk\\" del /f /q {startup}{{app_name}} Tray.lnk\\"\n')
+    overlay.literal(windows, "Remove the Run key with the tray shortcut", old,
+                    old + f'reg delete {run} /f /v \\"{{app_name}}\\"\n', count=3)
+
+    components = "res/msi/Package/Components/RustDesk.wxs"
+    old = ('\t\t\t\t<Shortcut Id="App.StartupFolder.ShortcutTray" Name="!(loc.SC_Client_Tray)" '
+           'Description="!(loc.SC_Client_Tray_Desc)" Target="[!App.exe]" Arguments="--tray" '
+           'Icon="AppIcon" WorkingDirectory="INSTALLFOLDER_INNER" />\n'
+           '\t\t\t\t<RegistryValue Root="HKCU" Key="Software\\$(var.Product)" '
+           'Name="App.StartupFolder.ShortcutTray" Type="string" Value="1" KeyPath="yes" />\n')
+    overlay.literal(components, "MSI tray autostart from the Run key", old,
+                    '\t\t\t\t<RegistryValue Root="HKLM" Key="Software\\Microsoft\\Windows\\CurrentVersion\\Run" '
+                    'Name="$(var.Product)" Type="string" Value="&quot;[!App.exe]&quot; --tray" />\n'
+                    '\t\t\t\t<RemoveFile Id="App.StartupFolder.RemoveTrayShortcut" Name="!(loc.SC_Client_Tray).lnk" On="install" />\n'
+                    '\t\t\t\t<RegistryValue Root="HKCU" Key="Software\\$(var.Product)" '
+                    'Name="App.StartupFolder.RunTray" Type="string" Value="1" KeyPath="yes" />\n')
+    old = '\t\t\t<Component Id="App.StartupFolder.ShortcutTray" Guid="B1D1E2BB-E53E-E159-DB7C-744D5C726A8C" '
+    overlay.literal(components, "MSI Run key component has its own GUID", old,
+                    '\t\t\t<Component Id="App.StartupFolder.ShortcutTray" Guid="6F1C9A52-3D7E-4B8A-9E21-C4A7D0B5E913" ')
+
+
 def patch_idle_pause(overlay):
     """空闲时暂停远控画面: each session remembers when this machine last sent
     input; flutter/lib/mydesk/remote/idle_pause.dart polls it and pauses the
@@ -12067,6 +12120,7 @@ def main():
         patch_rendezvous_tcp_fallback(overlay)
         patch_rendezvous_boot_retry(overlay)
         patch_windows_tray_preload(overlay)
+        patch_windows_autostart(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
