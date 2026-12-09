@@ -33,6 +33,8 @@ env:
   # deployment. Leave them unset to ship without built-in servers.
   MYDESK_RENDEZVOUS_SERVER: ${{ vars.MYDESK_RENDEZVOUS_SERVER }}
   MYDESK_RS_PUB_KEY: ${{ vars.MYDESK_RS_PUB_KEY }}
+  MYDESK_BUILTIN_RELAY: ${{ vars.MYDESK_BUILTIN_RELAY }}
+  MYDESK_BUILTIN_RELAY_KEY: ${{ vars.MYDESK_BUILTIN_RELAY_KEY }}
   MYDESK_API_SERVER: ${{ vars.MYDESK_API_SERVER }}
 
 jobs:

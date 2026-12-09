@@ -64,8 +64,28 @@ pub(crate) fn public_id_server(host: &str) -> bool {
     crate::md_account_gate::matches_endpoint(built_in, host)
 }
 
+/// Our own relay, built in from CI (`MYDESK_BUILTIN_RELAY` + `MYDESK_BUILTIN_RELAY_KEY`). A
+/// device whose user set no relay falls back to it, so a failed punch (a controller behind a
+/// proxy's TUN, say) relays instead of asking the user for a relay server, as UU does.
+fn built_in() -> Option<(&'static str, &'static str)> {
+    let server = option_env!("MYDESK_BUILTIN_RELAY").filter(|s| !s.is_empty())?;
+    let key = option_env!("MYDESK_BUILTIN_RELAY_KEY").filter(|s| !s.is_empty())?;
+    Some((server, key))
+}
+
+/// The relay this device offers and dials, with its key: the user's own, else the built-in one.
+pub(crate) fn effective() -> (String, String) {
+    let server = Config::get_option(OPTION_RELAY_SERVER);
+    if !server.is_empty() {
+        return (server, Config::get_option(OPTION_MD_RELAY_KEY));
+    }
+    built_in()
+        .map(|(server, key)| (server.to_owned(), key.to_owned()))
+        .unwrap_or_default()
+}
+
 pub(crate) fn missing_relay() -> Error {
-    if Config::get_option(OPTION_RELAY_SERVER).is_empty() {
+    if effective().0.is_empty() {
         RelayFailure::Required.into()
     } else {
         Error::msg("Failed to negotiate the configured relay with the remote desktop")
@@ -83,7 +103,7 @@ fn dial_failure(configured: &str, relay: &str) -> Option<RelayFailure> {
 }
 
 pub(crate) fn relay_dial_failed(relay: &str, source: Error) -> Error {
-    match dial_failure(&Config::get_option(OPTION_RELAY_SERVER), relay) {
+    match dial_failure(&effective().0, relay) {
         Some(failure) => source.context(failure),
         None => source.context("Failed to connect to relay server"),
     }
@@ -104,9 +124,8 @@ pub(crate) fn prefer_failure(first: Error, last: Error) -> Error {
 }
 
 pub(crate) fn relay_key(relay: &str) -> Option<String> {
-    let key = Config::get_option(OPTION_MD_RELAY_KEY);
-    (!key.is_empty() && matches_configured_relay(&Config::get_option(OPTION_RELAY_SERVER), relay))
-        .then_some(key)
+    let (server, key) = effective();
+    (!key.is_empty() && matches_configured_relay(&server, relay)).then_some(key)
 }
 
 #[cfg(test)]

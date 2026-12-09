@@ -37,11 +37,8 @@ static ADMISSIONS: Mutex<Admissions> = Mutex::new(Admissions {
 });
 
 pub fn offer() -> Option<RelayOffer> {
-    use base::config::keys::{OPTION_MD_RELAY_KEY, OPTION_RELAY_SERVER};
-
-    let mut options = Config::get_options();
-    let address = endpoint(&options.remove(OPTION_RELAY_SERVER)?).ok()?;
-    let key = options.remove(OPTION_MD_RELAY_KEY).unwrap_or_default();
+    let (server, key) = crate::md_relay::effective();
+    let address = endpoint(&server).ok()?;
     valid_key(&key).then_some(RelayOffer {
         address,
         key,
