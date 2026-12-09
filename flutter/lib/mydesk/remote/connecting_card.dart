@@ -1,5 +1,6 @@
 // Session window while connecting (UU Remote): a light frosted veil over the
-// whole window and a small white card with a spinner and the current step.
+// whole window (the blurred wallpaper) and a small frosted, dark-tinted card
+// with a spinner and the current step.
 // Replaces upstream's 「Connecting...」 loading dialog and the
 // 「Connected, waiting for image...」 dialog (custom/apply.py patches
 // OverlayDialogManager.showLoading and showConnectedWaitingForImage).
@@ -15,7 +16,12 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart'
-    show CustomAlertDialog, OverlayDialogManager, isDesktop, isWindows, translate;
+    show
+        CustomAlertDialog,
+        OverlayDialogManager,
+        isDesktop,
+        isWindows,
+        translate;
 import 'package:flutter_hbb/models/model.dart' show FfiModel;
 import 'package:flutter_hbb/models/platform_model.dart' show bind;
 import 'package:provider/provider.dart';
@@ -126,7 +132,7 @@ class _MdConnectingCardState extends State<MdConnectingCard>
       fontFamily: windows ? 'Microsoft YaHei UI' : null,
       fontSize: 13,
       fontWeight: FontWeight.w500,
-      color: dark ? MdColors.darkText : const Color(0xFF333333),
+      color: const Color(0xF2FFFFFF),
       decoration: TextDecoration.none,
     );
     final statusText = Text(
@@ -150,42 +156,46 @@ class _MdConnectingCardState extends State<MdConnectingCard>
         child: _ConnectingBackdrop(
           dark: dark,
           child: Center(
-            child: Container(
-              constraints: const BoxConstraints(minWidth: 156),
-              height: 80,
-              padding: const EdgeInsets.symmetric(horizontal: 22),
-              decoration: BoxDecoration(
-                color: dark ? MdColors.darkRaised : Colors.white,
-                borderRadius: BorderRadius.circular(8),
-                boxShadow: const [
-                  BoxShadow(
-                      color: Color(0x0F000000),
-                      blurRadius: 12,
-                      offset: Offset(0, 2)),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  RotationTransition(
-                    turns: _spin,
-                    child: CustomPaint(
-                      size: const Size(20, 20),
-                      painter: _RingPainter(dark
-                          ? MdColors.darkSecondary
-                          : const Color(0xFF555555)),
-                    ),
+            // Frosted glass tinted dark: it sits on the blurred wallpaper,
+            // where a solid white card stood out.
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: BackdropFilter(
+                filter: ui.ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                child: Container(
+                  constraints: const BoxConstraints(minWidth: 156),
+                  height: 80,
+                  padding: const EdgeInsets.symmetric(horizontal: 22),
+                  decoration: BoxDecoration(
+                    color: dark
+                        ? const Color(0x99000000)
+                        : const Color(0x73000000),
+                    borderRadius: BorderRadius.circular(10),
+                    border:
+                        Border.all(color: const Color(0x1FFFFFFF), width: 0.5),
                   ),
-                  const SizedBox(height: 9),
-                  if (windows)
-                    statusText
-                  else
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 180),
-                      child: statusText,
-                    ),
-                ],
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      RotationTransition(
+                        turns: _spin,
+                        child: CustomPaint(
+                          size: const Size(20, 20),
+                          painter: const _RingPainter(Color(0xD9FFFFFF)),
+                        ),
+                      ),
+                      const SizedBox(height: 9),
+                      if (windows)
+                        statusText
+                      else
+                        AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 180),
+                          child: statusText,
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -209,8 +219,8 @@ class _RingPainter extends CustomPainter {
       ..strokeWidth = 1.8
       ..strokeCap = StrokeCap.round;
     final rect = Offset.zero & size;
-    canvas.drawArc(rect.deflate(1), -math.pi / 2 + 0.35, math.pi * 2 - 0.9,
-        false, paint);
+    canvas.drawArc(
+        rect.deflate(1), -math.pi / 2 + 0.35, math.pi * 2 - 0.9, false, paint);
   }
 
   @override
