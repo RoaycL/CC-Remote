@@ -3921,6 +3921,12 @@ def patch_windows_tray_preload(overlay):
     a main window runs, starting it hidden (`<scheme>md-tray/background`,
     flutter/lib/mydesk/tray_link.dart)."""
     tray = "src/tray.rs"
+    anchor = "            let handler = std::thread::spawn(move || crate::start_server(true, false));\n"
+    overlay.literal("src/core_main.rs", "macOS: the login's --server starts the main app hidden",
+                    anchor,
+                    "            // MyDesk: UU's `UURemote -startup` (custom/macos_service_recovery.rs).\n"
+                    "            crate::platform::macos::service_recovery::preload_main_app();\n"
+                    + anchor)
     runner = "flutter/windows/runner/main.cpp"
     old = "        ::ShowWindow(hwnd, SW_NORMAL);\n        ::SetForegroundWindow(hwnd);\n"
     overlay.literal(runner, "Show the hidden main window in its last state", old,
@@ -4706,13 +4712,20 @@ def patch_windows_tray(overlay):
         '                        *control_flow = ControlFlow::Exit;\n'
         '                        return;\n'
         '                    }\n')
-    mac_quit = (
+    mac_quit_v1 = (
         '                    #[cfg(target_os = "macos")]\n'
         '                    crate::platform::macos::service_recovery::tray_quit();\n')
+    # UU Remote asks first: 退出后将无法远控此设备，是否继续退出？
+    mac_quit = (
+        '                    #[cfg(target_os = "macos")]\n'
+        '                    if crate::platform::macos::service_recovery::md_confirm_quit() {\n'
+        '                        crate::platform::macos::service_recovery::tray_quit();\n'
+        '                    }\n')
+    other_quit = '                    #[cfg(not(any(windows, target_os = "macos")))]\n' + old_quit
     overlay.literal(tray, "tray quit ends this run on Windows and macOS", old_quit,
-                    win_quit + mac_quit
-                    + '                    #[cfg(not(any(windows, target_os = "macos")))]\n' + old_quit,
-                    previous=win_quit + '                    #[cfg(not(windows))]\n' + old_quit)
+                    win_quit + mac_quit + other_quit,
+                    previous=(win_quit + mac_quit_v1 + other_quit,
+                              win_quit + '                    #[cfg(not(windows))]\n' + old_quit))
     old_open = (
         '                } else if event.id == open_i.id() {\n'
         '                    open_func();\n'
@@ -4988,12 +5001,17 @@ def patch_macos_quit_for_run(overlay):
                     "Flutter's terminate is a quit the app makes itself",
                     "                    NSApplication.shared.terminate(self)\n",
                     "                    MdQuit.terminateProgrammatically(NSApplication.shared) // MYDESK\n")
-    for path, text in (("src/lang/cn.rs", "暂停后台服务，下次开机或再次打开时自动恢复"),
-                       ("src/lang/tw.rs", "暫停背景服務，下次開機或再次開啟時自動恢復")):
+    for path, text, confirm in (
+            ("src/lang/cn.rs", "暂停后台服务，下次开机或再次打开时自动恢复",
+             "退出后将无法远控此设备，是否继续退出？"),
+            ("src/lang/tw.rs", "暫停背景服務，下次開機或再次開啟時自動恢復",
+             "退出後將無法遠控此裝置，是否繼續退出？")):
         anchor = '        ("Change ID", '
+        prompt = f'        ("Pause the background service until the next restart or launch", "{text}"),\n'
         overlay.literal(path, "quit prompt string", anchor,
-                        f'        ("Pause the background service until the next restart or launch", "{text}"),\n'
-                        + anchor)
+                        prompt + "        (\"You won't be able to control this device remotely after "
+                        f"quitting. Quit anyway?\", \"{confirm}\"),\n" + anchor,
+                        previous=prompt + anchor)
 
 
 def patch_macos_cm_click_through(overlay):

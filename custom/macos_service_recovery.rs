@@ -678,6 +678,103 @@ fn close_user_apps() {
     }
 }
 
+/// UU Remote (`com.netease.uuremote.plist`: `UURemote -startup` at load):
+/// once the user logs in, the main app starts hidden, so 显示主界面 later
+/// shows a device list that is already loaded. The --server LaunchAgent does
+/// it once per login session; a main app that already runs (or is starting)
+/// is left alone.
+pub(crate) fn preload_main_app() {
+    if crate::platform::is_root() {
+        return; // the LoginWindow instance, before anyone logs in
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if exe != installed_agent() {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let Some(session) = login_session_mark() else {
+            return;
+        };
+        let marker = std::env::temp_dir().join(format!("{}-preloaded", crate::get_full_name()));
+        if std::fs::read_to_string(&marker).is_ok_and(|done| done == session) {
+            return;
+        }
+        let _ = std::fs::write(&marker, &session);
+        if main_app_running(&exe) {
+            return;
+        }
+        log::info!("Starting the main app hidden for this login");
+        crate::handle_url_scheme(format!("{}md-tray/background", crate::get_uri_prefix()));
+    });
+}
+
+/// This login: the start time of the user's loginwindow process.
+fn login_session_mark() -> Option<String> {
+    use hbb_common::sysinfo::System;
+    let mut system = System::new();
+    system.refresh_processes();
+    let me = system.process((std::process::id() as usize).into())?;
+    let user = me.user_id()?.clone();
+    system
+        .processes()
+        .values()
+        .filter(|p| p.name() == "loginwindow" && p.user_id() == Some(&user))
+        .map(|p| p.start_time())
+        .max()
+        .map(|t| t.to_string())
+}
+
+/// The user's main app: the same executable with no `--` worker argument.
+fn main_app_running(exe: &std::path::Path) -> bool {
+    use hbb_common::sysinfo::System;
+    let mut system = System::new();
+    system.refresh_processes();
+    let own = std::process::id();
+    let Some(user) = system
+        .process((own as usize).into())
+        .and_then(|me| me.user_id().cloned())
+    else {
+        return false;
+    };
+    system.processes().values().any(|p| {
+        p.pid().as_u32() != own
+            && p.exe() == exe
+            && p.user_id() == Some(&user)
+            && !p.cmd().get(1).is_some_and(|arg| arg.starts_with("--"))
+    })
+}
+
+/// UU Remote's 退出网易UU远程 / 退出后将无法远控此设备，是否继续退出？ before
+/// ⌘Q (AppDelegate via MdQuit) and the menu bar's 退出 (tray.rs).
+#[no_mangle]
+pub extern "C" fn md_confirm_quit() -> bool {
+    use cocoa::{appkit::NSApp, base::{id, nil, YES}, foundation::NSString};
+    use objc::{class, msg_send, sel, sel_impl};
+    let quit = crate::client::translate("Quit".to_owned());
+    let name = crate::get_app_name();
+    let title = if quit.is_ascii() { format!("{quit} {name}") } else { format!("{quit}{name}") };
+    let message = crate::client::translate(
+        "You won't be able to control this device remotely after quitting. Quit anyway?"
+            .to_owned(),
+    );
+    let cancel = crate::client::translate("Cancel".to_owned());
+    unsafe {
+        let ns = |s: &str| NSString::alloc(nil).init_str(s);
+        let alert: id = msg_send![class!(NSAlert), new];
+        let _: () = msg_send![alert, setMessageText: ns(&title)];
+        let _: () = msg_send![alert, setInformativeText: ns(&message)];
+        let _: id = msg_send![alert, addButtonWithTitle: ns(&quit)];
+        let _: id = msg_send![alert, addButtonWithTitle: ns(&cancel)];
+        let _: () = msg_send![NSApp(), activateIgnoringOtherApps: YES];
+        let response: isize = msg_send![alert, runModal];
+        let _: () = msg_send![alert, release];
+        response == 1000 // NSAlertFirstButtonReturn
+    }
+}
+
 // Clients upgraded from the old Quit flow may have both jobs booted out.
 async fn recover_preexisting_quit() {
     #[cfg(feature = "flutter")]

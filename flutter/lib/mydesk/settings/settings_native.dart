@@ -322,7 +322,7 @@ class MdNativeSettings {
             tr('关闭窗口时'),
             s.closeWindowQuits,
             [
-              (false, Platform.isMacOS ? tr('隐藏至菜单栏') : tr('隐藏至托盘')),
+              (false, Platform.isMacOS ? tr('隐藏到菜单栏') : tr('隐藏至菜单栏')),
               (true, tr('退出主程序')),
             ],
             s.setCloseWindowQuits);

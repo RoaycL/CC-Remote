@@ -518,7 +518,7 @@ class _TabBody extends StatelessWidget {
             trailing: _Select<bool>(
               value: s.closeWindowQuits,
               options: [
-                _Opt(false, _mac ? tr('隐藏至菜单栏') : tr('隐藏至托盘')),
+                _Opt(false, _mac ? tr('隐藏到菜单栏') : tr('隐藏至菜单栏')),
                 _Opt(true, tr('退出主程序')),
               ],
               onChanged: s.setCloseWindowQuits,

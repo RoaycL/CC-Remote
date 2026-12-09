@@ -760,6 +760,8 @@ enum MdQuit {
         }
         guard let quit = symbol("md_quit_services_for_run") else { return .terminateNow }
         guard !pausing else { return .terminateCancel }
+        // UU Remote: 退出后将无法远控此设备，是否继续退出？
+        if let confirm = symbol("md_confirm_quit"), !confirm() { return .terminateCancel }
         pausing = true
         DispatchQueue.global(qos: .userInitiated).async {
             let ok = quit()
