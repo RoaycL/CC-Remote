@@ -7049,7 +7049,8 @@ def patch_tailnet_embedded(overlay):
     """Built-in Tailscale (custom/tailnet_embedded.rs, mounted in custom/lan.rs):
     the server process runs the node; the UI reaches it over IPC."""
     platforms = 'any(target_os = "macos", target_os = "windows", target_os = "linux")'
-    anchor = "                } else if name == crate::md_lan::IP_DIRECT_INFO {"
+    # An upstream line no other overlay uses: overlays run in order.
+    anchor = '                } else if name == "hide_cm" {'
     overlay.literal("src/ipc.rs", "Built-in Tailscale commands from the UI", anchor, f"""\
                 }} else if name.starts_with("md-tailnet:") {{
                     #[cfg({platforms})]
