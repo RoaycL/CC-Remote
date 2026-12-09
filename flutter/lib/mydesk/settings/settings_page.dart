@@ -585,14 +585,6 @@ class _TabBody extends StatelessWidget {
     return _Sections(children: [
       lockedGroup([
         _Row(
-          icon: Icons.screen_share_outlined,
-          title: tr('允许他人远程协助'),
-          desc: tr('关闭后，任何人都无法连接这台设备。'),
-          trailing: _Toggle(value: s.allowAssist, onChanged: s.setAllowAssist),
-        ),
-      ]),
-      lockedGroup([
-        _Row(
           icon: Icons.manage_accounts_outlined,
           title: tr('允许同账号设备直接控制'),
           desc: tr('登录同一账号的设备连接本机时，无需验证码，也无需本机确认。'),

@@ -1046,3 +1046,22 @@ class MdSettings extends ChangeNotifier {
     }
   }
 }
+
+/// UU Remote: opening the app is enough to be controllable; it has no switch
+/// that stops the background service. A service stopped by the old
+/// 开机自动启动 / 允许他人远程协助 switches starts again when the app opens
+/// (the system asks for an administrator once: macOS password, Windows UAC).
+/// Called by runMainApp (custom/apply.py).
+Future<void> mdResumeServiceOnLaunch() async {
+  if (!isDesktop || bind.isOutgoingOnly()) return;
+  if (!bind.mainIsInstalled() || !await mainGetBoolOption(kOptionStopService)) {
+    return;
+  }
+  final s = MdSettings.instance;
+  try {
+    await s.load();
+    if (s.canManageService) await s.setServiceRunning(true);
+  } catch (e) {
+    debugPrint('MyDesk: could not restart the background service: $e');
+  }
+}

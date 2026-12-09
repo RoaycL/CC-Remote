@@ -6920,6 +6920,19 @@ def patch_md_setup_page(overlay):
                     old + "    windowManager.setResizable(false); // MYDESK_UI\n")
 
 
+def patch_resume_service_on_launch(overlay):
+    """UU Remote: opening the main program is enough to be controllable
+    (mdResumeServiceOnLaunch in flutter/lib/mydesk/settings/settings_model.dart)."""
+    main = "flutter/lib/main.dart"
+    imp = "import 'models/platform_model.dart';\n"
+    overlay.literal(main, "Resume the service on launch import", imp,
+                    "import 'package:flutter_hbb/mydesk/settings/settings_model.dart'"
+                    " show mdResumeServiceOnLaunch; // MYDESK_UI\n" + imp)
+    anchor = "  if (startService) {\n    gFFI.serverModel.startService();\n  }\n"
+    overlay.literal(main, "Opening the app restarts a stopped service", anchor,
+                    anchor + "  mdResumeServiceOnLaunch(); // MYDESK_UI\n")
+
+
 def patch_md_legacy_dialogs(overlay):
     """Upstream popups (password, 2FA, errors, confirms) use the MyDesk dialog chrome."""
     common = "flutter/lib/common.dart"
@@ -12198,6 +12211,7 @@ def main():
         patch_rendezvous_boot_retry(overlay)
         patch_windows_tray_preload(overlay)
         patch_windows_autostart(overlay)
+        patch_resume_service_on_launch(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
