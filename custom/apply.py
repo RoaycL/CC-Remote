@@ -9058,6 +9058,14 @@ def patch_overlay_dialog_tracking(overlay):
         anchor + "    mdTrackOverlayDialog(identical(this, gFFI.dialogManager), // MYDESK_UI\n"
         "        dialog.completer.future);\n",
     )
+    # Reusing a tag dropped the old dialog without completing it: its entry
+    # stayed in the overlay and the tracked count above never fell back to 0,
+    # leaving the native top bar and sidebar inert until a restart.
+    anchor = "    final dialog = Dialog<T>();\n    _dialogs[dialogTag] = dialog;\n"
+    overlay.literal(
+        "flutter/lib/common.dart", "MyDesk close a dialog whose tag is reused", anchor,
+        "    _dialogs.remove(dialogTag)?.complete(null); // MYDESK_UI\n" + anchor,
+    )
 
 
 def patch_native_bot_toasts(overlay):
