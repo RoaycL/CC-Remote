@@ -33,10 +33,16 @@ use uuid::Uuid;
 
 type PeerKey = [u8; sign::PUBLICKEYBYTES];
 
+mod tailnet {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/tailnet.rs"));
+}
+
 pub(crate) const PROBE: &str = "mydesk-id-probe";
 const REPLY: &str = "mydesk-id-reply";
 const DISCOVERY_PORT: u16 = (RENDEZVOUS_PORT + 3) as u16;
 const DISCOVERY_TIME: Duration = Duration::from_millis(300);
+/// Tailnet peers answer over a tunnel that may still be setting up its path.
+const TAILNET_DISCOVERY_TIME: Duration = Duration::from_millis(1500);
 const HBBS_IDENTITY_GRACE: Duration = Duration::from_secs(1);
 const HBBS_GRANT_GRACE: Duration = Duration::from_millis(800);
 const DIAL_STAGGER: Duration = Duration::from_millis(200);
@@ -332,6 +338,7 @@ mod host {
     struct OnLink {
         refreshed: Option<Instant>,
         links: Vec<Link>,
+        tailnet: Vec<Ipv4Addr>,
     }
 
     impl OnLink {
@@ -341,9 +348,17 @@ mod host {
                 .map_or(true, |time| time.elapsed() >= Duration::from_secs(1))
             {
                 self.links = links();
+                self.tailnet = super::tailnet::own();
                 self.refreshed = Some(Instant::now());
             }
             let local = hbb_common::try_into_v4(local);
+            let peer_ip = hbb_common::try_into_v4(peer).ip();
+            // A tailnet peer to this machine's own tailnet address counts as on-link.
+            if matches!(local.ip(), IpAddr::V4(ip) if self.tailnet.contains(&ip))
+                && super::tailnet::in_range(peer_ip)
+            {
+                return true;
+            }
             self.links
                 .iter()
                 .any(|link| link.addr == local.ip() && link.accepts(peer))
@@ -419,7 +434,8 @@ mod host {
             let port = ACTIVE_PORT.load(Ordering::Acquire);
             if port == 0
                 || size > MAX_PROBE_BYTES
-                || !matches!(source.ip(), IpAddr::V4(ip) if ip.is_private())
+                || !matches!(source.ip(), IpAddr::V4(ip)
+                    if ip.is_private() || super::tailnet::in_range(IpAddr::V4(ip)))
                 || !hosting()
             {
                 return Ok(());
@@ -898,15 +914,62 @@ async fn probe(id: String, endpoints: mpsc::Sender<Endpoint>) -> ResultType<()> 
     for link in links {
         probes.push(probe_interface(link, &id, &nonce, &query, &endpoints));
     }
-    let _deadline = time::timeout_at(started + DISCOVERY_TIME, async {
+    let lan = time::timeout_at(started + DISCOVERY_TIME, async {
         while let Some(result) = probes.next().await {
             if let Err(err) = result {
                 log::trace!("LAN probe: {err}");
             }
         }
-    })
-    .await;
+    });
+    let tailnet = time::timeout_at(
+        started + TAILNET_DISCOVERY_TIME,
+        probe_tailnet(&id, &nonce, &query, &endpoints),
+    );
+    let (_, tailnet) = tokio::join!(lan, tailnet);
+    if let Ok(Err(err)) = tailnet {
+        log::trace!("Tailnet probe: {err}");
+    }
     Ok(())
+}
+
+/// The LAN probe, unicast to each online peer of the local Tailscale.
+async fn probe_tailnet(
+    id: &str,
+    nonce: &[u8],
+    query: &[u8],
+    endpoints: &mpsc::Sender<Endpoint>,
+) -> ResultType<()> {
+    let Some(local) = tokio::task::spawn_blocking(tailnet::own).await?.first().copied() else {
+        return Ok(());
+    };
+    let peers = tokio::task::spawn_blocking(tailnet::peers).await?;
+    if peers.is_empty() {
+        return Ok(());
+    }
+    let socket = UdpSocket::bind((local, 0)).await?;
+    for peer in &peers {
+        if let Err(err) = socket.send_to(query, (*peer, DISCOVERY_PORT)).await {
+            log::trace!("Tailnet probe to {peer}: {err}");
+        }
+    }
+    let local: SocketAddr = (local, 0).into();
+    let mut buf = [0; MAX_PROBE_BYTES * MAX_REPLY_FACTOR + 1];
+    loop {
+        let (len, source) = socket.recv_from(&mut buf).await?;
+        let IpAddr::V4(ip) = hbb_common::try_into_v4(source).ip() else {
+            continue;
+        };
+        if source.port() != DISCOVERY_PORT || !peers.contains(&ip) {
+            continue;
+        }
+        let Some((port, key)) = decode_reply(&buf[..len], id, nonce, query.len()) else {
+            continue;
+        };
+        let addr = SocketAddr::new(IpAddr::V4(ip), port);
+        if endpoints.send(Endpoint { local, addr, key }).await.is_err() {
+            return Ok(());
+        }
+    }
 }
 
 fn signed_share(signed: &[u8], key: &PeerKey) -> ResultType<(String, [u8; 32], u32)> {

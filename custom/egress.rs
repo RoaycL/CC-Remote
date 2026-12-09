@@ -81,6 +81,11 @@ fn detect() -> Option<Physical> {
     if is_physical(&default) {
         return None;
     }
+    // A Tailscale exit node (or a VPN on the same range) is the user's
+    // choice of path, not a proxy to step around.
+    if default.ipv4.iter().any(|n| matches!(n.addr.octets(), [100, 64..=127, _, _])) {
+        return None;
+    }
     get_interfaces()
         .into_iter()
         // netdev fills `gateway` only for the default route's card (here the
