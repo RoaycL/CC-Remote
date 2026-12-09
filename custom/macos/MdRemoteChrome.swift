@@ -40,7 +40,9 @@ final class MdRemoteChrome: NSVisualEffectView {
     private static let tabBody: CGFloat = 230
     private static let flare: CGFloat = 6
 
-    private final class DisplayTabView: NSView {
+    // An NSButton, like the shield and device name that do respond in this bar;
+    // the plain-NSView version did not switch displays when pressed.
+    private final class DisplayTabView: NSButton {
         let icon = NSImageView()
         let label = NSTextField(labelWithString: "")
         var onPress: (() -> Void)?
@@ -54,6 +56,12 @@ final class MdRemoteChrome: NSVisualEffectView {
         override init(frame: NSRect) {
             super.init(frame: frame)
             translatesAutoresizingMaskIntoConstraints = false
+            isBordered = false
+            title = ""
+            imagePosition = .noImage
+            setButtonType(.momentaryChange)
+            target = self
+            action = #selector(pressed)
             icon.image = NSImage(systemSymbolName: "display", accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
             label.font = .systemFont(ofSize: 12)
@@ -134,10 +142,7 @@ final class MdRemoteChrome: NSVisualEffectView {
         override func hitTest(_ point: NSPoint) -> NSView? {
             frame.contains(point) ? self : nil  // `point` is in the superview's coordinates
         }
-        override func mouseDown(with event: NSEvent) {}
-        override func mouseUp(with event: NSEvent) {
-            if bounds.contains(convert(event.locationInWindow, from: nil)) { onPress?() }
-        }
+        @objc private func pressed() { onPress?() }
         override var acceptsFirstResponder: Bool { false }
     }
 
