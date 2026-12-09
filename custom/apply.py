@@ -6933,6 +6933,9 @@ def patch_egress(overlay):
     anchor = 'default_net = { git = "https://github.com/rustdesk-org/default_net" }\n'
     overlay.literal(cargo, "netdev for picking the physical card", anchor,
                     anchor + 'md_netdev = { package = "default-net", git = "https://github.com/rustdesk-org/netdev", branch = "rustdesk-0.22" }\n')
+    anchor = ' "confy",\n "default_net",\n "directories-next",\n'
+    overlay.literal("Cargo.lock", "hbb_common depends on netdev", anchor,
+                    anchor.replace(' "default_net",', ' "default-net",\n "default_net",'))
     lib = "libs/hbb_common/src/lib.rs"
     anchor = "pub mod socket_client;\n"
     overlay.literal(lib, "MyDesk egress module", anchor,
@@ -6966,6 +6969,11 @@ def patch_webrtc_srflx_hook(overlay):
                         ("libs/hbb_common/Cargo.toml", "../../custom/vendor/webrtc-ice")):
         anchor = f'webrtc-sctp = {{ git = "https://github.com/rustdesk-org/webrtc", {rev} }}\n'
         overlay.literal(cargo, "vendored webrtc-ice", anchor, anchor + patch.replace("@PATH@", path))
+    anchor = ('name = "webrtc-ice"\nversion = "0.13.0"\n'
+              'source = "git+https://github.com/rustdesk-org/webrtc?rev=49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63'
+              '#49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63"\n')
+    overlay.literal("Cargo.lock", "webrtc-ice from the vendored path", anchor,
+                    'name = "webrtc-ice"\nversion = "0.13.0"\n')
     webrtc = "libs/hbb_common/src/webrtc.rs"
     anchor = "        // Create a SettingEngine and enable Detach\n        let mut s = SettingEngine::default();\n"
     overlay.literal(webrtc, "server-reflexive sockets from custom/egress.rs", anchor,
@@ -6983,6 +6991,42 @@ def patch_vault(overlay):
                     "# ml-kem accepts it; 0.2.0-rc.10 and later need Rust 1.81.\n"
                     'hybrid-array = "=0.2.0-rc.9"\n', count=1,
                     previous=anchor + 'ml-kem = "=0.2.3"\n')
+    lock = "Cargo.lock"
+    packages = {
+        '[[package]]\nname = "hyper"\n': (
+            '[[package]]\nname = "hybrid-array"\nversion = "0.2.0-rc.9"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            'checksum = "4d306b679262030ad8813a82d4915fc04efff97776e4db7f8eb5137039d56400"\n'
+            'dependencies = [\n "typenum",\n]\n\n'),
+        '[[package]]\nname = "keepawake"\n': (
+            '[[package]]\nname = "keccak"\nversion = "0.1.6"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            'checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"\n'
+            'dependencies = [\n "cpufeatures",\n]\n\n'),
+        '[[package]]\nname = "kernel32-sys"\n': (
+            '[[package]]\nname = "kem"\nversion = "0.3.0-pre.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            'checksum = "2b8645470337db67b01a7f966decf7d0bafedbae74147d33e641c67a91df239f"\n'
+            'dependencies = [\n "rand_core 0.6.4",\n "zeroize",\n]\n\n'),
+        '[[package]]\nname = "mozjpeg"\n': (
+            '[[package]]\nname = "ml-kem"\nversion = "0.2.3"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            'checksum = "8de49b3df74c35498c0232031bb7e85f9389f913e2796169c8ab47a53993a18f"\n'
+            'dependencies = [\n "hybrid-array",\n "kem",\n "rand_core 0.6.4",\n "sha3",\n]\n\n'),
+        '[[package]]\nname = "shadow-rs"\n': (
+            '[[package]]\nname = "sha3"\nversion = "0.10.9"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            'checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"\n'
+            'dependencies = [\n "digest",\n "keccak",\n]\n\n'),
+    }
+    for anchor, entry in packages.items():
+        name = entry.split('"')[1]
+        overlay.literal(lock, f"vault lock entry {name}", anchor, entry + anchor)
+    for anchor, dep in ((' "hound",\n "image 0.24.9",\n', ' "hybrid-array",\n'),
+                        (' "magnum-opus",\n "nix 0.29.0",\n', ' "ml-kem",\n'),
+                        (' "scrap",\n "serde 1.0.228",\n', ' "security-framework 2.10.0",\n')):
+        first, rest = anchor.split("\n", 1)
+        overlay.literal(lock, f"rustdesk depends on{dep.strip()[:-1]}", anchor, first + "\n" + dep + rest)
     anchor = "[target.'cfg(target_os = \"macos\")'.dependencies]\nobjc = \"0.2\"\n"
     overlay.literal("Cargo.toml", "Keychain for the vault key", anchor,
                     anchor + 'security-framework = "2.10"\n')
