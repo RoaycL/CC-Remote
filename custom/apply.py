@@ -11466,8 +11466,42 @@ def patch_mac_tray_icon(overlay):
         '    let icon = tray_icon::Icon::from_rgba(icon_rgba, icon_width, icon_height)\n'
         '        .context("Failed to open icon")?;\n'
         '    #[cfg(windows)]\n'
-        '    let icon = tray_icon::Icon::from_resource(101, None).unwrap_or(icon); // MyDesk: IDI_APP_ICON\n',
+        '    let icon = md_exe_tray_icon().unwrap_or(icon); // MyDesk: IDI_APP_ICON\n',
+        previous='    let icon = tray_icon::Icon::from_rgba(icon_rgba, icon_width, icon_height)\n'
+                 '        .context("Failed to open icon")?;\n'
+                 '    #[cfg(windows)]\n'
+                 '    let icon = tray_icon::Icon::from_resource(101, None).unwrap_or(icon); // MyDesk: IDI_APP_ICON\n',
     )
+    # Icon::from_resource looks in the module the tray code lives in
+    # (librustdesk.dll), which has no icon 101; the exe has it.
+    anchor = "fn load_icon_from_asset() -> Option<image::DynamicImage> {\n"
+    overlay.literal(
+        "src/tray.rs", "MyDesk Windows tray icon from the exe", anchor,
+        '''/// MyDesk: the exe's IDI_APP_ICON at the small-icon size for this DPI.
+#[cfg(windows)]
+fn md_exe_tray_icon() -> Option<tray_icon::Icon> {
+    use winapi::um::libloaderapi::GetModuleHandleW;
+    use winapi::um::winuser::{
+        GetSystemMetrics, LoadImageW, IMAGE_ICON, MAKEINTRESOURCEW, SM_CXSMICON, SM_CYSMICON,
+    };
+    unsafe {
+        let handle = LoadImageW(
+            GetModuleHandleW(std::ptr::null()),
+            MAKEINTRESOURCEW(101),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            0,
+        );
+        if handle.is_null() {
+            log::warn!("tray: exe icon 101 not loaded: {}", std::io::Error::last_os_error());
+            return None;
+        }
+        Some(tray_icon::Icon::from_handle(handle as isize))
+    }
+}
+
+''' + anchor)
 
 
 def patch_fixed_session_shortcuts(overlay):
