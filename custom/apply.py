@@ -6933,6 +6933,9 @@ def patch_egress(overlay):
     anchor = 'default_net = { git = "https://github.com/rustdesk-org/default_net" }\n'
     overlay.literal(cargo, "netdev for picking the physical card", anchor,
                     anchor + 'md_netdev = { package = "default-net", git = "https://github.com/rustdesk-org/netdev", branch = "rustdesk-0.22" }\n')
+    anchor = ' "confy",\n "default_net",\n "directories-next",\n'
+    overlay.literal("Cargo.lock", "hbb_common depends on netdev", anchor,
+                    anchor.replace(' "default_net",', ' "default-net",\n "default_net",'))
     lib = "libs/hbb_common/src/lib.rs"
     anchor = "pub mod socket_client;\n"
     overlay.literal(lib, "MyDesk egress module", anchor,
@@ -6966,6 +6969,11 @@ def patch_webrtc_srflx_hook(overlay):
                         ("libs/hbb_common/Cargo.toml", "../../custom/vendor/webrtc-ice")):
         anchor = f'webrtc-sctp = {{ git = "https://github.com/rustdesk-org/webrtc", {rev} }}\n'
         overlay.literal(cargo, "vendored webrtc-ice", anchor, anchor + patch.replace("@PATH@", path))
+    anchor = ('name = "webrtc-ice"\nversion = "0.13.0"\n'
+              'source = "git+https://github.com/rustdesk-org/webrtc?rev=49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63'
+              '#49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63"\n')
+    overlay.literal("Cargo.lock", "webrtc-ice from the vendored path", anchor,
+                    'name = "webrtc-ice"\nversion = "0.13.0"\n')
     webrtc = "libs/hbb_common/src/webrtc.rs"
     anchor = "        // Create a SettingEngine and enable Detach\n        let mut s = SettingEngine::default();\n"
     overlay.literal(webrtc, "server-reflexive sockets from custom/egress.rs", anchor,
