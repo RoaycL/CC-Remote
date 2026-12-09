@@ -246,6 +246,11 @@ pub(super) async fn run() {
         super::relay_sync::start();
         #[cfg(feature = "flutter")]
         tokio::spawn(super::wallpaper_upload::run());
+        // Installed hosts run --server as SYSTEM, which skips the power agent;
+        // this per-user worker is where it has to live (mydesk-power.lock
+        // keeps a portable --server from running a second one).
+        #[cfg(feature = "flutter")]
+        tokio::spawn(super::power::run());
         host().await;
     }
 }
