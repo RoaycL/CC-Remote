@@ -109,30 +109,67 @@ pub(super) async fn stop_host(process: super::HANDLE) -> bool {
         .is_ok()
 }
 
-/// UU Remote: start the main window hidden when the tray starts (logon), so
-/// 显示主界面 later shows a device list that is already loaded. A running
-/// window ignores the link.
-/// Waits a moment first: opening the app also starts the tray, and its own
-/// main window may not exist yet; a second, hidden main window would follow.
-pub fn preload_main_window() {
-    if !(super::is_cur_exe_the_installed() && super::is_self_service_running()) {
+/// UU Remote runs its tray inside the main program (GameViewer.exe), which
+/// starts hidden at logon (`--auto-run`). Here too: the main window process
+/// hosts the tray icon, and `--tray` (Run key, installer, updates) only makes
+/// sure a main window is running.
+pub fn host_tray_in_main() {
+    if !hosts_tray() {
         return;
     }
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(3));
+    std::thread::spawn(crate::tray::start_tray);
+}
+
+/// The app's own launch spawns no `--tray` process: its window hosts the tray.
+pub const MAIN_HOSTS_TRAY: bool = true;
+
+fn hosts_tray() -> bool {
+    super::is_cur_exe_the_installed() && super::is_self_service_running()
+}
+
+/// For a `--tray` start: true when a hidden main window was started to host
+/// the tray (so this process has nothing more to do). A main window that is
+/// still starting gets a moment to appear; one that runs without a tray (the
+/// service was started later) leaves the tray to this process.
+pub fn delegate_tray_to_main() -> bool {
+    if !hosts_tray() {
+        return false;
+    }
+    for _ in 0..20 {
         if main_window_exists() {
-            return;
+            return false;
         }
-        send_action("background");
-    });
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    send_action("background");
+    true
 }
 
 /// The main window of this session (flutter/windows/runner: its class and the
 /// app name as title), shown or hidden.
-fn main_window_exists() -> bool {
+fn main_window() -> winapi::shared::windef::HWND {
     let class = super::wide_string("CC_REMOTE_FLUTTER_RUNNER_WIN32_WINDOW");
     let title = super::wide_string(&crate::get_app_name());
-    !unsafe { winapi::um::winuser::FindWindowW(class.as_ptr(), title.as_ptr()) }.is_null()
+    unsafe { winapi::um::winuser::FindWindowW(class.as_ptr(), title.as_ptr()) }
+}
+
+fn main_window_exists() -> bool {
+    !main_window().is_null()
+}
+
+/// 显示主界面 from the tray in the main process: show the resident window as
+/// it was (maximized stays maximized). False when there is none.
+pub fn show_main_window() -> bool {
+    use winapi::um::winuser::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+    let hwnd = main_window();
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+        SetForegroundWindow(hwnd);
+    }
+    true
 }
 
 /// Asks this session's main window to run a tray action

@@ -316,6 +316,17 @@ class MdNativeSettings {
             (v) => s.setRemoveWallpaper(v == true),
             desc: tr('有人远程协助本机时，暂时换成纯色背景，画面更流畅；结束后自动恢复。'));
       }
+      if (Platform.isMacOS || Platform.isWindows) {
+        f.select<bool>(
+            'closeWindow',
+            tr('关闭窗口时'),
+            s.closeWindowQuits,
+            [
+              (false, Platform.isMacOS ? tr('隐藏至菜单栏') : tr('隐藏至托盘')),
+              (true, tr('退出主程序')),
+            ],
+            s.setCloseWindowQuits);
+      }
       f.select<int>(
           'idlePause',
           tr('空闲时暂停远控画面'),

@@ -3915,14 +3915,12 @@ def patch_rendezvous_boot_retry(overlay):
 
 
 def patch_windows_tray_preload(overlay):
-    """UU Remote starts its main program hidden at logon (Run key
-    `GameViewer.exe --auto-run`), so opening it later shows a list that is
-    already loaded. The tray starts the main window hidden the same way
-    (`<scheme>md-tray/background`, flutter/lib/mydesk/tray_link.dart)."""
+    """UU Remote runs its tray inside the main program, which starts hidden at
+    logon (Run key `GameViewer.exe --auto-run`). Here the main window process
+    hosts the tray as well (custom/windows_tray.rs); `--tray` only makes sure
+    a main window runs, starting it hidden (`<scheme>md-tray/background`,
+    flutter/lib/mydesk/tray_link.dart)."""
     tray = "src/tray.rs"
-    anchor = ('        log::info!("Another tray process is already running in this session, exit");\n'
-              '        return Ok(());\n'
-              '    }\n')
     runner = "flutter/windows/runner/main.cpp"
     old = "        ::ShowWindow(hwnd, SW_NORMAL);\n        ::SetForegroundWindow(hwnd);\n"
     overlay.literal(runner, "Show the hidden main window in its last state", old,
@@ -3930,9 +3928,41 @@ def patch_windows_tray_preload(overlay):
                     "        // was (maximized stays maximized), restore it if minimized.\n"
                     "        ::ShowWindow(hwnd, ::IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);\n"
                     "        ::SetForegroundWindow(hwnd);\n")
-    overlay.literal(tray, "MyDesk tray preloads the hidden main window", anchor,
+    anchor = "    let mut event_loop = EventLoopBuilder::new().build();\n"
+    overlay.literal(tray, "Tray event loop off the main thread (main window process)", anchor,
+                    "    // MyDesk: on Windows the tray runs on a thread of the main window process.\n"
+                    "    #[cfg(windows)]\n"
+                    "    #[allow(unused_mut)]\n"
+                    "    let mut event_loop = {\n"
+                    "        use tao::platform::windows::EventLoopBuilderExtWindows;\n"
+                    "        EventLoopBuilder::new().with_any_thread(true).build()\n"
+                    "    };\n"
+                    "    #[cfg(not(windows))]\n" + anchor)
+    anchor = ("            // `allow_multiple_instances` in `flutter/windows/runner/main.cpp` allows only one instance without args.\n"
+              "            crate::run_me::<&str>(vec![]).ok();\n")
+    overlay.literal(tray, "Tray shows the resident main window directly", anchor,
+                    "            // `allow_multiple_instances` in `flutter/windows/runner/main.cpp` allows only one instance without args.\n"
+                    "            if !crate::platform::windows::md_tray::show_main_window() {\n"
+                    "                crate::run_me::<&str>(vec![]).ok();\n"
+                    "            }\n")
+    ffi = "src/flutter_ffi.rs"
+    anchor = "    start_option_status_sync(); // avoid multi calls\n"
+    overlay.literal(ffi, "Main window process hosts the tray", anchor,
                     anchor + "    #[cfg(windows)]\n"
-                    "    crate::platform::windows::md_tray::preload_main_window();\n")
+                    "    crate::platform::windows::md_tray::host_tray_in_main();\n")
+    core = "src/core_main.rs"
+    anchor = '        } else if args[0] == "--tray" {\n'
+    overlay.literal(core, "--tray starts the hidden main window that hosts the tray", anchor,
+                    anchor + "            #[cfg(windows)]\n"
+                    "            if crate::platform::windows::md_tray::delegate_tray_to_main() {\n"
+                    "                return None;\n"
+                    "            }\n")
+    anchor = ("            && crate::platform::is_cur_exe_the_installed();\n"
+              "        if should_check_start_tray && !crate::check_process(\"--tray\", true) {\n")
+    overlay.literal(core, "Opening the app spawns no tray process on Windows", anchor,
+                    "            && crate::platform::is_cur_exe_the_installed()\n"
+                    "            && !crate::platform::windows::md_tray::MAIN_HOSTS_TRAY;\n"
+                    "        if should_check_start_tray && !crate::check_process(\"--tray\", true) {\n")
 
 
 def patch_windows_autostart(overlay):
@@ -5002,14 +5032,25 @@ def patch_macos_window_close(overlay):
                     "    // Windows too (UU Remote): the hidden window keeps the device list,\n"
                     "    // online states and names, so 显示主界面 shows them at once; the\n"
                     "    // tray's 退出 ends the process (custom/windows_tray.rs).\n"
-                    "    if (isMacOS || isWindows) {\n"
+                    "    // 设置 › 关闭窗口时: 退出主程序 quits instead (UU Remote).\n"
+                    "    if ((isMacOS || isWindows) &&\n"
+                    "        bind.mainGetLocalOption(key: 'mydesk-close-window') != 'quit') {\n"
                     + _keep_running_tail,
-                    previous="  if (rustDeskWinManager.getActiveWindows().isEmpty) {\n"
+                    previous=("  if (rustDeskWinManager.getActiveWindows().isEmpty) {\n"
                     "    // MYDESK: the main window was only hidden (custom/macos MdDockIcon\n"
                     "    // drops the Dock icon); closing it for real left a window whose\n"
                     "    // native channels were released, and quitting is ⌘Q / the menu.\n"
                     "    if (isMacOS) {\n"
-                    + _keep_running_tail)
+                    + _keep_running_tail,
+                    "  if (rustDeskWinManager.getActiveWindows().isEmpty) {\n"
+                    "    // MYDESK: the main window was only hidden (custom/macos MdDockIcon\n"
+                    "    // drops the Dock icon); closing it for real left a window whose\n"
+                    "    // native channels were released, and quitting is ⌘Q / the menu.\n"
+                    "    // Windows too (UU Remote): the hidden window keeps the device list,\n"
+                    "    // online states and names, so 显示主界面 shows them at once; the\n"
+                    "    // tray's 退出 ends the process (custom/windows_tray.rs).\n"
+                    "    if (isMacOS || isWindows) {\n"
+                    + _keep_running_tail))
     delegate = "flutter/macos/Runner/AppDelegate.swift"
     anchor = "    override func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {\n"
     reopen_head = ("    // MYDESK: launching the running app again (Finder, Launchpad, Dock)\n"

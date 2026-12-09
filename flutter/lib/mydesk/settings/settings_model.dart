@@ -161,6 +161,16 @@ class MdSettings extends ChangeNotifier {
       _boolOption(kOptionKeepAwakeDuringIncomingSessions);
   bool get keepAwakeOutgoing => _keepAwakeOutgoing;
 
+  /// UU 关闭窗口时: 隐藏 (default) or 退出主程序 (macOS/Windows). Read by
+  /// onActiveWindowChanged() in common.dart.
+  static const closeWindowKey = 'mydesk-close-window';
+  bool get closeWindowQuits =>
+      bind.mainGetLocalOption(key: closeWindowKey) == 'quit';
+
+  Future<void> setCloseWindowQuits(bool quit) => _write(closeWindowKey,
+      () async => await bind.mainSetLocalOption(
+          key: closeWindowKey, value: quit ? 'quit' : ''));
+
   /// UU 被控时拖拽文件显示发送浮窗 (macOS/Windows; on unless 'N').
   bool get dragOverlay => _options[mdDragOverlayKey] != 'N';
 

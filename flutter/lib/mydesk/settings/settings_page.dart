@@ -511,6 +511,19 @@ class _TabBody extends StatelessWidget {
             trailing: _Toggle(
                 value: s.removeWallpaper, onChanged: s.setRemoveWallpaper),
           ),
+        if (Platform.isMacOS || Platform.isWindows)
+          _Row(
+            icon: Icons.close_rounded,
+            title: tr('关闭窗口时'),
+            trailing: _Select<bool>(
+              value: s.closeWindowQuits,
+              options: [
+                _Opt(false, _mac ? tr('隐藏至菜单栏') : tr('隐藏至托盘')),
+                _Opt(true, tr('退出主程序')),
+              ],
+              onChanged: s.setCloseWindowQuits,
+            ),
+          ),
         _Row(
           icon: Icons.pause_circle_outline,
           title: tr('空闲时暂停远控画面'),
