@@ -3872,7 +3872,9 @@ fn md_stream_failed(host: &str) {
     anchor = "        Config::set_host_key_confirmed(&rz.host_prefix, false);\n"
     overlay.literal(med, "MyDesk TCP fallback remembers its mode", anchor,
                     anchor + "        let md_fallback = md_tcp_fallback();\n")
-    anchor = "                    last_recv_msg = Instant::now();\n"
+    # Only data from the server counts: a proxy (Surge) that accepts the TCP
+    # connection and then resets it must still lead to the WebSocket gateway.
+    anchor = ('                    let bytes = res.ok_or_else(|| anyhow::anyhow!("Rendezvous connection is reset by the peer"))??;\n')
     overlay.literal(med, "MyDesk TCP fallback sees stream replies", anchor,
                     anchor + "                    MD_STREAM_ANSWERED.store(true, std::sync::atomic::Ordering::SeqCst);\n")
     anchor = "                    // https://www.emqx.com/en/blog/mqtt-keep-alive\n"
