@@ -37,12 +37,19 @@ mod tailnet {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/tailnet.rs"));
 }
 
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub(crate) mod embedded {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/tailnet_embedded.rs"));
+}
+
 pub(crate) const PROBE: &str = "mydesk-id-probe";
 const REPLY: &str = "mydesk-id-reply";
 const DISCOVERY_PORT: u16 = (RENDEZVOUS_PORT + 3) as u16;
 const DISCOVERY_TIME: Duration = Duration::from_millis(300);
 /// Tailnet peers answer over a tunnel that may still be setting up its path.
 const TAILNET_DISCOVERY_TIME: Duration = Duration::from_millis(1500);
+/// Asking the built-in node for the peer, then probing it through the node.
+const EMBEDDED_DISCOVERY_TIME: Duration = Duration::from_millis(3000);
 const HBBS_IDENTITY_GRACE: Duration = Duration::from_secs(1);
 const HBBS_GRANT_GRACE: Duration = Duration::from_millis(800);
 const DIAL_STAGGER: Duration = Duration::from_millis(200);
@@ -366,14 +373,14 @@ mod host {
     }
 
     #[derive(Default)]
-    struct RateBudget {
+    pub(crate) struct RateBudget {
         window: Option<Instant>,
         sources: HashMap<IpAddr, usize>,
         total: usize,
     }
 
     impl RateBudget {
-        fn admit(&mut self, source: IpAddr, per_source: usize, total: usize) -> bool {
+        pub(crate) fn admit(&mut self, source: IpAddr, per_source: usize, total: usize) -> bool {
             let now = Instant::now();
             if self.window.map_or(true, |start| {
                 now.duration_since(start) >= Duration::from_secs(1)
@@ -544,6 +551,8 @@ mod host {
             requested_direct: Option<u16>,
             bound_direct: Option<u16>,
         ) {
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+            super::embedded::tick(server);
             let enabled = hosting();
             let port =
                 if requested_direct == Some(DEFAULT_PORT) || bound_direct == Some(DEFAULT_PORT) {
@@ -847,6 +856,8 @@ struct Endpoint {
     local: SocketAddr,
     addr: SocketAddr,
     key: PeerKey,
+    /// Reached through the built-in Tailscale node (`embedded`).
+    embedded: bool,
 }
 
 fn ipv6_udp(local: SocketAddrV6, multicast_if: Option<u32>) -> io::Result<UdpSocket> {
@@ -898,7 +909,7 @@ async fn probe_interface(
         if let SocketAddr::V6(addr) = &mut addr {
             addr.set_scope_id(link.index);
         }
-        if endpoints.send(Endpoint { local, addr, key }).await.is_err() {
+        if endpoints.send(Endpoint { local, addr, key, embedded: false }).await.is_err() {
             return Ok(());
         }
     }
@@ -925,9 +936,19 @@ async fn probe(id: String, endpoints: mpsc::Sender<Endpoint>) -> ResultType<()> 
         started + TAILNET_DISCOVERY_TIME,
         probe_tailnet(&id, &nonce, &query, &endpoints),
     );
-    let (_, tailnet) = tokio::join!(lan, tailnet);
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    let builtin = time::timeout_at(
+        started + EMBEDDED_DISCOVERY_TIME,
+        embedded::probe(&id, &nonce, &query, &endpoints),
+    );
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    let builtin = async { Ok::<ResultType<()>, time::error::Elapsed>(Ok(())) };
+    let (_, tailnet, builtin) = tokio::join!(lan, tailnet, builtin);
     if let Ok(Err(err)) = tailnet {
         log::trace!("Tailnet probe: {err}");
+    }
+    if let Ok(Err(err)) = builtin {
+        log::trace!("Built-in Tailscale probe: {err}");
     }
     Ok(())
 }
@@ -966,7 +987,7 @@ async fn probe_tailnet(
             continue;
         };
         let addr = SocketAddr::new(IpAddr::V4(ip), port);
-        if endpoints.send(Endpoint { local, addr, key }).await.is_err() {
+        if endpoints.send(Endpoint { local, addr, key, embedded: false }).await.is_err() {
             return Ok(());
         }
     }
@@ -988,13 +1009,14 @@ async fn greeting(stream: &mut Stream) -> ResultType<message::Union> {
 }
 
 async fn dial(peer: &str, endpoint: Endpoint) -> ResultType<(Stream, PeerKey)> {
-    let socket = if endpoint.addr.is_ipv4() {
-        TcpSocket::new_v4()?
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    let stream = if endpoint.embedded {
+        embedded::connect(endpoint.addr).await?
     } else {
-        TcpSocket::new_v6()?
+        direct(&endpoint).await?
     };
-    socket.bind(endpoint.local)?;
-    let stream = socket.connect(endpoint.addr).await?;
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    let stream = direct(&endpoint).await?;
     stream.set_nodelay(true)?;
     let local = stream.local_addr()?;
     let mut stream = Stream::from(stream, local);
@@ -1007,6 +1029,16 @@ async fn dial(peer: &str, endpoint: Endpoint) -> ResultType<(Stream, PeerKey)> {
     }
     finish_handshake(&mut stream, share, advertised).await?;
     Ok((stream, endpoint.key))
+}
+
+async fn direct(endpoint: &Endpoint) -> ResultType<tokio::net::TcpStream> {
+    let socket = if endpoint.addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    socket.bind(endpoint.local)?;
+    Ok(socket.connect(endpoint.addr).await?)
 }
 
 async fn finish_handshake(stream: &mut Stream, share: [u8; 32], advertised: u32) -> ResultType<()> {

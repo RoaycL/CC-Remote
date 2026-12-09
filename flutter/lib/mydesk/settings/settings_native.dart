@@ -14,6 +14,7 @@ import '../native/md_native.dart';
 import '../native/md_shell.dart';
 import '../remote/auto_unlock.dart'
     show mdAutoUnlockEnabled, mdSetAutoUnlockEnabled;
+import '../lan/tailnet.dart';
 import '../security/vault.dart';
 import '../server_config.dart';
 import '../wake/wake_model.dart';
@@ -157,6 +158,7 @@ class MdNativeSettings {
     MdWakeAgent.instance,
     MdWallpapers.instance,
     MdVault.instance,
+    MdTailnet.instance,
   ];
 
   /// Shows the window on [tab]; [context] is the main window's, used for
@@ -171,6 +173,7 @@ class MdNativeSettings {
       MdSettings.instance.load();
       MdServerSettings.instance.reload();
       unawaited(MdVault.instance.refresh());
+      unawaited(MdTailnet.instance.refresh());
       for (final source in _sources) {
         source.addListener(_changed);
       }
@@ -751,6 +754,53 @@ class MdNativeSettings {
           f.toggle('directAccess', tr('兼容旧版客户端'), s.directAccess,
               (v) => s.setDirectAccess(v == true),
               desc: tr('允许 RustDesk 等旧版客户端通过 IP 地址连接。这类连接不加密，只在可信的网络中开启。'));
+        });
+    _tailnet(f, s.networkLocked);
+  }
+
+  /// 内置 Tailscale (lan/tailnet.dart).
+  static void _tailnet(_Form f, bool locked) {
+    final t = MdTailnet.instance;
+    if (t.state == 'unknown' || t.state == 'unavailable') return;
+    _Handler? run(Future<void> Function(BuildContext) action) =>
+        t.busy ? null : (_) => _dialog(action);
+    f.group(
+        header: tr('内置 Tailscale'),
+        footer: tr('没有安装 Tailscale 应用的设备可以用它加入你的 tailnet。两台设备都在同一个 tailnet 时，按 ID 连接会自动经 tailnet 直连，不需要中继。无需管理员权限，不会添加虚拟网卡。'),
+        locked: locked,
+        rows: () {
+          f.toggle('tailnetOn', tr('使用内置 Tailscale'), t.enabled,
+              (v) => t.setEnabled(v == true));
+          if (!t.enabled) return;
+          switch (t.state) {
+            case 'running':
+              final where = [
+                if (t.tailnet.isNotEmpty) t.tailnet,
+                if (t.ips.isNotEmpty) tr('本机 {0}', [t.ips.first]),
+                tr('{0} 台设备在线', [t.peersOnline]),
+              ].join(' · ');
+              f.buttons(tr('已连接'),
+                  [f.button('tailnetLogout', tr('退出登录'), run(t.logout))],
+                  desc: where);
+            case 'needs_login':
+              f.buttons(
+                  tr('尚未登录'),
+                  [
+                    if (t.canUseVaultKey)
+                      f.button('tailnetVault', tr('使用保险箱里的密钥'),
+                          run(t.loginVault)),
+                    f.button('tailnetKey', tr('使用授权密钥'), run(t.loginKey)),
+                    f.button('tailnetWeb', tr('网页登录'), run(t.loginWeb),
+                        primary: true),
+                  ],
+                  desc: tr('登录你的 Tailscale 账号，把本机加入 tailnet。'));
+            case 'error':
+              f.buttons(tr('启动失败'),
+                  [f.button('tailnetRetry', tr('重试'), run(t.loginWeb))],
+                  desc: t.error);
+            default:
+              f.buttons(tr('正在启动…'), const [], muted: true);
+          }
         });
   }
 }

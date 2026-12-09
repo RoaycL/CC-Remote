@@ -206,6 +206,22 @@ jobs:
             build_app
           fi
 
+      # Built-in Tailscale (custom/tailnet-go): a tsnet C library the app loads
+      # only once the user turns it on. GOTOOLCHAIN fetches go.mod's Go version.
+      - name: Build the built-in Tailscale library
+        env:
+          GOTOOLCHAIN: auto
+          CGO_ENABLED: "1"
+        run: |
+          command -v go >/dev/null || brew install go
+          frameworks="$GITHUB_WORKSPACE/$APP_PATH/Contents/Frameworks"
+          mkdir -p "$frameworks"
+          (cd custom/tailnet-go && go build -buildmode=c-shared -trimpath -ldflags="-s -w" \
+            -o "$frameworks/libmd_tailnet.dylib" .)
+          rm -f "$frameworks/libmd_tailnet.h"
+          install_name_tool -id @rpath/libmd_tailnet.dylib "$frameworks/libmd_tailnet.dylib"
+          test -s "$frameworks/libmd_tailnet.dylib"
+
       - name: Import the macOS signing identity
         env:
           MACOS_SIGN_P12_BASE64: ${{ secrets.MACOS_SIGN_P12_BASE64 }}
@@ -445,6 +461,21 @@ jobs:
             build_app
           fi
           test -f "$WINDOWS_DIST/CC-Remote.exe"
+
+      # Built-in Tailscale (custom/tailnet-go), next to CC-Remote.exe; loaded only
+      # once the user turns it on. MinGW's runtime is linked in statically.
+      - name: Build the built-in Tailscale library
+        env:
+          GOTOOLCHAIN: auto
+          CGO_ENABLED: "1"
+        run: |
+          command -v go gcc
+          dll="$GITHUB_WORKSPACE/$WINDOWS_DIST/md_tailnet.dll"
+          (cd custom/tailnet-go && go build -buildmode=c-shared -trimpath \
+            -ldflags="-s -w -extldflags=-static" -o "$dll" .)
+          rm -f "${dll%.dll}.h"
+          test -s "$dll"
+          objdump -p "$dll" 2>/dev/null | grep -i "DLL Name" | sort -u || true
 
       - name: Add the upstream topmost-window DLL
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

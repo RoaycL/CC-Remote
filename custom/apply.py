@@ -7045,6 +7045,39 @@ pub fn main_md_vault(method: String, args: String) -> String {
                     '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/vault.rs"));\n}\n')
 
 
+def patch_tailnet_embedded(overlay):
+    """Built-in Tailscale (custom/tailnet_embedded.rs, mounted in custom/lan.rs):
+    the server process runs the node; the UI reaches it over IPC."""
+    platforms = 'any(target_os = "macos", target_os = "windows", target_os = "linux")'
+    anchor = "                } else if name == crate::md_lan::IP_DIRECT_INFO {"
+    overlay.literal("src/ipc.rs", "Built-in Tailscale commands from the UI", anchor, f"""\
+                }} else if name.starts_with("md-tailnet:") {{
+                    #[cfg({platforms})]
+                    {{
+                        let command = name["md-tailnet:".len()..].to_owned();
+                        value = hbb_common::tokio::task::spawn_blocking(move || {{
+                            crate::md_lan::embedded::ipc(&command)
+                        }})
+                        .await
+                        .ok();
+                    }}
+                    #[cfg(not({platforms}))]
+                    {{ value = None; }}
+""" + anchor)
+    anchor = "/// MyDesk: the end-to-end encrypted vault (custom/vault_client.rs). Blocking:"
+    overlay.literal("src/flutter_ffi.rs", "Built-in Tailscale bridge", anchor, f"""\
+/// MyDesk: built-in Tailscale (custom/tailnet_embedded.rs). Blocking: IPC to
+/// the server process, and the vault for a saved auth key. JSON in and out.
+pub fn main_md_tailnet(method: String, args: String) -> String {{
+    #[cfg({platforms})]
+    return crate::md_lan::embedded::ui_call(&method, &args);
+    #[cfg(not({platforms}))]
+    return r#"{{"ok":{{"state":"unavailable"}}}}"#.to_owned();
+}}
+
+""" + anchor)
+
+
 def patch_webrtc_close_drain(overlay):
     """The host ends a session with a CloseReason (「断开所有远控」: 已在同账号的其他
     设备上断开, no retry) and then closes. Over WebRTC the close could beat the
@@ -12395,6 +12428,7 @@ def main():
         patch_egress(overlay)
         patch_webrtc_srflx_hook(overlay)
         patch_vault(overlay)
+        patch_tailnet_embedded(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)

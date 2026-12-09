@@ -1271,4 +1271,46 @@ const Map<String, String> mdEn = {
       'Enter the passphrase again.',
   '两次输入的口令不一致。':
       'The passphrases do not match.',
+  '内置 Tailscale':
+      'Built-in Tailscale',
+  '没有安装 Tailscale 应用的设备可以用它加入你的 tailnet。两台设备都在同一个 tailnet 时，按 ID 连接会自动经 tailnet 直连，不需要中继。无需管理员权限，不会添加虚拟网卡。':
+      'Lets a device without the Tailscale app join your tailnet. When both devices are on the same tailnet, connecting by ID goes directly over the tailnet, without a relay. No admin rights needed and no virtual network adapter is added.',
+  '使用内置 Tailscale':
+      'Use built-in Tailscale',
+  '本机 {0}':
+      'This device {0}',
+  '{0} 台设备在线':
+      '{0} devices online',
+  '尚未登录':
+      'Not signed in',
+  '使用保险箱里的密钥':
+      'Use key from vault',
+  '使用授权密钥':
+      'Use auth key',
+  '网页登录':
+      'Sign in on the web',
+  '登录你的 Tailscale 账号，把本机加入 tailnet。':
+      'Sign in to your Tailscale account to add this device to your tailnet.',
+  '启动失败':
+      'Failed to start',
+  '正在启动…':
+      'Starting…',
+  '授权密钥格式不正确。':
+      'The auth key is not valid.',
+  '保险箱里没有 Tailscale 授权密钥。':
+      'The vault has no Tailscale auth key.',
+  '请先在「安全」里解锁保险箱。':
+      'Unlock the vault in Security first.',
+  '暂时拿不到登录链接，请稍后重试。':
+      'No sign-in link yet. Try again in a moment.',
+  '在 Tailscale 管理后台的「Settings › Keys」生成授权密钥（tskey-auth-…），粘贴到这里。':
+      'Generate an auth key (tskey-auth-…) under Settings › Keys in the Tailscale admin console and paste it here.',
+  '保存到保险箱？':
+      'Save to vault?',
+  '密钥会加密保存在你的端对端加密保险箱里，你的其他设备开启内置 Tailscale 后可以直接使用，不必再次输入。':
+      'The key is kept encrypted in your end-to-end vault, so your other devices can use it when they turn on built-in Tailscale, without typing it again.',
+  '退出 Tailscale？':
+      'Sign out of Tailscale?',
+  '本机将离开这个 tailnet，需要重新登录才能再次使用。':
+      'This device will leave the tailnet and needs to sign in again to use it.',
 };

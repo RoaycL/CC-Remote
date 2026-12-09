@@ -31,6 +31,9 @@ class MdVault extends ChangeNotifier {
   MdVaultState state = MdVaultState.unknown;
   String joinCode = '';
   List<MdVaultRequest> requests = const [];
+
+  /// Item names (only while unlocked here).
+  List<String> items = const [];
   bool busy = false;
   Timer? _poll;
 
@@ -62,6 +65,14 @@ class MdVault extends ChangeNotifier {
         'joining' => MdVaultState.joining,
         _ => MdVaultState.unknown,
       }, code: status is Map ? '${status['code'] ?? ''}' : '');
+      final names = [
+        if (status is Map && status['items'] is List)
+          for (final name in status['items'] as List) '$name',
+      ];
+      if (names.join(',') != items.join(',')) {
+        items = names;
+        notifyListeners();
+      }
       if (state == MdVaultState.unlocked) {
         await _loadRequests();
       } else if (requests.isNotEmpty) {
