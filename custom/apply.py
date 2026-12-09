@@ -3886,6 +3886,34 @@ fn md_stream_failed(host: &str) {
 """ + anchor)
 
 
+def patch_rendezvous_boot_retry(overlay):
+    """Right after boot the network is often not up when the service starts
+    the host: the first registration attempt fails with whatever error the
+    stack gives (network unreachable, DNS not ready, ...) and upstream then
+    waits CONNECT_TIMEOUT (18 s) before trying again unless the error is
+    10054/11001. Until this process has been online once, retry every 3 s,
+    so the device shows up online seconds after the network does."""
+    med = "src/rendezvous_mediator.rs"
+    anchor = "const FAST_RETRY_TIMEOUT: u64 = 3_000;\n"
+    overlay.literal(med, "MyDesk boot retry state", anchor,
+                    anchor + "/// MyDesk: whether this process has registered with an ID server once.\n"
+                    "static MD_EVER_ONLINE: AtomicBool = AtomicBool::new(false);\n")
+    anchor = ("            Config::reset_online();\n"
+              "            let timeout = *timeout.read().unwrap();\n")
+    overlay.literal(med, "MyDesk boot retry: fast until first online", anchor,
+                    """            if config::get_online_state() > 0 {
+                MD_EVER_ONLINE.store(true, Ordering::SeqCst);
+            }
+            Config::reset_online();
+            let timeout = *timeout.read().unwrap();
+            let timeout = if MD_EVER_ONLINE.load(Ordering::SeqCst) {
+                timeout
+            } else {
+                timeout.min(FAST_RETRY_TIMEOUT)
+            };
+""")
+
+
 def patch_idle_pause(overlay):
     """空闲时暂停远控画面: each session remembers when this machine last sent
     input; flutter/lib/mydesk/remote/idle_pause.dart polls it and pauses the
@@ -12011,6 +12039,7 @@ def main():
         patch_file_offer(overlay)
         patch_idle_pause(overlay)
         patch_rendezvous_tcp_fallback(overlay)
+        patch_rendezvous_boot_retry(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
