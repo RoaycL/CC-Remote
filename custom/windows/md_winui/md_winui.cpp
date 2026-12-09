@@ -2689,12 +2689,23 @@ MD_WINUI_API int md_winui_init(void) {
     step = "Application";
     if (!MUX::Application::Current()) {
       g_state.app = winrt::make_self<MdXamlApplication>();
-      g_state.app->RequestedTheme(MUX::ApplicationTheme::Light);
     }
     step = "WindowsXamlManager";
     g_state.xaml_manager = MUXH::WindowsXamlManager::InitializeForCurrentThread();
     auto app = MUX::Application::Current();
     if (!app || !g_state.xaml_manager) winrt::throw_hresult(E_FAIL);
+    // Setting this before WindowsXamlManager exists crashes inside
+    // Microsoft.UI.Xaml.dll on some builds (26300). Every root also sets
+    // ElementTheme::Light, so a refusal here is harmless.
+    try {
+      app.RequestedTheme(MUX::ApplicationTheme::Light);
+    } catch (winrt::hresult_error const& e) {
+      char buf[120];
+      std::snprintf(buf, sizeof(buf),
+                    "Application theme not set (hr=0x%08X); page roots set it.",
+                    static_cast<unsigned>(e.code().value));
+      LogDebug(buf);
+    }
     step = "XamlControlsResources";
     app.Resources().MergedDictionaries().Append(MUXC::XamlControlsResources());
     step = "resources";

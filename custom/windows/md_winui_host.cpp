@@ -900,6 +900,18 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name,
     HostLog("attach budget used up before loading md_winui.dll");
     return false;
   }
+  // The process only searches System32 and added folders for DLLs (see
+  // set_safe_load_dll), so the Windows App SDK cannot find CoreMessagingXP.dll
+  // next to the exe when it activates DispatcherQueue: activation fails with
+  // E_INVALIDARG on some builds (26300). Load it from the install folder first.
+  {
+    const std::wstring messaging = dir + L"CoreMessagingXP.dll";
+    if (!LoadLibraryExW(messaging.c_str(), nullptr,
+                        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                            LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+      HostLog("CoreMessagingXP.dll not preloaded (error %lu)", GetLastError());
+    }
+  }
   rt.module = LoadLibraryExW(dll_path.c_str(), nullptr,
                              LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
                                  LOAD_LIBRARY_SEARCH_SYSTEM32);
