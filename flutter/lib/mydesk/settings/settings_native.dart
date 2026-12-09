@@ -14,6 +14,7 @@ import '../native/md_native.dart';
 import '../native/md_shell.dart';
 import '../remote/auto_unlock.dart'
     show mdAutoUnlockEnabled, mdSetAutoUnlockEnabled;
+import '../security/vault.dart';
 import '../server_config.dart';
 import '../wake/wake_model.dart';
 import '../wallpaper/wallpaper_service.dart';
@@ -155,6 +156,7 @@ class MdNativeSettings {
     MdServerSettings.instance,
     MdWakeAgent.instance,
     MdWallpapers.instance,
+    MdVault.instance,
   ];
 
   /// Shows the window on [tab]; [context] is the main window's, used for
@@ -168,6 +170,7 @@ class MdNativeSettings {
       _open = true;
       MdSettings.instance.load();
       MdServerSettings.instance.reload();
+      unawaited(MdVault.instance.refresh());
       for (final source in _sources) {
         source.addListener(_changed);
       }
@@ -363,6 +366,62 @@ class MdNativeSettings {
     });
   }
 
+  /// 端对端加密保险箱 (security/vault.dart).
+  static void _vault(_Form f, bool locked) {
+    final v = MdVault.instance;
+    if (v.state == MdVaultState.unknown || v.state == MdVaultState.signedOut) {
+      return;
+    }
+    _Handler? run(Future<void> Function(BuildContext) action) =>
+        v.busy ? null : (_) => _dialog(action);
+    f.group(
+        header: tr('端对端加密保险箱'),
+        footer: tr('保存在这里的内容先在本机加密再同步，服务器和其他人都无法读取。新设备需要输入保险箱口令，或由已解锁的设备核对校验码后允许。'),
+        locked: locked,
+        rows: () {
+          switch (v.state) {
+            case MdVaultState.none:
+              f.buttons(tr('保险箱'),
+                  [f.button('vaultCreate', tr('创建'), run(v.create), primary: true)],
+                  desc: tr('这个账号还没有保险箱。'));
+            case MdVaultState.locked:
+            case MdVaultState.joining:
+              f.buttons(
+                  tr('保险箱'),
+                  [
+                    f.button('vaultJoin', tr('从其他设备取得'), run(v.join)),
+                    f.button('vaultUnlock', tr('输入口令解锁'), run(v.unlock),
+                        primary: true),
+                  ],
+                  desc: tr('本机尚未解锁。'));
+              f.buttons(tr('忘记口令'),
+                  [f.button('vaultReset', tr('清空保险箱'), run(v.reset))],
+                  desc: tr('清空后保险箱里的内容无法恢复。'), muted: true);
+            case MdVaultState.unlocked:
+              f.buttons(
+                  tr('保险箱'),
+                  [
+                    f.button('vaultChange', tr('修改口令'), run(v.changePassphrase)),
+                    f.button('vaultLock', tr('在本机锁定'),
+                        v.busy ? null : (_) => v.lock()),
+                  ],
+                  desc: tr('本机已解锁。'));
+              for (final r in v.requests) {
+                f.buttons(
+                    tr('「{0}」请求使用保险箱', [r.deviceName]),
+                    [
+                      f.button('vaultReq_${r.id}', tr('核对并处理'),
+                          run((c) => v.review(c, r)),
+                          primary: true),
+                    ],
+                    desc: tr('核对对方屏幕上的校验码后再允许。'));
+              }
+            case MdVaultState.unknown:
+            case MdVaultState.signedOut:
+          }
+        });
+  }
+
   static void _security(_Form f) {
     final s = MdSettings.instance;
     final locked = s.securityLocked;
@@ -437,6 +496,7 @@ class MdNativeSettings {
                 allowWhileLocked: canEdit);
           }
         });
+    _vault(f, locked);
     f.group(
         header: tr('被远程协助时允许对方'),
         locked: locked,

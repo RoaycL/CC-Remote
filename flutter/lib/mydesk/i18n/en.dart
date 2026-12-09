@@ -1185,4 +1185,90 @@ const Map<String, String> mdEn = {
   '左 Shift 较长，国内常见': 'Long left Shift, most common',
   'ISO 布局': 'ISO',
   '左 Shift 较短，多一个键': 'Short left Shift, extra key beside it',
+  '端对端加密保险箱':
+      'End-to-end encrypted vault',
+  '保存在这里的内容先在本机加密再同步，服务器和其他人都无法读取。新设备需要输入保险箱口令，或由已解锁的设备核对校验码后允许。':
+      'Everything kept here is encrypted on this device before it syncs; neither the server nor anyone else can read it. A new device needs the vault passphrase, or approval from an unlocked device after comparing a code.',
+  '保险箱':
+      'Vault',
+  '创建':
+      'Create',
+  '这个账号还没有保险箱。':
+      'This account has no vault yet.',
+  '从其他设备取得':
+      'Get from another device',
+  '输入口令解锁':
+      'Unlock with passphrase',
+  '本机尚未解锁。':
+      'Locked on this device.',
+  '忘记口令':
+      'Forgot passphrase',
+  '清空保险箱':
+      'Erase vault',
+  '清空后保险箱里的内容无法恢复。':
+      'Erased contents cannot be recovered.',
+  '修改口令':
+      'Change passphrase',
+  '在本机锁定':
+      'Lock on this device',
+  '本机已解锁。':
+      'Unlocked on this device.',
+  '「{0}」请求使用保险箱':
+      '"{0}" asks to use the vault',
+  '核对并处理':
+      'Review',
+  '核对对方屏幕上的校验码后再允许。':
+      'Compare the code on its screen before allowing.',
+  '保险箱口令不正确。':
+      'Incorrect vault passphrase.',
+  '口令至少需要 {0} 个字符。':
+      'The passphrase needs at least {0} characters.',
+  '无法连接服务器，请检查网络后重试。':
+      'Cannot reach the server. Check the network and try again.',
+  '保险箱刚在另一台设备上被修改，请重试。':
+      'The vault was just changed on another device. Try again.',
+  '操作太频繁，请稍后再试。':
+      'Too many attempts. Try again later.',
+  '校验失败，未能取得保险箱密钥。请重新发起。':
+      'Verification failed; the vault key was not received. Please start again.',
+  '这个请求已过期或已被处理。':
+      'This request has expired or was already handled.',
+  '操作失败（{0}）':
+      'Failed ({0})',
+  '创建保险箱':
+      'Create vault',
+  '保险箱口令只保存在你的设备上，服务器无法读取。忘记口令将无法找回保险箱里的内容，只能清空重建。':
+      'The vault passphrase stays on your devices; the server cannot read it. If you forget it, the vault\'s contents cannot be recovered and the vault can only be erased and created again.',
+  '解锁保险箱':
+      'Unlock vault',
+  '输入保险箱口令。':
+      'Enter the vault passphrase.',
+  '修改保险箱口令':
+      'Change vault passphrase',
+  '其他已解锁的设备不受影响；新设备需要用新口令解锁。':
+      'Devices already unlocked stay unlocked; new devices need the new passphrase.',
+  '口令已修改。':
+      'Passphrase changed.',
+  '保险箱里的所有内容将被永久删除，所有设备都需要重新创建或加入。此操作无法撤销。':
+      'Everything in the vault will be permanently deleted and every device will need to create or join it again. This cannot be undone.',
+  '清空':
+      'Erase',
+  '从其他设备取得保险箱':
+      'Get the vault from another device',
+  '在已解锁保险箱的设备上打开「设置 › 安全」，核对下面的校验码一致后点「允许」。10 分钟内有效。':
+      'On a device where the vault is unlocked, open Settings › Security, check that it shows the code below, then click Allow. Valid for 10 minutes.',
+  '允许「{0}」使用保险箱？':
+      'Allow "{0}" to use the vault?',
+  '请确认对方屏幕上显示的校验码是 {0}。不一致或不是你本人发起的，请点「取消」拒绝。':
+      'Make sure the other screen shows the code {0}. If it differs or you did not start this, click Cancel to deny.',
+  '允许':
+      'Allow',
+  '至少 {0} 个字符':
+      'At least {0} characters',
+  '下一步':
+      'Next',
+  '再输入一次口令。':
+      'Enter the passphrase again.',
+  '两次输入的口令不一致。':
+      'The passphrases do not match.',
 };

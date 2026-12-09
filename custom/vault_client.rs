@@ -532,7 +532,16 @@ pub fn call(method: &str, args_value: Value) -> Result<Value, String> {
     }
 }
 
-/// `call` with JSON in and out: `{"ok": value}` or `{"error": code}`.
+/// Methods the UIs may call: everything but reading an item back, which only
+/// Rust code that needs the secret does.
+pub fn ui_call(method: &str, args: Value) -> Result<Value, String> {
+    if method == "get_item" {
+        return Err("forbidden".into());
+    }
+    call(method, args)
+}
+
+/// `ui_call` with JSON in and out: `{"ok": value}` or `{"error": code}`.
 pub fn call_json(method: &str, args_json: &str) -> String {
     let args = if args_json.trim().is_empty() {
         Value::Null
@@ -542,7 +551,7 @@ pub fn call_json(method: &str, args_json: &str) -> String {
             Err(_) => return json!({"error": "invalid_args"}).to_string(),
         }
     };
-    match call(method, args) {
+    match ui_call(method, args) {
         Ok(value) => json!({"ok": value}).to_string(),
         Err(error) => json!({"error": error}).to_string(),
     }

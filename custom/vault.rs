@@ -378,3 +378,22 @@ mod tests {
 pub mod client {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/vault_client.rs"));
 }
+
+#[cfg(test)]
+mod wire {
+    /// Manual: prints a header, join request and answer for the server's
+    /// shape checks (cc-remote-server/sync/vault.py).
+    #[test]
+    #[ignore]
+    fn print_wire_samples() {
+        let key = super::VaultKey::generate();
+        let joiner = super::Joiner::new();
+        let answer = super::approve("alice", &key, &joiner.request).unwrap();
+        println!("WIRE {}", serde_json::json!({
+            "header": super::wrap("alice", &key, "correct horse").unwrap(),
+            "request": joiner.request,
+            "answer": answer,
+            "item": super::seal_item("alice", &key, "tailscale", b"x"),
+        }));
+    }
+}

@@ -7027,6 +7027,15 @@ def patch_vault(overlay):
                         (' "scrap",\n "serde 1.0.228",\n', ' "security-framework 2.10.0",\n')):
         first, rest = anchor.split("\n", 1)
         overlay.literal(lock, f"rustdesk depends on{dep.strip()[:-1]}", anchor, first + "\n" + dep + rest)
+    anchor = "pub fn main_get_license() -> String {"
+    overlay.literal("src/flutter_ffi.rs", "MyDesk vault bridge", anchor, """\
+/// MyDesk: the end-to-end encrypted vault (custom/vault_client.rs). Blocking:
+/// network and Argon2id. JSON in and out.
+pub fn main_md_vault(method: String, args: String) -> String {
+    crate::md_vault::client::call_json(&method, &args)
+}
+
+""" + anchor)
     anchor = "[target.'cfg(target_os = \"macos\")'.dependencies]\nobjc = \"0.2\"\n"
     overlay.literal("Cargo.toml", "Keychain for the vault key", anchor,
                     anchor + 'security-framework = "2.10"\n')

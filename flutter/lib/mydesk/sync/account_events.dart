@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import '../devices.dart' show MdDevices;
 import '../devices/device_info_sync.dart';
 import '../devices/device_names.dart';
+import '../security/vault.dart' show MdVault;
 import '../server_config.dart' show MdServerSettings;
 import '../wake/wake_model.dart' show MdWakeAgent, mdWakeApiAllowed;
 import '../wallpaper/wallpaper_service.dart' show MdWallpapers;
@@ -185,6 +186,8 @@ class MdAccountEvents {
           MdWakeAgent.instance.refreshNow();
         case 'devices':
           unawaited(MdDevices.instance.refreshAccount());
+        case 'vault':
+          unawaited(MdVault.instance.refresh());
       }
     } catch (error) {
       debugPrint('account event $topic: $error');

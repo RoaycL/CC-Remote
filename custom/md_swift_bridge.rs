@@ -747,6 +747,19 @@ fn dispatch(
             }
             Ok(Value::Bool(true))
         }
+        // The end-to-end encrypted vault; blocking (network, Argon2id), so
+        // Swift calls it off the main thread. Items cannot be read back here.
+        "vault" => {
+            #[derive(Deserialize)]
+            struct VaultArgs {
+                method: String,
+                #[serde(default)]
+                args: Value,
+            }
+            let req: VaultArgs =
+                serde_json::from_value(args).map_err(|err| format!("invalid args: {err}"))?;
+            crate::md_vault::client::ui_call(&req.method, req.args)
+        }
         _ => Err(format!("unknown method: {method}")),
     }
 }
