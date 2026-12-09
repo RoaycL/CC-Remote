@@ -11,6 +11,7 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../i18n/i18n.dart';
+import '../windows_ui_font.dart';
 
 final _started = Expando<DateTime>('MyDesk session start');
 
@@ -75,11 +76,11 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
         final idle = fps.replaceAll(RegExp(r'[0\s]'), '').isEmpty;
         return IgnorePointer(
           child: Container(
-            // UU's netDetail view: dark grey, monospaced light-grey text.
-            padding: const EdgeInsets.fromLTRB(6, 5, 6, 5),
+            // UU's netDetail view: dark grey, light-grey text, rounded card.
+            padding: const EdgeInsets.fromLTRB(9, 7, 9, 7),
             decoration: BoxDecoration(
               color: const Color(0xB3262626),
-              borderRadius: BorderRadius.circular(2),
+              borderRadius: BorderRadius.circular(8),
             ),
             // Obx: rebuild when the transport changes mid-session.
             child: Obx(() {
@@ -103,11 +104,14 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
               ];
               return Text(
                 lines.join('\n'),
+                // The UI font (Microsoft YaHei UI / the macOS system font)
+                // with tabular digits: Consolas/Menlo had no CJK glyphs, so
+                // 直连/丢包/硬解 fell back to a mismatched bitmap font.
                 style: TextStyle(
-                  fontFamily: isMacOS ? 'Menlo' : 'Consolas',
-                  fontFamilyFallback: const ['monospace'],
-                  fontSize: 10.5,
+                  fontFamily: isMacOS ? null : mdWindowsUiFontFamily,
+                  fontSize: 11,
                   height: 1.45,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                   color: const Color(0xFFD9D9D9),
                 ),
               );
