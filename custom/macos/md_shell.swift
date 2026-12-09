@@ -4223,14 +4223,19 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
         let bottom = form.render(state["groups"] as? [[String: Any]] ?? [], lock: state["lock"] as? [String: Any],
                                  in: content, x: 20, y: 16, width: width - 40)
         let height = bottom + 10
-        content.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        // Same height on every tab (a short 常规 page used to shrink the
+        // window); longer pages scroll. A shorter page still fills the
+        // clip view, so it stays at the top rather than the bottom.
+        let visible = window?.screen?.visibleFrame.height ?? 800
+        let target = max(min(580, visible - 120), 160)
+        let resizing = resize || window?.isVisible != true
+        let shown = resizing ? target : scroll.contentSize.height
+        content.frame = NSRect(x: 0, y: 0, width: width, height: max(height, shown))
         restore()
         guard let window = window else { return }
         window.recalculateKeyViewLoop()
-        if resize || !window.isVisible {
-            let visible = window.screen?.visibleFrame.height ?? 800
-            let target = min(height, min(580, visible - 120))
-            var frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: max(target, 160)))
+        if resizing {
+            var frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: target))
             frame.origin.x = window.frame.minX
             frame.origin.y = window.frame.maxY - frame.height
             window.setFrame(frame, display: true, animate: window.isVisible)
