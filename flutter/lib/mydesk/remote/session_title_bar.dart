@@ -75,7 +75,11 @@ class MyDeskSessionTitleBar extends StatelessWidget {
                     myDeskDeviceName(page.id, ffi, showId: false),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w500),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w500,
+                      height: 1.2,
+                      leadingDistribution: TextLeadingDistribution.even,
+                    ),
                   ),
                 ),
               ),
@@ -89,6 +93,15 @@ class MyDeskSessionTitleBar extends StatelessWidget {
                 children: [
                   if (ffi != null)
                     Flexible(child: _MonitorTabs(key: ValueKey(ffi), ffi: ffi)),
+                  // UU: a hairline between the display tabs and 「+」.
+                  Container(
+                    width: 1,
+                    height: 14,
+                    margin: const EdgeInsets.only(left: 6, right: 4),
+                    color: MdColors.isMacDark(context)
+                        ? Colors.white.mdAlpha(0.2)
+                        : const Color(0xFF8A8C8E),
+                  ),
                   GestureDetector(
                     onPanStart: (_) {},
                     child: AddButton(
@@ -249,12 +262,62 @@ class _MonitorTabsState extends State<_MonitorTabs> {
     );
   }
 
+  // UU Mac (measured on its 40 pt bar): the selected display is the white
+  // flared tab; the others are #C3C8CD 28 pt pills, 6 pt from top and bottom,
+  // 6 pt apart, label #5A5D60. Icon and label sit on the bar's centre line.
   Widget _monitor(String label, {required bool selected, VoidCallback? onTap}) {
     final dark = MdColors.isMacDark(context);
-    final background = selected
-        ? (dark ? MdColors.darkControl : Colors.white)
-        : Colors.transparent;
-    final foreground = dark ? MdColors.darkText : _titleColor;
+    final foreground = dark
+        ? MdColors.darkText
+        : (selected ? _titleColor : const Color(0xFF5A5D60));
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        MdOpenIcon(Icons.monitor_outlined, size: 14, color: foreground),
+        const SizedBox(width: 6),
+        Text(
+          label,
+          // CJK fonts carry a tall ascent; even leading keeps the glyphs
+          // centred on the icon instead of sitting below it.
+          style: TextStyle(
+            fontSize: _smallFont,
+            height: 1.2,
+            leadingDistribution: TextLeadingDistribution.even,
+            color: foreground,
+          ),
+        ),
+      ],
+    );
+    if (!selected) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        child: GestureDetector(
+          onPanStart: (_) {},
+          child: Semantics(
+            selected: false,
+            button: true,
+            child: Material(
+              color: dark ? const Color(0xFF46474B) : const Color(0xFFC3C8CD),
+              borderRadius: BorderRadius.circular(6),
+              child: InkWell(
+                onTap: onTap,
+                borderRadius: BorderRadius.circular(6),
+                hoverColor: Colors.black.mdAlpha(0.05),
+                child: SizedBox(
+                  height: kDesktopRemoteTabBarHeight - 12,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 13),
+                    child: Center(widthFactor: 1, child: content),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    final background = dark ? MdColors.darkControl : Colors.white;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       excludeFromSemantics: true,
@@ -274,20 +337,7 @@ class _MonitorTabsState extends State<_MonitorTabs> {
                 height: kDesktopRemoteTabBarHeight,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Row(
-                    children: [
-                      MdOpenIcon(Icons.monitor_outlined, size: 14, color: foreground),
-                      const SizedBox(width: 6),
-                      Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: _smallFont,
-                          color: foreground,
-                          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                        ),
-                      ),
-                    ],
-                  ),
+                  child: Center(widthFactor: 1, child: content),
                 ),
               ),
             ),

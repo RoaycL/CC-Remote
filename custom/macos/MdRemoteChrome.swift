@@ -32,11 +32,15 @@ final class MdRemoteChrome: NSVisualEffectView {
     }
 
     // UU Mac title bar (measured 1:1 against its 40 pt bar): #DFE2E5; the
-    // selected display tab is a white 230×33 body 7 pt below the top with
-    // 8 pt top corners and 6 pt flares into the bar at the bottom; icon 9 pt
-    // in, label 34 pt in.
+    // selected display tab is a white 230×34 body 6 pt below the top with
+    // 8 pt top corners and 6 pt flares into the bar at the bottom; the others
+    // are #C3C8CD 28 pt pills 6 pt from top and bottom. Icon (9 pt in) and
+    // label (34 pt in) sit on the bar's centre line, level with the device
+    // name, in both states.
     static let barColor = MdPalette.color(0xDFE2E5, 0x28292C)
     static let tabColor = MdPalette.color(0xFFFFFF, 0x3A3B3F)
+    static let pillColor = MdPalette.color(0xC3C8CD, 0x46474B)
+    static let pillLabel = MdPalette.color(0x5A5D60, 0xB4B6BA)
     private static let tabBody: CGFloat = 230
     private static let flare: CGFloat = 6
 
@@ -74,14 +78,16 @@ final class MdRemoteChrome: NSVisualEffectView {
             let inset = MdRemoteChrome.flare
             NSLayoutConstraint.activate([
                 widthAnchor.constraint(equalToConstant: MdRemoteChrome.tabBody + inset * 2),
-                heightAnchor.constraint(equalToConstant: 33),
+                heightAnchor.constraint(equalToConstant: 34),
                 icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset + 9),
                 icon.widthAnchor.constraint(equalToConstant: 15),
-                icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+                // The bar's centre is 20 pt down; this 34 pt view starts 6 pt
+                // down, so its centre line is 3 pt below the bar's.
+                icon.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -3),
                 label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset + 34),
                 label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor,
                                                 constant: -(inset + 9)),
-                label.centerYAnchor.constraint(equalTo: centerYAnchor),
+                label.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -3),
             ])
             addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited,
                                                                   .activeInActiveApp, .inVisibleRect],
@@ -100,8 +106,8 @@ final class MdRemoteChrome: NSVisualEffectView {
         }
 
         private func refresh() {
-            label.textColor = selected ? .labelColor : .secondaryLabelColor
-            icon.contentTintColor = selected ? .labelColor : .secondaryLabelColor
+            label.textColor = selected ? .labelColor : MdRemoteChrome.pillLabel
+            icon.contentTintColor = selected ? .labelColor : MdRemoteChrome.pillLabel
             setAccessibilityRole(.radioButton)
             setAccessibilityValue(selected)
             needsDisplay = true
@@ -128,9 +134,16 @@ final class MdRemoteChrome: NSVisualEffectView {
                 path.close()
                 MdRemoteChrome.tabColor.setFill()
                 path.fill()
-            } else if hovering {
-                NSColor.black.withAlphaComponent(0.05).setFill()
-                NSBezierPath(roundedRect: body.insetBy(dx: 0, dy: 3), xRadius: 6, yRadius: 6).fill()
+            } else {
+                // y = 0 is the bar's bottom: the pill spans 6…34.
+                let pill = NSRect(x: body.minX, y: 6, width: body.width, height: 28)
+                let shape = NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6)
+                MdRemoteChrome.pillColor.setFill()
+                shape.fill()
+                if hovering {
+                    NSColor.black.withAlphaComponent(0.06).setFill()
+                    shape.fill()
+                }
             }
         }
 
@@ -458,7 +471,7 @@ final class MdRemoteChrome: NSVisualEffectView {
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             background.layer?.backgroundColor = Self.barColor.cgColor
-            separator.layer?.backgroundColor = MdPalette.color(0xC4C8CA, 0x4A4C50).cgColor
+            separator.layer?.backgroundColor = MdPalette.color(0x8A8C8E, 0x5A5C60).cgColor
         }
         displayViews.forEach { $0.needsDisplay = true }
         renderStatus()

@@ -9779,6 +9779,14 @@ def patch_macos_file_transfer_window(overlay):
       widget = native ?? DesktopFileTransferScreen(params: argument);""")
 
     windows = "flutter/lib/utils/multi_window_manager.dart"
+    overlay.literal(
+        windows, "UU: every remote device opens in its own window",
+        "    bool openInTabs = type != WindowType.RemoteDesktop ||\n"
+        "        mainGetLocalBoolOptionSync(kOptionOpenNewConnInTabs);\n",
+        "    // MYDESK_UI: UU (Mac and Windows) gives each device its own window;\n"
+        "    // its tab strip holds that device's displays, never other devices.\n"
+        "    bool openInTabs = type != WindowType.RemoteDesktop;\n",
+    )
     anchor = "import 'package:flutter_hbb/models/input_model.dart';\n"
     overlay.literal(windows, "import native file-transfer routing",
                     anchor, anchor + adapter + " show MdFileTransferRoutes;\n")
