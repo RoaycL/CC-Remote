@@ -46,6 +46,11 @@ struct Reply {
     device_id: String,
     instance: String,
     command: Option<Command>,
+    /// The server pushes 断开远控 through this poll as well.
+    #[serde(default)]
+    push: bool,
+    #[serde(default)]
+    sessions_pending: bool,
 }
 
 fn allowed(preferences: &WakePreferences) -> bool {
@@ -174,6 +179,7 @@ async fn poll(
     if reply.device_id != config.device_id || reply.instance != instance {
         return Ok(None);
     }
+    super::remote_sessions::server_push(reply.push, reply.sessions_pending);
     let Some(command) = reply.command else {
         return Ok(None);
     };

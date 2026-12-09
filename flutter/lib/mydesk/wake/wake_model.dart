@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../sync/account_events.dart' show MdAccountEvents;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -333,6 +334,14 @@ class MdWakeAgent extends ChangeNotifier {
           ? 'starting'
           : null);
 
+  /// The account feed reported a 唤醒 change on another device.
+  void refreshNow() {
+    if (!_started) return;
+    _indexAt = null;
+    _availabilityAt = null;
+    unawaited(_sync());
+  }
+
   void start() {
     if (_started || !isDesktop || isWeb || isTest) return;
     _started = true;
@@ -343,7 +352,18 @@ class MdWakeAgent extends ChangeNotifier {
       notifyListeners();
       unawaited(_sync());
     });
-    Timer.periodic(_presenceInterval, (_) => unawaited(_sync()));
+    // With the background worker running the agent, this side only reads
+    // 唤醒 availability: the account feed pushes changes ('wake'), so a
+    // healthy feed leaves a 1-minute fallback (was every 10 s).
+    var ticks = 0;
+    Timer.periodic(_presenceInterval, (_) {
+      if (_hostedInBackground &&
+          MdAccountEvents.instance.healthy &&
+          ++ticks % 6 != 0) {
+        return;
+      }
+      unawaited(_sync());
+    });
     unawaited(_sync());
     notifyListeners();
   }

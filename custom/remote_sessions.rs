@@ -11,13 +11,39 @@ use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::time::{Duration, Instant};
+use hbb_common::tokio::sync::Notify;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
+    time::{Duration, Instant},
+};
 
 const INTERVAL: Duration = Duration::from_secs(2);
 const HEARTBEAT: Duration = Duration::from_secs(30);
 // Cross-border paths to the API often take 1-2 s; a shorter timeout dropped
 // most reports, so 被控中 appeared late or not at all.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// Set from the power poll: the server wakes that held poll for 断开远控, so
+/// sessions are only reported on change (plus a heartbeat), not every 2 s.
+static PUSH: AtomicBool = AtomicBool::new(false);
+/// A 断开远控 is waiting on the server: exchange now.
+static FORCE: AtomicBool = AtomicBool::new(false);
+
+fn wake() -> &'static Notify {
+    static WAKE: OnceLock<Notify> = OnceLock::new();
+    WAKE.get_or_init(Notify::new)
+}
+
+pub(super) fn server_push(push: bool, pending: bool) {
+    PUSH.store(push, Ordering::Release);
+    if pending {
+        FORCE.store(true, Ordering::Release);
+        wake().notify_one();
+    }
+}
 
 /// The last report the server holds, so a quitting host can withdraw it
 /// instead of leaving 被控中 visible until the server's report expires.
@@ -162,6 +188,12 @@ impl Reporter {
         };
         let changed = self.last_snapshot.as_ref() != Some(&snapshot);
         let report = changed || self.last_report.elapsed() >= HEARTBEAT;
+        let push = PUSH.load(Ordering::Acquire);
+        let forced = FORCE.swap(false, Ordering::AcqRel);
+        if push && !report && !forced {
+            // Nothing new to say; a 断开远控 wakes us through the power poll.
+            return Ok(false);
+        }
         let mut data = json!({ "instance": instance });
         if report {
             if !snapshot.sessions.is_empty() {
@@ -177,10 +209,11 @@ impl Reporter {
             );
         }
         let sent_at = Instant::now();
-        let response = exchange(client, &self.config, data)
-            .query(&[("wait", "1")])
-            .send()
-            .await?;
+        let mut request = exchange(client, &self.config, data);
+        if !push {
+            request = request.query(&[("wait", "1")]);
+        }
+        let response = request.send().await?;
         match response.status() {
             StatusCode::CONFLICT => {
                 self.last_snapshot = None;
@@ -320,7 +353,10 @@ pub(super) async fn run() {
     let mut interval = time::interval(INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        interval.tick().await;
+        hbb_common::tokio::select! {
+            _ = interval.tick() => {}
+            _ = wake().notified() => {}
+        }
         // A quitting host withdraws its report (clear_on_quit); never re-add it.
         if crate::md_presence::quitting() {
             return;

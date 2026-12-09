@@ -85,10 +85,15 @@ class MdDevices extends ChangeNotifier {
     _queryOnlines();
     unawaited(refreshAccount());
     // The native worker holds the last presence snapshot open on supported servers.
+    // The account feed pushes device-list changes ('devices'); while it is
+    // up the list refresh is a 5-minute fallback (20 s without it).
     var ticks = 0;
     _onlineTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
       _queryOnlines();
-      if (++ticks % 40 == 0) unawaited(refreshAccount());
+      if (++ticks >= (MdAccountEvents.instance.healthy ? 600 : 40)) {
+        ticks = 0;
+        unawaited(refreshAccount());
+      }
     });
   }
 
@@ -148,6 +153,7 @@ class MdDevices extends ChangeNotifier {
       _accountPeers = peers;
       _changed();
       _queryOnlines();
+      _announce(username);
     } catch (error) {
       if (error is RequestException && error.statusCode == 401) {
         if (isCurrentSession()) gFFI.userModel.refreshCurrentUser();
@@ -161,6 +167,20 @@ class MdDevices extends ChangeNotifier {
         unawaited(refreshAccount());
       }
     }
+  }
+
+  String? _announced;
+
+  /// Once per sign-in (and app start): this device may be new to the list,
+  /// or changed version/name; let the account's other devices refetch.
+  void _announce(String username) {
+    if (_announced == username) return;
+    _announced = username;
+    Future.delayed(const Duration(seconds: 5), () {
+      if (_started && gFFI.userModel.userName.value == username) {
+        mdAccountEventsBump('devices');
+      }
+    });
   }
 
   void _updateAccountOnline(Map<String, dynamic> event) {

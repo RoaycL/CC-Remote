@@ -11,7 +11,7 @@ import '../devices.dart' show MdDevices;
 import '../devices/device_info_sync.dart';
 import '../devices/device_names.dart';
 import '../server_config.dart' show MdServerSettings;
-import '../wake/wake_model.dart' show mdWakeApiAllowed;
+import '../wake/wake_model.dart' show MdWakeAgent, mdWakeApiAllowed;
 import '../wallpaper/wallpaper_service.dart' show MdWallpapers;
 
 /// Report an account change other devices should pick up at once (the
@@ -181,6 +181,10 @@ class MdAccountEvents {
           MdWallpapers.instance.refreshRemote();
         case 'config':
           unawaited(MdServerSettings.instance.sync(quiet: true));
+        case 'wake':
+          MdWakeAgent.instance.refreshNow();
+        case 'devices':
+          unawaited(MdDevices.instance.refreshAccount());
       }
     } catch (error) {
       debugPrint('account event $topic: $error');
