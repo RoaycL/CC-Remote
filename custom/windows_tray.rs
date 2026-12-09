@@ -112,10 +112,27 @@ pub(super) async fn stop_host(process: super::HANDLE) -> bool {
 /// UU Remote: start the main window hidden when the tray starts (logon), so
 /// 显示主界面 later shows a device list that is already loaded. A running
 /// window ignores the link.
+/// Waits a moment first: opening the app also starts the tray, and its own
+/// main window may not exist yet; a second, hidden main window would follow.
 pub fn preload_main_window() {
-    if super::is_cur_exe_the_installed() && super::is_self_service_running() {
-        send_action("background");
+    if !(super::is_cur_exe_the_installed() && super::is_self_service_running()) {
+        return;
     }
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(3));
+        if main_window_exists() {
+            return;
+        }
+        send_action("background");
+    });
+}
+
+/// The main window of this session (flutter/windows/runner: its class and the
+/// app name as title), shown or hidden.
+fn main_window_exists() -> bool {
+    let class = super::wide_string("CC_REMOTE_FLUTTER_RUNNER_WIN32_WINDOW");
+    let title = super::wide_string(&crate::get_app_name());
+    !unsafe { winapi::um::winuser::FindWindowW(class.as_ptr(), title.as_ptr()) }.is_null()
 }
 
 /// Asks this session's main window to run a tray action

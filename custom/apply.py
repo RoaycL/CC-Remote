@@ -3923,6 +3923,13 @@ def patch_windows_tray_preload(overlay):
     anchor = ('        log::info!("Another tray process is already running in this session, exit");\n'
               '        return Ok(());\n'
               '    }\n')
+    runner = "flutter/windows/runner/main.cpp"
+    old = "        ::ShowWindow(hwnd, SW_NORMAL);\n        ::SetForegroundWindow(hwnd);\n"
+    overlay.literal(runner, "Show the hidden main window in its last state", old,
+                    "        // MYDESK: the main window stays resident hidden; show it as it\n"
+                    "        // was (maximized stays maximized), restore it if minimized.\n"
+                    "        ::ShowWindow(hwnd, ::IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);\n"
+                    "        ::SetForegroundWindow(hwnd);\n")
     overlay.literal(tray, "MyDesk tray preloads the hidden main window", anchor,
                     anchor + "    #[cfg(windows)]\n"
                     "    crate::platform::windows::md_tray::preload_main_window();\n")
