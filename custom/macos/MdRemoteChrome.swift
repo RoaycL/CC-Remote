@@ -33,10 +33,10 @@ final class MdRemoteChrome: NSVisualEffectView {
 
     // UU Mac title bar (measured 1:1 against its 40 pt bar): #DFE2E5; the
     // selected display tab is a white 230×34 body 6 pt below the top with
-    // 8 pt top corners and 6 pt flares into the bar at the bottom; the others
-    // are #C3C8CD 28 pt pills 6 pt from top and bottom. Icon (9 pt in) and
-    // label (34 pt in) sit on the bar's centre line, level with the device
-    // name, in both states.
+    // 8 pt top corners and 6 pt flares into the bar at the bottom. The others
+    // have no fill; under the pointer they show a #C3C8CD 28 pt pill 6 pt from
+    // top and bottom. Icon (9 pt in) and label (34 pt in) sit on the bar's
+    // centre line, level with the device name, in both states.
     static let barColor = MdPalette.color(0xDFE2E5, 0x28292C)
     static let tabColor = MdPalette.color(0xFFFFFF, 0x3A3B3F)
     static let pillColor = MdPalette.color(0xC3C8CD, 0x46474B)
@@ -134,16 +134,11 @@ final class MdRemoteChrome: NSVisualEffectView {
                 path.close()
                 MdRemoteChrome.tabColor.setFill()
                 path.fill()
-            } else {
+            } else if hovering {
                 // y = 0 is the bar's bottom: the pill spans 6…34.
                 let pill = NSRect(x: body.minX, y: 6, width: body.width, height: 28)
-                let shape = NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6)
                 MdRemoteChrome.pillColor.setFill()
-                shape.fill()
-                if hovering {
-                    NSColor.black.withAlphaComponent(0.06).setFill()
-                    shape.fill()
-                }
+                NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6).fill()
             }
         }
 

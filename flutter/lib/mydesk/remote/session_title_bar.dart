@@ -263,8 +263,8 @@ class _MonitorTabsState extends State<_MonitorTabs> {
   }
 
   // UU Mac (measured on its 40 pt bar): the selected display is the white
-  // flared tab; the others are #C3C8CD 28 pt pills, 6 pt from top and bottom,
-  // 6 pt apart, label #5A5D60. Icon and label sit on the bar's centre line.
+  // flared tab; the others are unfilled (label #5A5D60) and show a #C3C8CD
+  // 28 pt pill, 6 pt from top and bottom, only under the pointer. Icon and label sit on the bar's centre line.
   Widget _monitor(String label, {required bool selected, VoidCallback? onTap}) {
     final dark = MdColors.isMacDark(context);
     final foreground = dark
@@ -298,12 +298,13 @@ class _MonitorTabsState extends State<_MonitorTabs> {
             selected: false,
             button: true,
             child: Material(
-              color: dark ? const Color(0xFF46474B) : const Color(0xFFC3C8CD),
-              borderRadius: BorderRadius.circular(6),
+              type: MaterialType.transparency,
               child: InkWell(
                 onTap: onTap,
                 borderRadius: BorderRadius.circular(6),
-                hoverColor: Colors.black.mdAlpha(0.05),
+                hoverColor: dark ? const Color(0xFF46474B) : const Color(0xFFC3C8CD),
+                splashColor: Colors.transparent,
+                highlightColor: Colors.black.mdAlpha(0.06),
                 child: SizedBox(
                   height: kDesktopRemoteTabBarHeight - 12,
                   child: Padding(
