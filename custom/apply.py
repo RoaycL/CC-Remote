@@ -6974,6 +6974,21 @@ def patch_webrtc_srflx_hook(overlay):
                     + anchor)
 
 
+def patch_vault(overlay):
+    """End-to-end encrypted vault (custom/vault.rs): ML-KEM for the hybrid
+    device-approval exchange; 0.2.x keeps to Rust 1.74 (Windows builds pin 1.75)."""
+    anchor = 'serde_json = "1.0"\n'
+    overlay.literal("Cargo.toml", "ML-KEM for the vault's device approval", anchor,
+                    anchor + 'ml-kem = "=0.2.3"\n'
+                    "# ml-kem accepts it; 0.2.0-rc.10 and later need Rust 1.81.\n"
+                    'hybrid-array = "=0.2.0-rc.9"\n', count=1,
+                    previous=anchor + 'ml-kem = "=0.2.3"\n')
+    anchor = "pub mod common;\n"
+    overlay.literal("src/lib.rs", "MyDesk vault module", anchor,
+                    anchor + "mod md_vault {\n"
+                    '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/vault.rs"));\n}\n')
+
+
 def patch_webrtc_close_drain(overlay):
     """The host ends a session with a CloseReason (「断开所有远控」: 已在同账号的其他
     设备上断开, no retry) and then closes. Over WebRTC the close could beat the
@@ -12323,6 +12338,7 @@ def main():
         patch_webrtc_close_drain(overlay)
         patch_egress(overlay)
         patch_webrtc_srflx_hook(overlay)
+        patch_vault(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
