@@ -6937,6 +6937,19 @@ def patch_webrtc_close_drain(overlay):
                     "    /// MyDesk: wait (at most `limit`) until the peer has acknowledged\n"
                     "    /// everything written, so a final message survives the close after it.\n"
                     "    pub async fn drain(&self, limit: Duration) {\n"
+                    "        let _ = timeout(limit, async {\n"
+                    "            let Ok(dc) = self.detached_dc().await else {\n"
+                    "                return;\n"
+                    "            };\n"
+                    "            while dc.buffered_amount() > 0 {\n"
+                    "                tokio::time::sleep(Duration::from_millis(20)).await;\n"
+                    "            }\n"
+                    "        })\n"
+                    "        .await;\n"
+                    "    }\n\n" + anchor,
+                    previous="    /// MyDesk: wait (at most `limit`) until the peer has acknowledged\n"
+                    "    /// everything written, so a final message survives the close after it.\n"
+                    "    pub async fn drain(&self, limit: Duration) {\n"
                     "        let Ok(dc) = self.detached_dc().await else {\n"
                     "            return;\n"
                     "        };\n"
@@ -6967,9 +6980,16 @@ def patch_resume_service_on_launch(overlay):
     overlay.literal(main, "Resume the service on launch import", imp,
                     "import 'package:flutter_hbb/mydesk/settings/settings_model.dart'"
                     " show mdResumeServiceOnLaunch; // MYDESK_UI\n" + imp)
+    # Where the launch shows its window: not the hidden start at login
+    # (md-tray/background, uni links), where an administrator prompt nobody
+    # asked for would pop up.
     anchor = "  if (startService) {\n    gFFI.serverModel.startService();\n  }\n"
+    overlay.literal(main, "Opening the app restarts a stopped service (old place)",
+                    anchor, anchor, previous=anchor + "  mdResumeServiceOnLaunch(); // MYDESK_UI\n")
+    anchor = ("      windowManager.show();\n      windowManager.focus();\n"
+              "      // Move registration of active main window here to prevent from async visible check.\n")
     overlay.literal(main, "Opening the app restarts a stopped service", anchor,
-                    anchor + "  mdResumeServiceOnLaunch(); // MYDESK_UI\n")
+                    anchor + "      mdResumeServiceOnLaunch(); // MYDESK_UI\n")
 
 
 def patch_md_legacy_dialogs(overlay):

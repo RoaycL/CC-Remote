@@ -114,10 +114,34 @@ pub(super) async fn stop_host(process: super::HANDLE) -> bool {
 /// hosts the tray icon, and `--tray` (Run key, installer, updates) only makes
 /// sure a main window is running.
 pub fn host_tray_in_main() {
-    if !hosts_tray() {
+    if !hosts_tray() || !claim_tray() {
         return;
     }
     std::thread::spawn(crate::tray::start_tray);
+}
+
+/// One tray icon per session: whichever process (main window, or a `--tray`
+/// process that started while the service was not running yet) hosts it holds
+/// this session-local mutex for its lifetime; the other leaves the tray alone.
+fn claim_tray() -> bool {
+    use winapi::{
+        shared::winerror::ERROR_ALREADY_EXISTS,
+        um::{errhandlingapi::GetLastError, handleapi::CloseHandle, synchapi::CreateMutexW},
+    };
+    let name = super::wide_string(&format!("Local\\{}-tray", crate::get_app_name()));
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
+        if handle.is_null() {
+            // Cannot tell; keep the tray rather than lose it.
+            return true;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
+            return false;
+        }
+        // Held (leaked) until this process exits.
+        true
+    }
 }
 
 /// The app's own launch spawns no `--tray` process: its window hosts the tray.
@@ -145,22 +169,26 @@ pub fn auto_run_disabled(args: &[String]) -> bool {
     true
 }
 
-/// For a `--tray` start: true when a hidden main window was started to host
-/// the tray (so this process has nothing more to do). A main window that is
-/// still starting gets a moment to appear; one that runs without a tray (the
-/// service was started later) leaves the tray to this process.
+/// For a `--tray` start: true when this process has nothing more to do (a
+/// hidden main window was started to host the tray, or a tray already runs).
+/// A main window that is still starting gets a moment to appear; one that
+/// runs without a tray (the service was started later) leaves the tray to
+/// this process.
 pub fn delegate_tray_to_main() -> bool {
-    if !hosts_tray() {
-        return false;
-    }
-    for _ in 0..20 {
-        if main_window_exists() {
-            return false;
+    if hosts_tray() {
+        for _ in 0..20 {
+            if main_window_exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        std::thread::sleep(Duration::from_millis(100));
+        if !main_window_exists() {
+            send_action("background");
+            return true;
+        }
     }
-    send_action("background");
-    true
+    // This process would host the tray itself: not when one already runs.
+    !claim_tray()
 }
 
 /// The main window of this session (flutter/windows/runner: its class and the

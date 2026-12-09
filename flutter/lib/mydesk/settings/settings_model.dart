@@ -1068,7 +1068,9 @@ class MdSettings extends ChangeNotifier {
 /// that stops the background service. A service stopped by the old
 /// 开机自动启动 / 允许他人远程协助 switches starts again when the app opens
 /// (the system asks for an administrator once: macOS password, Windows UAC).
-/// Called by runMainApp (custom/apply.py).
+/// Called where runMainApp shows the window at launch (custom/apply.py), so
+/// not by the hidden start at login (开机自动启动), which must not raise an
+/// administrator prompt; the next launch that shows the window resumes it.
 Future<void> mdResumeServiceOnLaunch() async {
   if (!isDesktop || bind.isOutgoingOnly()) return;
   if (!bind.mainIsInstalled() || !await mainGetBoolOption(kOptionStopService)) {
