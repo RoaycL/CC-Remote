@@ -1,17 +1,15 @@
 // UU-style connection info overlay ("显示网络状态"): a small translucent
 // block in the session's bottom-right corner with one value per line —
-// session time, transport, fps, bitrate, latency, codec and resolution.
+// session time, transport, fps, bitrate, latency, frame latency, loss and
+// resolution, worded as UU's: "UDP P2P", "18 ms frm.", "0.0% loss".
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show isMacOS;
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
-import '../i18n/i18n.dart';
-import '../windows_ui_font.dart';
 
 final _started = Expando<DateTime>('MyDesk session start');
 
@@ -54,13 +52,13 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
   String _transport() {
     final type = ConnectionTypeState.find(widget.ffi.id);
     final stream = type.stream_type.value;
-    if (stream.startsWith('LAN')) return 'TCP ${tr('局域网')}';
+    if (stream.startsWith('LAN')) return 'TCP LAN';
     final proto = switch (stream.toUpperCase()) {
       'UDP' || 'TCP' => stream.toUpperCase(),
       _ => stream.isEmpty ? '' : stream,
     };
     final path =
-        type.direct.value == ConnectionType.strDirect ? tr('直连') : tr('中继');
+        type.direct.value == ConnectionType.strDirect ? 'P2P' : 'Relay';
     return [proto, path].where((s) => s.isNotEmpty).join(' ');
   }
 
@@ -76,11 +74,12 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
         final idle = fps.replaceAll(RegExp(r'[0\s]'), '').isEmpty;
         return IgnorePointer(
           child: Container(
-            // UU's netDetail view: dark grey, light-grey text, rounded card.
-            padding: const EdgeInsets.fromLTRB(9, 7, 9, 7),
+            // UU's netDetail view: translucent dark grey, rounded corners,
+            // light-grey Courier New Bold.
+            padding: const EdgeInsets.fromLTRB(8, 6, 10, 6),
             decoration: BoxDecoration(
-              color: const Color(0xB3262626),
-              borderRadius: BorderRadius.circular(8),
+              color: const Color(0xA6262626),
+              borderRadius: BorderRadius.circular(6),
             ),
             // Obx: rebuild when the transport changes mid-session.
             child: Obx(() {
@@ -90,29 +89,25 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
                 '${fps.isEmpty ? '-' : fps} fps',
                 mdBitrate(data.speed),
                 '${data.delay == null ? '-' : (idle ? 0 : data.delay)} ms',
+                if (double.tryParse(data.frameDelay ?? '') != null)
+                  '${double.parse(data.frameDelay!).round()} ms frm.',
                 if ((data.packetLoss ?? '').isNotEmpty)
-                  '${tr('丢包')} ${data.packetLoss}',
-                if ((data.codecFormat ?? '').isNotEmpty)
-                  [
-                    data.codecFormat!,
-                    if (data.decoder == 'hw') tr('硬解'),
-                    if (data.decoder == 'sw') tr('软解'),
-                  ].join(' '),
+                  '${data.packetLoss} loss',
                 display == null
                     ? '-'
                     : _resolution(display.width, display.height),
               ];
               return Text(
                 lines.join('\n'),
-                // The UI font (Microsoft YaHei UI / the macOS system font)
-                // with tabular digits: Consolas/Menlo had no CJK glyphs, so
-                // 直连/丢包/硬解 fell back to a mismatched bitmap font.
-                style: TextStyle(
-                  fontFamily: isMacOS ? null : mdWindowsUiFontFamily,
-                  fontSize: 11,
+                // UU: CourierNewPS-BoldMT; every line is Latin, so the
+                // monospace face never falls back for CJK.
+                style: const TextStyle(
+                  fontFamily: 'Courier New',
+                  fontFamilyFallback: ['Menlo', 'Consolas', 'monospace'],
+                  fontWeight: FontWeight.w700,
+                  fontSize: 11.5,
                   height: 1.45,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  color: const Color(0xFFD9D9D9),
+                  color: Color(0xFFD9D9D9),
                 ),
               );
             }),
