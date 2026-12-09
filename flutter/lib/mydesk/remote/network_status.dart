@@ -97,8 +97,11 @@ class _MdNetworkStatusState extends State<MdNetworkStatus> {
                     ? '-'
                     : _resolution(display.width, display.height),
               ];
+              // One value per line, never wrapped: the card grows to the
+              // longest line instead.
               return Text(
                 lines.join('\n'),
+                softWrap: false,
                 // UU: CourierNewPS-BoldMT; every line is Latin, so the
                 // monospace face never falls back for CJK.
                 style: const TextStyle(
