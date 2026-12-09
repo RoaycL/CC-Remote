@@ -3621,6 +3621,36 @@ def patch_ui(overlay, brand):
         "      child: Stack(\n        children: paints,\n      ),\n"
         "    );\n",
     )
+    # Upstream's ISO / Not ISO prompt in the MyDesk dialog style, with 确定.
+    kb = "flutter/lib/desktop/widgets/kb_layout_type_chooser.dart"
+    overlay.literal(
+        kb, "MyDesk keyboard layout dialog",
+        "  dialogManager.show((setState, close, context) {\n"
+        "    return CustomAlertDialog(\n"
+        "      title:\n"
+        "          Text('${translate('Select local keyboard type')} ($localPlatform)'),\n"
+        "      content: KBLayoutTypeChooser(\n"
+        "          chosenType: KBLayoutType,\n"
+        "          width: 360,\n"
+        "          height: 200,\n"
+        "          dividerWidth: 4.0,\n"
+        "          cb: (String v) async {\n"
+        "            await bind.setLocalKbLayoutType(kbLayoutType: v);\n"
+        "            KBLayoutType.value = bind.getLocalKbLayoutType();\n"
+        "            return v == KBLayoutType.value;\n"
+        "          }),\n"
+        "      actions: [dialogButton('Close', onPressed: close)],\n"
+        "      onCancel: close,\n"
+        "    );\n"
+        "  });\n",
+        "  mdShowKbLayoutChooser(dialogManager, // MYDESK_UI\n"
+        "      onSaved: (value) => KBLayoutType.value = value);\n",
+    )
+    overlay.literal(
+        kb, "MyDesk keyboard layout dialog import", "import '../../common.dart';\n",
+        "import '../../common.dart';\n"
+        "import 'package:flutter_hbb/mydesk/remote/kb_layout_dialog.dart'; // MYDESK_UI\n",
+    )
     anchor = "import '../widgets/kb_layout_type_chooser.dart';\n"
     overlay.literal(
         remote_page, "MyDesk drop files import", anchor,

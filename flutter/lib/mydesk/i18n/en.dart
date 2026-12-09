@@ -1171,4 +1171,10 @@ const Map<String, String> mdEn = {
   '刷新画面': 'Refresh screen',
   '发送剪贴板内容为按键': 'Type clipboard as keystrokes',
   '屏蔽被控端输入': 'Block remote input',
+  '选择本机键盘布局': 'Choose your keyboard layout',
+  '远控 Mac 时需要知道你的键盘布局，才能把按键对应正确。请看看你键盘左下角的左 Shift 键：': 'To map keys correctly when controlling a Mac, CC-Remote needs your keyboard layout. Look at the left Shift key in the lower-left corner:',
+  '标准布局': 'Standard (ANSI)',
+  '左 Shift 较长，国内常见': 'Long left Shift, most common',
+  'ISO 布局': 'ISO',
+  '左 Shift 较短，多一个键': 'Short left Shift, extra key beside it',
 };
