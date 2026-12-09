@@ -3724,6 +3724,70 @@ def patch_microphone(overlay):
                     "                    { // MYDESK: the controller's microphone\n")
 
 
+def patch_rendezvous_tcp_fallback(overlay):
+    """Register over TCP when UDP to the ID server gets no answer at all
+    (a proxy such as Surge's enhanced mode that only forwards TCP): the host
+    otherwise stays offline forever while its UI still works over TCP. UDP is
+    tried again after a while."""
+    med = "src/rendezvous_mediator.rs"
+    anchor = "async fn udp_nat_listen("
+    overlay.literal(med, "MyDesk TCP fallback state", anchor,
+                    """/// MyDesk: until when registration uses TCP because UDP got no reply.
+static MD_TCP_FALLBACK_UNTIL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+/// UDP must stay silent this long (from the first register) before falling back.
+const MD_UDP_SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+const MD_TCP_FALLBACK_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+fn md_tcp_fallback() -> bool {
+    MD_TCP_FALLBACK_UNTIL
+        .lock()
+        .map(|until| until.map_or(false, |t| t > Instant::now()))
+        .unwrap_or(false)
+}
+
+fn md_start_tcp_fallback(host: &str) {
+    log::warn!(
+        "No reply from {host} over UDP; registering over TCP for the next {} minutes",
+        MD_TCP_FALLBACK_FOR.as_secs() / 60
+    );
+    if let Ok(mut until) = MD_TCP_FALLBACK_UNTIL.lock() {
+        *until = Some(Instant::now() + MD_TCP_FALLBACK_FOR);
+    }
+}
+
+""" + anchor)
+    anchor = "            || crate::is_udp_disabled()\n"
+    overlay.literal(med, "MyDesk TCP fallback picks TCP", anchor,
+                    anchor + "            || md_tcp_fallback()\n")
+    anchor = "        let mut ema_latency = 0;\n"
+    overlay.literal(med, "MyDesk TCP fallback watches UDP", anchor,
+                    anchor + "        let md_udp_started = Instant::now();\n"
+                             "        let mut md_udp_answered = false;\n")
+    anchor = "rz.handle_resp(msg.union, Sink::Framed(&mut socket, &addr), &server, &mut update_latency).await?;"
+    overlay.literal(med, "MyDesk TCP fallback sees UDP replies", anchor,
+                    "md_udp_answered = true;\n                                " + anchor)
+    anchor = "if fails >= MAX_FAILS2 {"
+    overlay.literal(med, "MyDesk TCP fallback when UDP is silent", anchor,
+                    """if fails >= MAX_FAILS2
+                                && !md_udp_answered
+                                && md_udp_started.elapsed() >= MD_UDP_SILENT_FOR
+                            {
+                                md_start_tcp_fallback(&host);
+                                bail!("UDP to {host} got no reply");
+                            }
+                            """ + anchor)
+    anchor = "        Config::set_host_key_confirmed(&rz.host_prefix, false);\n"
+    overlay.literal(med, "MyDesk TCP fallback remembers its mode", anchor,
+                    anchor + "        let md_fallback = md_tcp_fallback();\n")
+    anchor = "                    // https://www.emqx.com/en/blog/mqtt-keep-alive\n"
+    overlay.literal(med, "MyDesk TCP fallback tries UDP again", anchor,
+                    """                    if md_fallback && !md_tcp_fallback() {
+                        log::info!("Trying UDP registration with {host} again");
+                        break;
+                    }
+""" + anchor)
+
+
 def patch_idle_pause(overlay):
     """空闲时暂停远控画面: each session remembers when this machine last sent
     input; flutter/lib/mydesk/remote/idle_pause.dart polls it and pauses the
@@ -11624,6 +11688,7 @@ def main():
         patch_local_shortcuts(overlay)
         patch_file_offer(overlay)
         patch_idle_pause(overlay)
+        patch_rendezvous_tcp_fallback(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)

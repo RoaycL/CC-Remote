@@ -2645,11 +2645,22 @@ MD_WINUI_API int md_winui_init(void) {
 
     g_state.lifetime = std::make_shared<std::atomic<bool>>(true);
     step = "DispatcherQueueController";
-    // Some Windows builds (26300+) already attach a dispatcher queue to the
-    // Flutter UI thread, and creating a second one fails with E_INVALIDARG.
-    // Reuse the existing queue; if creation still fails, let
-    // WindowsXamlManager create its own and pick it up afterwards.
-    g_state.dispatcher_queue = MUD::DispatcherQueue::GetForCurrentThread();
+    // Some Windows builds (26300+) fail here with E_INVALIDARG: already when
+    // asking for the thread's queue, or when creating one. Try each way in
+    // turn and log what each one said; WindowsXamlManager creates its own
+    // queue when neither works, and we pick that one up afterwards.
+    auto log_hr = [](const char* what, winrt::hresult_error const& e) {
+      char buf[200];
+      std::snprintf(buf, sizeof(buf), "%s failed (hr=0x%08X); trying the next way.",
+                    what, static_cast<unsigned>(e.code().value));
+      LogDebug(buf);
+    };
+    try {
+      g_state.dispatcher_queue = MUD::DispatcherQueue::GetForCurrentThread();
+    } catch (winrt::hresult_error const& e) {
+      log_hr("DispatcherQueue::GetForCurrentThread", e);
+      g_state.dispatcher_queue = nullptr;
+    }
     if (g_state.dispatcher_queue) {
       LogDebug("Reusing the existing dispatcher queue on this thread.");
     } else {
@@ -2658,14 +2669,17 @@ MD_WINUI_API int md_winui_init(void) {
             MUD::DispatcherQueueController::CreateOnCurrentThread();
         g_state.dispatcher_queue = g_state.dispatcher_controller.DispatcherQueue();
       } catch (winrt::hresult_error const& e) {
-        char buf[160];
-        std::snprintf(buf, sizeof(buf),
-                 "DispatcherQueueController failed (hr=0x%08X); "
-                 "continuing with the XAML manager's queue.",
-                 static_cast<unsigned>(e.code().value));
-        LogDebug(buf);
+        log_hr("DispatcherQueueController::CreateOnCurrentThread", e);
         g_state.dispatcher_controller = nullptr;
+        g_state.dispatcher_queue = nullptr;
       }
+    }
+    try {
+      // Diagnostics only: whether the system (inbox) queue exists here.
+      const bool inbox = winrt::Windows::System::DispatcherQueue::GetForCurrentThread() != nullptr;
+      LogDebug(inbox ? "This thread already has a system dispatcher queue."
+                     : "This thread has no system dispatcher queue.");
+    } catch (...) {
     }
 
     step = "Application";
@@ -2676,9 +2690,10 @@ MD_WINUI_API int md_winui_init(void) {
     step = "WindowsXamlManager";
     g_state.xaml_manager = MUXH::WindowsXamlManager::InitializeForCurrentThread();
     if (!g_state.dispatcher_queue) {
-      step = "DispatcherQueue";
+      step = "DispatcherQueue (after WindowsXamlManager)";
       g_state.dispatcher_queue = MUD::DispatcherQueue::GetForCurrentThread();
       if (!g_state.dispatcher_queue) winrt::throw_hresult(E_FAIL);
+      LogDebug("Using the dispatcher queue WindowsXamlManager created.");
     }
     auto app = MUX::Application::Current();
     if (!app || !g_state.xaml_manager) winrt::throw_hresult(E_FAIL);
