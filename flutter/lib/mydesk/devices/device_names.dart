@@ -11,43 +11,68 @@ import '../wake/wake_model.dart' show mdWakeApiAllowed;
 
 typedef _Session = ({String username, String token});
 
-/// The account's synced names, mirrored into a local option so remote
-/// session windows (other isolates of this process) show the same name.
+/// The account's synced names, kept in a local option: remote session
+/// windows (other isolates) read it, and after a restart or a reopen the
+/// last names show at once, before the cloud answers (then the cloud's
+/// names replace them). Scoped to the signed-in account, not to its token,
+/// so signing in again keeps them; signed out shows none.
 const _syncedNamesKey = 'mydesk-synced-device-names';
-String _scopeOf(String token) =>
-    sha256.convert(utf8.encode(token)).toString().substring(0, 16);
-String? _syncedRaw;
-Map<String, dynamic> _syncedNames = const {};
-
-/// The account-wide name of [id], if this account renamed it.
-String? mdSyncedDeviceName(String id) {
+String _scopeOf(String username) => sha256
+    .convert(utf8.encode('mydesk-device-names:$username'))
+    .toString()
+    .substring(0, 16);
+String _localUsername() {
   try {
-    final raw = bind.mainGetLocalOption(key: _syncedNamesKey);
-    if (raw != _syncedRaw) {
-      _syncedRaw = raw;
-      _syncedNames = const {};
-      final token = bind.mainGetLocalOption(key: 'access_token');
-      if (raw.isNotEmpty && token.isNotEmpty) {
-        final data = jsonDecode(raw) as Map<String, dynamic>;
-        if (data['scope'] == _scopeOf(token)) {
-          _syncedNames = data['names'] as Map<String, dynamic>;
-        }
-      }
-    }
-    final name = _syncedNames[id];
-    return name is String && name.trim().isNotEmpty ? name.trim() : null;
+    final info = bind.mainGetLocalOption(key: 'user_info');
+    if (info.isEmpty) return '';
+    final name = (jsonDecode(info) as Map<String, dynamic>)['name'];
+    return name is String ? name : '';
   } catch (_) {
-    return null;
+    return '';
   }
 }
 
-void _mirrorSyncedNames(Map<String, String> names) {
-  final token = bind.mainGetLocalOption(key: 'access_token');
+String? _syncedRaw;
+String? _syncedScope;
+Map<String, String> _syncedNames = const {};
+
+/// The stored names of the signed-in account (empty when signed out).
+Map<String, String> _storedNames() {
+  try {
+    if (bind.mainGetLocalOption(key: 'access_token').isEmpty) return const {};
+    final username = _localUsername();
+    if (username.isEmpty) return const {};
+    final scope = _scopeOf(username);
+    final raw = bind.mainGetLocalOption(key: _syncedNamesKey);
+    if (raw != _syncedRaw || scope != _syncedScope) {
+      _syncedRaw = raw;
+      _syncedScope = scope;
+      _syncedNames = const {};
+      if (raw.isNotEmpty) {
+        final data = jsonDecode(raw) as Map<String, dynamic>;
+        if (data['scope'] == scope) {
+          _syncedNames = {
+            for (final e in (data['names'] as Map<String, dynamic>).entries)
+              if (e.value is String && (e.value as String).trim().isNotEmpty)
+                e.key: (e.value as String).trim(),
+          };
+        }
+      }
+    }
+    return _syncedNames;
+  } catch (_) {
+    return const {};
+  }
+}
+
+/// The account-wide name of [id], if this account renamed it.
+String? mdSyncedDeviceName(String id) => _storedNames()[id];
+
+void _storeSyncedNames(String username, Map<String, String> names) {
+  if (username.isEmpty) return;
   unawaited(bind.mainSetLocalOption(
       key: _syncedNamesKey,
-      value: names.isEmpty || token.isEmpty
-          ? ''
-          : jsonEncode({'scope': _scopeOf(token), 'names': names})));
+      value: jsonEncode({'scope': _scopeOf(username), 'names': names})));
 }
 
 class MdDeviceNames extends ChangeNotifier {
@@ -60,6 +85,8 @@ class MdDeviceNames extends ChangeNotifier {
   _Session? _cacheSession;
   Uri? _cacheServer;
   Map<String, String> _names = const {};
+  /// Whether [_names] holds the cloud's answer for [_cacheSession].
+  bool _loaded = false;
   Future<void> _pending = Future.value();
   int _generation = 0;
 
@@ -70,9 +97,13 @@ class MdDeviceNames extends ChangeNotifier {
     return token.isEmpty ? null : (username: username, token: token);
   }
 
+  /// The cloud's name once it answered; until then the stored one, so a
+  /// renamed device never shows its old name first.
   String? nameOf(String id) {
-    final name = _names[id];
-    return name != null && _cacheSession == _session ? name : null;
+    final session = _session;
+    if (session == null) return null;
+    if (_loaded && _cacheSession == session) return _names[id];
+    return mdSyncedDeviceName(id);
   }
 
   void resetAccount() {
@@ -83,10 +114,12 @@ class MdDeviceNames extends ChangeNotifier {
     _clearNames();
   }
 
+  /// Forgets the in-memory answer only: the stored names stay (scoped to
+  /// the account) and show until the cloud answers again.
   void _clearNames() {
-    if (_names.isEmpty) return;
+    if (!_loaded && _names.isEmpty) return;
+    _loaded = false;
     _names = const {};
-    _mirrorSyncedNames(_names);
     notifyListeners();
   }
 
@@ -159,18 +192,20 @@ class MdDeviceNames extends ChangeNotifier {
                   (entry.value as Map<String, dynamic>)['name'] as String,
           };
         } else {
-          next = {..._names};
+          next = {...(_loaded ? _names : _storedNames())};
           if (body['deleted'] == true) {
             next.remove(id);
           } else {
             next[id] = body['name'] as String;
           }
         }
-        if (id != null || !mapEquals(_names, next)) {
-          _names = next;
-          _mirrorSyncedNames(next);
-          notifyListeners();
+        final changed = !_loaded || !mapEquals(_names, next);
+        _names = next;
+        _loaded = true;
+        if (id != null || !mapEquals(_storedNames(), next)) {
+          _storeSyncedNames(session.username, next);
         }
+        if (id != null || changed) notifyListeners();
         return true;
       } catch (_) {
         debugPrint('Unable to sync MyDesk device names');
