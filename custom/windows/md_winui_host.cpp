@@ -901,9 +901,25 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name,
     return false;
   }
   // The process only searches System32 and added folders for DLLs (see
-  // set_safe_load_dll), so the Windows App SDK cannot find CoreMessagingXP.dll
-  // next to the exe when it activates DispatcherQueue: activation fails with
-  // E_INVALIDARG on some builds (26300). Load it from the install folder first.
+  // set_safe_load_dll: LOAD_LIBRARY_SEARCH_SYSTEM32 | USER_DIRS), so the
+  // Windows App SDK's on-demand loads from the install folder fail on some
+  // builds (26300): CoreMessagingXP.dll for DispatcherQueue (E_INVALIDARG),
+  // then MRM.dll for ms-appx resources (XamlControlsResources "Cannot locate
+  // resource"). Add the install folder (Program Files, admin-only) to the
+  // search path once, and still preload CoreMessagingXP.dll.
+  static bool dir_added = false;
+  if (!dir_added) {
+    std::wstring folder = dir;
+    while (folder.size() > 3 && (folder.back() == L'\\' || folder.back() == L'/')) {
+      folder.pop_back();
+    }
+    if (AddDllDirectory(folder.c_str())) {
+      dir_added = true;
+    } else {
+      HostLog("install folder not added to the DLL search path (error %lu)",
+              GetLastError());
+    }
+  }
   {
     const std::wstring messaging = dir + L"CoreMessagingXP.dll";
     if (!LoadLibraryExW(messaging.c_str(), nullptr,
