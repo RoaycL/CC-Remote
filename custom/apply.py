@@ -3725,33 +3725,77 @@ def patch_microphone(overlay):
 
 
 def patch_rendezvous_tcp_fallback(overlay):
-    """Register over TCP when UDP to the ID server gets no answer at all
-    (a proxy such as Surge's enhanced mode that only forwards TCP): the host
-    otherwise stays offline forever while its UI still works over TCP. UDP is
-    tried again after a while."""
+    """Keep the host reachable when UDP to the ID server gets no answer at
+    all (a proxy such as Surge's enhanced mode that only forwards TCP):
+    register over TCP; when TCP to port 21116 gets nowhere either, go through
+    the built-in server's WebSocket gateway on HTTPS (wss://<api>/ws/id).
+    UDP is tried again after a while."""
     med = "src/rendezvous_mediator.rs"
     anchor = "async fn udp_nat_listen("
     overlay.literal(med, "MyDesk TCP fallback state", anchor,
-                    """/// MyDesk: until when registration uses TCP because UDP got no reply.
-static MD_TCP_FALLBACK_UNTIL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+                    """/// MyDesk: how registration reaches the ID server when UDP got no reply.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum MdTransport {
+    Tcp,
+    WebSocket,
+}
+static MD_FALLBACK: std::sync::Mutex<Option<(MdTransport, Instant)>> = std::sync::Mutex::new(None);
+/// Whether the current TCP/WebSocket registration heard anything back.
+static MD_STREAM_ANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// UDP must stay silent this long (from the first register) before falling back.
 const MD_UDP_SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(30);
-const MD_TCP_FALLBACK_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const MD_FALLBACK_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
-fn md_tcp_fallback() -> bool {
-    MD_TCP_FALLBACK_UNTIL
+fn md_fallback() -> Option<MdTransport> {
+    MD_FALLBACK
         .lock()
-        .map(|until| until.map_or(false, |t| t > Instant::now()))
-        .unwrap_or(false)
+        .ok()
+        .and_then(|state| *state)
+        .filter(|(_, until)| *until > Instant::now())
+        .map(|(transport, _)| transport)
 }
 
-fn md_start_tcp_fallback(host: &str) {
+fn md_tcp_fallback() -> bool {
+    md_fallback().is_some()
+}
+
+fn md_set_fallback(host: &str, transport: MdTransport) {
     log::warn!(
-        "No reply from {host} over UDP; registering over TCP for the next {} minutes",
-        MD_TCP_FALLBACK_FOR.as_secs() / 60
+        "Registration with {host} gets no reply; using {transport:?} for the next {} minutes",
+        MD_FALLBACK_FOR.as_secs() / 60
     );
-    if let Ok(mut until) = MD_TCP_FALLBACK_UNTIL.lock() {
-        *until = Some(Instant::now() + MD_TCP_FALLBACK_FOR);
+    if let Ok(mut state) = MD_FALLBACK.lock() {
+        *state = Some((transport, Instant::now() + MD_FALLBACK_FOR));
+    }
+}
+
+/// The built-in server's WebSocket gateway (HTTPS, port 443).
+fn md_ws_gateway(host: &str) -> Option<String> {
+    if !crate::md_account_gate::configured(host) {
+        return None;
+    }
+    option_env!("MYDESK_API_SERVER")
+        .and_then(|api| api.strip_prefix("https://"))
+        .map(|api| format!("wss://{}/ws/id", api.trim_end_matches('/')))
+}
+
+/// Where the TCP path connects: the WebSocket gateway once plain TCP also failed.
+fn md_stream_endpoint(host: &str) -> String {
+    if md_fallback() == Some(MdTransport::WebSocket) {
+        if let Some(gateway) = md_ws_gateway(host) {
+            return gateway;
+        }
+    }
+    host.to_owned()
+}
+
+/// Plain TCP fallback never heard back: try the WebSocket gateway next.
+fn md_stream_failed(host: &str) {
+    if md_fallback() == Some(MdTransport::Tcp)
+        && !MD_STREAM_ANSWERED.load(std::sync::atomic::Ordering::SeqCst)
+        && md_ws_gateway(host).is_some()
+    {
+        md_set_fallback(host, MdTransport::WebSocket);
     }
 }
 
@@ -3759,6 +3803,17 @@ fn md_start_tcp_fallback(host: &str) {
     anchor = "            || crate::is_udp_disabled()\n"
     overlay.literal(med, "MyDesk TCP fallback picks TCP", anchor,
                     anchor + "            || md_tcp_fallback()\n")
+    anchor = "            Self::start_tcp(server, host).await\n"
+    overlay.literal(med, "MyDesk TCP fallback escalates to WebSocket", anchor,
+                    """            {
+                let md_host = check_port(&host, RENDEZVOUS_PORT);
+                let res = Self::start_tcp(server, host).await;
+                if res.is_err() {
+                    md_stream_failed(&md_host);
+                }
+                res
+            }
+""")
     anchor = "        let mut ema_latency = 0;\n"
     overlay.literal(med, "MyDesk TCP fallback watches UDP", anchor,
                     anchor + "        let md_udp_started = Instant::now();\n"
@@ -3772,13 +3827,24 @@ fn md_start_tcp_fallback(host: &str) {
                                 && !md_udp_answered
                                 && md_udp_started.elapsed() >= MD_UDP_SILENT_FOR
                             {
-                                md_start_tcp_fallback(&host);
+                                md_set_fallback(&host, MdTransport::Tcp);
                                 bail!("UDP to {host} got no reply");
                             }
                             """ + anchor)
+    anchor = ('        log::info!("start tcp: {}", hbb_common::websocket::check_ws(&host));\n'
+              '        let mut conn = connect_tcp(host.clone(), CONNECT_TIMEOUT).await?;\n')
+    overlay.literal(med, "MyDesk TCP fallback connects to its endpoint", anchor,
+                    """        MD_STREAM_ANSWERED.store(false, std::sync::atomic::Ordering::SeqCst);
+        let md_endpoint = md_stream_endpoint(&host);
+        log::info!("start tcp: {}", hbb_common::websocket::check_ws(&md_endpoint));
+        let mut conn = connect_tcp(md_endpoint, CONNECT_TIMEOUT).await?;
+""")
     anchor = "        Config::set_host_key_confirmed(&rz.host_prefix, false);\n"
     overlay.literal(med, "MyDesk TCP fallback remembers its mode", anchor,
                     anchor + "        let md_fallback = md_tcp_fallback();\n")
+    anchor = "                    last_recv_msg = Instant::now();\n"
+    overlay.literal(med, "MyDesk TCP fallback sees stream replies", anchor,
+                    anchor + "                    MD_STREAM_ANSWERED.store(true, std::sync::atomic::Ordering::SeqCst);\n")
     anchor = "                    // https://www.emqx.com/en/blog/mqtt-keep-alive\n"
     overlay.literal(med, "MyDesk TCP fallback tries UDP again", anchor,
                     """                    if md_fallback && !md_tcp_fallback() {
