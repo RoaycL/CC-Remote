@@ -2923,9 +2923,10 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     private static let h2 = NSFont.systemFont(ofSize: 16, weight: .semibold)
     private static let caption = NSFont.systemFont(ofSize: 12)
 
-    private static func big(_ text: String, size: CGFloat = 24) -> NSTextField {
+    private static func big(_ text: String, size: CGFloat = 24, mono: Bool = false) -> NSTextField {
         let field = NSTextField(labelWithAttributedString: NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: size, weight: .bold),
+            .font: mono ? NSFont.monospacedSystemFont(ofSize: size, weight: .bold)
+                        : NSFont.systemFont(ofSize: size, weight: .bold),
             .foregroundColor: MdShellStyle.text,
             .kern: 0.5,
         ]))
@@ -3032,7 +3033,9 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
             for i in 0..<n {
                 let cx = x + cell * CGFloat(i)
                 if showCode, i < chars.count {
-                    let ch = Self.big(chars[i], size: size)
+                    // Monospaced: a wide letter (m, w) no longer spills out of
+                    // its cell and crowds the next one; gaps stay even.
+                    let ch = Self.big(chars[i], size: size, mono: true)
                     ch.alignment = .center
                     let h = ceil(ch.fittingSize.height)
                     ch.frame = NSRect(x: cx - 4, y: rowY + (30 - h) / 2, width: cell + 8, height: h)
