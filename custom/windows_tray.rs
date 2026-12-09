@@ -109,6 +109,15 @@ pub(super) async fn stop_host(process: super::HANDLE) -> bool {
         .is_ok()
 }
 
+/// UU Remote: start the main window hidden when the tray starts (logon), so
+/// 显示主界面 later shows a device list that is already loaded. A running
+/// window ignores the link.
+pub fn preload_main_window() {
+    if super::is_cur_exe_the_installed() && super::is_self_service_running() {
+        send_action("background");
+    }
+}
+
 /// Asks this session's main window to run a tray action
 /// (`<scheme>md-tray/<action>`, flutter/lib/mydesk/tray_link.dart). The
 /// runner forwards it to a running window, or starts one that handles it.

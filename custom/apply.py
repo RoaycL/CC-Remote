@@ -3914,6 +3914,20 @@ def patch_rendezvous_boot_retry(overlay):
 """)
 
 
+def patch_windows_tray_preload(overlay):
+    """UU Remote starts its main program hidden at logon (Run key
+    `GameViewer.exe --auto-run`), so opening it later shows a list that is
+    already loaded. The tray starts the main window hidden the same way
+    (`<scheme>md-tray/background`, flutter/lib/mydesk/tray_link.dart)."""
+    tray = "src/tray.rs"
+    anchor = ('        log::info!("Another tray process is already running in this session, exit");\n'
+              '        return Ok(());\n'
+              '    }\n')
+    overlay.literal(tray, "MyDesk tray preloads the hidden main window", anchor,
+                    anchor + "    #[cfg(windows)]\n"
+                    "    crate::platform::windows::md_tray::preload_main_window();\n")
+
+
 def patch_idle_pause(overlay):
     """空闲时暂停远控画面: each session remembers when this machine last sent
     input; flutter/lib/mydesk/remote/idle_pause.dart polls it and pauses the
@@ -4904,6 +4918,16 @@ def patch_macos_cm_click_through(overlay):
     )
 
 
+_keep_running_tail = ("      try {\n"
+                      "        await rustDeskWinManager.closeAllSubWindows();\n"
+                      "      } catch (err) {\n"
+                      "        debugPrintStack(label: \"$err\");\n"
+                      "      }\n"
+                      "      return;\n"
+                      "    }\n"
+                      "    // close all sub windows\n")
+
+
 def patch_macos_window_close(overlay):
     """macOS: closing the last window hides it (no Dock icon) instead of
     closing it and quitting; the app keeps running until an explicit quit."""
@@ -4915,15 +4939,17 @@ def patch_macos_window_close(overlay):
                     "    // MYDESK: the main window was only hidden (custom/macos MdDockIcon\n"
                     "    // drops the Dock icon); closing it for real left a window whose\n"
                     "    // native channels were released, and quitting is ⌘Q / the menu.\n"
+                    "    // Windows too (UU Remote): the hidden window keeps the device list,\n"
+                    "    // online states and names, so 显示主界面 shows them at once; the\n"
+                    "    // tray's 退出 ends the process (custom/windows_tray.rs).\n"
+                    "    if (isMacOS || isWindows) {\n"
+                    + _keep_running_tail,
+                    previous="  if (rustDeskWinManager.getActiveWindows().isEmpty) {\n"
+                    "    // MYDESK: the main window was only hidden (custom/macos MdDockIcon\n"
+                    "    // drops the Dock icon); closing it for real left a window whose\n"
+                    "    // native channels were released, and quitting is ⌘Q / the menu.\n"
                     "    if (isMacOS) {\n"
-                    "      try {\n"
-                    "        await rustDeskWinManager.closeAllSubWindows();\n"
-                    "      } catch (err) {\n"
-                    "        debugPrintStack(label: \"$err\");\n"
-                    "      }\n"
-                    "      return;\n"
-                    "    }\n"
-                    "    // close all sub windows\n")
+                    + _keep_running_tail)
     delegate = "flutter/macos/Runner/AppDelegate.swift"
     anchor = "    override func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {\n"
     reopen_head = ("    // MYDESK: launching the running app again (Finder, Launchpad, Dock)\n"
@@ -12040,6 +12066,7 @@ def main():
         patch_idle_pause(overlay)
         patch_rendezvous_tcp_fallback(overlay)
         patch_rendezvous_boot_retry(overlay)
+        patch_windows_tray_preload(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)

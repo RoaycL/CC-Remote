@@ -23,6 +23,9 @@ bool mdHandleTrayLink(String? url, {bool showWindow = true}) {
   if (uri == null || uri.host != 'md-tray') return false;
   if (uri.pathSegments.length != 1) return true;
   switch (uri.pathSegments.single) {
+    case 'background':
+      // Started hidden by the tray at logon (UU: --auto-run); nothing to show.
+      break;
     case 'lock':
       if (showWindow) unawaited(windowOnTop(null));
       if (MdAppLock.instance.available) {
