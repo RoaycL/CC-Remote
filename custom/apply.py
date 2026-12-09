@@ -11329,6 +11329,18 @@ def patch_mac_tray_icon(overlay):
         "        let asset = load_icon_from_asset();\n"
         "        let image = asset\n",
     )
+    # Windows: flutter_assets/assets/icon.png is the opaque Mac-style square,
+    # while the taskbar shows the exe's logo-only icon (UU). Use that resource
+    # in the tray too, at the size Windows picks for the DPI.
+    overlay.literal(
+        "src/tray.rs", "MyDesk Windows tray uses the exe icon",
+        '    let icon = tray_icon::Icon::from_rgba(icon_rgba, icon_width, icon_height)\n'
+        '        .context("Failed to open icon")?;\n',
+        '    let icon = tray_icon::Icon::from_rgba(icon_rgba, icon_width, icon_height)\n'
+        '        .context("Failed to open icon")?;\n'
+        '    #[cfg(windows)]\n'
+        '    let icon = tray_icon::Icon::from_resource(101, None).unwrap_or(icon); // MyDesk: IDI_APP_ICON\n',
+    )
 
 
 def patch_fixed_session_shortcuts(overlay):
