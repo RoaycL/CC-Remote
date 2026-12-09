@@ -3924,7 +3924,12 @@ def patch_windows_tray_preload(overlay):
     anchor = "            let handler = std::thread::spawn(move || crate::start_server(true, false));\n"
     overlay.literal("src/core_main.rs", "macOS: the login's --server starts the main app hidden",
                     anchor,
-                    "            // MyDesk: UU's `UURemote -startup` (custom/macos_service_recovery.rs).\n"
+                    "            // MyDesk: UU's login start (custom/macos_service_recovery.rs).\n"
+                    "            if !crate::platform::macos::service_recovery::login_start() {\n"
+                    "                return None;\n"
+                    "            }\n"
+                    + anchor,
+                    previous="            // MyDesk: UU's `UURemote -startup` (custom/macos_service_recovery.rs).\n"
                     "            crate::platform::macos::service_recovery::preload_main_app();\n"
                     + anchor)
     runner = "flutter/windows/runner/main.cpp"

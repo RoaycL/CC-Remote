@@ -681,42 +681,44 @@ fn close_user_apps() {
 /// 开机自启动 (settings_model.dart): 'N' keeps the app closed at login.
 const AUTO_LAUNCH: &str = "mydesk-auto-launch";
 
-/// UU Remote (its agent opens `UURemote -startup-by-server` at login when
-/// auto_launch is on; the switch never stops the agent or the daemon):
-/// once the user logs in, the main app starts hidden, so 显示主界面 later
-/// shows a device list that is already loaded. The --server LaunchAgent does
-/// it once per login session; a main app that already runs (or is starting)
-/// is left alone.
-pub(crate) fn preload_main_app() {
+/// UU Remote at login (tested on this Mac 2026-12-09 by restarting its agent):
+/// with 开机自启动 on, its agent opens `UURemote -startup-by-server` (hidden)
+/// and the controlled process starts; with it off neither starts, so the Mac
+/// cannot be controlled until someone opens the app. The --server agent
+/// decides this once per login session; later starts in the same session
+/// (the app's recovery when it is opened, restarts after a crash) just serve.
+/// False: this start should end; a successful exit leaves the launchd job
+/// idle until the app kickstarts it.
+pub(crate) fn login_start() -> bool {
     if crate::platform::is_root() {
-        return; // the LoginWindow instance, before anyone logs in
+        return true; // the LoginWindow instance, before anyone logs in
     }
     let Ok(exe) = std::env::current_exe() else {
-        return;
+        return true;
     };
     if exe != installed_agent() {
-        return;
+        return true;
+    }
+    let Some(session) = login_session_mark() else {
+        return true;
+    };
+    let marker = std::env::temp_dir().join(format!("{}-login", crate::get_full_name()));
+    if std::fs::read_to_string(&marker).is_ok_and(|done| done == session) {
+        return true;
+    }
+    let _ = std::fs::write(&marker, &session);
+    if config::LocalConfig::get_option(AUTO_LAUNCH) == "N" {
+        log::info!("开机自启动 is off: no remote control until the app is opened");
+        return false;
     }
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(5));
-        // 开机自启动 off: the service still runs, the app just stays closed.
-        if config::LocalConfig::get_option(AUTO_LAUNCH) == "N" {
-            return;
+        if !main_app_running(&exe) {
+            log::info!("Starting the main app hidden for this login");
+            crate::handle_url_scheme(format!("{}md-tray/background", crate::get_uri_prefix()));
         }
-        let Some(session) = login_session_mark() else {
-            return;
-        };
-        let marker = std::env::temp_dir().join(format!("{}-preloaded", crate::get_full_name()));
-        if std::fs::read_to_string(&marker).is_ok_and(|done| done == session) {
-            return;
-        }
-        let _ = std::fs::write(&marker, &session);
-        if main_app_running(&exe) {
-            return;
-        }
-        log::info!("Starting the main app hidden for this login");
-        crate::handle_url_scheme(format!("{}md-tray/background", crate::get_uri_prefix()));
     });
+    true
 }
 
 /// This login: the start time of the user's loginwindow process.

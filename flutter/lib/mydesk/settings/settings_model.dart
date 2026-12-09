@@ -482,6 +482,23 @@ class MdSettings extends ChangeNotifier {
 
   Future<void> setAllowAssist(bool v) => setServiceRunning(v);
 
+  /// For mdResumeServiceOnLaunch: opening the app is not someone changing a
+  /// setting, so the client lock (PIN) does not hold it back; an option an
+  /// administrator fixed in a custom client still does.
+  Future<void> resumeStoppedService() => _serialize(() async {
+        if (!_supportsService || isOptionFixed(kOptionStopService)) return;
+        try {
+          if (bind.mainIsInstalled() &&
+              isMacOS &&
+              !await callMainCheckSuperUserPermission()) {
+            return;
+          }
+          await mainSetBoolOption(kOptionStopService, false);
+        } finally {
+          await _reload();
+        }
+      });
+
   bool get canInstallService =>
       canManageService &&
       !serviceInstalled &&
@@ -1060,7 +1077,7 @@ Future<void> mdResumeServiceOnLaunch() async {
   final s = MdSettings.instance;
   try {
     await s.load();
-    if (s.canManageService) await s.setServiceRunning(true);
+    await s.resumeStoppedService();
   } catch (e) {
     debugPrint('MyDesk: could not restart the background service: $e');
   }

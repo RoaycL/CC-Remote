@@ -127,17 +127,28 @@ fn hosts_tray() -> bool {
     super::is_cur_exe_the_installed() && super::is_self_service_running()
 }
 
+/// The logon start (HKLM Run: `--tray --auto-run`, like UU's `--auto-run`)
+/// with 开机自动启动 off. As in UU Remote, nothing opens and this session
+/// cannot be controlled until someone opens the app (resume_hosting); the
+/// pause is the tray 退出's, so it also ends at the next restart.
+pub fn auto_run_disabled(args: &[String]) -> bool {
+    if !args.iter().any(|arg| arg == "--auto-run")
+        || hbb_common::config::LocalConfig::get_option("mydesk-auto-launch") != "N"
+    {
+        return false;
+    }
+    if super::is_cur_exe_the_installed() && super::is_self_service_running() {
+        if let Err(err) = set_host_paused(true) {
+            log::warn!("Could not pause hosting at logon: {err:#}");
+        }
+    }
+    true
+}
+
 /// For a `--tray` start: true when a hidden main window was started to host
 /// the tray (so this process has nothing more to do). A main window that is
 /// still starting gets a moment to appear; one that runs without a tray (the
 /// service was started later) leaves the tray to this process.
-/// The logon start (HKLM Run: `--tray --auto-run`, like UU's `--auto-run`)
-/// with 开机自动启动 off: nothing opens; the service keeps running.
-pub fn auto_run_disabled(args: &[String]) -> bool {
-    args.iter().any(|arg| arg == "--auto-run")
-        && hbb_common::config::LocalConfig::get_option("mydesk-auto-launch") == "N"
-}
-
 pub fn delegate_tray_to_main() -> bool {
     if !hosts_tray() {
         return false;
