@@ -895,62 +895,6 @@ class _Btn extends StatefulWidget {
 
 class _BtnState extends State<_Btn> {
   bool _hover = false;
-  bool _down = false;
-
-  /// UU macOS home_alert_version_*_btn (118×36 with shadow): a 110×28 body,
-  /// blue #2B91FF→#007BFE (pressed #0B6DEB) or white (pressed #F0F0F0).
-  Widget _macButton(bool enabled) {
-    final pressed = _hover && _down;
-    final primary = widget.primary;
-    final decoration = BoxDecoration(
-      borderRadius: BorderRadius.circular(6),
-      color: primary
-          ? (pressed ? const Color(0xFF0B6DEB) : null)
-          : (pressed ? const Color(0xFFF0F0F0) : Colors.white),
-      gradient: primary && !pressed
-          ? const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Color(0xFF2B91FF), Color(0xFF007BFE)],
-            )
-          : null,
-      boxShadow: const [
-        BoxShadow(color: Color(0x29000000), blurRadius: 2.5, offset: Offset(0, 0.5)),
-        BoxShadow(color: Color(0x0D000000), blurRadius: 0, spreadRadius: 0.5),
-      ],
-    );
-    return Opacity(
-      opacity: enabled ? 1 : 0.5,
-      child: MouseRegion(
-        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() {
-          _hover = false;
-          _down = false;
-        }),
-        child: GestureDetector(
-          onTapDown: enabled ? (_) => setState(() => _down = true) : null,
-          onTapCancel: () => setState(() => _down = false),
-          onTapUp: (_) => setState(() => _down = false),
-          onTap: widget.onTap,
-          child: Container(
-            height: 28,
-            constraints: const BoxConstraints(minWidth: 110),
-            margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            alignment: Alignment.center,
-            decoration: decoration,
-            child: Text(widget.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                    fontSize: 13,
-                    color: primary ? Colors.white : _kText)),
-          ),
-        ),
-      ),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -976,7 +920,6 @@ class _BtnState extends State<_Btn> {
           _hover && enabled ? const Color(0xFFB5D3FF) : const Color(0xFFDEEAFF);
       fg = enabled ? const Color(0xFF3A7BFC) : const Color(0xFF8CB8FF);
     }
-    if (!_win) return _macButton(enabled);
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hover = true),

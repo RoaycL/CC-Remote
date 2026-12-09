@@ -31,7 +31,8 @@ pub(crate) async fn announce_quit() {
     };
     let id = Config::get_id();
     let _ = timeout(
-        Duration::from_millis(750),
+        // Cross-border API calls take 1-2 s; 750 ms usually lost the withdraw.
+        Duration::from_millis(2000),
         hbb_common::futures::future::join(
             withdraw_sessions(),
             hbb_common::futures::future::join_all(

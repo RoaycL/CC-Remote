@@ -30,7 +30,7 @@ pub(super) async fn clear_on_quit() {
     };
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(700));
+        .timeout(Duration::from_millis(1900));
     if config.server.scheme() == "http" {
         builder = builder.no_proxy();
     }

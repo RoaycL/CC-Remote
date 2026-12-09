@@ -566,14 +566,17 @@ class _PartnerCardState extends State<_PartnerCard> {
                   controller: _ctrl,
                   onSubmitted: (_) => _connect(),
                   style: MdText.body,
+                  textAlignVertical: TextAlignVertical.center,
                   decoration: InputDecoration(
                     hintText: tr('请输入设备 ID'),
                     hintStyle: MdText.itemDim.copyWith(fontSize: 13),
                     isDense: true,
                     filled: true,
                     fillColor: Colors.white,
-                    contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                    // The outline fills the 34 px box, level with 连接 (it
+                    // was drawn at the text's own height, ~28 px).
+                    constraints: const BoxConstraints.tightFor(height: 34),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10),
                     border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(6),
                         borderSide:
