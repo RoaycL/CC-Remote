@@ -80,8 +80,11 @@ Future<void> showMdUpdateDialog(BuildContext context) async {
 // release notes become a scrolling group; download progress is text plus the
 // title spinner (MdForm has no progress bar).
 
-String _plain(String s) =>
-    s.replaceAll('**', '').replaceAll('`', '').replaceAll(RegExp(r'\s+'), ' ').trim();
+String _plain(String s) => s
+    .replaceAll('**', '')
+    .replaceAll('`', '')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
 
 List<Map<String, Object?>> _notesRows(String? notes) {
   final rows = <Map<String, Object?>>[];
@@ -155,8 +158,8 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
     case MdUpdatePhase.downloading:
     case MdUpdatePhase.ready:
     case MdUpdatePhase.installing:
-      final ready = m.phase == MdUpdatePhase.ready ||
-          m.phase == MdUpdatePhase.installing;
+      final ready =
+          m.phase == MdUpdatePhase.ready || m.phase == MdUpdatePhase.installing;
       final total = m.totalBytes;
       final done = m.downloadedBytes;
       final pct = m.progress;
@@ -171,8 +174,7 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
                 : tr('正在下载…'),
             if (pct != null) '${(pct * 100).clamp(0, 100).floor()}%',
           ].join('  '),
-        if (m.phase == MdUpdatePhase.installing)
-          tr('正在安装更新，完成后会自动重启…'),
+        if (m.phase == MdUpdatePhase.installing) tr('正在安装更新，完成后会自动重启…'),
       ].join('\n');
       final String? warning = m.phase == MdUpdatePhase.ready
           ? [
@@ -206,8 +208,8 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
               button('close', tr('稍后再说'), cancel: true),
               // Only a click on the warned sheet consents to dropping the
               // sessions; otherwise the model re-checks and warns first.
-              button(m.hasActiveSessions ? 'installWarned' : 'install',
-                  tr('重启更新'),
+              button(
+                  m.hasActiveSessions ? 'installWarned' : 'install', tr('重启更新'),
                   primary: true),
             ],
           _ => const <Map<String, Object?>>[],
@@ -381,7 +383,13 @@ class _UpdateDialog extends StatelessWidget {
       case MdUpdatePhase.downloading:
       case MdUpdatePhase.ready:
       case MdUpdatePhase.installing:
-        if (!_win) return _NewVersion(m: m, onClose: close);
+        // Both platforms: once 立即更新 is pressed the dialog becomes the
+        // updater view (progress bar, then install and restart).
+        if (!_win &&
+            m.phase != MdUpdatePhase.downloading &&
+            m.phase != MdUpdatePhase.installing) {
+          return _NewVersion(m: m, onClose: close);
+        }
         return m.phase == MdUpdatePhase.downloading ||
                 m.phase == MdUpdatePhase.installing
             ? _WinUpdating(m: m, onClose: close)
@@ -649,7 +657,9 @@ class _NewVersion extends StatelessWidget {
         }
         return [
           _Btn(label: tr('稍后再说'), onTap: onClose),
-          _Btn(label: tr('立即更新'), onTap: () => unawaited(m.download())),
+          _Btn(
+              label: tr('立即更新'),
+              onTap: () => unawaited(_downloadAndInstall(m))),
         ];
       case MdUpdatePhase.downloading:
         return [
@@ -948,20 +958,20 @@ class _BtnState extends State<_Btn> {
   }
 }
 
+/// Download, then install straight away unless someone is connected — in
+/// that case stop at 「ready」 so the user sees the warning first.
+Future<void> _downloadAndInstall(MdUpdateModel m) async {
+  await m.download();
+  if (m.phase == MdUpdatePhase.ready && !m.hasActiveSessions) {
+    await m.installAndRestart();
+  }
+}
+
 /// Windows/Linux new-version dialog: one-step 「下载并重启更新」.
 class _WinNewVersion extends StatelessWidget {
   final MdUpdateModel m;
   final VoidCallback onClose;
   const _WinNewVersion({required this.m, required this.onClose});
-
-  /// Download, then install straight away unless someone is connected — in
-  /// that case stop at 「ready」 so the user sees the warning first.
-  Future<void> _downloadAndInstall() async {
-    await m.download();
-    if (m.phase == MdUpdatePhase.ready && !m.hasActiveSessions) {
-      await m.installAndRestart();
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -1002,7 +1012,7 @@ class _WinNewVersion extends StatelessWidget {
           _Btn(
               label: tr('下载并重启更新'),
               primary: true,
-              onTap: () => unawaited(_downloadAndInstall())),
+              onTap: () => unawaited(_downloadAndInstall(m))),
           _Btn(label: tr('稍后再说'), onTap: onClose),
         ];
       case MdUpdatePhase.downloading:
@@ -1094,11 +1104,13 @@ class _WinUpdating extends StatelessWidget {
             top: 10,
             right: 12,
             child: Row(children: [
-              _WinChrome(
-                  icon: Icons.remove_rounded,
-                  tooltip: tr('后台下载'),
-                  onTap: installing ? null : onClose),
-              const SizedBox(width: 4),
+              if (_win) ...[
+                _WinChrome(
+                    icon: Icons.remove_rounded,
+                    tooltip: tr('后台下载'),
+                    onTap: installing ? null : onClose),
+                const SizedBox(width: 4),
+              ],
               _WinChrome(
                   icon: Icons.close_rounded,
                   tooltip: tr('后台下载'),
