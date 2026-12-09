@@ -10096,7 +10096,8 @@ def patch_windows_native(overlay, brand):
         f"{runner}/flutter_window.cpp", "include the drag-to-send panel",
         '#include "flutter/generated_plugin_registrant.h"\n',
         '#include "flutter/generated_plugin_registrant.h"\n'
-        '#include "md_drag_overlay.h"\n',
+        '#include "md_drag_overlay.h"\n'
+        '#include <desktop_drop/desktop_drop_plugin.h>\n',
     )
     overlay.literal(
         cmake, "link shell32 and expose custom/windows headers",
@@ -10436,6 +10437,9 @@ def patch_windows_native(overlay, brand):
         '        registry->GetRegistrarForPlugin("TextureRgbaRendererPlugin"));\n'
         '    FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(\n'
         '        registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));\n'
+        '    // MyDesk: files dropped on a remote screen are sent to it (remote_drop.dart).\n'
+        '    DesktopDropPluginRegisterWithRegistrar(\n'
+        '        registry->GetRegistrarForPlugin("DesktopDropPlugin"));\n'
         f'    MdWinuiHost::AttachSessionWindow(flutter_view_controller, L"{name}");\n'
         '  });',
     )

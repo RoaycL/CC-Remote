@@ -11,9 +11,16 @@ final class MdDragOverlay: NSObject {
 
     struct Target { let conn: Int; let name: String }
 
+    /// Held for the life of the process: the handler below only keeps a
+    /// weak reference, and nothing else retains the channel object.
+    private static var channel: FlutterMethodChannel?
+
     static func register(_ registrar: FlutterPluginRegistrar) {
+        // Only the connection-manager process shows the panel.
+        guard CommandLine.arguments.dropFirst().first == "--cm" else { return }
         let channel = FlutterMethodChannel(name: "mydesk/drag_overlay",
                                            binaryMessenger: registrar.messenger)
+        Self.channel = channel
         channel.setMethodCallHandler { [weak channel] call, result in
             guard let channel = channel else { result(nil); return }
             switch call.method {
