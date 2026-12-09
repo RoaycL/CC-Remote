@@ -33,7 +33,12 @@ void _markSelfDisconnect(String deviceId) => bind.mainSetLocalOption(
 /// Session windows (separate engines) read the mark through the shared
 /// local config. Called from the upstream msgbox handler (custom/apply.py).
 bool mdSelfRequestedClose(String peerId, Object? text) {
-  if ((text != _closedByPeer && text != mdClosedByAccount) || peerId.isEmpty) {
+  // A host whose close reason was lost (older hosts over WebRTC) reads as a
+  // plain reset; right after our own request that is the same close.
+  if ((text != _closedByPeer &&
+          text != mdClosedByAccount &&
+          text != 'Reset by the peer') ||
+      peerId.isEmpty) {
     return false;
   }
   final mark = bind.mainGetLocalOption(key: _selfCloseKey).split('|');

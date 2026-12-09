@@ -6925,6 +6925,40 @@ def patch_md_setup_page(overlay):
                     old + "    windowManager.setResizable(false); // MYDESK_UI\n")
 
 
+def patch_webrtc_close_drain(overlay):
+    """The host ends a session with a CloseReason (「断开所有远控」: 已在同账号的其他
+    设备上断开, no retry) and then closes. Over WebRTC the close could beat the
+    data channel: the controller saw only 「Reset by the peer」, which retries,
+    so its window reconnected instead of closing (log 2026-12-09). Before the
+    host waits for the peer to close, everything written must be acknowledged."""
+    webrtc = "libs/hbb_common/src/webrtc.rs"
+    anchor = "    pub async fn close(&self) {\n        self.pc.close().await.ok();\n    }\n"
+    overlay.literal(webrtc, "WebRTC stream can wait for its writes to be acknowledged", anchor,
+                    "    /// MyDesk: wait (at most `limit`) until the peer has acknowledged\n"
+                    "    /// everything written, so a final message survives the close after it.\n"
+                    "    pub async fn drain(&self, limit: Duration) {\n"
+                    "        let Ok(dc) = self.detached_dc().await else {\n"
+                    "            return;\n"
+                    "        };\n"
+                    "        let _ = timeout(limit, async {\n"
+                    "            while dc.buffered_amount() > 0 {\n"
+                    "                tokio::time::sleep(Duration::from_millis(20)).await;\n"
+                    "            }\n"
+                    "        })\n"
+                    "        .await;\n"
+                    "    }\n\n" + anchor)
+    conn = "src/server/connection.rs"
+    anchor = ("async fn wait_for_peer_close(stream: &mut Stream, timeout: Duration) {\n"
+              "    let _ = time::timeout(timeout, async {\n")
+    overlay.literal(conn, "Deliver the CloseReason before closing a WebRTC session", anchor,
+                    "async fn wait_for_peer_close(stream: &mut Stream, timeout: Duration) {\n"
+                    "    // MyDesk: the CloseReason first (custom/apply.py patch_webrtc_close_drain).\n"
+                    "    if let Stream::WebRTC(webrtc) = &*stream {\n"
+                    "        webrtc.drain(timeout).await;\n"
+                    "    }\n"
+                    "    let _ = time::timeout(timeout, async {\n")
+
+
 def patch_resume_service_on_launch(overlay):
     """UU Remote: opening the main program is enough to be controllable
     (mdResumeServiceOnLaunch in flutter/lib/mydesk/settings/settings_model.dart)."""
@@ -12217,6 +12251,7 @@ def main():
         patch_windows_tray_preload(overlay)
         patch_windows_autostart(overlay)
         patch_resume_service_on_launch(overlay)
+        patch_webrtc_close_drain(overlay)
         patch_windows_silent_update(overlay)
         patch_windows_tray(overlay)
         patch_macos_quit_for_run(overlay)
