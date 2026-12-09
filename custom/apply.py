@@ -5039,6 +5039,11 @@ def patch_macos_native(overlay):
                (ROOT / "custom/macos/MdRemotePanel.swift").read_text() +
                (ROOT / "custom/macos/MdDragOverlay.swift").read_text() +
                "// MYDESK_NATIVE_END\n")
+    overlay.literal(
+        swift, "session windows get their own file-drop target",
+        '            DesktopDropPlugin.register(with: controller.registrar(forPlugin: "DesktopDropPlugin"))\n',
+        '            MdSessionDropTarget.register(controller) // MyDesk: desktop_drop attaches to the main window only\n',
+    )
     overlay.literal(swift, "MyDesk Touch ID framework", "import AVFoundation\n",
                     "import AVFoundation\nimport LocalAuthentication // MyDesk: 触控 ID\n")
     overlay.block(swift, "MyDesk native bridge",

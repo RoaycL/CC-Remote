@@ -128,6 +128,12 @@ final class MdRemoteChrome: NSVisualEffectView {
 
         override func mouseEntered(with event: NSEvent) { hovering = true }
         override func mouseExited(with event: NSEvent) { hovering = false }
+        // The tabs sit in the title bar, where a plain view (and its icon and
+        // label) lets the press drag the window and the click never arrives.
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            frame.contains(point) ? self : nil  // `point` is in the superview's coordinates
+        }
         override func mouseDown(with event: NSEvent) {}
         override func mouseUp(with event: NSEvent) {
             if bounds.contains(convert(event.locationInWindow, from: nil)) { onPress?() }

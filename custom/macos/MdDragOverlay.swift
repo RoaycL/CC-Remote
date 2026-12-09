@@ -577,3 +577,59 @@ final class MdDragOverlayButton: NSControl {
         }
     }
 }
+
+// MARK: - File drops on session windows
+
+/// desktop_drop's macOS plugin always attaches its drop view to the main
+/// window, whichever engine registers it, so files dropped on a remote
+/// screen (remote_drop.dart) never arrived. Same "desktop_drop" channel
+/// protocol, attached to the registering window's own Flutter view.
+final class MdSessionDropTarget: NSView {
+    static func register(_ controller: FlutterViewController) {
+        let registrar = controller.registrar(forPlugin: "DesktopDropPlugin")
+        let channel = FlutterMethodChannel(name: "desktop_drop",
+                                           binaryMessenger: registrar.messenger)
+        let target = MdSessionDropTarget(frame: controller.view.bounds, channel: channel)
+        target.autoresizingMask = [.width, .height]
+        controller.view.addSubview(target)
+    }
+
+    private let channel: FlutterMethodChannel
+
+    private init(frame: NSRect, channel: FlutterMethodChannel) {
+        self.channel = channel
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    // Like desktop_drop's own target: mouse events it gets go up the
+    // responder chain to the Flutter view underneath.
+
+    private func point(_ info: NSDraggingInfo) -> [CGFloat] {
+        let p = convert(info.draggingLocation, from: nil)
+        return [p.x, isFlipped ? p.y : bounds.height - p.y]
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        channel.invokeMethod("entered", arguments: point(sender))
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        channel.invokeMethod("updated", arguments: point(sender))
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        channel.invokeMethod("exited", arguments: nil)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        channel.invokeMethod("performOperation", arguments: urls.map(\.path))
+        return true
+    }
+}
