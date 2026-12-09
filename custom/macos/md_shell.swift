@@ -4100,6 +4100,7 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
     private let form = MdForm()
     private var tab = ""
     private static let width: CGFloat = 640
+    private static let generalHeightKey = "MdSettingsGeneralHeight"
 
     /// Only the engine that opened the window drives it while it shows.
     static func owned(by channel: FlutterMethodChannel) -> Bool {
@@ -4223,11 +4224,16 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
         let bottom = form.render(state["groups"] as? [[String: Any]] ?? [], lock: state["lock"] as? [String: Any],
                                  in: content, x: 20, y: 16, width: width - 40)
         let height = bottom + 10
-        // Same height on every tab (a short 常规 page used to shrink the
-        // window); longer pages scroll. A shorter page still fills the
-        // clip view, so it stays at the top rather than the bottom.
+        // Every tab uses the 常规 (first) page's height, remembered across
+        // launches; taller pages scroll, and a shorter page still fills the
+        // clip view so it stays at the top.
+        let defaults = UserDefaults.standard
+        if tab == tabs.first?["id"] as? String {
+            defaults.set(Double(height), forKey: Self.generalHeightKey)
+        }
+        let general = defaults.double(forKey: Self.generalHeightKey)
         let visible = window?.screen?.visibleFrame.height ?? 800
-        let target = max(min(580, visible - 120), 160)
+        let target = max(min(general > 0 ? CGFloat(general) : 520, visible - 120), 160)
         let resizing = resize || window?.isVisible != true
         let shown = resizing ? target : scroll.contentSize.height
         content.frame = NSRect(x: 0, y: 0, width: width, height: max(height, shown))
