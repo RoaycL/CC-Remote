@@ -1,4 +1,4 @@
-// Windows tray (custom/windows_tray.rs, UU Remote's menu): 安全锁定 and 检查更新
+// Windows and macOS tray (UU Remote's menu): 安全锁定 and 检查更新 (Windows)
 // arrive as `<scheme>md-tray/<action>` links, from a running window
 // (uni links) or as the link a fresh main window starts with.
 import 'dart:async';
@@ -16,7 +16,9 @@ import 'update.dart' show showMdCheckUpdate;
 /// [showWindow]: false for the link a fresh main window starts with (its
 /// startup shows the window). 检查更新 waits while the app is locked.
 bool mdHandleTrayLink(String? url, {bool showWindow = true}) {
-  if (!Platform.isWindows || url == null || !isAppUriLink(url)) return false;
+  if (!(Platform.isWindows || Platform.isMacOS) || url == null || !isAppUriLink(url)) {
+    return false;
+  }
   final uri = Uri.tryParse(url);
   if (uri == null || uri.host != 'md-tray') return false;
   if (uri.pathSegments.length != 1) return true;

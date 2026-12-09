@@ -4400,6 +4400,10 @@ UINT __stdcall CreateStartService(__in MSIHANDLE hInstall)"""
     if (MyCreateServiceW(svcName, szSvcDisplayName, svcBinary)) {""")
 
 
+HELP_URL = "https://github.com/RoaycL/CC-Remote/blob/mydesk/custom/HELP.md"
+ISSUES_URL = "https://github.com/RoaycL/CC-Remote/issues"
+
+
 def patch_windows_tray(overlay):
     """UU Remote's tray on Windows: 显示主界面 / 安全锁定 / 检查更新 / 退出.
     退出 stops the service for this run instead of removing it
@@ -4466,8 +4470,68 @@ def patch_windows_tray(overlay):
     ).replace(
         '    #[cfg(not(windows))]\n    let quit_i', '    #[cfg(not(any(windows, target_os = "macos")))]\n    let quit_i', 1)
     assert mac_menu.count('target_os = "macos"') == 2
-    overlay.literal(tray, "UU tray menu on Windows and macOS", old_menu, mac_menu,
-                    previous=uu_menu)
+    # UU Mac's status menu: 显示主界面 / 安全锁定 / 帮助与反馈 ▸ / ─ / 退出 ⌘Q.
+    uu_mac_menu = (
+        '    // MYDESK_UI: UU Remote\'s tray on Windows and macOS; 退出 ends this run only.\n'
+        '    #[cfg(any(windows, target_os = "macos"))]\n'
+        '    let quit_i = if !hide_stop_service {\n'
+        '        #[cfg(target_os = "macos")]\n'
+        '        let accelerator = Some(tray_icon::menu::accelerator::Accelerator::new(\n'
+        '            Some(tray_icon::menu::accelerator::Modifiers::SUPER),\n'
+        '            tray_icon::menu::accelerator::Code::KeyQ,\n'
+        '        ));\n'
+        '        #[cfg(windows)]\n'
+        '        let accelerator = None;\n'
+        '        Some(MenuItem::new(translate("Quit".to_owned()), true, accelerator))\n'
+        '    } else {\n'
+        '        None\n'
+        '    };\n'
+        '    #[cfg(not(any(windows, target_os = "macos")))]\n'
+        '    let quit_i = if !hide_stop_service {\n'
+        '        Some(MenuItem::new(translate("Stop service".to_owned()), true, None))\n'
+        '    } else {\n'
+        '        None\n'
+        '    };\n'
+        '    #[cfg(any(windows, target_os = "macos"))]\n'
+        '    let open_i = MenuItem::new(translate("Show main window".to_owned()), true, None);\n'
+        '    #[cfg(not(any(windows, target_os = "macos")))]\n'
+        '    let open_i = MenuItem::new(translate("Open".to_owned()), true, None);\n'
+        '    #[cfg(any(windows, target_os = "macos"))]\n'
+        '    let lock_i = MenuItem::new(translate("Lock now".to_owned()), true, None);\n'
+        '    #[cfg(windows)]\n'
+        '    let update_i = MenuItem::new(translate("Check for updates".to_owned()), true, None);\n'
+        '    #[cfg(target_os = "macos")]\n'
+        '    let guide_i = MenuItem::new(translate("User guide".to_owned()), true, None);\n'
+        '    #[cfg(target_os = "macos")]\n'
+        '    let feedback_i = MenuItem::new(translate("Report a problem".to_owned()), true, None);\n'
+        '    #[cfg(any(windows, target_os = "macos"))]\n'
+        '    {\n'
+        '        #[cfg(windows)]\n'
+        '        tray_menu.append_items(&[&open_i, &lock_i, &update_i]).ok();\n'
+        '        #[cfg(target_os = "macos")]\n'
+        '        {\n'
+        '            tray_menu.append_items(&[&open_i, &lock_i]).ok();\n'
+        '            if let Ok(help) = tray_icon::menu::Submenu::with_items(\n'
+        '                translate("Help and feedback".to_owned()),\n'
+        '                true,\n'
+        '                &[&guide_i, &feedback_i],\n'
+        '            ) {\n'
+        '                tray_menu.append(&help).ok();\n'
+        '            }\n'
+        '        }\n'
+        '        if let Some(quit_i) = &quit_i {\n'
+        '            let separator = tray_icon::menu::PredefinedMenuItem::separator();\n'
+        '            tray_menu.append_items(&[&separator, quit_i]).ok();\n'
+        '        }\n'
+        '    }\n'
+        '    #[cfg(not(any(windows, target_os = "macos")))]\n'
+        '    if let Some(quit_i) = &quit_i {\n'
+        '        tray_menu.append_items(&[&open_i, quit_i]).ok();\n'
+        '    } else {\n'
+        '        tray_menu.append_items(&[&open_i]).ok();\n'
+        '    }\n')
+    overlay.literal(tray, "UU tray menu on Windows and macOS", old_menu, uu_mac_menu,
+                    previous=(uu_menu, mac_menu))
     old_quit = (
         '                    if !crate::platform::uninstall_service(false, false) {\n'
         '                        *control_flow = ControlFlow::Exit;\n'
@@ -4504,7 +4568,34 @@ def patch_windows_tray(overlay):
         '                crate::platform::windows::md_tray::send_action("lock");\n'
         '            } else if event.id == update_i.id() {\n'
         '                crate::platform::windows::md_tray::send_action("update");\n'
-        '            }\n')
+        '            }\n'
+        '            // MyDesk: 安全锁定 goes to the main window like on Windows\n'
+        '            // (tray_link.dart); 帮助与反馈 opens the pages in the browser.\n'
+        '            #[cfg(target_os = "macos")]\n'
+        '            if event.id == lock_i.id() {\n'
+        '                let url = format!("{}md-tray/lock", crate::get_uri_prefix());\n'
+        '                std::thread::spawn(move || crate::handle_url_scheme(url));\n'
+        '            } else if event.id == guide_i.id() || event.id == feedback_i.id() {\n'
+        '                let url = if event.id == guide_i.id() {\n'
+        f'                    "{HELP_URL}"\n'
+        '                } else {\n'
+        f'                    "{ISSUES_URL}"\n'
+        '                };\n'
+        '                let _ = std::process::Command::new("open").arg(url).spawn();\n'
+        '            }\n',
+        previous=(
+        '                } else if event.id == open_i.id() {\n'
+        '                    open_func();\n'
+        '                }\n'
+        '            } else if event.id == open_i.id() {\n'
+        '                open_func();\n'
+        '            }\n'
+        '            #[cfg(windows)]\n'
+        '            if event.id == lock_i.id() {\n'
+        '                crate::platform::windows::md_tray::send_action("lock");\n'
+        '            } else if event.id == update_i.id() {\n'
+        '                crate::platform::windows::md_tray::send_action("update");\n'
+        '            }\n'))
     core = "src/core_main.rs"
     anchor = ("        #[cfg(target_os = \"windows\")]\n"
               "        let should_check_start_tray = crate::platform::is_self_service_running()\n")
@@ -4576,9 +4667,13 @@ def patch_windows_tray(overlay):
                     '\n                && crate::platform::is_cur_exe_the_installed();')
     for path, rows in (
         ("src/lang/cn.rs", ('("Show main window", "显示主界面"),', '("Lock now", "安全锁定"),',
-                            '("Check for updates", "检查更新"),')),
+                            '("Check for updates", "检查更新"),',
+                            '("Help and feedback", "帮助与反馈"),', '("User guide", "使用帮助"),',
+                            '("Report a problem", "问题反馈"),')),
         ("src/lang/tw.rs", ('("Show main window", "顯示主介面"),', '("Lock now", "安全鎖定"),',
-                            '("Check for updates", "檢查更新"),')),
+                            '("Check for updates", "檢查更新"),',
+                            '("Help and feedback", "說明與回饋"),', '("User guide", "使用說明"),',
+                            '("Report a problem", "問題回饋"),')),
     ):
         stop = '("Stop service", "停止服务"),' if path.endswith("cn.rs") else '("Stop service", "停止服務"),'
         overlay.literal(path, "UU tray menu strings", "        " + stop + "\n",
