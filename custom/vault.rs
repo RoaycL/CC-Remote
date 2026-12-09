@@ -62,6 +62,14 @@ impl VaultKey {
     pub fn as_bytes(&self) -> &[u8] {
         &self.0 .0
     }
+
+    /// A public fingerprint of the key (keyed BLAKE2b, 128 bits): lets a device
+    /// see that the vault was reset under it without revealing the key.
+    pub fn id(&self) -> String {
+        let digest = generichash::hash(self.as_bytes(), Some(16), Some(b"ccvault-v1-key-id"))
+            .expect("BLAKE2b with valid sizes");
+        B64.encode(digest.as_ref())
+    }
 }
 
 fn seal(key: &aead::Key, context: &[u8], plain: &[u8]) -> String {
@@ -101,6 +109,7 @@ pub struct Header {
     pub mem: u32,
     pub salt: String,
     pub wrapped_key: String,
+    pub key_id: String,
 }
 
 fn passphrase_key(passphrase: &str, salt: &argon::Salt, ops: u32, mem: u32) -> ResultType<aead::Key> {
@@ -134,6 +143,7 @@ pub fn wrap(account: &str, key: &VaultKey, passphrase: &str) -> ResultType<Heade
         mem: MEM,
         salt: B64.encode(salt.0),
         wrapped_key: seal(&kek, &context("wrap", account, ""), key.as_bytes()),
+        key_id: key.id(),
     })
 }
 
@@ -151,7 +161,11 @@ pub fn unwrap(account: &str, header: &Header, passphrase: &str) -> ResultType<Va
     let salt = argon::Salt::from_slice(&B64.decode(&header.salt)?)
         .ok_or_else(|| anyhow!("bad salt"))?;
     let kek = passphrase_key(passphrase, &salt, header.ops, header.mem)?;
-    VaultKey::from_bytes(&open(&kek, &context("wrap", account, ""), &header.wrapped_key)?)
+    let key = VaultKey::from_bytes(&open(&kek, &context("wrap", account, ""), &header.wrapped_key)?)?;
+    if key.id() != header.key_id {
+        bail!("vault key does not match its header");
+    }
+    Ok(key)
 }
 
 // ---- Items ----
@@ -297,6 +311,8 @@ mod tests {
         let key = VaultKey::generate();
         let header = wrap("alice", &key, "correct horse").unwrap();
         assert_eq!(unwrap("alice", &header, "correct horse").unwrap().as_bytes(), key.as_bytes());
+        assert_eq!(header.key_id, key.id());
+        assert_ne!(key.id(), VaultKey::generate().id());
         assert!(unwrap("alice", &header, "wrong horse!").is_err());
         // Bound to the account.
         assert!(unwrap("bob", &header, "correct horse").is_err());
@@ -357,4 +373,8 @@ mod tests {
         let answer = approve("alice", &VaultKey::generate(), &fake.request).unwrap();
         assert!(real.finish("alice", &answer).is_err());
     }
+}
+
+pub mod client {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/vault_client.rs"));
 }

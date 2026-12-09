@@ -6983,6 +6983,9 @@ def patch_vault(overlay):
                     "# ml-kem accepts it; 0.2.0-rc.10 and later need Rust 1.81.\n"
                     'hybrid-array = "=0.2.0-rc.9"\n', count=1,
                     previous=anchor + 'ml-kem = "=0.2.3"\n')
+    anchor = "[target.'cfg(target_os = \"macos\")'.dependencies]\nobjc = \"0.2\"\n"
+    overlay.literal("Cargo.toml", "Keychain for the vault key", anchor,
+                    anchor + 'security-framework = "2.10"\n')
     anchor = "pub mod common;\n"
     overlay.literal("src/lib.rs", "MyDesk vault module", anchor,
                     anchor + "mod md_vault {\n"
