@@ -539,8 +539,12 @@ class MdSettings extends ChangeNotifier {
     if (!tempPasswordLengths.contains(n)) {
       throw ArgumentError.value(n, 'n', 'Expected 6, 8 or 10');
     }
+    final changed = tempPasswordLength != n;
     await _write(temporaryPasswordLengthKey, () async {
       await gFFI.serverModel.setTemporaryPasswordLength(n.toString());
+      // A new code of the new length right away, like the old UI did; the
+      // 开始协助 page shows it without a manual refresh.
+      if (changed) await bind.mainUpdateTemporaryPassword();
       await gFFI.serverModel.updatePasswordModel();
     });
   }
