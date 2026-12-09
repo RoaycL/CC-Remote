@@ -112,6 +112,23 @@ def changelog_history(version):
     return [history[key] for key in sorted(history, reverse=True)[:HISTORY_LIMIT]]
 
 
+def unpublished_notes(version, previous_tag):
+    """The release page also lists the CHANGELOG builds between the previous
+    published release and this one (builds whose CI never published), so a
+    reader going from release to release sees every change. latest.json keeps
+    only this build's notes: the updater shows its own history."""
+    previous = tagged_version(previous_tag) if previous_tag else None
+    if not previous:
+        return ""
+    low, high = version_key(previous), version_key(version)
+    parts = [
+        f"### {entry['version']}（未单独发布）\n\n{entry['notes']}"
+        for entry in changelog_history(version)
+        if low < version_key(entry["version"]) < high
+    ]
+    return "\n\n".join(parts)
+
+
 def stage_assets(version, artifacts, output, notes):
     stem = version.replace("+", "-")
     assets = {}
@@ -183,7 +200,9 @@ def publish(artifacts, output):
     notes = changelog_notes(version, previous)
     stage_assets(version, artifacts, output, notes)
     notes_file = output.parent / "notes.md"
-    notes_file.write_text(notes + "\n", encoding="utf-8")
+    skipped = unpublished_notes(version, previous)
+    page = f"{notes}\n\n{skipped}" if skipped else notes
+    notes_file.write_text(page + "\n", encoding="utf-8")
     names = [
         pattern.format(stem=version.replace("+", "-")) + suffix
         for pattern in (*ASSETS.values(), SETUP_ASSET) for suffix in ("", ".sha256")
