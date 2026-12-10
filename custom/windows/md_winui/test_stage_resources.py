@@ -2,9 +2,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-from stage_resources import verify_pri
+from stage_resources import (
+    framework_winrt_classes, verify_pri, verify_winrt_manifest, write_winrt_manifest,
+)
 
 
 THEME_PATH = "Microsoft.UI.Xaml/Themes/themeresources.xbf"
@@ -76,3 +79,46 @@ class WinUIResourceTests(unittest.TestCase):
             theme.unlink()
             with self.assertRaisesRegex(ValueError, "Missing or empty framework XBF"):
                 verify_pri(self.makepri, self.output, archive, self.xml)
+
+
+class WinUIActivationTests(unittest.TestCase):
+    def test_registers_all_framework_classes_for_shipped_dlls(self):
+        output = Path(self.enterContext(TemporaryDirectory()))
+        manifest = ET.fromstring(r"""
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+    <Extensions>
+        <Extension Category="windows.activatableClass.inProcessServer">
+            <InProcessServer>
+                <Path>.\dcompi.dll</Path>
+                <ActivatableClass ActivatableClassId="Microsoft.UI.Composition.CompositionEasingFunction" ThreadingModel="both"/>
+                <ActivatableClass ActivatableClassId="Microsoft.UI.Composition.Compositor" ThreadingModel="both"/>
+            </InProcessServer>
+        </Extension>
+        <Extension Category="windows.activatableClass.inProcessServer">
+            <InProcessServer>
+                <Path>Microsoft.UI.Xaml.dll</Path>
+                <ActivatableClass ActivatableClassId="Microsoft.UI.Xaml.Hosting.DesktopWindowXamlSource" ThreadingModel="STA"/>
+            </InProcessServer>
+        </Extension>
+        <Extension Category="windows.activatableClass.inProcessServer">
+            <InProcessServer>
+                <Path>Optional.dll</Path>
+                <ActivatableClass ActivatableClassId="Test.Optional" ThreadingModel="both"/>
+            </InProcessServer>
+        </Extension>
+    </Extensions>
+</Package>
+""")
+        for dll in ("dcompi.dll", "Microsoft.UI.Xaml.dll"):
+            (output / dll).touch()
+
+        classes = framework_winrt_classes(manifest, output)
+        path = output / "runner.manifest"
+        write_winrt_manifest(classes, path)
+        written = path.read_text(encoding="utf-8")
+        self.assertNotIn("Optional.dll", written)
+        verify_winrt_manifest(path, classes)
+
+        path.write_text(written.replace("Microsoft.UI.Composition.Compositor", "Test.Other"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, r"Microsoft\.UI\.Composition\.Compositor \(dcompi\.dll"):
+            verify_winrt_manifest(path, classes)

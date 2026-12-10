@@ -1,7 +1,9 @@
-"""Stage and verify the unpackaged runner's WinUI resource index."""
+"""Stage the unpackaged runner's WinUI resources and WinRT registrations."""
 
 from hashlib import file_digest
-from pathlib import Path
+import os
+from pathlib import Path, PureWindowsPath
+from shutil import which
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -17,6 +19,12 @@ RUNTIME_DLLS = (
     "Microsoft.WindowsAppRuntime.dll",
     "MRM.dll",
 )
+ASSEMBLY_NS = "urn:schemas-microsoft-com:asm.v1"
+WINRT_NS = "urn:schemas-microsoft-com:winrt.v1"
+REQUIRED_WINRT_CLASSES = {
+    "Microsoft.UI.Composition.CompositionEasingFunction",
+    "Microsoft.UI.Xaml.Hosting.DesktopWindowXamlSource",
+}
 
 
 def framework_package(sdk: Path, platform: str) -> Path:
@@ -112,14 +120,82 @@ def verify_pri(makepri: Path, output: Path, archive: ZipFile, xml: Path) -> None
           f"{len(xbf_paths)} loose framework XBF files")
 
 
-def main(mode: str, dll: str, platform: str) -> None:
+def framework_winrt_classes(manifest: ET.Element, output: Path) -> dict[PureWindowsPath, set[tuple[str, str]]]:
+    classes = {}
+    for extension in manifest.iterfind(".//{*}Extension"):
+        if extension.get("Category") != "windows.activatableClass.inProcessServer":
+            continue
+        for server in extension.findall("{*}InProcessServer"):
+            dll = PureWindowsPath(server.findtext("{*}Path", "").strip())
+            if dll.suffix.lower() != ".dll" or not output.joinpath(*dll.parts).is_file():
+                continue
+            classes.setdefault(dll, set()).update(
+                (entry.attrib["ActivatableClassId"], entry.attrib["ThreadingModel"])
+                for entry in server.findall("{*}ActivatableClass")
+            )
+    missing = REQUIRED_WINRT_CLASSES - {name for entries in classes.values() for name, _ in entries}
+    if missing:
+        raise ValueError(f"Missing WinRT classes in the staged SDK: {', '.join(sorted(missing))}")
+    return classes
+
+
+def write_winrt_manifest(classes: dict[PureWindowsPath, set[tuple[str, str]]], path: Path) -> None:
+    assembly = ET.Element("assembly", xmlns=ASSEMBLY_NS, manifestVersion="1.0")
+    for dll, entries in sorted(classes.items()):
+        file = ET.SubElement(assembly, "file", name=str(dll))
+        for name, threading in sorted(entries):
+            ET.SubElement(file, "activatableClass", xmlns=WINRT_NS,
+                          name=name, threadingModel=threading)
+    ET.ElementTree(assembly).write(path, encoding="utf-8", xml_declaration=True)
+
+
+def verify_winrt_manifest(path: Path, classes: dict[PureWindowsPath, set[tuple[str, str]]]) -> None:
+    registered = {
+        (PureWindowsPath(file.attrib["name"]), entry.attrib["name"], entry.attrib["threadingModel"].lower())
+        for file in ET.parse(path).getroot().findall(f"{{{ASSEMBLY_NS}}}file")
+        for entry in file.findall(f"{{{WINRT_NS}}}activatableClass")
+    }
+    expected = {(dll, name, threading.lower()) for dll, entries in classes.items()
+                for name, threading in entries}
+    missing = expected - registered
+    if missing:
+        dll, name, threading = min(missing)
+        raise ValueError(f"{len(missing)} SDK WinRT registrations missing from the executable manifest, "
+                         f"including {name} ({dll}, {threading})")
+    print(f"Verified {len(expected)} SDK WinRT class registrations in the executable manifest")
+
+
+def embed_winrt_manifest(exe: Path, classes: dict[PureWindowsPath, set[tuple[str, str]]],
+                         temporary: Path) -> None:
+    mt = which("mt.exe")
+    if mt is None:
+        sdk_bin = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10/bin"
+        mt = max(sdk_bin.glob("10.*/x64/mt.exe"),
+                 key=lambda path: tuple(map(int, path.parts[-3].split("."))), default=None)
+    if mt is None:
+        raise ValueError("Windows SDK manifest tool (mt.exe) not found")
+
+    fragment = temporary / "winrt.manifest"
+    original = temporary / "runner.manifest"
+    embedded = temporary / "embedded.manifest"
+    resource = f"{exe};#1"
+    write_winrt_manifest(classes, fragment)
+    subprocess.run([mt, "-nologo", f"-inputresource:{resource}", f"-out:{original}"], check=True)
+    subprocess.run([mt, "-nologo", "-manifest", original, fragment,
+                    f"-outputresource:{resource}"], check=True)
+    subprocess.run([mt, "-nologo", f"-inputresource:{resource}", f"-out:{embedded}"], check=True)
+    verify_winrt_manifest(embedded, classes)
+
+
+def main(mode: str, binary: str, platform: str) -> None:
     sdk = package_directory("Microsoft.WindowsAppSDK")
     tools = package_directory("Microsoft.Windows.SDK.BuildTools")
     makepri_paths = [file for file in tools.rglob("makepri.exe") if file.parent.name == "x64"]
     if len(makepri_paths) != 1:
         raise ValueError(f"Expected one x64 MakePri.exe in {tools}, found {makepri_paths}")
     makepri = makepri_paths[0]
-    output = Path(dll).resolve().parent
+    binary_path = Path(binary).resolve()
+    output = binary_path.parent
     package = (stage_resources(sdk, output, platform) if mode == "build"
                else framework_package(sdk, platform))
     with TemporaryDirectory(prefix="md-winui-pri-") as temporary, ZipFile(package) as archive:
@@ -128,9 +204,14 @@ def main(mode: str, dll: str, platform: str) -> None:
             verify_framework_file(archive, files[name.lower()], output / name)
         verify_pri(makepri, output, archive, Path(temporary) / "staged.xml")
         print(f"Verified runtime DLLs from {sdk.name}/{package.name}")
+        if mode == "package":
+            manifest = ET.fromstring(archive.read(files["appxmanifest.xml"]))
+            classes = framework_winrt_classes(manifest, output)
+            embed_winrt_manifest(binary_path, classes, Path(temporary))
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or sys.argv[1] not in ("build", "verify"):
-        raise SystemExit("Usage: stage_resources.py <build|verify> <md_winui.dll> <platform>")
+    if len(sys.argv) != 4 or sys.argv[1] not in ("build", "verify", "package"):
+        raise SystemExit("Usage: stage_resources.py <build|verify> <md_winui.dll> <platform>\n"
+                         "       stage_resources.py package <runner.exe> <platform>")
     main(*sys.argv[1:])

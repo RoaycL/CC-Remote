@@ -3,6 +3,8 @@
 #include <cwchar>
 #include <delayimp.h>
 #include <iterator>
+#include <roapi.h>
+#include <winrt/Microsoft.UI.Composition.h>
 #include <winrt/Microsoft.Windows.ApplicationModel.Resources.h>
 
 #define MD_WINUI_EXPORTS
@@ -13,6 +15,8 @@
 #include "md_winui.h"
 #include "md_winui_internal.h"
 #include "resource.h"
+
+#pragma comment(lib, "runtimeobject.lib")
 
 namespace {
 
@@ -91,11 +95,7 @@ struct IslandLayout {
 struct WinuiState {
   HMODULE dll_module = nullptr;
 
-  HANDLE act_ctx = INVALID_HANDLE_VALUE;
-  ULONG_PTR act_ctx_cookie = 0;
-  bool act_ctx_active = false;
-
-  bool com_initialized = false;
+  bool apartment_initialized = false;
   bool initialized = false;
   bool shell_failed = false;
   const char* shell_step = "WinUI initialization";
@@ -351,6 +351,24 @@ void BeginAttachStep(const char* step) {
   LogDebug(step);
 }
 
+bool InitializeShellIsland(MUXH::DesktopWindowXamlSource& source,
+                           winrt::Microsoft::UI::WindowId host_id,
+                           const char* construct_step,
+                           const char* initialize_step) {
+  try {
+    BeginAttachStep(construct_step);
+    source = MUXH::DesktopWindowXamlSource();
+    BeginAttachStep(initialize_step);
+    source.Initialize(host_id);
+    return !g_state.shell_failed;
+  } catch (const winrt::hresult_error& e) {
+    FailShell("WinUI island attachment failed", e.code());
+  } catch (...) {
+    FailShell("WinUI island attachment threw an unexpected exception", E_FAIL);
+  }
+  return false;
+}
+
 void EmitEvent(const char* event_name, std::string_view json_payload) {
   if (!g_state.event_cb || !event_name) {
     return;
@@ -434,58 +452,11 @@ void BeginHostWindowDrag(MUXI::PointerRoutedEventArgs const& args) {
   }
 }
 
-void TryActivateDllManifest() {
-  if (g_state.act_ctx_active || !g_state.dll_module) {
-    return;
-  }
-
-  ACTCTXW ctx{};
-  ctx.cbSize = sizeof(ctx);
-  ctx.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
-  ctx.hModule = g_state.dll_module;
-  ctx.lpResourceName = ISOLATIONAWARE_MANIFEST_RESOURCE_ID;
-
-  HANDLE handle = CreateActCtxW(&ctx);
-  if (handle == INVALID_HANDLE_VALUE) {
-    wchar_t module_path[MAX_PATH] = {};
-    DWORD len = GetModuleFileNameW(g_state.dll_module, module_path, MAX_PATH);
-    if (len > 0 && len < MAX_PATH) {
-      std::wstring manifest_path(module_path, len);
-      manifest_path += L".manifest";
-      if (GetFileAttributesW(manifest_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        ACTCTXW file_ctx{};
-        file_ctx.cbSize = sizeof(file_ctx);
-        file_ctx.lpSource = manifest_path.c_str();
-        handle = CreateActCtxW(&file_ctx);
-      }
-    }
-  }
-
-  if (handle == INVALID_HANDLE_VALUE) {
-    return;
-  }
-
-  ULONG_PTR cookie = 0;
-  if (ActivateActCtx(handle, &cookie)) {
-    g_state.act_ctx = handle;
-    g_state.act_ctx_cookie = cookie;
-    g_state.act_ctx_active = true;
-    LogDebug("Activated DLL SxS manifest context.");
-  } else {
-    ReleaseActCtx(handle);
-  }
-}
-
-void DeactivateDllManifest() {
-  if (g_state.act_ctx_active) {
-    DeactivateActCtx(0, g_state.act_ctx_cookie);
-    g_state.act_ctx_active = false;
-    g_state.act_ctx_cookie = 0;
-  }
-  if (g_state.act_ctx != INVALID_HANDLE_VALUE) {
-    ReleaseActCtx(g_state.act_ctx);
-    g_state.act_ctx = INVALID_HANDLE_VALUE;
-  }
+void RequireActivationFactory(const wchar_t* class_name, REFIID iid) {
+  const winrt::hstring name(class_name);
+  winrt::com_ptr<::IUnknown> factory;
+  winrt::check_hresult(::RoGetActivationFactory(
+      static_cast<HSTRING>(winrt::get_abi(name)), iid, factory.put_void()));
 }
 
 void RequireWinuiPri() {
@@ -2860,12 +2831,9 @@ static int InitializeWinui() {
       g_state.shell_failed = true;
       return 0;
     }
-    step = "manifest";
-    TryActivateDllManifest();
-    step = "CoInitializeEx";
-    HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    winrt::check_hresult(hr);
-    g_state.com_initialized = true;
+    step = "initialize the WinRT STA";
+    winrt::init_apartment(winrt::apartment_type::single_threaded);
+    g_state.apartment_initialized = true;
     step = "MRT default PRI";
     RequireWinuiPri();
     // Dispatcher and XAML callbacks can outlive asynchronous queue shutdown.
@@ -2878,56 +2846,39 @@ static int InitializeWinui() {
     (void)pinned_module;
 
     g_state.lifetime = std::make_shared<std::atomic<bool>>(true);
-    step = "DispatcherQueueController";
-    // Some Windows builds (26300+) fail here with E_INVALIDARG: already when
-    // asking for the thread's queue, or when creating one. Try each way in
-    // turn and log what each one said; when neither works, fall back to the
-    // Flutter UI (see below).
-    auto log_hr = [](const char* what, winrt::hresult_error const& e) {
-      char buf[200];
-      std::snprintf(buf, sizeof(buf), "%s failed (hr=0x%08X); trying the next way.",
-                    what, static_cast<unsigned>(e.code().value));
-      LogDebug(buf);
-    };
+    step = "Microsoft.UI.Dispatching.DispatcherQueue::GetForCurrentThread";
+    LogDebug(step);
     try {
       g_state.dispatcher_queue = MUD::DispatcherQueue::GetForCurrentThread();
-    } catch (winrt::hresult_error const& e) {
-      log_hr("DispatcherQueue::GetForCurrentThread", e);
-      g_state.dispatcher_queue = nullptr;
+    } catch (const winrt::hresult_error& e) {
+      LogHresult(step, e.code());
     }
-    if (g_state.dispatcher_queue) {
-      LogDebug("Reusing the existing dispatcher queue on this thread.");
-    } else {
-      try {
-        g_state.dispatcher_controller =
-            MUD::DispatcherQueueController::CreateOnCurrentThread();
+    if (!g_state.dispatcher_queue) {
+      step = "Microsoft.UI.Dispatching.DispatcherQueueController::CreateOnCurrentThread";
+      LogDebug(step);
+      g_state.dispatcher_controller =
+          MUD::DispatcherQueueController::CreateOnCurrentThread();
+      if (g_state.dispatcher_controller) {
         g_state.dispatcher_queue = g_state.dispatcher_controller.DispatcherQueue();
-      } catch (winrt::hresult_error const& e) {
-        log_hr("DispatcherQueueController::CreateOnCurrentThread", e);
-        g_state.dispatcher_controller = nullptr;
-        g_state.dispatcher_queue = nullptr;
       }
     }
-    try {
-      // Diagnostics only: whether the system (inbox) queue exists here.
-      const bool inbox = winrt::Windows::System::DispatcherQueue::GetForCurrentThread() != nullptr;
-      LogDebug(inbox ? "This thread already has a system dispatcher queue."
-                     : "This thread has no system dispatcher queue.");
-    } catch (...) {
-    }
-    // Without a queue of our own, WindowsXamlManager crashes inside
-    // Microsoft.UI.Xaml.dll on those builds (access violation, the process
-    // dies before it can fall back). Give up here so the Flutter UI is used.
-    if (!g_state.dispatcher_queue) winrt::throw_hresult(E_INVALIDARG);
+    if (!g_state.dispatcher_queue) winrt::throw_hresult(E_UNEXPECTED);
+    LogDebug("Microsoft.UI.Dispatching.DispatcherQueue ready.");
+
+    // Establish the XAML hosting context before constructing the Application.
+    step = "WindowsXamlManager::InitializeForCurrentThread";
+    LogDebug(step);
+    g_state.xaml_manager = MUXH::WindowsXamlManager::InitializeForCurrentThread();
+    if (!g_state.xaml_manager) winrt::throw_hresult(E_FAIL);
 
     step = "Application";
-    if (!MUX::Application::Current()) {
-      g_state.app = winrt::make_self<MdXamlApplication>();
-    }
-    step = "WindowsXamlManager";
-    g_state.xaml_manager = MUXH::WindowsXamlManager::InitializeForCurrentThread();
+    LogDebug(step);
     auto app = MUX::Application::Current();
-    if (!app || !g_state.xaml_manager) winrt::throw_hresult(E_FAIL);
+    if (!app) {
+      g_state.app = winrt::make_self<MdXamlApplication>();
+      app = MUX::Application::Current();
+    }
+    if (!app) winrt::throw_hresult(E_FAIL);
     step = "Application.XamlMetadataProvider";
     (void)app.as<MUXM::IXamlMetadataProvider>();
     step = "Application.UnhandledException registration";
@@ -2969,6 +2920,18 @@ static int InitializeWinui() {
     step = "ContentPreTranslate";
     ResolveContentPreTranslate();
     if (g_state.shell_failed) return 0;
+    // XAML calls RoGetActivationFactory directly while constructing an island.
+    step = "RoGetActivationFactory for Microsoft.UI.Composition.CompositionEasingFunction";
+    LogDebug(step);
+    RequireActivationFactory(
+        L"Microsoft.UI.Composition.CompositionEasingFunction",
+        winrt::guid_of<
+            winrt::Microsoft::UI::Composition::ICompositionEasingFunctionStatics>());
+    step = "RoGetActivationFactory for Microsoft.UI.Xaml.Hosting.DesktopWindowXamlSource";
+    LogDebug(step);
+    RequireActivationFactory(
+        L"Microsoft.UI.Xaml.Hosting.DesktopWindowXamlSource",
+        __uuidof(IActivationFactory));
     g_state.initialized = true;
     LogDebug("Initialized WinUI 3 runtime (W1).");
     return 1;
@@ -2997,21 +2960,27 @@ static HWND AttachShell(HWND host) {
       FailShell("md_winui_attach could not start", E_ABORT);
       return nullptr;
     }
+    BeginAttachStep("verify WinUI island thread");
+    if (!g_state.dispatcher_queue || !g_state.xaml_manager) {
+      winrt::throw_hresult(E_UNEXPECTED);
+    }
+    if (!g_state.dispatcher_queue.HasThreadAccess() ||
+        GetWindowThreadProcessId(host, nullptr) != GetCurrentThreadId()) {
+      winrt::throw_hresult(RPC_E_WRONG_THREAD);
+    }
     DetachIslands();
     g_state.session_windows.clear();
     BeginAttachStep("GetWindowIdFromWindow for the Flutter host");
-    if (GetWindowThreadProcessId(host, nullptr) != GetCurrentThreadId()) {
-      winrt::throw_hresult(E_INVALIDARG);
-    }
     winrt::Microsoft::UI::WindowId host_id =
         winrt::Microsoft::UI::GetWindowIdFromWindow(host);
 
     // 1. Create and populate Sidebar island.
-    BeginAttachStep("Sidebar DesktopWindowXamlSource construction");
     auto& sidebar_source = g_state.sidebar_source;
-    sidebar_source = MUXH::DesktopWindowXamlSource();
-    BeginAttachStep("Sidebar DesktopWindowXamlSource::Initialize");
-    sidebar_source.Initialize(host_id);
+    if (!InitializeShellIsland(sidebar_source, host_id,
+                               "Sidebar DesktopWindowXamlSource construction",
+                               "Sidebar DesktopWindowXamlSource::Initialize")) {
+      return nullptr;
+    }
 
     BeginAttachStep("load Sidebar.xaml");
     auto sidebar_fe = LoadShellXaml(IDR_SIDEBAR_XAML);
@@ -3091,11 +3060,12 @@ static HWND AttachShell(HWND host) {
     sidebar_bridge.Hide();
 
     // 2. Create and populate TopBar island.
-    BeginAttachStep("TopBar DesktopWindowXamlSource construction");
     auto& topbar_source = g_state.topbar_source;
-    topbar_source = MUXH::DesktopWindowXamlSource();
-    BeginAttachStep("TopBar DesktopWindowXamlSource::Initialize");
-    topbar_source.Initialize(host_id);
+    if (!InitializeShellIsland(topbar_source, host_id,
+                               "TopBar DesktopWindowXamlSource construction",
+                               "TopBar DesktopWindowXamlSource::Initialize")) {
+      return nullptr;
+    }
 
     BeginAttachStep("load TopBar.xaml");
     auto topbar_fe = LoadShellXaml(IDR_TOPBAR_XAML);
@@ -3215,11 +3185,12 @@ static HWND AttachShell(HWND host) {
     topbar_bridge.Hide();
 
     // 3. Create and populate PageHost island (W2 native pages).
-    BeginAttachStep("PageHost DesktopWindowXamlSource construction");
     auto& page_source = g_state.page_source;
-    page_source = MUXH::DesktopWindowXamlSource();
-    BeginAttachStep("PageHost DesktopWindowXamlSource::Initialize");
-    page_source.Initialize(host_id);
+    if (!InitializeShellIsland(page_source, host_id,
+                               "PageHost DesktopWindowXamlSource construction",
+                               "PageHost DesktopWindowXamlSource::Initialize")) {
+      return nullptr;
+    }
 
     BeginAttachStep("load PageHost.xaml");
     auto page_fe = LoadShellXaml(IDR_PAGEHOST_XAML);
@@ -4276,12 +4247,11 @@ static int ShutdownWinui() {
   g_state.initialized = false;
   g_state.startup_ready_queued = false;
 
-  if (g_state.com_initialized) {
-    CoUninitialize();
-    g_state.com_initialized = false;
+  if (g_state.apartment_initialized) {
+    winrt::uninit_apartment();
+    g_state.apartment_initialized = false;
   }
 
-  DeactivateDllManifest();
   return 0;
 }
 
