@@ -11,6 +11,10 @@ on:
         description: Publish a Windows preview
         type: boolean
         default: false
+      preview_all:
+        description: 'Preview: build all platforms'
+        type: boolean
+        default: false
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+-b[0-9]+'
@@ -40,9 +44,32 @@ env:
   MYDESK_API_SERVER: ${{ vars.MYDESK_API_SERVER }}
 
 jobs:
+  preview-version:
+    if: ${{ inputs.preview && inputs.preview_all }}
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.CC_REMOTE_VERSION }}
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Install Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Resolve the stable version for all preview builds
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 custom/release.py version --preview >> "$GITHUB_OUTPUT"
+
   macos-arm64:
-    if: ${{ !inputs.preview }}
+    needs: preview-version
+    if: ${{ !cancelled() && (!inputs.preview || (inputs.preview_all && needs.preview-version.result == 'success')) }}
     runs-on: macos-26
+    outputs:
+      installer-stem: ${{ steps.dmg.outputs.stem }}
     defaults:
       run:
         shell: bash
@@ -69,10 +96,23 @@ jobs:
           fi
 
       - name: Set the release version
+        if: ${{ !inputs.preview }}
         run: python3 custom/release.py version >> "$GITHUB_ENV"
+
+      - name: Set the preview version
+        if: ${{ inputs.preview }}
+        env:
+          PREVIEW_VERSION: ${{ needs.preview-version.outputs.version }}
+        run: printf 'CC_REMOTE_VERSION=%s\n' "${PREVIEW_VERSION:?}" >> "$GITHUB_ENV"
 
       - name: Apply MyDesk branding
         run: python3 custom/apply.py --brand custom/brand.toml
+
+      - name: Set the macOS preview bundle version
+        if: ${{ inputs.preview }}
+        run: |
+          sed -i '' -e "s/^version: .*/version: $CC_REMOTE_VERSION/" flutter/pubspec.yaml
+          grep -Fx "version: $CC_REMOTE_VERSION" flutter/pubspec.yaml
 
       - name: Install build runtime
         run: |
@@ -339,7 +379,7 @@ jobs:
       platform: x64
       target_version: Windows10
 
-  # Windows x64 consumes only the Flutter 3.22 bridge artifact.
+  # Both Windows and Linux previews use the Flutter 3.22 bridge artifact.
   generate-preview-bridge:
     if: ${{ inputs.preview }}
     runs-on: ubuntu-22.04
@@ -403,9 +443,10 @@ jobs:
 
   windows-x64:
     runs-on: windows-2022
-    needs: [generate-bridge, generate-preview-bridge, build-topmost-window]
+    needs: [generate-bridge, generate-preview-bridge, build-topmost-window, preview-version]
     if: >-
       ${{ !cancelled() && needs.build-topmost-window.result == 'success' &&
+      (!(inputs.preview && inputs.preview_all) || needs.preview-version.result == 'success') &&
       ((inputs.preview && needs.generate-preview-bridge.result == 'success') ||
       (!inputs.preview && needs.generate-bridge.result == 'success')) }}
     outputs:
@@ -444,9 +485,16 @@ jobs:
           fi
 
       - name: Set the release version
+        if: ${{ !(inputs.preview && inputs.preview_all) }}
         env:
           GH_TOKEN: ${{ inputs.preview && github.token || '' }}
         run: python3 custom/release.py version ${{ inputs.preview && '--preview' || '' }} >> "$GITHUB_ENV"
+
+      - name: Set the all-platform preview version
+        if: ${{ inputs.preview && inputs.preview_all }}
+        env:
+          PREVIEW_VERSION: ${{ needs.preview-version.outputs.version }}
+        run: printf 'CC_REMOTE_VERSION=%s\n' "${PREVIEW_VERSION:?}" >> "$GITHUB_ENV"
 
       - name: Apply MyDesk branding
         run: python3 custom/apply.py --brand custom/brand.toml
@@ -752,9 +800,15 @@ jobs:
           retention-days: 7
 
   linux-x64:
-    if: ${{ !inputs.preview }}
+    if: >-
+      ${{ !cancelled() &&
+      ((!inputs.preview && needs.generate-bridge.result == 'success') ||
+      (inputs.preview && inputs.preview_all && needs.preview-version.result == 'success' &&
+      needs.generate-preview-bridge.result == 'success')) }}
     runs-on: ubuntu-22.04
-    needs: generate-bridge
+    needs: [generate-bridge, generate-preview-bridge, preview-version]
+    outputs:
+      installer-stem: ${{ steps.package.outputs.stem }}
     defaults:
       run:
         shell: bash
@@ -785,10 +839,23 @@ jobs:
           fi
 
       - name: Set the release version
+        if: ${{ !inputs.preview }}
         run: python3 custom/release.py version >> "$GITHUB_ENV"
+
+      - name: Set the preview version
+        if: ${{ inputs.preview }}
+        env:
+          PREVIEW_VERSION: ${{ needs.preview-version.outputs.version }}
+        run: printf 'CC_REMOTE_VERSION=%s\n' "${PREVIEW_VERSION:?}" >> "$GITHUB_ENV"
 
       - name: Apply MyDesk branding
         run: python3 custom/apply.py --brand custom/brand.toml
+
+      - name: Set the Linux preview build version
+        if: ${{ inputs.preview }}
+        run: |
+          sed -i -e "s/^version: .*/version: $CC_REMOTE_VERSION/" flutter/pubspec.yaml
+          grep -Fx "version: $CC_REMOTE_VERSION" flutter/pubspec.yaml
 
       - name: Restore the Flutter 3.22 bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -930,7 +997,7 @@ jobs:
 
   preview-release:
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.preview && needs.windows-x64.result == 'success' }}
-    needs: windows-x64
+    needs: [windows-x64, macos-arm64, linux-x64]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -950,10 +1017,36 @@ jobs:
           name: ${{ needs.windows-x64.outputs.installer-stem }}
           path: preview-artifacts
       - name: Publish the Windows preview
+        if: ${{ !inputs.preview_all }}
         env:
           GH_TOKEN: ${{ github.token }}
           INSTALLER_STEM: ${{ needs.windows-x64.outputs.installer-stem }}
         run: python3 custom/release.py preview preview-artifacts "$INSTALLER_STEM"
+      - name: Download the macOS disk image
+        if: ${{ inputs.preview_all && needs.macos-arm64.result == 'success' && needs.macos-arm64.outputs.installer-stem != '' }}
+        id: download-macos
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.macos-arm64.outputs.installer-stem }}
+          path: preview-artifacts/macos
+      - name: Download the Linux installer
+        if: ${{ inputs.preview_all && needs.linux-x64.result == 'success' && needs.linux-x64.outputs.installer-stem != '' }}
+        id: download-linux
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.linux-x64.outputs.installer-stem }}
+          path: preview-artifacts/linux
+      - name: Publish the all-platform preview
+        if: ${{ inputs.preview_all }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: custom
+          INSTALLER_STEM: ${{ needs.windows-x64.outputs.installer-stem }}
+          MACOS_STEM: ${{ steps.download-macos.outcome == 'success' && needs.macos-arm64.outputs.installer-stem || '' }}
+          LINUX_STEM: ${{ steps.download-linux.outcome == 'success' && needs.linux-x64.outputs.installer-stem || '' }}
+        run: python3 .github/scripts/publish-all-platform-preview.py preview-artifacts "$INSTALLER_STEM"
 
   release:
     if: >-
