@@ -3368,15 +3368,14 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
   return true;
 }
 
-bool MdWinuiHost::ReadNativeBootstrap(int32_t locale,
-                                      flutter::EncodableValue* report) {
+std::string MdWinuiHost::ReadNativeBootstrap(const std::string& request) {
   HMODULE rust = GetModuleHandleW(L"librustdesk.dll");
-  if (!rust) return false;
+  if (!rust) return {};
   auto version = reinterpret_cast<decltype(&md_native_core_abi_version)>(
       GetProcAddress(rust, "md_native_core_abi_version"));
-  auto bootstrap = reinterpret_cast<decltype(&md_native_core_bootstrap_main)>(
-      GetProcAddress(rust, "md_native_core_bootstrap_main"));
-  if (!version || version() != 1 || !bootstrap) return false;
+  auto bootstrap = reinterpret_cast<decltype(&md_native_core_bootstrap_report)>(
+      GetProcAddress(rust, "md_native_core_bootstrap_report"));
+  if (!version || version() != 1 || !bootstrap) return {};
 
   std::string json;
   auto copy = [](uint64_t handle, const uint8_t* bytes, size_t size, void* ctx) {
@@ -3385,8 +3384,9 @@ bool MdWinuiHost::ReadNativeBootstrap(int32_t locale,
           reinterpret_cast<const char*>(bytes), size);
     }
   };
-  return bootstrap(locale, copy, &json) == 0 &&
-         JsonToEncodable(json, report);
+  if (bootstrap(reinterpret_cast<const uint8_t*>(request.data()), request.size(),
+                copy, &json) != 0) return {};
+  return json;
 }
 
 void MdWinuiHost::AttachFileTransferProbe(flutter::BinaryMessenger* messenger) {

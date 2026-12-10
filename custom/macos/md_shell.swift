@@ -687,6 +687,17 @@ final class MdShellController: NSViewController {
     fileprivate func sendAssistPage(from source: MdNativePage, revision: Int?, _ id: String,
                                     _ value: Any?, apply: (@MainActor @Sendable () -> Void)?) {
         guard let core = nativeCore else {
+            if let revision = revision, (source as? MdAssistPage)?.isBootstrap == true {
+                guard page === source, canActOnPresentation, !incomingExpanded else { return }
+                if let apply = apply {
+                    apply()
+                } else {
+                    var event: [String: Any] = ["revision": revision]
+                    if let value = value { event["value"] = value }
+                    send("nativeCoreAssistPageFallback", id, event)
+                }
+                return
+            }
             if let apply = apply { apply() } else { send("page", id, value) }
             return
         }
@@ -3075,6 +3086,7 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     private var connectButton: MdFilledButton?
     private var rebuildAfterEditing = false
     private var renderedRevision: Int?
+    fileprivate var isBootstrap: Bool { state?["bootstrapAssist"] as? Bool == true }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -3160,7 +3172,8 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
             content.addSubview(device)
             y = device.frame.maxY + 18
         }
-        let partner = partnerCard(state["partner"] as? [String: Any] ?? [:], width: cardWidth)
+        guard let partnerState = state["partner"] as? [String: Any] else { return y + 10 }
+        let partner = partnerCard(partnerState, width: cardWidth)
         partner.frame.origin = NSPoint(x: left, y: y)
         content.addSubview(partner)
         return partner.frame.maxY + 28

@@ -11,25 +11,27 @@ final class MdNativeCore {
         }
     }
 
-    nonisolated static func bootstrapMain(_ locale: Int32) -> [String: Any]? {
+    nonisolated static func bootstrapReport(_ request: String) -> String? {
         typealias Callback = @convention(c) (UInt64, UnsafePointer<UInt8>?, Int, UnsafeMutableRawPointer?) -> Void
-        typealias Bootstrap = @convention(c) (Int32, Callback, UnsafeMutableRawPointer) -> Int32
+        typealias Bootstrap = @convention(c) (UnsafePointer<UInt8>?, Int, Callback, UnsafeMutableRawPointer) -> Int32
         typealias Version = @convention(c) () -> UInt32
         let process = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
         guard let version = dlsym(process, "md_native_core_abi_version"),
               unsafeBitCast(version, to: Version.self)() == 1,
-              let symbol = dlsym(process, "md_native_core_bootstrap_main") else { return nil }
+              let symbol = dlsym(process, "md_native_core_bootstrap_report") else { return nil }
         let bootstrap = unsafeBitCast(symbol, to: Bootstrap.self)
         var data: Data?
-        let status = withUnsafeMutablePointer(to: &data) { output in
-            bootstrap(locale, { handle, bytes, count, context in
-                guard handle == 0, let bytes = bytes, let context = context,
-                      count > 0, count <= 16 * 1024 else { return }
-                context.assumingMemoryBound(to: Optional<Data>.self).pointee = Data(bytes: bytes, count: count)
-            }, UnsafeMutableRawPointer(output))
+        let status = Array(request.utf8).withUnsafeBufferPointer { input in
+            withUnsafeMutablePointer(to: &data) { output in
+                bootstrap(input.baseAddress, input.count, { handle, bytes, count, context in
+                    guard handle == 0, let bytes = bytes, let context = context,
+                          count > 0, count <= 16 * 1024 else { return }
+                    context.assumingMemoryBound(to: Optional<Data>.self).pointee = Data(bytes: bytes, count: count)
+                }, UnsafeMutableRawPointer(output))
+            }
         }
         guard status == 0, let data = data else { return nil }
-        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        return String(data: data, encoding: .utf8)
     }
 
     enum Presentation: String, CaseIterable {

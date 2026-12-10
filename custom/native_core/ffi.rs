@@ -103,6 +103,33 @@ pub extern "C" fn md_native_core_bootstrap_main(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn md_native_core_bootstrap_report(
+    request: *const u8,
+    len: usize,
+    callback: Option<CallbackFn>,
+    ctx: *mut c_void,
+) -> i32 {
+    ffi_status(|| {
+        if crate::common::is_cm() || LocalConfig::get_option(OPTION_MD_NATIVE_CORE) != "Y" {
+            return Err(Status::Unavailable);
+        }
+        let callback = callback.ok_or(Status::Invalid)?;
+        if request.is_null() || len == 0 || len > MAX_INPUT {
+            return Err(Status::Invalid);
+        }
+        let request: super::bootstrap::Request =
+            serde_json::from_slice(unsafe { slice::from_raw_parts(request, len) })
+                .map_err(|_| Status::Invalid)?;
+        let report = request.project().to_string();
+        if report.len() > MAX_INPUT {
+            return Err(Status::Invalid);
+        }
+        unsafe { callback(0, report.as_ptr(), report.len(), ctx) };
+        Ok(())
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn md_native_core_start(
     callback: Option<CallbackFn>,
     ctx: *mut c_void,

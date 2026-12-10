@@ -15305,11 +15305,24 @@ def patch_windows_native(overlay, brand):
         '          if (args) {\n',
         1,
     )
+    w11_channel = w9_channel.replace(
+        '        if (method == "shellUpdate") {\n',
+        '        if (method == "nativeBootstrapReport") {\n'
+        '          const auto* args = call.arguments();\n'
+        '          const auto* request = args ? std::get_if<std::string>(args) : nullptr;\n'
+        '          auto report = request ? MdWinuiHost::ReadNativeBootstrap(*request) : std::string{};\n'
+        '          if (report.empty()) result->Success();\n'
+        '          else result->Success(flutter::EncodableValue(std::move(report)));\n'
+        '          return;\n'
+        '        }\n'
+        '        if (method == "shellUpdate") {\n',
+        1,
+    )
     overlay.literal(
         cpp, "register mydesk/native channel and lay out island beside Flutter",
         child_content,
-        w10_channel,
-        previous=(w1_channel, w2_channel, w3_channel, w4_channel, w7_channel, flutter_first_channel, w9_channel),
+        w11_channel,
+        previous=(w1_channel, w2_channel, w3_channel, w4_channel, w7_channel, flutter_first_channel, w9_channel, w10_channel),
     )
     w0_on_destroy = (
         'void FlutterWindow::OnDestroy() {\n'

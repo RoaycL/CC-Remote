@@ -13,6 +13,18 @@ pub(super) struct Context {
 }
 
 impl Context {
+    pub(super) fn bootstrap(
+        busy: bool,
+        failed: bool,
+        title: String,
+        desc: String,
+        unlock: String,
+        error: String,
+    ) -> Value {
+        let mut snapshot = Self { locked: true, busy, failed, title, desc, unlock, error }.snapshot();
+        snapshot["full"].take()
+    }
+
     pub(super) fn snapshot(&self) -> Value {
         let full = self.locked.then(|| {
             let mut full = json!({
