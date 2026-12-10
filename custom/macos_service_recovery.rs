@@ -501,10 +501,7 @@ async fn reload_services_async() -> bool {
     match output {
         Ok(output) if output.status.success() => {}
         Ok(output) => {
-            log::info!(
-                "macOS service reload did not complete: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
+            log::info!("macOS service reload did not complete: {}", output.status);
             return false;
         }
         Err(err) => {

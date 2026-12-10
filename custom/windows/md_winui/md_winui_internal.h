@@ -218,7 +218,7 @@ void NotifyMainModalStateChanged();
 MUXC::Grid BuildFallbackPageHost();
 void InitPageHost(MUX::FrameworkElement const& page_fe);
 void UpdateNativePage(const MdJsonValue& full_shell_state);
-void UpdateIncomingTimers(const MdJsonValue& timers);
+void UpdateIncomingTimers(const MdJsonValue& timers, int64_t revision = 0);
 void OnPageImageUpdated(std::string_view name, std::string_view key);
 void DetachPageHost();
 

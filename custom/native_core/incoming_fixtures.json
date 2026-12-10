@@ -1,0 +1,630 @@
+[
+  {
+    "context": {
+      "op": "incoming_context",
+      "revision": 1,
+      "payload": {
+        "count": 0,
+        "expanded": false,
+        "windows": false,
+        "busy": false,
+        "notice": null,
+        "sessions": null,
+        "labels": {
+          "title": "Being controlled",
+          "subtitle": "{0} device(s) are controlling this computer",
+          "tooltip": "Show details",
+          "collapse": "Collapse",
+          "disconnectAll": "Disconnect all",
+          "heading": "Current remote connections",
+          "remote": "Remote control",
+          "disconnect": "Disconnect",
+          "countOnly": "{0} remote device(s) are controlling this computer",
+          "trailing": "Manage connections in the connection manager",
+          "duration": "Connected for {0}"
+        }
+      }
+    },
+    "dart": {
+      "banner": null,
+      "full": null
+    },
+    "actions": [
+      {
+        "payload": {
+          "id": "banner"
+        },
+        "reply": {
+          "rejected": true
+        }
+      },
+      {
+        "payload": {
+          "id": "collapse"
+        },
+        "reply": {
+          "rejected": true
+        }
+      }
+    ]
+  },
+  {
+    "context": {
+      "op": "incoming_context",
+      "revision": 2,
+      "payload": {
+        "count": 2,
+        "expanded": false,
+        "windows": true,
+        "busy": false,
+        "notice": null,
+        "sessions": null,
+        "labels": {
+          "title": "本機被控中",
+          "subtitle": "當前有 {0} 臺裝置正在控制此電腦",
+          "tooltip": "展開詳情",
+          "collapse": "收起",
+          "disconnectAll": "斷開所有遠控",
+          "heading": "當前遠控連線",
+          "remote": "遠端控制",
+          "disconnect": "斷開遠控",
+          "countOnly": "{0} 臺遠端裝置正在控制此電腦",
+          "trailing": "請在連線管理視窗中管理連線",
+          "duration": "連線時長 {0}"
+        }
+      }
+    },
+    "dart": {
+      "banner": {
+        "title": "本機被控中",
+        "subtitle": "當前有 2 臺裝置正在控制此電腦",
+        "tooltip": "展開詳情"
+      },
+      "full": null
+    },
+    "actions": [
+      {
+        "payload": {
+          "id": "banner"
+        },
+        "reply": {
+          "id": "banner"
+        }
+      },
+      {
+        "payload": {
+          "id": "collapse"
+        },
+        "reply": {
+          "rejected": true
+        }
+      }
+    ]
+  },
+  {
+    "context": {
+      "op": "incoming_context",
+      "revision": 3,
+      "payload": {
+        "count": 2,
+        "expanded": true,
+        "windows": false,
+        "busy": false,
+        "notice": null,
+        "sessions": null,
+        "labels": {
+          "title": "Being controlled",
+          "subtitle": "{0} device(s) are controlling this computer",
+          "tooltip": "Show details",
+          "collapse": "Collapse",
+          "disconnectAll": "Disconnect all",
+          "heading": "Current remote connections",
+          "remote": "Remote control",
+          "disconnect": "Disconnect",
+          "countOnly": "{0} remote device(s) are controlling this computer",
+          "trailing": "Manage connections in the connection manager",
+          "duration": "Connected for {0}"
+        }
+      }
+    },
+    "dart": {
+      "banner": null,
+      "full": {
+        "kind": "incoming",
+        "subtitle": "2 device(s) are controlling this computer",
+        "collapse": "Collapse",
+        "busy": false,
+        "heading": "Current remote connections",
+        "sessions": [
+          {
+            "id": -1,
+            "symbol": "desktopcomputer",
+            "title": "2 remote device(s) are controlling this computer",
+            "kind": "Remote control",
+            "trailing": "Manage connections in the connection manager"
+          }
+        ]
+      }
+    },
+    "actions": [
+      {
+        "payload": {
+          "id": "banner"
+        },
+        "reply": {
+          "rejected": true
+        }
+      },
+      {
+        "payload": {
+          "id": "collapse"
+        },
+        "reply": {
+          "id": "collapse"
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnectAll"
+        },
+        "reply": {
+          "rejected": true
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnect",
+          "value": 20
+        },
+        "reply": {
+          "rejected": true
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnect",
+          "value": -1
+        },
+        "reply": {
+          "rejected": true
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnect",
+          "value": 99
+        },
+        "reply": {
+          "rejected": true
+        }
+      }
+    ],
+    "timers": {
+      "clock": {
+        "elapsed": 3662,
+        "rows": []
+      },
+      "dart": {
+        "title": "Being controlled 01:01:02",
+        "durations": {
+          "-1": "Connected for 01:01:02"
+        }
+      }
+    }
+  },
+  {
+    "context": {
+      "op": "incoming_context",
+      "revision": 4,
+      "payload": {
+        "count": 2,
+        "expanded": true,
+        "windows": true,
+        "busy": false,
+        "notice": null,
+        "sessions": [
+          {
+            "id": 20,
+            "peerId": "web-fixture",
+            "name": "﻿ ",
+            "kind": "remote"
+          },
+          {
+            "id": 30,
+            "peerId": "device-fixture",
+            "name": "  Example desktop  ",
+            "kind": "other"
+          }
+        ],
+        "labels": {
+          "title": "Being controlled",
+          "subtitle": "{0} device(s) are controlling this computer",
+          "tooltip": "Show details",
+          "collapse": "Collapse",
+          "disconnectAll": "Disconnect all",
+          "heading": "Current remote connections",
+          "remote": "Remote control",
+          "disconnect": "Disconnect",
+          "countOnly": "{0} remote device(s) are controlling this computer",
+          "trailing": "Manage connections in the connection manager",
+          "duration": "Connected for {0}"
+        }
+      }
+    },
+    "dart": {
+      "banner": {
+        "title": "Being controlled",
+        "subtitle": "2 device(s) are controlling this computer",
+        "tooltip": "Show details"
+      },
+      "full": {
+        "kind": "incoming",
+        "subtitle": "2 device(s) are controlling this computer",
+        "collapse": "Collapse",
+        "disconnectAll": "Disconnect all",
+        "busy": false,
+        "heading": "Current remote connections",
+        "sessions": [
+          {
+            "id": 20,
+            "symbol": "globe",
+            "title": "web-fixture",
+            "kind": "Remote control",
+            "disconnect": "Disconnect"
+          },
+          {
+            "id": 30,
+            "symbol": "desktopcomputer",
+            "title": "  Example desktop  ",
+            "kind": "other",
+            "disconnect": "Disconnect"
+          }
+        ]
+      }
+    },
+    "actions": [
+      {
+        "payload": {
+          "id": "banner"
+        },
+        "reply": {
+          "id": "banner"
+        }
+      },
+      {
+        "payload": {
+          "id": "collapse"
+        },
+        "reply": {
+          "id": "collapse"
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnectAll"
+        },
+        "reply": {
+          "id": "disconnectAll"
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnect",
+          "value": 20
+        },
+        "reply": {
+          "id": "disconnect",
+          "value": 20
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnect",
+          "value": -1
+        },
+        "reply": {
+          "rejected": true
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnect",
+          "value": 99
+        },
+        "reply": {
+          "rejected": true
+        }
+      }
+    ],
+    "timers": {
+      "clock": {
+        "elapsed": 3662,
+        "rows": [
+          61,
+          2
+        ]
+      },
+      "dart": {
+        "title": "Being controlled 01:01:02",
+        "durations": {
+          "20": "Connected for 00:01:01",
+          "30": "Connected for 00:00:02"
+        }
+      }
+    }
+  },
+  {
+    "context": {
+      "op": "incoming_context",
+      "revision": 5,
+      "payload": {
+        "count": 2,
+        "expanded": true,
+        "windows": false,
+        "busy": true,
+        "notice": "正在斷開遠控…",
+        "sessions": [
+          {
+            "id": 20,
+            "peerId": "web-fixture",
+            "name": "﻿ ",
+            "kind": "remote"
+          },
+          {
+            "id": 30,
+            "peerId": "device-fixture",
+            "name": "  Example desktop  ",
+            "kind": "other"
+          }
+        ],
+        "labels": {
+          "title": "本機被控中",
+          "subtitle": "當前有 {0} 臺裝置正在控制此電腦",
+          "tooltip": "展開詳情",
+          "collapse": "收起",
+          "disconnectAll": "斷開所有遠控",
+          "heading": "當前遠控連線",
+          "remote": "遠端控制",
+          "disconnect": "斷開遠控",
+          "countOnly": "{0} 臺遠端裝置正在控制此電腦",
+          "trailing": "請在連線管理視窗中管理連線",
+          "duration": "連線時長 {0}"
+        }
+      }
+    },
+    "dart": {
+      "banner": null,
+      "full": {
+        "kind": "incoming",
+        "subtitle": "當前有 2 臺裝置正在控制此電腦",
+        "collapse": "收起",
+        "disconnectAll": "斷開所有遠控",
+        "busy": true,
+        "heading": "當前遠控連線",
+        "notice": "正在斷開遠控…",
+        "sessions": [
+          {
+            "id": 20,
+            "symbol": "globe",
+            "title": "web-fixture",
+            "kind": "遠端控制",
+            "disconnect": "斷開遠控"
+          },
+          {
+            "id": 30,
+            "symbol": "desktopcomputer",
+            "title": "  Example desktop  ",
+            "kind": "other",
+            "disconnect": "斷開遠控"
+          }
+        ]
+      }
+    },
+    "actions": [
+      {
+        "payload": {
+          "id": "banner"
+        },
+        "reply": {
+          "rejected": true
+        }
+      },
+      {
+        "payload": {
+          "id": "collapse"
+        },
+        "reply": {
+          "id": "collapse"
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnectAll"
+        },
+        "reply": {
+          "rejected": true
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnect",
+          "value": 20
+        },
+        "reply": {
+          "rejected": true
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnect",
+          "value": -1
+        },
+        "reply": {
+          "rejected": true
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnect",
+          "value": 99
+        },
+        "reply": {
+          "rejected": true
+        }
+      }
+    ],
+    "timers": {
+      "clock": {
+        "elapsed": 3662,
+        "rows": [
+          61,
+          2
+        ]
+      },
+      "dart": {
+        "title": "本機被控中 01:01:02",
+        "durations": {
+          "20": "連線時長 00:01:01",
+          "30": "連線時長 00:00:02"
+        }
+      }
+    }
+  },
+  {
+    "context": {
+      "op": "incoming_context",
+      "revision": 6,
+      "payload": {
+        "count": 2,
+        "expanded": true,
+        "windows": false,
+        "busy": false,
+        "notice": null,
+        "sessions": [
+          {
+            "id": 20,
+            "peerId": "web-fixture",
+            "name": "﻿ ",
+            "kind": "remote"
+          },
+          {
+            "id": 30,
+            "peerId": "device-fixture",
+            "name": "  Example desktop  ",
+            "kind": "other"
+          }
+        ],
+        "labels": {
+          "title": "本机被控中",
+          "subtitle": "当前有 {0} 台设备正在控制此电脑",
+          "tooltip": "展开详情",
+          "collapse": "收起",
+          "disconnectAll": "断开所有远控",
+          "heading": "当前远控连接",
+          "remote": "远程控制",
+          "disconnect": "断开远控",
+          "countOnly": "{0} 台远程设备正在控制此电脑",
+          "trailing": "请在连接管理窗口中管理连接",
+          "duration": "连接时长 {0}"
+        }
+      }
+    },
+    "dart": {
+      "banner": null,
+      "full": {
+        "kind": "incoming",
+        "subtitle": "当前有 2 台设备正在控制此电脑",
+        "collapse": "收起",
+        "disconnectAll": "断开所有远控",
+        "busy": false,
+        "heading": "当前远控连接",
+        "sessions": [
+          {
+            "id": 20,
+            "symbol": "globe",
+            "title": "web-fixture",
+            "kind": "远程控制",
+            "disconnect": "断开远控"
+          },
+          {
+            "id": 30,
+            "symbol": "desktopcomputer",
+            "title": "  Example desktop  ",
+            "kind": "other",
+            "disconnect": "断开远控"
+          }
+        ]
+      }
+    },
+    "actions": [
+      {
+        "payload": {
+          "id": "banner"
+        },
+        "reply": {
+          "rejected": true
+        }
+      },
+      {
+        "payload": {
+          "id": "collapse"
+        },
+        "reply": {
+          "id": "collapse"
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnectAll"
+        },
+        "reply": {
+          "id": "disconnectAll"
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnect",
+          "value": 20
+        },
+        "reply": {
+          "id": "disconnect",
+          "value": 20
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnect",
+          "value": -1
+        },
+        "reply": {
+          "rejected": true
+        }
+      },
+      {
+        "payload": {
+          "id": "disconnect",
+          "value": 99
+        },
+        "reply": {
+          "rejected": true
+        }
+      }
+    ],
+    "timers": {
+      "clock": {
+        "elapsed": 3662,
+        "rows": [
+          61,
+          2
+        ]
+      },
+      "dart": {
+        "title": "本机被控中 01:01:02",
+        "durations": {
+          "20": "连接时长 00:01:01",
+          "30": "连接时长 00:00:02"
+        }
+      }
+    }
+  }
+]

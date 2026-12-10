@@ -1,0 +1,100 @@
+[
+  {
+    "context": {
+      "op": "lock_cover_context",
+      "revision": 1,
+      "payload": {
+        "locked": true,
+        "busy": false,
+        "failed": false,
+        "title": "Locked",
+        "desc": "CC远程 is locked and can't be used on this device until unlocked. The remote service keeps running, so others can still connect.",
+        "unlock": "Unlock",
+        "error": "Unlock failed. Try again"
+      }
+    },
+    "dart": {
+      "full": {
+        "kind": "lock",
+        "symbol": "lock.fill",
+        "title": "Locked",
+        "desc": "CC远程 is locked and can't be used on this device until unlocked. The remote service keeps running, so others can still connect.",
+        "unlock": "Unlock",
+        "busy": false
+      }
+    },
+    "actionable": true
+  },
+  {
+    "context": {
+      "op": "lock_cover_context",
+      "revision": 2,
+      "payload": {
+        "locked": true,
+        "busy": true,
+        "failed": false,
+        "title": "已安全鎖定",
+        "desc": "CC远程 已鎖定，解鎖前無法在本機操作。遠端連線服務仍在執行，不影響他人連線本機。",
+        "unlock": "解鎖",
+        "error": "解鎖未成功，請重試"
+      }
+    },
+    "dart": {
+      "full": {
+        "kind": "lock",
+        "symbol": "lock.fill",
+        "title": "已安全鎖定",
+        "desc": "CC远程 已鎖定，解鎖前無法在本機操作。遠端連線服務仍在執行，不影響他人連線本機。",
+        "unlock": "解鎖",
+        "busy": true
+      }
+    },
+    "actionable": false
+  },
+  {
+    "context": {
+      "op": "lock_cover_context",
+      "revision": 3,
+      "payload": {
+        "locked": true,
+        "busy": false,
+        "failed": true,
+        "title": "已安全锁定",
+        "desc": "CC远程 已锁定，解锁前无法在本机操作。远程连接服务仍在运行，不影响他人连接本机。",
+        "unlock": "解锁",
+        "error": "解锁未成功，请重试"
+      }
+    },
+    "dart": {
+      "full": {
+        "kind": "lock",
+        "symbol": "lock.fill",
+        "title": "已安全锁定",
+        "desc": "CC远程 已锁定，解锁前无法在本机操作。远程连接服务仍在运行，不影响他人连接本机。",
+        "unlock": "解锁",
+        "busy": false,
+        "error": "解锁未成功，请重试"
+      }
+    },
+    "actionable": true
+  },
+  {
+    "context": {
+      "op": "lock_cover_context",
+      "revision": 4,
+      "payload": {
+        "locked": false,
+        "busy": false,
+        "failed": false,
+        "title": "Locked",
+        "desc": "CC远程 is locked and can't be used on this device until unlocked. The remote service keeps running, so others can still connect.",
+        "unlock": "Unlock",
+        "error": "Unlock failed. Try again"
+      }
+    },
+    "dart": {
+      "full": null
+    },
+    "actionable": false
+  }
+]

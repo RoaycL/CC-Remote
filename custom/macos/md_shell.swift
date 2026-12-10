@@ -337,7 +337,7 @@ final class MdShellController: NSViewController {
                 return false
             }
         }
-        if nativeCore != nil || (enable && state["nativeCore"] != nil) {
+        if nativeCore != nil || (enable && (state["nativeCore"] != nil || MdNativeCore.hasPresentation(state))) {
             return updateNativeCore(state)
         }
         if MdPressGuard.hold(self, { [weak self] in
@@ -518,6 +518,13 @@ final class MdShellController: NSViewController {
     fileprivate var incomingHitView: NSView? { incomingExpanded && !blocked ? incomingPage : nil }
 
     func updateIncomingTimers(_ args: [String: Any]?) {
+        if let args = args, args[MdNativeCore.Presentation.incoming.key] != nil {
+            nativeCore?.incomingTimers(args) { [weak self] revision, timers in
+                guard let self = self, self.incomingPage?.coreRevision == revision else { return }
+                self.updateIncomingTimers(timers)
+            }
+            return
+        }
         guard incomingExpanded, let title = args?["title"] as? String,
               let durations = args?["durations"] as? [String: String] else { return }
         incomingPage?.updateTimers(title, durations: durations)
@@ -701,6 +708,27 @@ final class MdShellController: NSViewController {
         }
     }
 
+    func sendPresentation(_ surface: MdNativeCore.Presentation, from state: [String: Any],
+                          _ id: String, _ value: Int? = nil) {
+        guard let core = nativeCore, let revision = state["nativeCoreInputRevision"] as? Int else {
+            if surface == .notice { send("notice", id) }
+            else if id == "banner" { send("banner") }
+            else { send("page", id, value) }
+            return
+        }
+        guard canActOnPresentation else { return }
+        core.activatePresentation(surface, id: id, value: value, revision: revision,
+                                  rust: state["nativeCoreRevision"] as? Int == revision) { [weak self] event in
+            guard let self = self, self.canActOnPresentation else { return }
+            self.send(surface.event, id, event)
+        }
+    }
+
+    private var canActOnPresentation: Bool {
+        guard on, !blocked, let window = view.window, window.contentViewController === self else { return false }
+        return window.isVisible && window.attachedSheet == nil && NSApp.modalWindow == nil
+    }
+
     fileprivate func send(_ type: String, _ id: String? = nil, _ value: Any? = nil) {
         guard !blocked else { return }
         if let nativeCore = nativeCore, let id = id {
@@ -800,10 +828,10 @@ private final class MdShellSidebar: MdDimmable, MdShellSidebarPart {
         cards.forEach { $0.removeFromSuperview() }
         cards = []
         if let banner = state["banner"] as? [String: Any] {
-            cards.append(MdBannerCard(banner) { [weak self] in self?.shell?.send("banner") })
+            cards.append(MdBannerCard(banner) { [weak self] in self?.shell?.sendPresentation(.incoming, from: banner, "banner") })
         }
         if let notice = state["notice"] as? [String: Any] {
-            cards.append(MdNoticeCard(notice) { [weak self] id in self?.shell?.send("notice", id) })
+            cards.append(MdNoticeCard(notice) { [weak self] id in self?.shell?.sendPresentation(.notice, from: notice, id) })
         }
         cards.forEach(addSubview)
         rebuildList(state["sections"] as? [[String: Any]] ?? [])
@@ -1542,7 +1570,9 @@ private final class MdLockPage: MdNativePage {
         let busy = state["busy"] as? Bool == true
         // Busy: a spinner in the button's place (system authentication or
         // the PIN sheet is up).
-        button?.setEnabled(!busy) { [weak self] in self?.send("unlock") }
+        button?.setEnabled(!busy) { [weak self] in
+            self?.shell?.sendPresentation(.lock, from: state, "unlock")
+        }
         button?.isHidden = busy
         spinner.isHidden = !busy
         if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
@@ -1642,6 +1672,7 @@ private final class MdIncomingPage: MdNativePage {
     private var durations: [(id: String, label: NSTextField)] = []
     private var timerDurations: [String: String] = [:]
     private var state: [String: Any] = [:]
+    var coreRevision: Int? { state["nativeCoreInputRevision"] as? Int }
     private var builtWidth: CGFloat = -1
 
     override init(frame: NSRect) {
@@ -1675,7 +1706,6 @@ private final class MdIncomingPage: MdNativePage {
         collapse.onHover = { [weak self] hot in
             self?.collapse.layer?.backgroundColor = hot ? NSColor.white.withAlphaComponent(0.18).cgColor : nil
         }
-        collapse.onClick = { [weak self] in self?.send("collapse") }
         hero.addSubview(collapse)
         panel.addSubview(hero)
         scroll.drawsBackground = false
@@ -1715,6 +1745,7 @@ private final class MdIncomingPage: MdNativePage {
         title.stringValue = state["title"] as? String ?? ""
         subtitle.stringValue = state["subtitle"] as? String ?? ""
         collapse.toolTip = state["collapse"] as? String
+        collapse.onClick = { [weak self] in self?.shell?.sendPresentation(.incoming, from: state, "collapse") }
         let busy = state["busy"] as? Bool == true
         let allText = state["disconnectAll"] as? String ?? ""
         if allText != disconnectAllText {
@@ -1727,7 +1758,9 @@ private final class MdIncomingPage: MdNativePage {
                 disconnectAll = pill
             }
         }
-        disconnectAll?.setEnabled(!busy) { [weak self] in self?.send("disconnectAll") }
+        disconnectAll?.setEnabled(!busy) { [weak self] in
+            self?.shell?.sendPresentation(.incoming, from: state, "disconnectAll")
+        }
         // Rebuild the list only when something other than the timers changed.
         var list = state
         ["title", "subtitle"].forEach { list.removeValue(forKey: $0) }
@@ -1803,7 +1836,10 @@ private final class MdIncomingPage: MdNativePage {
         var right = frame.width - 16
         if let text = row["disconnect"] as? String, !text.isEmpty, let id = row["id"] as? Int {
             let pill = MdPill(text, rest: 0xEBEDF0, hot: 0xE1E4E8)
-            pill.setEnabled(!busy) { [weak self] in self?.send("disconnect", id) }
+            let presentation = state
+            pill.setEnabled(!busy) { [weak self] in
+                self?.shell?.sendPresentation(.incoming, from: presentation, "disconnect", id)
+            }
             pill.frame.origin = NSPoint(x: right - pill.frame.width, y: (82 - 26) / 2)
             card.addSubview(pill)
             right = pill.frame.minX - 12
