@@ -1,7 +1,9 @@
-use super::{Controller, Event, Status};
+use super::{Controller, Status};
 use base::config::keys::OPTION_MD_NATIVE_CORE;
 use hbb_common::config::LocalConfig;
+use serde::Deserialize;
 use std::{
+    borrow::Cow,
     ffi::c_void,
     panic::{catch_unwind, UnwindSafe},
     slice, str,
@@ -10,8 +12,13 @@ use std::{
 
 const MAX_INPUT: usize = 16 * 1024;
 const MAX_PAGE_INPUT: usize = 256 * 1024;
-const MAX_PAGE_REPLY: usize = 1024 * 1024;
 type CallbackFn = unsafe extern "C" fn(u64, *const u8, usize, *mut c_void);
+
+#[derive(Deserialize)]
+struct Operation<'a> {
+    #[serde(borrow)]
+    op: Cow<'a, str>,
+}
 
 #[derive(Clone, Copy)]
 struct Callback {
@@ -126,11 +133,13 @@ pub unsafe extern "C" fn md_native_core_event(handle: u64, json: *const u8, len:
             return Err(Status::Invalid);
         }
         let json = str::from_utf8(slice::from_raw_parts(json, len)).map_err(|_| Status::Invalid)?;
-        let event = serde_json::from_str(json).map_err(|_| Status::Invalid)?;
-        let page_context = matches!(&event, Event::AllDevicesContext { .. });
-        if len > MAX_INPUT && !page_context {
-            return Err(Status::Invalid);
+        if len > MAX_INPUT {
+            let operation: Operation = serde_json::from_str(json).map_err(|_| Status::Invalid)?;
+            if operation.op != "all_devices_context" {
+                return Err(Status::Invalid);
+            }
         }
+        let event = serde_json::from_str(json).map_err(|_| Status::Invalid)?;
         let (callback, reply) = {
             let mut registry = REGISTRY.lock().map_err(|_| Status::Unavailable)?;
             let active = registry
@@ -142,9 +151,6 @@ pub unsafe extern "C" fn md_native_core_event(handle: u64, json: *const u8, len:
                 return Err(Status::Unavailable);
             }
             let reply = active.controller.event(event)?.to_string();
-            if page_context && reply.len() > MAX_PAGE_REPLY {
-                return Err(Status::Invalid);
-            }
             active.in_callback = true;
             (active.callback, reply)
         };

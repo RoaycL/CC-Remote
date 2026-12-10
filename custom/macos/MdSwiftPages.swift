@@ -11,8 +11,7 @@ private extension MdSwiftPage {
         case "allDevices":
             return MdSwiftPage(kind: kind) { page in
                 MdSwiftDevicesView(page: page.state, store: .shared,
-                                   send: page.actions, setVisible: page.visibility,
-                                   nativeActions: { [weak page] revision in page?.shell?.allDevicesActions(revision) })
+                                   send: page.actions, setVisible: page.visibility)
             }
         case "favorites":
             return MdSwiftPage(kind: kind) { page in

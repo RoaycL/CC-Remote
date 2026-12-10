@@ -5545,10 +5545,13 @@ def patch_macos_native_all_devices(overlay):
                     "import 'widgets/device_sheets.dart' show mdToolVisible;\n")
     anchor = "  late final _nativeCoreDevices = _MdNativeCoreDevices();\n"
     overlay.literal(home, "native All Devices context tracker", anchor,
-                    anchor + "  late final _nativeCoreAllDevices = _MdNativeCoreAllDevices();\n")
+                    anchor + "  _MdNativeCoreAllDevices? _nativeCoreAllDevices;\n",
+                    previous=anchor + "  late final _nativeCoreAllDevices = _MdNativeCoreAllDevices();\n")
     anchor = "    _nativeCoreDevices.track(_liveNativeDevices(context));\n"
     overlay.literal(home, "track All Devices eligibility", anchor,
-                    anchor + "    _nativeCoreAllDevices.trackRoute(\n"
+                    anchor + "    _nativeCoreAllDevices?.trackRoute(\n"
+                    "        context == null || gFFI.userModel.isLogin ? null : shellNav);\n",
+                    previous=anchor + "    _nativeCoreAllDevices.trackRoute(\n"
                     "        context == null || gFFI.userModel.isLogin ? null : shellNav.nav);\n")
     anchor = "      if (native) 'page': _page(current.page, peer),\n"
     overlay.literal(home, "report signed-out All Devices inputs", anchor,

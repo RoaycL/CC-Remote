@@ -25,10 +25,20 @@ class _MdNativeCoreAllDevices {
   int _revision = 0;
   _MdNativeAllDevicesInputs? _inputs;
   bool _onPage = false;
+  String? _openedPeer;
 
-  void trackRoute(MdNav? page) {
-    if (page != MdNav.allDevices) _onPage = false;
-    if (page != MdNav.allDevices && page != MdNav.device) _inputs = null;
+  void trackRoute(MdNavState? route) {
+    if (route?.nav == MdNav.allDevices) {
+      _openedPeer = null;
+      return;
+    }
+    _onPage = false;
+    if (_openedPeer == null ||
+        route?.nav != MdNav.device ||
+        route?.deviceId != _openedPeer) {
+      _inputs = null;
+      _openedPeer = null;
+    }
   }
 
   bool _matches(_MdNativeAllDevicesInputs next) {
@@ -161,16 +171,19 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
   Map<String, Object> _nativeAllDevicesReport(MdNav page) {
     if (gFFI.userModel.isLogin) return const {};
     return switch (page) {
-      MdNav.allDevices => _nativeCoreAllDevices.report(
-        _nativeAllDevicesInputs(),
-      ),
-      MdNav.device => _nativeCoreAllDevices.followReport(),
+      MdNav.allDevices =>
+        (_nativeCoreAllDevices ??= _MdNativeCoreAllDevices()).report(
+          _nativeAllDevicesInputs(),
+        ),
+      MdNav.device => _nativeCoreAllDevices?.followReport() ?? const {},
       _ => const {},
     };
   }
 
   void _onNativeAllDevicesAction(String? id, Object? value) {
+    final tracker = _nativeCoreAllDevices;
     if (MdHomeShell._nativeCoreOptIn != true ||
+        tracker == null ||
         !shellOn ||
         _liveNativeCoreContext() == null ||
         gFFI.userModel.isLogin ||
@@ -180,14 +193,15 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
     final nav = shellNav;
     final onPage = nav.nav == MdNav.allDevices;
     final target = value['value'];
+    final follow = value['follow'] == true;
     final followingOpen =
         id == 'connect' &&
-        value['follow'] == true &&
         nav.nav == MdNav.device &&
         target is String &&
-        nav.deviceId == target;
-    if ((!onPage && !followingOpen) ||
-        !_nativeCoreAllDevices.accepts(
+        nav.deviceId == target &&
+        tracker._openedPeer == target;
+    if (!(follow ? followingOpen : onPage) ||
+        !tracker.accepts(
           value['revision'],
           _nativeAllDevicesInputs(),
           onPage: onPage,
@@ -198,7 +212,10 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
       context,
       id,
       target,
-      (p) => shellGo(MdNavState(MdNav.device, p.id)),
+      (p) {
+        tracker._openedPeer = p.id;
+        shellGo(MdNavState(MdNav.device, p.id));
+      },
     );
   }
 }

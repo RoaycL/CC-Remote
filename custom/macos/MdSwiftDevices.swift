@@ -63,6 +63,7 @@ private final class MdSwiftPage: MdNativePage {
 @available(macOS 11, *)
 private final class MdSwiftPageState: ObservableObject {
     @Published private(set) var values: [String: Any] = [:]
+    var allDevicesActions: (revision: Int, send: (String, Any?) -> Void)?
 
     func update(_ state: [String: Any]) {
         if !NSDictionary(dictionary: values).isEqual(to: state) {
@@ -90,6 +91,20 @@ private final class MdSwiftBridgeStore: ObservableObject {
     private var lastBatch: TimeInterval = -.infinity
 
     private init() {}
+
+    func allowsAllDevicesAction(_ action: String, value: Any?) -> Bool {
+        let peer: String?
+        if action == "connect" {
+            peer = value as? String
+        } else if action == "menu", let menu = value as? [String], menu.count == 2,
+                  menu[1] == "fileTransfer" {
+            peer = menu[0]
+        } else {
+            return true
+        }
+        guard let peer = peer else { return false }
+        return statuses[peer] ?? peers[peer]?.online ?? true
+    }
 
     func attach(_ page: MdSwiftPage) {
         guard !pages.contains(page) else { return }
@@ -232,13 +247,12 @@ private struct MdSwiftDevicesView: View {
     @ObservedObject var store: MdSwiftBridgeStore
     let send: (String, Any?) -> Void
     let setVisible: (Set<String>) -> Void
-    let nativeActions: (Int) -> ((String, Any?) -> Void)?
 
     private let coordinateSpace = "mdAllDevicesScroll"
 
     var body: some View {
-        let revision = page.values["nativeCoreRevision"] as? Int
-        let send = revision.flatMap(nativeActions) ?? self.send
+        let native = page.allDevicesActions
+        let send = native?.send ?? self.send
         GeometryReader { viewport in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -255,7 +269,7 @@ private struct MdSwiftDevicesView: View {
                             if group["open"] as? Bool != false {
                                 let rows = group["rows"] as? [[String: Any]] ?? []
                                 ForEach(rows.compactMap(MdSwiftDeviceRow.init)) { row in
-                                    deviceCard(row, send: send, revision: revision).equatable()
+                                    deviceCard(row, send: send, revision: native?.revision).equatable()
                                         .background(GeometryReader { geometry in
                                             let frame = geometry.frame(in: .named(coordinateSpace))
                                             let visible = frame.maxY > 0 && frame.minY < viewport.size.height

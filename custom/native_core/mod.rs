@@ -173,8 +173,11 @@ impl Controller {
                 {
                     return Err(Status::Stale);
                 }
-                let page = payload.project();
+                let page = payload.project()?;
                 let reply = json!({"op": "snapshot", "revision": revision, "payload": page.0});
+                if reply.to_string().len() > all_devices::MAX_REPLY {
+                    return Err(Status::Invalid);
+                }
                 self.all_devices = Some((revision, page));
                 Ok(reply)
             }

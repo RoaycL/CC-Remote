@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
+pub(super) const MAX_REPLY: usize = 1024 * 1024;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Context {
@@ -76,7 +78,7 @@ pub(super) enum Action {
 pub(super) struct Page(pub(super) Value);
 
 impl Context {
-    pub(super) fn project(&self) -> Page {
+    pub(super) fn project(&self) -> Result<Page, Status> {
         let mut seen = HashSet::new();
         let mut peers: Vec<_> = self
             .favorites
@@ -94,13 +96,19 @@ impl Context {
         }
 
         let (mut computers, mut mobiles) = (Vec::new(), Vec::new());
+        let mut remaining = MAX_REPLY;
         for (peer, favorite) in peers {
+            let row = self.row(peer, favorite);
+            // Shared labels are copied into every row, so the input cap alone cannot bound this.
+            remaining = remaining
+                .checked_sub(row.to_string().len())
+                .ok_or(Status::Invalid)?;
             let rows = if is_mobile(&peer.platform) {
                 &mut mobiles
             } else {
                 &mut computers
             };
-            rows.push(self.row(peer, favorite));
+            rows.push(row);
         }
         let labels = &self.labels;
         let groups: Vec<_> = [
@@ -125,7 +133,7 @@ impl Context {
         if self.swift_ui {
             page["swiftUI"] = json!({"connect": labels.connect, "online": labels.online, "offline": labels.offline});
         }
-        Page(page)
+        Ok(Page(page))
     }
 
     fn row(&self, peer: &Peer, favorite: bool) -> Value {
@@ -450,5 +458,29 @@ mod tests {
             )),
             Err(Status::Invalid)
         );
+    }
+
+    #[test]
+    fn oversized_snapshot_leaves_the_current_revision_available() {
+        let mut controller = Controller::default();
+        controller
+            .event(event("all_devices_context", 7, fixture(true)))
+            .unwrap();
+        let mut oversized = fixture(true);
+        oversized["labels"]["info"] = json!("i".repeat(128 * 1024));
+        assert_eq!(
+            controller.event(event("all_devices_context", 8, oversized)),
+            Err(Status::Invalid)
+        );
+        let action = json!({"id": "info", "value": "mac"});
+        assert_eq!(
+            controller
+                .event(event("all_devices_activate", 7, action.clone()))
+                .unwrap(),
+            json!({"op": "page_action", "revision": 7, "payload": action})
+        );
+        assert!(controller
+            .event(event("all_devices_context", 8, fixture(true)))
+            .is_ok());
     }
 }
