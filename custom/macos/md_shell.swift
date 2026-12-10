@@ -165,6 +165,11 @@ final class MdShellController: NSViewController {
     fileprivate var incomingExpanded = false
     fileprivate weak var channel: FlutterMethodChannel?
     fileprivate var blocked = false
+    /// A dimmed Flutter dialog is up: the Flutter view covers the whole window
+    /// so the dialog centers on it and its barrier covers the native parts;
+    /// Dart keeps the page in place by the inset sent with `shellInsets`.
+    fileprivate var dialogFull = false
+    private var sentInsets: NSRect?
     /// Images Flutter handed over once ("shellImage"), by name: key + image.
     private var images: [String: (key: String, image: NSImage)] = [:]
     private var blurred: [String: NSImage] = [:]
@@ -295,8 +300,19 @@ final class MdShellController: NSViewController {
         place(barLine, NSRect(x: side, y: max(0, top - 1), width: bounds.width - side, height: min(1, top)))
         let body = NSRect(x: side, y: top, width: bounds.width - side,
                           height: max(0, bounds.height - top))
-        place(flutter.view, incomingExpanded && blocked ? bounds : body)
+        if dialogFull { sendInsets(NSRect(x: side, y: top, width: bounds.width, height: bounds.height)) }
+        place(flutter.view, (incomingExpanded && blocked) || dialogFull ? bounds : body)
         place(pageHost, body)
+    }
+
+    /// Before the resize, so Dart has the inset when the full-size frame comes.
+    private func sendInsets(_ insets: NSRect?) {
+        guard sentInsets != insets else { return }
+        sentInsets = insets
+        let args: [String: Any]? = insets.map {
+            ["left": $0.minX, "top": $0.minY, "width": $0.width, "height": $0.height]
+        }
+        channel?.invokeMethod("shellInsets", arguments: args)
     }
 
     /// Clicks over a native page go to it, not to the transparent Flutter
@@ -362,8 +378,15 @@ final class MdShellController: NSViewController {
         // Flutter's modal barrier only covers its own view: dim the native
         // parts the same way while a dialog is up.
         let dim = enable ? (state["dim"] as? Double ?? 0) : 0
-        sidebar.dimLayer(dim)
-        bar.dimLayer(dim)
+        let nextDialogFull = enable && !full && dim > 0
+        if nextDialogFull != dialogFull {
+            dialogFull = nextDialogFull
+            if !dialogFull { sendInsets(nil) }
+            layoutParts()
+        }
+        // Over the whole window the dialog's own barrier dims the native parts.
+        sidebar.dimLayer(dialogFull ? 0 : dim)
+        bar.dimLayer(dialogFull ? 0 : dim)
         if let incoming = incoming {
             if wasFull { _ = setPage(nil) }
             showIncoming(incoming, opening: incomingChanged, modalChanged: modalChanged)

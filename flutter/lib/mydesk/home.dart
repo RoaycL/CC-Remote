@@ -34,6 +34,7 @@ import 'widgets/caption_button.dart' show MdWindowCaptions;
 import 'widgets/drag_area.dart';
 import 'brand.dart';
 import 'home_shell.dart';
+import 'native/md_shell.dart' show MdShell;
 import 'widgets/remote_config_guard.dart';
 
 /// 主窗口固定尺寸，不可拉伸：macOS 920×680 同 UU Mac；Windows 932×686，
@@ -135,7 +136,7 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
         color: shellOn
             ? Colors.transparent
             : (MdWin.on ? MdWin.content : MdColors.contentBg),
-        child: AnimatedBuilder(
+        child: _shellInset(AnimatedBuilder(
           animation: Listenable.merge([incoming, MdAppLock.instance]),
           builder: (_, __) => _withCaptions(() {
             if (MdAppLock.instance.locked) {
@@ -223,10 +224,34 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
               ],
             );
           }),
-        ),
+        )),
       ),
     );
   }
+
+  /// macOS native shell: while a dialog makes this view cover the whole
+  /// window, keep the page where the native sidebar and top bar leave it.
+  Widget _shellInset(Widget child) => ValueListenableBuilder(
+        valueListenable: MdShell.dialogInsets,
+        builder: (context, v, _) {
+          final media = MediaQuery.of(context);
+          final size = media.size;
+          final on = shellOn &&
+              v != null &&
+              (size.width - v.full.width).abs() < 1 &&
+              (size.height - v.full.height).abs() < 1;
+          final inset = on ? v.inset : EdgeInsets.zero;
+          return Padding(
+            padding: inset,
+            child: MediaQuery(
+              data: media.copyWith(
+                  size: Size(size.width - inset.horizontal,
+                      size.height - inset.vertical)),
+              child: child,
+            ),
+          );
+        },
+      );
 
   Widget _opaque(Widget child) => shellOn
       ? ColoredBox(

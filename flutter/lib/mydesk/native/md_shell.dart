@@ -52,6 +52,12 @@ class MdShell {
   /// (patched in desktop_tab_page.dart by custom/apply.py).
   static final active = false.obs;
 
+  /// macOS: while a dimmed dialog is up the Flutter view covers the whole
+  /// window (the dialog centers on it). The page keeps its place by [inset],
+  /// applied only while the view has [full] size (md_shell.swift).
+  static final dialogInsets =
+      ValueNotifier<({EdgeInsets inset, Size full})?>(null);
+
   /// Whether the main window's attached Flutter view is hidden.
   static final flutterHidden = ValueNotifier<bool>(false);
 
@@ -107,6 +113,16 @@ class MdShell {
     }
     if (call.method == 'settingsEvent') {
       _onSettingsEvent?.call(args['id'] as String?, args['value']);
+      return null;
+    }
+    if (call.method == 'shellInsets') {
+      double n(String key) => (args[key] as num?)?.toDouble() ?? 0;
+      dialogInsets.value = call.arguments == null
+          ? null
+          : (
+              inset: EdgeInsets.only(left: n('left'), top: n('top')),
+              full: Size(n('width'), n('height')),
+            );
       return null;
     }
     if (call.method == 'shellFailed' && isMacOS) {
@@ -212,7 +228,6 @@ class MdShell {
       debugPrint('Unable to blur the device preview: $error');
     }
   }
-
 
   /// Hands [bytes] to the native side once (pages then refer to the
   /// returned key) instead of putting them in every update.
