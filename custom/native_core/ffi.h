@@ -22,6 +22,14 @@ uint32_t md_native_core_abi_version(void);
  * or 1 when unavailable or disabled. It does not open a controller handle. */
 int32_t md_native_core_prepare_main(void);
 
+/* Optional immutable startup shell, outside the revisioned controller.
+ * Locale is 0 (zh-CN), 1 (zh-TW), or 2 (en). On success the callback receives
+ * one shell report with handle zero. The host uses the regular controller
+ * when the legacy producer takes over. */
+int32_t md_native_core_bootstrap_main(int32_t locale,
+                                     md_native_core_callback callback,
+                                     void *ctx);
+
 /* 0: success, 1: unavailable/disabled/callback in progress,
  * 2: invalid input or operation, 3: stale revision or stopped handle,
  * 4: already started.

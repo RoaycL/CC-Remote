@@ -2995,11 +2995,6 @@ def patch_ui(overlay, brand):
         imp + "import 'package:flutter_hbb/mydesk/home.dart'; // MYDESK_UI\n"
         "import 'package:flutter_hbb/mydesk/widgets/relay_guide.dart'; // MYDESK_UI\n",
     )
-    handler = "      if (call.method == kWindowMainWindowOnTop) {\n"
-    overlay.literal(
-        HOME_PAGE, "MyDesk window calls from session windows", handler,
-        "      if (mdHandleMainWindowCall(call.method)) return null; // MYDESK_UI\n" + handler,
-    )
     login = "flutter/lib/common/widgets/login.dart"
     overlay.literal(
         login, "MyDesk OIDC button style",
@@ -6751,12 +6746,147 @@ def patch_native_core_main_effects(overlay):
                     anchor, '''  if (!is_cm_page && !is_install_page) {
     using PrepareMain = int (*)();
     if (auto prepare = reinterpret_cast<PrepareMain>(
-            GetProcAddress(hInstance, "md_native_core_prepare_main"))) {
-      prepare();
+            GetProcAddress(hInstance, "md_native_core_prepare_main"));
+        prepare && prepare() == 0) {
+      // Keep launch credentials intact for the session dispatcher. The
+      // legacy argument trimming above can remove the last character.
+      command_line_arguments = GetCommandLineArguments();
+      if (is_disable_installation) {
+        command_line_arguments.erase(
+            std::remove(command_line_arguments.begin(),
+                        command_line_arguments.end(), installParam),
+            command_line_arguments.end());
+      }
+      is_install_page = std::find(command_line_arguments.begin(),
+                                 command_line_arguments.end(), installParam) !=
+                        command_line_arguments.end();
     }
   }
 
 ''' + anchor)
+
+
+def patch_native_core_bootstrap(overlay):
+    main = "flutter/lib/main.dart"
+    sources = ROOT / "custom/native_core"
+    overlay.asset("flutter/lib/session_bootstrap.dart", (sources / "session_bootstrap.dart").read_bytes())
+    overlay.asset("flutter/test/native_core_bootstrap_parity_test.dart",
+                  (sources / "bootstrap_parity_test.dart").read_bytes())
+    anchor = "/// Basic window and launch properties.\n"
+    overlay.literal(main, "session bootstrap imports", anchor, """import 'package:uni_links/uni_links.dart' show getInitialLink, linkStream;
+
+import 'desktop/pages/desktop_home_page.dart' show mdDispatchDesktopWindowCall;
+import 'mydesk/connect.dart' show mdConnect;
+import 'mydesk/i18n/i18n.dart' show MdI18n, tr;
+import 'mydesk/native/md_native.dart' show mdNativeCall;
+import 'mydesk/native/md_shell.dart' show MdShell;
+import 'mydesk/security/app_lock.dart' show MdAppLock;
+import 'mydesk/widgets/incoming_banner.dart' show MdIncomingState;
+import 'mydesk/widgets/relay_guide.dart' show kMdOpenLogin, kMdOpenRelaySettings;
+
+part 'session_bootstrap.dart';
+
+""" + anchor)
+    overlay.literal(main, "omit launch credentials from logs and session globals",
+                    '  debugPrint("launch args: $args");\n  kBootArgs = List.from(args);\n',
+                    "  kBootArgs = args.isNotEmpty && args.first == 'multi_window'\n"
+                    "      ? []\n"
+                    "      : List.from(args);\n")
+    caches = ("  await Future.wait([gFFI.abModel.loadCache(), gFFI.groupModel.loadCache()]);\n"
+              "  gFFI.userModel.refreshCurrentUser();\n")
+    mount = ("  runApp(App());\n"
+             "  if (!bind.isIncomingOnly()) MdServerSettings.instance.start(); // MYDESK_UI\n")
+    overlay.literal(main, "native main can start independently of Flutter home",
+                    caches + mount,
+                    "  if (await _MdSessionBootstrap.start()) return;\n"
+                    "  await _loadMainCaches();\n" + mount)
+    anchor = "void runMobileApp() async {\n"
+    overlay.literal(main, "reuse legacy main cache initialization during recovery", anchor,
+                    "Future<void> _loadMainCaches() async {\n" + caches + "}\n\n" + anchor)
+
+    shell = "flutter/lib/mydesk/native/md_shell.dart"
+    anchor = "  static MdShellEvent? _onEvent;\n"
+    overlay.literal(shell, "register recovery for a session-only bootstrap", anchor,
+                    anchor + "  static VoidCallback? onBootstrapFailure;\n")
+    anchor = "    mdNativeResetCapabilities();\n"
+    overlay.literal(shell, "recover the legacy main when the host fails", anchor,
+                    anchor + "    onBootstrapFailure?.call();\n")
+
+    home = HOME_PAGE
+    anchor = "class DesktopHomePage extends StatefulWidget {\n"
+    import_main = "import 'package:flutter_hbb/main.dart' show mdSessionBootstrapOwnsDispatcher;\n"
+    overlay.literal(home, "share dispatcher ownership with the legacy home", anchor, import_main + "\n" + anchor)
+    # Lift the existing desktop method handler so the session-only bootstrap
+    # and the legacy widget share the same window commands.
+    start = "    screenToMap(window_size.Screen screen) => {"
+    listener = "    _uniLinksSubscription = listenUniLinks();\n"
+    replacement = ("    if (!mdSessionBootstrapOwnsDispatcher) {\n"
+                   "      rustDeskWinManager.setMethodHandler((call, _) => mdDispatchDesktopWindowCall(call));\n"
+                   + "  " + listener + "    }\n")
+    code = overlay.read(home).decode("utf-8").replace("\r\n", "\n")
+    if start in code:
+        service = code[code.index(start):code.index(listener) + len(listener)]
+        outer = service.split("    bool isChattyMethod", 1)[0]
+        handler_start = "      if (call.method == kWindowMainWindowOnTop) {"
+        handler = service[service.index(handler_start):service.rindex("    });\n")]
+        original = service
+        outer = "\n".join(line[4:] if line else "" for line in outer.split("\n"))
+        handler = "\n".join(line[4:] if line else "" for line in handler.split("\n"))
+        handler = handler.replace("catch (e)", "catch (_)").replace(
+            " '${call.arguments}'", "").replace(": $e\"", "\"")
+        shared = ("\nMap<String, dynamic> " + outer
+                  + "Future<dynamic> mdDispatchDesktopWindowCall(MethodCall call) async {\n"
+                  + "  if (mdHandleMainWindowCall(call.method)) return null;\n"
+                  + handler + "}\n")
+        tail = "Future<void> setPasswordDialog({VoidCallback? notEmptyCallback}) async {\n"
+        overlay.literal(home, "expose the shared desktop method handler", tail, shared + "\n" + tail)
+    else:
+        original = replacement
+    overlay.literal(home, "only the active bootstrap installs desktop dispatch", original, replacement)
+    anchor = "    rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);\n"
+    overlay.literal(home, "keep a single application close handler through recovery", anchor,
+                    "    if (!mdSessionBootstrapOwnsDispatcher) {\n  " + anchor + "    }\n")
+    model = "flutter/lib/models/model.dart"
+    anchor = "  onUrlSchemeReceived(Map<String, dynamic> evt) {\n    final url = evt['url'].toString().trim();\n"
+    overlay.literal(model, "deliver Rust URL events through the session bootstrap", anchor,
+                    anchor + "    if (mdSessionBootstrapHandleUrl(url)) return;\n")
+    anchor = "import 'dart:convert';\n"
+    overlay.literal(model, "import the main URL dispatcher", anchor,
+                    anchor + "import 'package:flutter_hbb/main.dart' show mdSessionBootstrapHandleUrl;\n")
+    windows = "flutter/lib/utils/multi_window_manager.dart"
+    anchor = "  final Set<int> _inactiveWindows = {};\n"
+    overlay.literal(windows, "serialize launches after native bootstrap", anchor,
+                    """  Future<void> _nativeLaunchTail = Future.value();
+
+  Future<MultiWindowCallResult> _orderLaunch(
+      Future<MultiWindowCallResult> Function() launch) {
+    if (!mdSessionBootstrapOwnsDispatcher) return launch();
+    final result = _nativeLaunchTail.then((_) => launch());
+    _nativeLaunchTail = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+""" + anchor)
+    for function, following in (("newSession", "newRemoteDesktop"), ("newTerminal", "call")):
+        source = overlay.read(windows).decode("utf-8").replace("\r\n", "\n")
+        start = f"  Future<MultiWindowCallResult> {function}("
+        end = f"  Future<MultiWindowCallResult> {following}("
+        original = source[source.index(start):source.index(end)]
+        if "=> _orderLaunch" in original:
+            overlay.matched(windows, f"order {function} through the native dispatcher", "applied")
+            continue
+        head, body = original.split("}) async {\n", 1)
+        body, tail = body.rsplit("  }\n", 1)
+        replacement = head + "}) => _orderLaunch(() async {\n" + body + "  });\n" + tail
+        overlay.literal(windows, f"order {function} through the native dispatcher", original, replacement)
+    common = "flutter/lib/common.dart"
+    anchor = "    final initialLink = await getInitialLink();\n"
+    overlay.literal(common, "omit credentials from initial URI logging",
+                    anchor + '    print("initialLink: $initialLink");\n', anchor)
+    anchor = "    if (uri != null) {\n      if (handleByFlutter) {\n"
+    overlay.literal(common, "omit credentials from live URI logging",
+                    '    debugPrint("A uri was received: $uri. handleByFlutter $handleByFlutter");\n'
+                    + anchor, anchor)
 
 
 def patch_native_core_account(overlay):
@@ -15156,11 +15286,30 @@ def patch_windows_native(overlay, brand):
             1,
         )
     )
+    w10_channel = w9_channel.replace(
+        '        if (method == "shellUpdate") {\n',
+        '        if (method == "shellUpdate" || method == "nativeBootstrapStart") {\n',
+        1,
+    ).replace(
+        '          if (const auto* args = call.arguments()) {\n',
+        '          flutter::EncodableValue bootstrap_report;\n'
+        '          const auto* args = call.arguments();\n'
+        '          if (method == "nativeBootstrapStart") {\n'
+        '            const auto* locale = args ? std::get_if<int32_t>(args) : nullptr;\n'
+        '            if (!locale || !MdWinuiHost::ReadNativeBootstrap(*locale, &bootstrap_report)) {\n'
+        '              result->Success(flutter::EncodableValue(false));\n'
+        '              return;\n'
+        '            }\n'
+        '            args = &bootstrap_report;\n'
+        '          }\n'
+        '          if (args) {\n',
+        1,
+    )
     overlay.literal(
         cpp, "register mydesk/native channel and lay out island beside Flutter",
         child_content,
-        w9_channel,
-        previous=(w1_channel, w2_channel, w3_channel, w4_channel, w7_channel, flutter_first_channel),
+        w10_channel,
+        previous=(w1_channel, w2_channel, w3_channel, w4_channel, w7_channel, flutter_first_channel, w9_channel),
     )
     w0_on_destroy = (
         'void FlutterWindow::OnDestroy() {\n'
@@ -16022,6 +16171,7 @@ def main():
             patch_uu_default_shortcuts(overlay)
             patch_tool_tab_labels(overlay)
             patch_cm_hide_peer_id(overlay)
+            patch_native_core_bootstrap(overlay)
         overlay.finish(args.dry_run)
     except (PatchError, OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         print(f"apply.py: {error}", file=sys.stderr)

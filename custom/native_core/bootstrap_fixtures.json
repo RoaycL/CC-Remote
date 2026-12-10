@@ -1,0 +1,50 @@
+[
+  {
+    "locale": "zhCN",
+    "dart": [
+      "CC远程",
+      "开始协助",
+      "远程协助",
+      "显示主界面",
+      {
+        "title": "远控伙伴设备",
+        "subtitle": "输入对方的设备 ID，连接时再输入对方的验证码",
+        "label": "伙伴的设备 ID",
+        "placeholder": "请输入设备 ID",
+        "connect": "连接"
+      }
+    ]
+  },
+  {
+    "locale": "zhTW",
+    "dart": [
+      "CC遠端",
+      "開始協助",
+      "遠端協助",
+      "顯示主介面",
+      {
+        "title": "遠控夥伴裝置",
+        "subtitle": "輸入對方的裝置 ID，連線時再輸入對方的驗證碼",
+        "label": "夥伴的裝置 ID",
+        "placeholder": "請輸入裝置 ID",
+        "connect": "連線"
+      }
+    ]
+  },
+  {
+    "locale": "en",
+    "dart": [
+      "CC Remote",
+      "Assist",
+      "Remote assistance",
+      "Show main window",
+      {
+        "title": "Control a partner device",
+        "subtitle": "Enter the other device's ID, then its verification code when connecting",
+        "label": "Partner device ID",
+        "placeholder": "Enter a device ID",
+        "connect": "Connect"
+      }
+    ]
+  }
+]

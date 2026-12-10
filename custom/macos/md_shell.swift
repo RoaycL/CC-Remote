@@ -3154,10 +3154,12 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
             content.addSubview(card)
             y = card.frame.maxY + (index == setup.count - 1 ? 18 : 10)
         }
-        let device = deviceCard(state["device"] as? [String: Any] ?? [:], width: cardWidth)
-        device.frame.origin = NSPoint(x: left, y: y)
-        content.addSubview(device)
-        y = device.frame.maxY + 18
+        if state["partnerOnly"] as? Bool != true {
+            let device = deviceCard(state["device"] as? [String: Any] ?? [:], width: cardWidth)
+            device.frame.origin = NSPoint(x: left, y: y)
+            content.addSubview(device)
+            y = device.frame.maxY + 18
+        }
         let partner = partnerCard(state["partner"] as? [String: Any] ?? [:], width: cardWidth)
         partner.frame.origin = NSPoint(x: left, y: y)
         content.addSubview(partner)

@@ -148,6 +148,11 @@ enum MdNative {
                     return
                 }
                 result(shell.update(call.arguments as? [String: Any], channel: channel))
+            case "nativeBootstrapStart":
+                guard let shell = registrar.view?.window?.contentViewController as? MdShellController,
+                      let locale = (call.arguments as? NSNumber)?.int32Value,
+                      let state = MdNativeCore.bootstrapMain(locale) else { result(false); return }
+                result(shell.update(state, channel: channel))
             case "alert":
                 guard let args = call.arguments as? [String: Any],
                       let window = registrar.view?.window else {

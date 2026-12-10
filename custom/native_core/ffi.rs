@@ -78,6 +78,31 @@ pub extern "C" fn md_native_core_prepare_main() -> i32 {
 }
 
 #[no_mangle]
+pub extern "C" fn md_native_core_bootstrap_main(
+    locale: i32,
+    callback: Option<CallbackFn>,
+    ctx: *mut c_void,
+) -> i32 {
+    use super::locale::Locale;
+
+    ffi_status(|| {
+        if crate::common::is_cm() || LocalConfig::get_option(OPTION_MD_NATIVE_CORE) != "Y" {
+            return Err(Status::Unavailable);
+        }
+        let callback = callback.ok_or(Status::Invalid)?;
+        let locale = match locale {
+            0 => Locale::SimplifiedChinese,
+            1 => Locale::TraditionalChinese,
+            2 => Locale::English,
+            _ => return Err(Status::Invalid),
+        };
+        let report = super::bootstrap::shell(locale).to_string();
+        unsafe { callback(0, report.as_ptr(), report.len(), ctx) };
+        Ok(())
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn md_native_core_start(
     callback: Option<CallbackFn>,
     ctx: *mut c_void,

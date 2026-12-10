@@ -11,6 +11,7 @@ mod address_book_write;
 mod all_devices;
 mod assist_page;
 pub(crate) mod auth;
+mod bootstrap;
 pub(crate) mod device_commands;
 pub(crate) mod device_http;
 pub(crate) mod device_metadata;

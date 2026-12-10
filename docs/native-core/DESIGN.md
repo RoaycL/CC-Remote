@@ -4,10 +4,12 @@ Move the CC远程 main-window state and its action handlers from Dart to Rust on
 
 ## Integration status
 
-The native main window still uses the Flutter engine for bootstrap, navigation,
-host effects and fallback. The flag selects Rust producers within that shell.
-An unset flag or `N` keeps the Dart producers, including on Windows. WinUI
-startup recovery and SDK resource staging apply independently of the flag.
+The first independent startup slice uses a Rust-produced Assist connection
+form on macOS and Windows. The main Flutter engine retains the session
+dispatcher and can mount the full legacy home on demand. In legacy home the
+flag selects Rust producers within the shell. An unset flag or `N` keeps the
+Dart producers, including on Windows. WinUI startup recovery and SDK resource
+staging apply independently of the flag.
 
 | Milestone | Integrated scope |
 | --- | --- |
@@ -18,9 +20,10 @@ startup recovery and SDK resource staging apply independently of the flag.
 | 6a | Rust projects the top bar and validates the global, account and peer menus on both hosts. Dart still executes the corresponding effects and supplies the complete fallback. |
 | 6b | Rust runs the opted-in update lifecycle. AppKit and WinUI present updates and About using the existing native sheet channels, with Flutter presentation available if the native shell declines. |
 | 6c (partial) | Both hosts start the Rust UI status task before attachment. Rust validates the Device Detail clipboard action and persists All Devices banner and group preferences. The overlay generates the Rust locale catalog from Dart. |
+| 6d (initial) | Both hosts can start a signed-out, unlocked Assist connection form without mounting Flutter home. The session dispatcher survives the handoff to the full home. |
 
 Live desktop acceptance, full Device Detail presentation, remaining
-main-window effects and independent native startup remain open.
+main-window effects and expansion of independent startup remain open.
 Session windows continue to use their existing Flutter engines.
 
 ## Dart fallback baseline
@@ -570,8 +573,34 @@ change drops an acknowledgement. Its original handlers still write the
 preferences when the native projection declines. [Preference fixtures](../../custom/native_core/all_devices_preference_fixtures.json)
 
 Remaining M6c work includes native route ownership and the remaining account,
-Settings, Device Detail and Assist effects. Both hosts still create Flutter
-home. M6d needs the session-only dispatcher bootstrap, open-or-focus launch
-routing, one-shot credential delivery, deep links, reopen, session-to-main
-requests and recovery. Live desktop acceptance remains for the preference
-and clipboard paths and for the M6b updater and About flows.
+Settings, Device Detail and Assist effects. Live desktop acceptance remains
+for the preference and clipboard paths and for the M6b updater and About flows.
+
+### M6d initial implementation
+
+With `md-native-core=Y`, AppKit and WinUI can render the startup Assist
+connection form from an immutable Rust report before Flutter home mounts.
+The optional ABI v1 startup export takes the effective locale and returns
+the existing shell schema. It has no controller handle or credentials.
+The Flutter engine attaches a minimal app for plugin and session dispatch.
+The existing dispatcher handles native connection requests, command-line
+launches, links and multi-window calls. Launch credentials are passed only
+for the requested session, and cold launch arguments are consumed before any
+handoff. Launches through the native bootstrap use the existing open-or-focus
+lookup in order. The native window remains the existing reopen target.
+
+The startup form offers the full home through **Show main window**. Login
+or Network requests from sessions, an incoming session, a ready update
+and native host failure also bring up legacy home. The existing engine keeps
+the session and link listeners through the handoff. Sessions retain their
+separate Flutter engines. Signed-in, locked and incoming-only profiles use
+legacy startup so their account and policy flows remain available at launch.
+A declined native attachment or `--md-legacy-home` selects the legacy
+bootstrap. The existing updater, service, wake agent and server-config
+workers retain their startup calls.
+
+The startup form covers outgoing Assist. The local-device card and other
+main-window routes still need standalone producers. Shared Dart and Rust
+fixtures check the startup labels in all three locales. Live desktop
+acceptance remains for cold and warm links, reopen, session handoff with
+an active connection, and recovery from a failed native attachment.

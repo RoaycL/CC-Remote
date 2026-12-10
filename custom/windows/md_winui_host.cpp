@@ -1,6 +1,7 @@
 #include "md_winui_host.h"
 
 #include "md_windows_version.h"
+#include "../native_core/ffi.h"
 
 #include <flutter/flutter_view_controller.h>
 #include <flutter/method_channel.h>
@@ -3365,6 +3366,27 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
   shell_active_ = false;
   page_active_ = false;
   return true;
+}
+
+bool MdWinuiHost::ReadNativeBootstrap(int32_t locale,
+                                      flutter::EncodableValue* report) {
+  HMODULE rust = GetModuleHandleW(L"librustdesk.dll");
+  if (!rust) return false;
+  auto version = reinterpret_cast<decltype(&md_native_core_abi_version)>(
+      GetProcAddress(rust, "md_native_core_abi_version"));
+  auto bootstrap = reinterpret_cast<decltype(&md_native_core_bootstrap_main)>(
+      GetProcAddress(rust, "md_native_core_bootstrap_main"));
+  if (!version || version() != 1 || !bootstrap) return false;
+
+  std::string json;
+  auto copy = [](uint64_t handle, const uint8_t* bytes, size_t size, void* ctx) {
+    if (handle == 0 && bytes && size > 0 && size <= 16 * 1024) {
+      static_cast<std::string*>(ctx)->assign(
+          reinterpret_cast<const char*>(bytes), size);
+    }
+  };
+  return bootstrap(locale, copy, &json) == 0 &&
+         JsonToEncodable(json, report);
 }
 
 void MdWinuiHost::AttachFileTransferProbe(flutter::BinaryMessenger* messenger) {

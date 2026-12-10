@@ -45,6 +45,8 @@ class MdWinuiHost {
   // Pure TOML parser helper (exposed for readability and unit checks).
   static bool IsDisabledInLocalToml(const std::string& content);
 
+  static bool ReadNativeBootstrap(int32_t locale, flutter::EncodableValue* report);
+
   // Serialization helpers for MethodChannel <-> md_winui_call JSON bridge.
   static UINT GetWindowDpi(HWND hwnd);
   static std::string Base64Encode(const uint8_t* data, size_t len);
