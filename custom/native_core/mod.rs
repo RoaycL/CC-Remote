@@ -8,9 +8,10 @@ mod devices;
 mod favorites;
 mod ffi;
 pub(crate) mod general;
+pub(crate) mod profile;
+
 pub(crate) mod keyboard;
 pub(crate) mod network;
-pub(crate) mod profile;
 pub(crate) mod security;
 pub(crate) mod settings_grant;
 
@@ -19,6 +20,8 @@ pub(crate) fn is_settings_option(key: &str) -> bool {
 }
 
 pub(crate) fn change_settings_option(key: &str, value: Option<String>) -> crate::ipc::Data {
+    static SERVICE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _write = SERVICE_WRITE.lock().unwrap();
     if network::is_server_option(key) {
         network::server_change(key, value)
     } else {

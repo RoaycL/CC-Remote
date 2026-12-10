@@ -126,6 +126,10 @@
         s.nativeSecurityAllowed;
     Future<bool> unlocked() async => await allowed() && !s.securityLocked;
     bool rendered() => active() && _handlers.containsKey(action);
+    Future<void> dialog(Future<void> Function(BuildContext) run) =>
+        _dialog((c) async {
+          if (rendered()) await run(c);
+        });
     Future<bool> write(Object? input) async =>
         s.writeNativeSecurity(window, id, input, rendered);
     try {
@@ -134,14 +138,14 @@
       final v = MdVault.instance;
       switch (id) {
         case 'permanent':
-          await _dialog((c) async {
-            await s.editNativePermanentCode(c, window, rendered);
+          await dialog((c) async {
+            await s.editNativePermanentCode(c, window, active);
           });
         case 'pin':
-          await _dialog((c) => s.editNativeSettingsPin(c, window, rendered));
+          await dialog((c) => s.editNativeSettingsPin(c, window, active));
         case 'whitelist':
-          await _dialog((c) => s.editWhitelist(c, nativeSave: (entries) async {
-            if (!await write(entries) && active()) {
+          await dialog((c) => s.editWhitelist(c, nativeSave: (entries) async {
+            if (!await s.writeNativeSecurity(window, id, entries, active) && active()) {
               showToast(tr('设置保存失败，请重试。'));
             }
           }));
@@ -154,33 +158,37 @@
         case 'wallpaper':
           if (value is bool) await MdWallpapers.instance.setShareEnabled(value);
         case 'vaultCreate':
-          await _dialog((c) => v.create(c, mayCommit: unlocked));
+          await dialog((c) => v.create(c, mayCommit: unlocked));
         case 'vaultJoin':
-          await _dialog((c) => v.join(c, mayCommit: unlocked,
+          await dialog((c) => v.join(c, mayCommit: unlocked,
               active: () => active() && !s.securityLocked));
         case 'vaultUnlock':
-          await _dialog((c) => v.unlock(c, mayCommit: unlocked));
+          await dialog((c) => v.unlock(c, mayCommit: unlocked));
         case 'vaultReset':
-          await _dialog((c) => v.reset(c, mayCommit: unlocked));
+          await dialog((c) => v.reset(c, mayCommit: unlocked));
         case 'vaultChange':
-          await _dialog((c) => v.changePassphrase(c, mayCommit: unlocked));
+          await dialog((c) => v.changePassphrase(c, mayCommit: unlocked));
         case 'vaultLock':
           await v.lock();
         case _ when id.startsWith('vaultRequest:'):
           final index = int.parse(id.substring('vaultRequest:'.length));
           final request = requests[index];
           if (!v.requests.contains(request)) return;
-          await _dialog((c) => v.review(c, request, mayCommit: unlocked));
+          await dialog((c) => v.review(c, request, mayCommit: unlocked));
         default:
           if (id == 'verify' && value == 2 &&
               await bind.mainGetCommon(key: 'permanent-password-set') != 'true') {
             var saved = false;
-            await _dialog((c) async {
+            await dialog((c) async {
               if (await unlocked() && c.mounted) {
-                saved = await s.editNativePermanentCode(c, window, rendered);
+                saved = await s.editNativePermanentCode(c, window, active);
               }
             });
             if (!saved) return;
+            if (!await s.writeNativeSecurity(window, id, value, active) && active()) {
+              showToast(tr('设置保存失败，请重试。'));
+            }
+            return;
           }
           if (!await write(value) && active()) {
             showToast(tr('设置保存失败，请重试。'));

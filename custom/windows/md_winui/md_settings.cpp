@@ -462,6 +462,7 @@ MUX::UIElement BuildFieldRow(const MdJsonValue& row, bool locked) {
   std::string value = row.GetString("value");
   std::string rev = row.GetString("rev");
   bool secure = row.GetBool("secure", false);
+  bool enabled = !locked && row.GetBool("enabled", true);
 
   MUXC::Grid grid;
   grid.Padding(MUX::Thickness{16, 10, 16, 10});
@@ -537,13 +538,13 @@ MUX::UIElement BuildFieldRow(const MdJsonValue& row, bool locked) {
     auto pb = it->second.pass_box;
     DetachFieldControl(pb);
     pb.PlaceholderText(Utf8ToWide(placeholder));
-    pb.IsEnabled(!locked);
+    pb.IsEnabled(enabled);
     control = pb;
   } else {
     auto tb = it->second.text_box;
     DetachFieldControl(tb);
     tb.PlaceholderText(Utf8ToWide(placeholder));
-    tb.IsEnabled(!locked);
+    tb.IsEnabled(enabled);
     control = tb;
   }
 

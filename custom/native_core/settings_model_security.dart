@@ -24,7 +24,11 @@
     nativeSettingsWindow = null;
     if (window != null) {
       _unlocked = false;
-      _nativeGrant({'op': 'close', 'window': window});
+      try {
+        _nativeGrant({'op': 'close', 'window': window});
+      } catch (_) {
+        debugPrint('Native Settings authorization could not be closed');
+      }
     }
   }
 

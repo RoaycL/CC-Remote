@@ -1,4 +1,11 @@
   static const _nativeNetworkPrefix = 'nativeNetwork:';
+  static const _nativeNetworkFieldOptions = {
+    'relay': 'relay-server',
+    'relayKey': 'md-relay-key',
+    'idServer': 'custom-rendezvous-server',
+    'key': 'key',
+    'api': 'api-server',
+  };
   static int _nativeNetworkRevision = 0;
   static String? _nativeNetworkSnapshot;
 
@@ -82,7 +89,10 @@
             row['placeholder'] = tr(row['placeholder'] as String);
             row['value'] = fields[row['id']] ?? '';
             row['rev'] = revision;
-            if (locked) row['enabled'] = false;
+            final option = _nativeNetworkFieldOptions[row['id']];
+            if (locked || (option != null && bind.mainIsOptionFixed(key: option))) {
+              row['enabled'] = false;
+            }
             continue;
           }
           row['title'] = tr(row['title'] as String);
@@ -117,9 +127,15 @@
         _open && _tab == MdSettingsTab.network && context.mounted &&
         identical(_context, context) && s.nativeSettingsWindow == window;
     Future<bool> allowed() async =>
-        active() && !await MdSettings.nativeSettingsRemoteBlocked() &&
-        active() && s.nativeNetworkAllowed;
+        active() &&
+        !await MdSettings.nativeSettingsRemoteBlocked() &&
+        active() &&
+        s.nativeNetworkAllowed;
     bool rendered() => active() && _handlers.containsKey(action);
+    Future<void> dialog(Future<void> Function(BuildContext) run) =>
+        _dialog((c) async {
+          if (rendered()) await run(c);
+        });
     Future<bool> write(Object? input) async =>
         await s.writeNativeNetwork(window, id, input, rendered) == 'ok';
     Future<void> runServer(Future<void> Function() run) =>
@@ -133,7 +149,7 @@
       final t = MdTailnet.instance;
       switch (id) {
         case 'relayGuide':
-          await _dialog(showMdRelayGuide);
+          await dialog(showMdRelayGuide);
         case 'test':
         case 'save':
           final fields = (value is Map ? value['fields'] : null) as Map?;
@@ -158,7 +174,7 @@
         case 'sync':
           await runServer(() => srv.sync(mayCommit: allowed));
         case 'proxy':
-          await _dialog((c) => s.editNativeProxy(c, window, rendered));
+          await dialog((c) => s.editNativeProxy(c, window, active));
         case 'copyFingerprint':
           await mdCopyIpDirectFingerprint();
         case 'tailnetOn':
@@ -169,14 +185,14 @@
             return ok;
           });
         case 'tailnetLogout':
-          await _dialog((c) => t.logout(c, mayCommit: allowed));
+          await dialog((c) => t.logout(c, mayCommit: allowed));
         case 'tailnetVault':
-          await _dialog((c) => t.loginVault(c, mayCommit: allowed));
+          await dialog((c) => t.loginVault(c, mayCommit: allowed));
         case 'tailnetKey':
-          await _dialog((c) => t.loginKey(c, mayCommit: allowed));
+          await dialog((c) => t.loginKey(c, mayCommit: allowed));
         case 'tailnetWeb':
         case 'tailnetRetry':
-          await _dialog((c) => t.loginWeb(c, mayCommit: allowed));
+          await dialog((c) => t.loginWeb(c, mayCommit: allowed));
         default:
           final ok = await write(value);
           if (!ok && active()) showToast(tr('设置保存失败，请重试。'));

@@ -432,7 +432,8 @@ pub(crate) fn server_change(name: &str, value: Option<String>) -> ipc::Data {
     if name == PIN {
         let Some(pin) = value.filter(|pin| {
             pin == pin.trim()
-                && (pin.is_empty() || (4..=ui_interface::max_encrypt_len()).contains(&pin.chars().count()))
+                && (pin.is_empty()
+                    || (4..=ui_interface::max_encrypt_len()).contains(&pin.chars().count()))
         }) else {
             return ipc::Data::SecurityConfigError("Invalid Settings PIN".into());
         };
@@ -539,6 +540,9 @@ pub(crate) fn write(input: &str) -> &'static str {
             return "invalid";
         };
         let confirmed = ipc::set_config(PIN_IPC, pin.to_owned()).is_ok();
+        if confirmed {
+            Config::set_unlock_pin(pin);
+        }
         grant::pin_updated(window, confirmed.then_some(pin));
         return if confirmed { "ok" } else { "failed" };
     }

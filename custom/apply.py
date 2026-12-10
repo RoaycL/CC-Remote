@@ -5691,16 +5691,24 @@ pub(crate) fn set_native_general_option(key: &str, value: String) -> hbb_common:
     settings_readback = f"""#[cfg({desktop_flutter})]
 pub(crate) fn set_native_settings_option(key: &str, value: String) -> hbb_common::ResultType<()> {{
     let service_key = format!("{settings_prefix}{{key}}");
+    let mut options = OPTIONS.lock().unwrap();
     let written = ipc::set_config(&service_key, value);
     let actual = ipc::get_config(&service_key)?.ok_or_else(|| hbb_common::anyhow::anyhow!("Missing Settings readback"))?;
-    OPTIONS.lock().unwrap().insert(key.to_owned(), actual);
+    Config::set_option(key.to_owned(), actual.clone());
+    options.insert(key.to_owned(), actual);
     written
 }}
 
 """
+    previous_settings_readback = settings_readback.replace(
+        '    let mut options = OPTIONS.lock().unwrap();\n', '').replace(
+        '    Config::set_option(key.to_owned(), actual.clone());\n'
+        '    options.insert(key.to_owned(), actual);',
+        '    OPTIONS.lock().unwrap().insert(key.to_owned(), actual);')
     overlay.literal("src/ui_interface.rs", "publish native Settings readback to the UI cache",
                     anchor, general_readback + settings_readback + anchor,
-                    previous=general_readback + anchor)
+                    previous=(general_readback + anchor,
+                              general_readback + previous_settings_readback + anchor))
 
     anchor = 'pub const OPTION_MD_NATIVE_CORE: &str = "md-native-core";'
     overlay.literal("libs/base/src/config/keys.rs", "name the existing General option keys",
@@ -5808,6 +5816,23 @@ def patch_native_core_security(overlay):
       }
     }
 """ + anchor)
+    anchor = "    _handlers = form.handlers;\n    final state = {"
+    overlay.literal(native, "render the unlock banner from the same Settings snapshot", anchor,
+                    "    _handlers = form.handlers;\n"
+                    "    final lock = _lockText(form);\n"
+                    "    final state = {")
+    overlay.literal(native, "send the lock that matches the projected controls",
+                    "      if (_lockText() != null) 'lock': _lockText(),",
+                    "      if (lock != null) 'lock': lock,")
+    anchor = """  static Map<String, Object?>? _lockText() {
+    final s = MdSettings.instance;
+    final locked = switch (_tab) {"""
+    overlay.literal(native, "use one authorization decision for the native form", anchor,
+                    """  static Map<String, Object?>? _lockText(_Form form) {
+    final s = MdSettings.instance;
+    final locked = s.nativeSettingsWindow != null
+        ? form.groups.any((group) => group['locked'] == true)
+        : switch (_tab) {""")
     anchor = "      'button': tr('解锁'),\n"
     overlay.literal(native, "associate the shared unlock with the visible native tab", anchor,
                     anchor + "      if (s.nativeSettingsWindow case final int window)\n"
@@ -6027,6 +6052,15 @@ def patch_native_core_network(overlay):
     anchor = "import '../widgets/md_dialog.dart' show showMdTextInput;"
     overlay.literal(model, "use the same form presentation for SOCKS", anchor,
                     "import '../native/md_sheet.dart' show MdSheet, mdSheetField;\n" + anchor)
+    overlay.literal(model, "refresh the proxy summary without loading credentials",
+                    "final (rawLanguages, socks, passwordSet) = await (\n"
+                    "      bind.mainGetLangs(),\n"
+                    "      _canReadProxy ? bind.mainGetSocks() : Future.value(const <String>[]),",
+                    "final (rawLanguages, proxySummary, passwordSet) = await (\n"
+                    "      bind.mainGetLangs(),\n"
+                    "      _readProxySummary(),")
+    overlay.literal(model, "use the proxy summary returned by the selected producer",
+                    "_proxySummary = _formatProxy(socks);", "_proxySummary = proxySummary;")
     sources = ROOT / "custom/native_core"
     for path, target, name in (
         (native, "  static void _network(_Form f) {", "settings_native_network"),
@@ -6096,6 +6130,31 @@ def patch_native_core_network(overlay):
     ):
         overlay.literal(server, "recheck native Network authorization around existing server actions", anchor, replacement)
 
+    anchor = "\n      final changeApi = await _approveApiChange(config, current);"
+    overlay.literal(server, "check fixed server preferences before offering to change accounts",
+                    anchor,
+                    "\n      if (mayCommit != null) _checkWritableServers(config, current);" + anchor)
+    anchor = "        final apiChanged = config.apiServer.isNotEmpty &&"
+    overlay.literal(server, "check fixed server and relay preferences before saving", anchor,
+                    "        if (mayCommit != null) _checkWritableServers(config, current, relay: true);\n" + anchor)
+    anchor = "  Future<bool> _approveApiChange("
+    overlay.literal(server, "validate native server settings against the current policy", anchor,
+                    """  void _checkWritableServers(MdServerConfig config, MdServerConfig current,
+      {bool relay = false}) {
+    final changes = {
+      'custom-rendezvous-server': config.idServer != current.idServer,
+      'key': config.key != current.key,
+      'api-server': config.apiServer.isNotEmpty && config.apiServer != current.apiServer,
+      if (relay) 'relay-server': config.relayServer != current.relayServer,
+      if (relay) 'md-relay-key': config.relayKey != null && config.relayKey != current.relayKey,
+    };
+    if (changes.entries.any((e) => e.value && bind.mainIsOptionFixed(key: e.key))) {
+      throw MdServerConfigError(tr('本机服务器设置保存失败，请重试。'));
+    }
+  }
+
+""" + anchor)
+
     for method in ("loginWeb", "loginKey", "loginVault", "logout"):
         anchor = f"  Future<void> {method}(BuildContext context) async {{"
         overlay.literal(tailnet, "gate configured Tailscale actions through native Settings", anchor,
@@ -6124,13 +6183,19 @@ def patch_native_core_network(overlay):
 
     desktop = 'any(target_os = "macos", target_os = "windows")'
     anchor = '    } else if let Some(_input) = key.strip_prefix("md-native-security-write:") {'
-    overlay.literal("src/flutter_ffi.rs", "run native Network commands on the async bridge", anchor,
-                    f"""    }} else if let Some(_input) = key.strip_prefix("md-native-network-command:") {{
+    network_command = f"""    }} else if let Some(_input) = key.strip_prefix("md-native-network-command:") {{
         #[cfg({desktop})]
         return crate::native_core::network::command(_input);
         #[cfg(not({desktop}))]
         return String::new();
-""" + anchor)
+"""
+    overlay.literal("src/flutter_ffi.rs", "run native Network commands on the async bridge", anchor,
+                    f"""    }} else if key == "md-native-proxy-summary" {{
+        #[cfg({desktop})]
+        return crate::native_core::network::proxy_summary();
+        #[cfg(not({desktop}))]
+        return String::new();
+""" + network_command + anchor, previous=network_command + anchor)
     anchor = 'pub const OPTION_MD_VIRTUAL_DISPLAY: &str = "md-virtual-display";'
     overlay.literal("libs/base/src/config/keys.rs", "name the existing Tailscale option key", anchor,
                     anchor + '\npub const OPTION_MD_TAILNET_ENABLED: &str = "md-tailnet-embedded";')
@@ -6841,13 +6906,17 @@ def patch_native_core_sync_commands(overlay):
         return SyncReturn(crate::native_core::network::snapshot(input));
     }}
 """
-    async_only = """    if key.starts_with("md-native-keyboard-write:")
+    previous_async_only = """    if key.starts_with("md-native-keyboard-write:")
         || key.starts_with("md-native-security-write:")
         || key.starts_with("md-native-network-command:")
     {
         return SyncReturn(String::new());
     }
 """
+    async_only = previous_async_only.replace(
+        '    if key.starts_with("md-native-keyboard-write:")',
+        '    if key == "md-native-proxy-summary"\n'
+        '        || key.starts_with("md-native-keyboard-write:")')
     profile = f"""    #[cfg({desktop})]
     if key == "md-native-profile-available" {{
         return SyncReturn("Y".to_owned());
@@ -6862,6 +6931,7 @@ def patch_native_core_sync_commands(overlay):
                     previous=(general + anchor, profile + anchor, general + profile + anchor,
                               general + keyboard + profile + anchor,
                               general + keyboard + security + profile + anchor,
+                              general + keyboard + security + network + previous_async_only + profile + anchor,
                               general + keyboard + security.replace("command(input, true)", "command(input)")
                               + network + profile + anchor))
 

@@ -1,6 +1,14 @@
   bool get nativeNetworkAllowed =>
       !bind.isDisableSettings() && !_hidden(kOptionHideNetworkSetting) && !_pinLocked;
 
+  Future<String> _readProxySummary() async {
+    if (!_canReadProxy) return '';
+    if (nativeSettingsWindow != null) {
+      return bind.mainGetCommon(key: 'md-native-proxy-summary');
+    }
+    return _formatProxy(await bind.mainGetSocks());
+  }
+
   Future<void> runNativeServerAction(Future<void> Function() run) =>
       _serialize(run);
 

@@ -2,16 +2,17 @@ use super::{
     security::{action, buttons, group, toggle},
     settings_grant as grant,
 };
-use crate::{ipc, ui_interface};
+use crate::{common::CheckTestNatType, ipc, ui_interface};
 use base::config::keys::{
     OPTION_DIRECT_SERVER, OPTION_HIDE_NETWORK_SETTINGS, OPTION_HIDE_PROXY_SETTINGS,
-    OPTION_HIDE_SECURITY_SETTINGS, OPTION_MD_IP_DIRECT, OPTION_MD_TAILNET_ENABLED,
+    OPTION_HIDE_SECURITY_SETTINGS, OPTION_MD_IP_DIRECT, OPTION_MD_NATIVE_CORE,
+    OPTION_MD_TAILNET_ENABLED, OPTION_PROXY_URL,
 };
-use hbb_common::config::{self, Config, Socks5Server};
+use hbb_common::config::{self, Config, LocalConfig, Socks5Server};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use url::Url;
 
-const PROXY: &str = "proxy-url";
 const SOCKS: &str = "socks";
 const SOCKS_IPC: &str = "md-native-settings-option:socks";
 
@@ -186,10 +187,12 @@ fn allowed() -> bool {
         && ui_interface::get_builtin_option(OPTION_HIDE_NETWORK_SETTINGS) != "Y"
 }
 
+fn can_read_proxy() -> bool {
+    allowed() && ui_interface::get_builtin_option(OPTION_HIDE_PROXY_SETTINGS) != "Y"
+}
+
 fn can_proxy() -> bool {
-    allowed()
-        && ui_interface::get_builtin_option(OPTION_HIDE_PROXY_SETTINGS) != "Y"
-        && !ui_interface::is_option_fixed(PROXY)
+    can_read_proxy() && !ui_interface::is_option_fixed(OPTION_PROXY_URL)
 }
 
 fn can_direct() -> bool {
@@ -244,7 +247,7 @@ pub(crate) fn server_change(key: &str, value: Option<String>) -> ipc::Data {
             let expected = (!expected.proxy.is_empty()).then_some(expected);
             Config::set_socks(expected.clone());
             crate::rendezvous_mediator::RendezvousMediator::restart();
-            if Config::get_socks() != expected {
+            if expected.is_some() && Config::get_socks() != expected {
                 return ipc::Data::SecurityConfigError("Proxy setting was not confirmed".into());
             }
             return ipc::Data::Config((reply_key, Some("ok".into())));
@@ -273,6 +276,33 @@ fn current_proxy() -> Option<Option<Socks5Server>> {
     serde_json::from_str(&raw).ok()
 }
 
+fn format_proxy(proxy: &str) -> Option<String> {
+    let proxy = proxy.trim();
+    let url = if proxy.contains("://") {
+        Url::parse(proxy)
+    } else {
+        Url::parse(&format!("socks5://{proxy}"))
+    }
+    .ok()?;
+    let host = url.host_str().filter(|host| !host.is_empty())?;
+    let port = url
+        .port()
+        .map_or_else(String::new, |port| format!(":{port}"));
+    Some(format!(
+        "{} {host}{port}",
+        url.scheme().to_ascii_uppercase()
+    ))
+}
+
+pub(crate) fn proxy_summary() -> String {
+    if LocalConfig::get_option(OPTION_MD_NATIVE_CORE) != "Y" || !can_read_proxy() {
+        return String::new();
+    }
+    ipc::get_socks()
+        .and_then(|proxy| format_proxy(&proxy.proxy))
+        .unwrap_or_default()
+}
+
 #[derive(Deserialize)]
 struct Request {
     window: u64,
@@ -298,9 +328,12 @@ pub(crate) fn command(input: &str) -> String {
             return "failed".into();
         }
         if id == "proxyRead" {
-            return current_proxy()
-                .and_then(|proxy| serde_json::to_string(&proxy).ok())
-                .unwrap_or_default();
+            if let Some(proxy) = current_proxy() {
+                if grant::authorized(window) {
+                    return serde_json::to_string(&proxy).unwrap_or_default();
+                }
+            }
+            return "failed".into();
         }
         let proxy = if id == "clearProxy" {
             Socks5Server {
@@ -338,8 +371,13 @@ pub(crate) fn command(input: &str) -> String {
             return "failed".into();
         };
         let expected = (!proxy.proxy.is_empty()).then_some(&proxy);
-        let confirmed = written && actual.as_ref() == expected;
-        Config::set_socks(actual);
+        let confirmed = written && (expected.is_none() || actual.as_ref() == expected);
+        let _nat = CheckTestNatType::new();
+        Config::set_socks(if confirmed && expected.is_none() {
+            None
+        } else {
+            actual
+        });
         return if confirmed { "ok" } else { "failed" }.into();
     }
     let key = match id.as_str() {
@@ -418,5 +456,20 @@ mod tests {
         let saved: Socks5Server =
             serde_json::from_str(&serde_json::to_string(&proxy).unwrap()).unwrap();
         assert_eq!(proxy, saved);
+    }
+
+    #[test]
+    fn proxy_summary_contains_only_the_scheme_host_and_port() {
+        for (input, expected) in [
+            (" proxy.invalid:1080 ", "SOCKS5 proxy.invalid:1080"),
+            (
+                "https://user:password@[2001:db8::1]:8443/path",
+                "HTTPS [2001:db8::1]:8443",
+            ),
+            ("https://proxy.invalid:443", "HTTPS proxy.invalid"),
+        ] {
+            assert_eq!(format_proxy(input).as_deref(), Some(expected));
+        }
+        assert_eq!(format_proxy(""), None);
     }
 }
