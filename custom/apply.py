@@ -5379,6 +5379,7 @@ def patch_macos_native(overlay):
     patch_macos_native_favorites(overlay)
     patch_native_core_account(overlay)
     patch_native_core_assist_page(overlay)
+    patch_native_core_presentations(overlay)
     main = "flutter/lib/main.dart"
     # The main window's app (class App), not _runApp's sub-window apps.
     overlay.literal(main, "MyDesk native shell route observer",
@@ -5935,6 +5936,93 @@ def patch_native_core_assist_page(overlay):
                               + anchor))
 
 
+def patch_native_core_presentations(overlay):
+    sources = ROOT / "custom/native_core"
+    service = "flutter/lib/mydesk/widgets/service_reload_notice.dart"
+    begin, end = "// MYDESK_NATIVE_NOTICE_INPUTS_BEGIN", "// MYDESK_NATIVE_NOTICE_INPUTS_END"
+    overlay.block(service, "native service reload inputs", "class MdServiceReloadNotice extends StatefulWidget {",
+                  f"{begin}\n{(sources / 'service_notice_inputs.dart').read_text()}{end}\n", begin, end)
+    lock = "flutter/lib/mydesk/security/lock_native.dart"
+    begin, end = "// MYDESK_NATIVE_LOCK_INPUTS_BEGIN", "// MYDESK_NATIVE_LOCK_INPUTS_END"
+    overlay.block(lock, "native lock inputs", "class MdLockNative extends ChangeNotifier {",
+                  f"{begin}\n{(sources / 'lock_cover_inputs.dart').read_text()}{end}\n", begin, end)
+    incoming = "flutter/lib/mydesk/widgets/incoming_banner.dart"
+    begin, end = "// MYDESK_NATIVE_INCOMING_INPUTS_BEGIN", "// MYDESK_NATIVE_INCOMING_INPUTS_END"
+    overlay.block(incoming, "native incoming inputs", "extension MdIncomingNative on MdIncomingState {",
+                  f"{begin}\n{(sources / 'incoming_inputs.dart').read_text()}{end}\n", begin, end)
+    anchor = ("  Map<String, Object?> nativeTimers() {\n"
+              "    final sessions = _sessions;\n"
+              "    final now = DateTime.now();")
+    overlay.literal(incoming, "share the same clock sample with Dart fallback timers", anchor,
+                    "  Map<String, Object?> nativeTimers({DateTime? sampledAt}) {\n"
+                    "    final sessions = _sessions;\n"
+                    "    final now = sampledAt ?? DateTime.now();")
+    for message in ("Could not read incoming session status", "Could not send incoming disconnect request"):
+        overlay.literal(incoming, "redact incoming session errors",
+                        "    } catch (error) {\n" + f"      debugPrint('{message}: $error');",
+                        "    } catch (_) {\n" + f"      debugPrint('{message}');")
+    home = "flutter/lib/mydesk/home_shell.dart"
+    anchor = "import 'widgets/service_reload_notice.dart' show MdServiceReload;\n"
+    overlay.literal(home, "native service reload input producer", anchor,
+                    "import 'widgets/service_reload_notice.dart' show MdServiceReload, MdServiceReloadNative;\n")
+    anchor = "import 'widgets/incoming_banner.dart' show MdIncomingNative, MdIncomingState;\n"
+    overlay.literal(home, "native incoming input producer", anchor,
+                    "import 'widgets/incoming_banner.dart' show MdIncomingCoreInputs, MdIncomingNative, MdIncomingState;\n")
+    begin, end = "// MYDESK_NATIVE_PRESENTATIONS_BEGIN", "// MYDESK_NATIVE_PRESENTATIONS_END"
+    dart = "".join((sources / name).read_text() for name in
+                   ("home_shell_native_notice.dart", "home_shell_native_incoming.dart",
+                    "home_shell_native_lock.dart"))
+    overlay.block(home, "native presentation contexts", "mixin MdHomeShell<T extends StatefulWidget> on State<T> {",
+                  f"{begin}\n{dart}{end}\n", begin, end)
+    anchor = "  final _subs = <StreamSubscription<dynamic>>[];\n"
+    overlay.literal(home, "native presentation revisions", anchor,
+                    "  _MdNativePresentation? _nativeCoreNotice;\n"
+                    "  _MdNativePresentation? _nativeCoreIncoming;\n"
+                    "  _MdNativePresentation? _nativeCoreLock;\n" + anchor)
+    anchor = "  void shellChanged() {\n"
+    overlay.literal(home, "clear native presentation contexts on loss of eligibility", anchor,
+                    anchor + "    if (_nativeCoreOptIn == true && !_nativePresentationEligible) {\n"
+                    "      _nativeCoreNotice?.clear();\n"
+                    "      _nativeCoreIncoming?.clear();\n"
+                    "      _nativeCoreLock?.clear();\n"
+                    "    }\n")
+    anchor = "      MdShell.incomingTimers(MdIncomingState.instance.nativeTimers());\n"
+    overlay.literal(home, "include a revisioned clock sample for the native incoming view", anchor,
+                    "      _sendNativeIncomingTimers();\n")
+    anchor = "    if (!mounted) return;\n    if (MdLockNative.showing) {\n"
+    overlay.literal(home, "dispatch native cover actions before the legacy cover cases", anchor,
+                    "    if (!mounted) return;\n"
+                    "    if (type == 'nativeCoreLockAction') {\n"
+                    "      await _onNativeLockAction(id, value);\n"
+                    "      return;\n"
+                    "    }\n"
+                    "    if (type == 'nativeCoreIncomingAction') {\n"
+                    "      await _onNativeIncomingAction(id, value);\n"
+                    "      return;\n"
+                    "    }\n"
+                    "    if (MdLockNative.showing) {\n")
+    anchor = """      // Native lock cover over the whole window (no sidebar or top bar).
+      MdShell.update({
+        'on': true,
+        'blocked': routes.blocked,
+        'dim': routes.dim,
+        'full': MdLockNative.instance.state(),
+        'hideFlutter': _hideFlutter(routes),
+      });
+"""
+    overlay.literal(home, "report the opt-in macOS lock cover context", anchor,
+                    "      _nativeCoreNotice?.clear();\n"
+                    "      _nativeCoreIncoming?.clear();\n"
+                    + anchor.replace("MdShell.update({", "final report = <String, Object?>{")
+                    .replace("      });", "      };\n"
+                             "      _reportNativeLock(report);\n"
+                             "      MdShell.update(report);"))
+    anchor = "      case 'notice':\n"
+    overlay.literal(home, "dispatch validated notice actions", anchor,
+                    "      case 'nativeCoreNoticeAction':\n"
+                    "        _onNativeNoticeAction(id, value);\n" + anchor)
+
+
 def patch_native_core_account(overlay):
     home = "flutter/lib/mydesk/home_shell.dart"
     begin, end = "// MYDESK_NATIVE_ACCOUNT_BEGIN", "// MYDESK_NATIVE_ACCOUNT_END"
@@ -5984,10 +6072,37 @@ def patch_native_core_account(overlay):
                               "        : shellNav;\n"
                               "    final native = shellNativePage(nav) && !shellFullWindow;\n"
                               "    if (shellOn) _showNative(native ? mdHomePage(nav).page : null);\n"))
-    anchor = "        'full': MdIncomingState.instance.nativePage(),\n"
-    overlay.literal(home, "refresh the visible Windows toolbar on account reset", anchor,
-                    anchor + "        if (isWindows && !hasAccountToken)\n"
-                    "          'tools': _tools(hasAccountToken: false),\n")
+    anchor = """    if (shellIncomingNative) {
+      MdShell.update({
+        'on': true,
+        'blocked': routes.blocked,
+        'dim': routes.dim,
+        'full': MdIncomingState.instance.nativePage(),
+        'hideFlutter': _hideFlutter(routes),
+      });
+      return;
+    }
+"""
+    tools = ("        if (isWindows && !hasAccountToken)\n"
+             "          'tools': _tools(hasAccountToken: false),\n")
+    before_tools = "        'hideFlutter': _hideFlutter(routes),\n"
+    previous_incoming = anchor.replace(before_tools, tools + before_tools)
+    overlay.literal(home, "report the incoming cover context and the visible Windows toolbar",
+                    anchor, previous_incoming
+                    .replace("    if (shellIncomingNative) {", "    _nativeCoreLock?.clear();\n"
+                             "    if (shellIncomingNative) {\n"
+                             "      _nativeCoreNotice?.clear();")
+                    .replace("MdShell.update({", "final report = <String, Object?>{")
+                    .replace("      });", "      };\n"
+                             "      _reportNativeIncoming(report, expanded: true);\n"
+                             "      MdShell.update(report);"),
+                    previous=previous_incoming)
+    anchor = "    if (shellFullWindow) {\n      MdShell.off();\n"
+    overlay.literal(home, "clear overlay contexts when Flutter draws the cover", anchor,
+                    "    if (shellFullWindow) {\n"
+                    "      _nativeCoreNotice?.clear();\n"
+                    "      _nativeCoreIncoming?.clear();\n"
+                    "      MdShell.off();\n")
     anchor = "    final current = mdHomePage(shellNav);\n    final peer = current.peer;\n"
     overlay.literal(home, "report the signed-out page and title", anchor,
                     "    final current = mdHomePage(nav);\n    final peer = current.peer;\n")
@@ -6009,20 +6124,24 @@ def patch_native_core_account(overlay):
     overlay.literal(home, "use the current account tool and avatar in the fallback", anchor,
                     "      'tools': _tools(hasAccountToken: hasAccountToken, avatar: toolAvatar),\n")
     anchor = "      'hideFlutter': _hideFlutter(routes, native: native),\n"
-    overlay.literal(home, "report native account context", anchor + "    });\n",
+    account_report = (
                     anchor + "    };\n"
                     "    if (nativeCore != null) {\n"
                     "      report.addAll((_nativeCoreAccount ??= _MdNativeCoreAccount())\n"
                     "          .report(report['page'] as Map<String, Object?>?,\n"
                     "              hasToken: hasAccountToken, toolAvatar: toolAvatar));\n"
-                    "    }\n"
+                    "    }\n")
+    overlay.literal(home, "report native account and presentation contexts", anchor + "    });\n",
+                    account_report + "    _reportNativeNotice(report);\n"
+                    "    _reportNativeIncoming(report);\n"
                     "    MdShell.update(report);\n",
-                    previous=anchor + "    };\n"
+                    previous=(account_report + "    MdShell.update(report);\n",
+                    anchor + "    };\n"
                     "    if (nativeCore != null) {\n"
                     "      report.addAll((_nativeCoreAccount ??= _MdNativeCoreAccount())\n"
                     "          .report(report['page'] as Map<String, Object?>?));\n"
                     "    }\n"
-                    "    MdShell.update(report);\n")
+                    "    MdShell.update(report);\n"))
     anchor = ("  List<Map<String, Object>> _tools() {\n"
               "    final user = gFFI.userModel;\n"
               "    final username = user.userName.value.trim();\n")

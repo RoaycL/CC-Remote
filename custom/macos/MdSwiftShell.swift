@@ -32,10 +32,10 @@ private final class MdSwiftShellSidebar: MdDimmable, MdShellSidebarPart {
             cards.forEach { $0.removeFromSuperview() }
             cards = []
             if let banner = state["banner"] as? [String: Any] {
-                cards.append(MdBannerCard(banner) { [weak self] in self?.shell?.send("banner") })
+                cards.append(MdBannerCard(banner) { [weak self] in self?.shell?.sendPresentation(.incoming, from: banner, "banner") })
             }
             if let notice = state["notice"] as? [String: Any] {
-                cards.append(MdNoticeCard(notice) { [weak self] id in self?.shell?.send("notice", id) })
+                cards.append(MdNoticeCard(notice) { [weak self] id in self?.shell?.sendPresentation(.notice, from: notice, id) })
             }
             cards.forEach(addSubview)
             needsLayout = true

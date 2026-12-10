@@ -3027,6 +3027,23 @@ void UpdateIncomingPillStyle(MUXC::Button const& btn,
              Brush(kColorTransparent));
 }
 
+void EmitIncomingAction(int64_t revision, bool rust, std::string_view id,
+                        const int64_t* value = nullptr) {
+  if (revision > 0) {
+    SendNativeCoreIncomingAction(revision, rust, id, value);
+  } else if (value) {
+    EmitPageEventInt(id, *value);
+  } else {
+    EmitPageEvent(id);
+  }
+}
+
+void EmitIncomingAction(std::string_view id) {
+  const auto& state = g_pages.incoming_last_structure;
+  const auto revision = state.GetInt("nativeCoreInputRevision");
+  EmitIncomingAction(revision, state.GetInt("nativeCoreRevision") == revision, id);
+}
+
 void EnsureIncomingOverlayBuilt() {
   if (g_pages.incoming_panel || !g_pages.incoming_host) {
     return;
@@ -3116,7 +3133,7 @@ void EnsureIncomingOverlayBuilt() {
   g_pages.incoming_collapse_revoker = collapse_btn.Click(
       winrt::auto_revoke,
       [](winrt::Windows::Foundation::IInspectable const&,
-         MUX::RoutedEventArgs const&) { EmitPageEvent("collapse"); });
+         MUX::RoutedEventArgs const&) { EmitIncomingAction("collapse"); });
   hero_grid.Children().Append(collapse_btn);
 
   auto disconnect_all_btn = MakeIncomingPillButton(
@@ -3131,7 +3148,7 @@ void EnsureIncomingOverlayBuilt() {
       [](winrt::Windows::Foundation::IInspectable const&,
          MUX::RoutedEventArgs const&) {
         if (!g_pages.incoming_busy_cached) {
-          EmitPageEvent("disconnectAll");
+          EmitIncomingAction("disconnectAll");
         }
       });
   hero_grid.Children().Append(disconnect_all_btn);
@@ -3174,6 +3191,8 @@ MdJsonValue BuildIncomingStructureKey(const MdJsonValue& full) {
   copy_field("heading");
   copy_field("notice");
   copy_field("busy");
+  copy_field("nativeCoreInputRevision");
+  copy_field("nativeCoreRevision");
   if (const MdJsonValue* sessions = full.Find("sessions");
       sessions && sessions->IsArray()) {
     MdJsonValue arr;
@@ -3190,7 +3209,8 @@ MdJsonValue BuildIncomingStructureKey(const MdJsonValue& full) {
   return key;
 }
 
-MUX::UIElement BuildIncomingSessionCard(const MdJsonValue& row, bool busy) {
+MUX::UIElement BuildIncomingSessionCard(const MdJsonValue& row, bool busy,
+                                       int64_t revision, bool rust) {
   // 82px grey card (#F7F8FA bg, 1px #EDEFF2 border, radius 6).
   MUXC::Border card;
   card.Height(82.0);
@@ -3282,9 +3302,9 @@ MUX::UIElement BuildIncomingSessionCard(const MdJsonValue& row, bool busy) {
         disc_label, kColorIncomingPillGrey, kColorIncomingPillGreyHover,
         kColorIncomingPillGreyPressed, 80.0, !busy);
     if (!busy) {
-      pill.Click([session_id](winrt::Windows::Foundation::IInspectable const&,
-                              MUX::RoutedEventArgs const&) {
-        EmitPageEventInt("disconnect", session_id);
+      pill.Click([session_id, revision, rust](winrt::Windows::Foundation::IInspectable const&,
+                                             MUX::RoutedEventArgs const&) {
+        EmitIncomingAction(revision, rust, "disconnect", &session_id);
       });
     }
     MUXC::Grid::SetColumn(pill, 2);
@@ -3402,9 +3422,11 @@ void UpdateIncomingOverlayContent(const MdJsonValue& full) {
     children.Append(n);
   }
   if (sessions && sessions->IsArray()) {
+    const auto revision = full.GetInt("nativeCoreInputRevision");
+    const bool rust = revision > 0 && full.GetInt("nativeCoreRevision") == revision;
     for (const auto& r : sessions->array_val) {
       if (!r.IsObject()) continue;
-      children.Append(BuildIncomingSessionCard(r, busy));
+      children.Append(BuildIncomingSessionCard(r, busy, revision, rust));
     }
   }
 }
@@ -3704,8 +3726,9 @@ void InvalidateNativeCorePage() {
   g_pages.last_page.type = MdJsonValue::Type::kObject;
 }
 
-void UpdateIncomingTimers(const MdJsonValue& timers) {
-  if (!g_pages.incoming_expanded) {
+void UpdateIncomingTimers(const MdJsonValue& timers, int64_t revision) {
+  if (!g_pages.incoming_expanded ||
+      (revision && g_pages.incoming_last_structure.GetInt("nativeCoreInputRevision") != revision)) {
     return;
   }
   if (const MdJsonValue* title_val = timers.Find("title");

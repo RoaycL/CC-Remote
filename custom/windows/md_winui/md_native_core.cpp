@@ -20,6 +20,7 @@ constexpr size_t kPageReplyLimit = 1024 * 1024;
 constexpr size_t kAssist = static_cast<size_t>(NativeCoreSurface::Assist);
 constexpr size_t kDevices = static_cast<size_t>(NativeCoreSurface::Devices);
 constexpr size_t kAssistPage = static_cast<size_t>(NativeCoreSurface::AssistPage);
+constexpr size_t kIncoming = static_cast<size_t>(NativeCoreSurface::Incoming);
 
 struct SurfaceSpec {
   const char* key;
@@ -30,7 +31,7 @@ struct SurfaceSpec {
   bool page;
 };
 
-constexpr std::array<SurfaceSpec, 6> kSurfaces{{
+constexpr std::array<SurfaceSpec, 7> kSurfaces{{
     {"nativeCore", "assist", "context", "activate", "nativeCoreNavigate", false},
     {"nativeCoreDevices", "devices", "devices_context", "devices_activate",
      "nativeCoreDevicesNavigate", false},
@@ -40,6 +41,8 @@ constexpr std::array<SurfaceSpec, 6> kSurfaces{{
      "favorites_activate", "nativeCoreFavoritesAction", true},
     {"nativeCoreAssistPage", "assist", "assist_page_context",
      "assist_page_activate", "nativeCoreAssistPageAction", true},
+    {"nativeCoreIncoming", "incoming", "incoming_context", "incoming_activate",
+     "nativeCoreIncomingAction", false},
     {"nativeCoreAccount", "account", "account_context", nullptr, nullptr, false},
 }};
 constexpr size_t kAccount = kSurfaces.size() - 1;
@@ -368,16 +371,66 @@ bool MergeAccount(MdJsonValue& state, const MdJsonValue& snapshot) {
   return true;
 }
 
+void BindIncomingTimers(MdJsonValue& full, const MdJsonValue& timers) {
+  if (const auto* title = timers.Find("title")) full.object_val["title"] = *title;
+  const auto* durations = timers.Find("durations");
+  auto sessions = full.object_val.find("sessions");
+  if (!durations || sessions == full.object_val.end()) return;
+  for (auto& row : sessions->second.array_val) {
+    const auto* duration = durations->Find(std::to_string(row.GetInt("id", -1)));
+    if (duration) row.object_val["duration"] = *duration;
+  }
+}
+
+MdJsonValue IncomingDisplayTimers(const MdJsonValue& full) {
+  auto timers = JsonObject();
+  if (const auto* title = full.Find("title")) timers.object_val["title"] = *title;
+  auto durations = JsonObject();
+  if (const auto* sessions = full.Find("sessions")) {
+    for (const auto& row : sessions->array_val) {
+      if (const auto* duration = row.Find("duration")) {
+        durations.object_val[std::to_string(row.GetInt("id", -1))] = *duration;
+      }
+    }
+  }
+  timers.object_val["durations"] = std::move(durations);
+  return timers;
+}
+
+bool MergeIncoming(MdJsonValue& state, const MdJsonValue& snapshot, int64_t revision) {
+  auto fields = snapshot;
+  for (const char* key : {"banner", "full"}) {
+    auto& projected = fields.object_val.at(key);
+    const auto* dart = state.Find(key);
+    if (!dart && projected.IsNull()) continue;
+    if (!dart || !dart->IsObject() || !projected.IsObject()) return false;
+    auto expected = *dart;
+    expected.object_val.erase("nativeCoreInputRevision");
+    if (std::string_view(key) == "full") {
+      BindIncomingTimers(projected, IncomingDisplayTimers(*dart));
+    }
+    if (!(projected == expected)) return false;
+    projected.object_val["nativeCoreInputRevision"] = JsonInt(revision);
+    projected.object_val["nativeCoreRevision"] = JsonInt(revision);
+  }
+  for (auto& [key, field] : fields.object_val) {
+    if (!field.IsNull()) state.object_val[key] = std::move(field);
+  }
+  return true;
+}
+
 class NativeCore {
  public:
   void Update(const MdJsonValue& state, const NativeCoreRender& render) {
-    if (!state.Find("nativeCore") || state.GetBool("blocked") ||
-        state.Find("full")) {
-      // The incoming overlay covers just the page on Windows. Restore the
-      // last Dart sidebar so it can still navigate while that overlay is up.
-      const bool restore_sidebar = state.Find("full") &&
-          !state.Find("sections") &&
-          (surfaces_[kAssist].displayed || surfaces_[kDevices].displayed);
+    const bool unblocked = !state.GetBool("blocked");
+    const bool normal = unblocked && state.Find("nativeCore") && !state.Find("full");
+    const bool incoming = unblocked && state.Find(kSurfaces[kIncoming].key);
+    // The incoming overlay covers just the page on Windows. Restore the
+    // last Dart sidebar so it can still navigate while that overlay is up.
+    const bool restore_sidebar = state.Find("full") &&
+        !state.Find("sections") &&
+        (surfaces_[kAssist].displayed || surfaces_[kDevices].displayed);
+    if (!normal && !incoming) {
       ClearContexts();
       if (restore_sidebar) RenderNativeCoreSidebar(raw_);
       raw_.Clear();
@@ -389,6 +442,7 @@ class NativeCore {
       return;
     }
 
+    if (restore_sidebar) RenderNativeCoreSidebar(raw_);
     raw_ = state;
     try {
       if (!connection_) {
@@ -400,7 +454,11 @@ class NativeCore {
         Fail(kAssist, "reply dispatcher unavailable");
       }
       for (size_t i = 0; i < kSurfaces.size() && connection_; ++i) {
-        ReceiveContext(i);
+        if (normal || i == kIncoming) {
+          ReceiveContext(i);
+        } else {
+          surfaces_[i].Clear();
+        }
       }
     } catch (...) {
       Fail(kAssist, "native core could not accept the Dart context");
@@ -412,6 +470,33 @@ class NativeCore {
     connection_.reset();
     ClearContexts();
     raw_.Clear();
+  }
+
+  void IncomingTimers(int64_t revision, const MdJsonValue& clock, MdJsonValue dart) {
+    auto full = raw_.object_val.find("full");
+    if (full != raw_.object_val.end() &&
+        full->second.GetInt("nativeCoreInputRevision") == revision) {
+      BindIncomingTimers(full->second, dart);
+    }
+    if (!connection_ || !DisplaysIncoming(revision)) {
+      UpdateIncomingTimers(dart, revision);
+      return;
+    }
+    if (!Send({revision, "incoming_timers", "timers", clock, true},
+              [this, revision, dart](MdJsonValue reply) {
+                if (!DisplaysIncoming(revision)) return;
+                if (!(reply == dart)) {
+                  Fail(kIncoming, "Rust timers differ from Dart");
+                  Refresh();
+                  UpdateIncomingTimers(dart, revision);
+                } else {
+                  UpdateIncomingTimers(reply, revision);
+                }
+              })) {
+      Fail(kAssist, "reply dispatcher unavailable");
+      Refresh();
+      UpdateIncomingTimers(dart, revision);
+    }
   }
 
   void Activate(size_t index, int64_t revision, std::string_view id,
@@ -434,11 +519,13 @@ class NativeCore {
     try {
       const bool sent = Send(
           {revision, spec.action_op,
-           spec.page ? "page_action" : (toggle ? "toggle" : "navigate"), action},
+           index == kIncoming ? "presentation_action"
+                              : (spec.page ? "page_action" : (toggle ? "toggle" : "navigate")),
+           action},
           [this, index, revision, action, peer, double_click, toggle,
            apply = std::move(apply)](MdJsonValue reply) {
             if (!CanActivate(index, revision, peer)) return;
-            if (index == kAssistPage && reply.object_val.size() == 1 &&
+            if ((index == kAssistPage || index == kIncoming) && reply.object_val.size() == 1 &&
                 reply.GetBool("rejected")) return;
             if (!(reply == action)) {
               Fail(index, "Rust action reply missing or invalid");
@@ -451,7 +538,8 @@ class NativeCore {
             }
             const auto id = reply.GetString("id");
             const auto& spec = kSurfaces[index];
-            if (spec.page) {
+            if (spec.page || index == kIncoming) {
+              if (index == kIncoming) reply.object_val.erase("id");
               reply.object_val["revision"] = JsonInt(revision);
               if (double_click) {
                 auto& follow = reply.object_val["follow"];
@@ -475,6 +563,11 @@ class NativeCore {
   }
 
  private:
+  bool DisplaysIncoming(int64_t revision) const {
+    const auto& surface = surfaces_[kIncoming];
+    return surface.revision == revision && surface.displayed == revision;
+  }
+
   void ClearContexts() {
     for (auto& surface : surfaces_) surface.Clear();
   }
@@ -554,7 +647,7 @@ class NativeCore {
     surface.revision = revision;
     surface.snapshot.Clear();
     Request request{revision, spec.context_op, "snapshot", *payload,
-                    spec.page && index != kAssistPage};
+                    (spec.page && index != kAssistPage) || index == kIncoming};
     if (index == kAssist) request.payload.object_val.erase("revision");
     const bool sent = Send(
         std::move(request), [this, index, revision](MdJsonValue snapshot) {
@@ -566,9 +659,12 @@ class NativeCore {
             if (!page || page->GetString("kind") != spec.kind) return;
           }
           const auto* device = index == kAssistPage ? snapshot.Find("device") : nullptr;
-          if (snapshot.GetString(spec.page ? "kind" : "id") == spec.kind &&
-              (index != kAssistPage ||
-               (device && device->IsObject() && !device->Find("code")))) {
+          const bool valid = index == kIncoming
+              ? snapshot.object_val.size() == 2 && snapshot.Find("banner") && snapshot.Find("full")
+              : snapshot.GetString(spec.page ? "kind" : "id") == spec.kind &&
+                    (index != kAssistPage ||
+                     (device && device->IsObject() && !device->Find("code")));
+          if (valid) {
             surface.snapshot = std::move(snapshot);
           } else if (index == kAccount) {
             return;
@@ -613,6 +709,14 @@ class NativeCore {
           displayed[i] = surface.revision;
         } else {
           surface.snapshot.Clear();
+        }
+        continue;
+      }
+      if (i == kIncoming) {
+        if (MergeIncoming(merged, surface.snapshot, surface.revision)) {
+          displayed[i] = surface.revision;
+        } else {
+          Fail(i, "Rust snapshot differs from Dart");
         }
         continue;
       }
@@ -664,11 +768,21 @@ class NativeCore {
         try {
           render(merged);
         } catch (...) {
-          if (!displayed[kAssistPage]) throw;
-          Fail(kAssistPage, "native renderer rejected the snapshot");
-          displayed[kAssistPage] = 0;
-          merged.object_val.at("page") = raw_.object_val.at("page");
-          InvalidateNativeCorePage();
+          if (!displayed[kAssistPage] && !displayed[kIncoming]) throw;
+          if (displayed[kAssistPage]) {
+            Fail(kAssistPage, "native renderer rejected the snapshot");
+            displayed[kAssistPage] = 0;
+            merged.object_val.at("page") = raw_.object_val.at("page");
+            InvalidateNativeCorePage();
+          }
+          if (displayed[kIncoming]) {
+            Fail(kIncoming, "native renderer rejected the snapshot");
+            displayed[kIncoming] = 0;
+            for (const char* key : {"banner", "full"}) {
+              if (const auto* dart = raw_.Find(key)) merged.object_val[key] = *dart;
+            }
+            InvalidateNativeCoreContent();
+          }
           render(merged);
         }
       } catch (...) {
@@ -788,6 +902,39 @@ void SendNativeCoreAssistAction(int64_t revision, std::string_view id,
                             std::move(apply));
   } catch (...) {
     LogCore("WinUI native core could not send an Assist action.");
+  }
+}
+
+void SendNativeCoreIncomingAction(int64_t revision, bool rust, std::string_view id,
+                                  const int64_t* value) noexcept {
+  try {
+    if (IsShellBlocked() || !IsWindow(GetHostHwnd())) return;
+    if (rust) {
+      if (g_native_core) {
+        g_native_core->Activate(kIncoming, revision, id,
+                                value ? JsonInt(*value) : MdJsonValue{}, false);
+      }
+    } else {
+      auto event = JsonObject();
+      event.object_val["revision"] = JsonInt(revision);
+      if (value) event.object_val["value"] = JsonInt(*value);
+      EmitShellEventRawValue(kSurfaces[kIncoming].event, id, MdJsonStringify(event));
+    }
+  } catch (...) {
+    LogCore("WinUI native core could not send an incoming action.");
+  }
+}
+
+void UpdateNativeCoreIncomingTimers(const MdJsonValue& args) {
+  const auto* sample = args.Find(kSurfaces[kIncoming].key);
+  const auto* clock = sample ? sample->Find("payload") : nullptr;
+  if (!sample || Revision(*sample) <= 0 || !clock || !clock->IsObject()) return;
+  auto dart = args;
+  dart.object_val.erase(kSurfaces[kIncoming].key);
+  if (g_native_core) {
+    g_native_core->IncomingTimers(Revision(*sample), *clock, std::move(dart));
+  } else {
+    UpdateIncomingTimers(dart, Revision(*sample));
   }
 }
 

@@ -300,6 +300,15 @@ emails and names out of logs.
 3. **NC-M4c · Incoming banner and expanded view.** Move the count and detailed sessions, elapsed display and collapse state together. Preserve count-only display without disconnect controls, the Windows page-area overlay and the macOS cover. Recheck remote-config permission and the server instance for disconnect-one and disconnect-all, including after a service restart.
 4. **NC-M4d · Lock cover.** Move the lock state and unlock form while retaining the existing PIN and system authorization paths. Keep the Windows Flutter lock screen until its native host supports the cover. Verify locked startup, lock precedence over incoming sessions and restoration of the previous page after unlock.
 
+### NC-M4b–d implementation
+
+- **NC-M4b.** AppKit and SwiftUI adopt the Rust notice after comparing it with the Dart card. The existing service check supplies availability. The run-scoped dismissal and reload lifecycle are reflected in each revision. The validated Reload and Later actions use the same model as the Flutter fallback, including the authorization prompt, service readback and result toast.
+- **NC-M4c.** Rust projects the compact banner and the detailed or count-only view. macOS retains its full-window overlay and WinUI retains its page-area overlay and sidebar. Timer samples use the displayed revision and update the labels in place. Dart rechecks the live route, remote-config permission and server instance before requesting either disconnect. The existing local IPC still checks the target instance at the server.
+- **NC-M4d.** macOS can start the ABI with a lock-cover context alone. The lock takes precedence over incoming sessions and the current route is used again after unlock. The validated Unlock action retains the existing window-parented PIN sheet and system authorization. PINs are outside the revisioned context and action messages. WinUI continues to show the Flutter lock screen.
+
+The full Dart reports and validated fallback actions remain available for all three cuts. HTTP consumers keep their existing requests and scheduling.
+Live desktop acceptance remains for flag-off and flag-on startup, the macOS authorization and service-reload outcomes, and incoming transitions and disconnects on both hosts, including a service restart.
+
 ## Later milestones
 
 Each cutover is a buildable flag-on slice with an off-path smoke test. Use

@@ -3,6 +3,32 @@ import Darwin
 
 @MainActor
 final class MdNativeCore {
+    enum Presentation: String, CaseIterable {
+        case notice, incoming, lock
+
+        var key: String { "nativeCore" + rawValue.capitalized }
+        var event: String { key + "Action" }
+        var operation: String {
+            switch self {
+            case .notice: return "service_notice"
+            case .incoming: return "incoming"
+            case .lock: return "lock_cover"
+            }
+        }
+        var fields: [String] {
+            switch self {
+            case .notice: return ["notice"]
+            case .incoming: return ["banner", "full"]
+            case .lock: return ["full"]
+            }
+        }
+    }
+
+    private struct PresentationState {
+        let revision: Int
+        var snapshot: [String: Any]?
+    }
+
     private struct Context: Equatable, Sendable {
         let revision: Int
         let locale: String
@@ -66,7 +92,14 @@ final class MdNativeCore {
     var ownsAssistPage: Bool { displayedAssistPageRevision != nil }
     private var accountRevision: Int?
     private var accountSnapshot: [String: Any]?
+    private var presentations: [Presentation: PresentationState] = [:]
+    private var displayedPresentations: [Presentation: Int] = [:]
+    private var failedPresentations: Set<Presentation> = []
     private(set) var raw: [String: Any]?
+
+    static func hasPresentation(_ state: [String: Any]) -> Bool {
+        Presentation.allCases.contains { state[$0.key] != nil }
+    }
 
     init(refresh: @escaping () -> Void, dispatch: @escaping (String, String, Int) -> Void) {
         self.refresh = refresh
@@ -82,6 +115,7 @@ final class MdNativeCore {
             return
         }
         guard !failed else { return }
+        defer { receivePresentations(state) }
         guard state["blocked"] as? Bool == false, state["full"] == nil,
               let value = state["nativeCore"] else {
             context = nil
@@ -127,6 +161,154 @@ final class MdNativeCore {
                 self.disable("Rust snapshot missing or invalid")
             }
             self.refresh()
+        }
+    }
+
+    private func receivePresentations(_ state: [String: Any]) {
+        guard !failed else { return }
+        for surface in Presentation.allCases {
+            guard !failedPresentations.contains(surface), state["blocked"] as? Bool == false,
+                  let args = state[surface.key] as? [String: Any],
+                  let revision = args["revision"] as? Int, revision > 0,
+                  let payload = args["payload"] as? [String: Any] else {
+                presentations[surface] = nil
+                continue
+            }
+            guard presentations[surface]?.revision != revision else { continue }
+            let connection = self.connection ?? MdNativeCoreConnection()
+            self.connection = connection
+            presentations[surface] = PresentationState(revision: revision)
+            connection.sendPresentation(surface.operation + "_context", revision: revision,
+                                        payload: payload, expecting: "snapshot", large: surface == .incoming) {
+                [weak self, weak connection] snapshot in
+                guard let self = self, let connection = connection, self.connection === connection,
+                      self.presentations[surface]?.revision == revision else { return }
+                if let snapshot = snapshot, Set(snapshot.keys) == Set(surface.fields) {
+                    self.presentations[surface]?.snapshot = snapshot
+                } else {
+                    self.disablePresentation(surface, "Rust snapshot missing or invalid")
+                }
+                self.refresh()
+            }
+        }
+    }
+
+    private func mergePresentations(into state: inout [String: Any]) -> [Presentation: Int] {
+        var displayed: [Presentation: Int] = [:]
+        for (surface, entry) in presentations {
+            guard let snapshot = entry.snapshot else { continue }
+            var fields: [String: Any] = [:]
+            for field in surface.fields {
+                var dart = state[field] as? [String: Any]
+                dart?.removeValue(forKey: "nativeCoreInputRevision")
+                if var projected = snapshot[field] as? [String: Any], let dart = dart {
+                    if surface == .incoming && field == "full", let title = dart["title"] as? String {
+                        let rows = dart["sessions"] as? [[String: Any]] ?? []
+                        let durations = rows.reduce(into: [String: String]()) { durations, row in
+                            if let id = row["id"] as? Int, let duration = row["duration"] as? String {
+                                durations[String(id)] = duration
+                            }
+                        }
+                        Self.bindIncomingTimers(["title": title, "durations": durations], into: &projected)
+                    }
+                    guard NSDictionary(dictionary: dart).isEqual(to: projected) else { continue }
+                    projected["nativeCoreInputRevision"] = entry.revision
+                    projected["nativeCoreRevision"] = entry.revision
+                    fields[field] = projected
+                } else if snapshot[field] is NSNull, dart == nil {
+                    fields[field] = NSNull()
+                }
+            }
+            guard fields.count == surface.fields.count else {
+                disablePresentation(surface, "Rust snapshot differs from Dart")
+                continue
+            }
+            for (field, value) in fields { state[field] = value is NSNull ? nil : value }
+            displayed[surface] = entry.revision
+        }
+        return displayed
+    }
+
+    private func disablePresentation(_ surface: Presentation, _ reason: String) {
+        logFallback(surface.rawValue, reason)
+        failedPresentations.insert(surface)
+        presentations[surface] = nil
+    }
+
+    func activatePresentation(_ surface: Presentation, id: String, value: Int?, revision: Int,
+                              rust: Bool, deliver: @escaping @MainActor @Sendable ([String: Any]) -> Void) {
+        guard acceptsPresentation(surface, revision: revision, rust: rust) else { return }
+        var action: [String: any Sendable] = ["id": id]
+        if let value = value { action["value"] = value }
+        var event: [String: Any] = ["revision": revision]
+        if let value = value { event["value"] = value }
+        if !rust {
+            deliver(event)
+            return
+        }
+        let sentAction = action
+        connection?.send(surface.operation + "_activate", revision: revision, payload: sentAction,
+                         expecting: "presentation_action") { [weak self] reply in
+            guard let self = self, self.acceptsPresentation(surface, revision: revision, rust: true) else { return }
+            if reply?.count == 1, reply?["rejected"] as? Bool == true { return }
+            guard let reply = reply, NSDictionary(dictionary: reply).isEqual(to: sentAction) else {
+                self.disablePresentation(surface, "Rust action reply missing or invalid")
+                self.refresh()
+                return
+            }
+            var event = reply
+            event.removeValue(forKey: "id")
+            event["revision"] = revision
+            deliver(event)
+        }
+    }
+
+    private func acceptsPresentation(_ surface: Presentation, revision: Int, rust: Bool) -> Bool {
+        guard let args = raw?[surface.key] as? [String: Any],
+              args["revision"] as? Int == revision, raw?["blocked"] as? Bool == false else { return false }
+        if !rust { return displayedPresentations[surface] == nil }
+        return presentations[surface]?.revision == revision && displayedPresentations[surface] == revision
+    }
+
+    func incomingTimers(_ args: [String: Any],
+                        deliver: @escaping @MainActor @Sendable (Int, [String: Any]) -> Void) {
+        guard let sample = args[Presentation.incoming.key] as? [String: Any],
+              let revision = sample["revision"] as? Int, let clock = sample["payload"] as? [String: Any],
+              var full = raw?["full"] as? [String: Any],
+              full["nativeCoreInputRevision"] as? Int == revision,
+              let title = args["title"] as? String, let durations = args["durations"] as? [String: String]
+        else { return }
+        let dart: [String: any Sendable] = ["title": title, "durations": durations]
+        Self.bindIncomingTimers(dart, into: &full)
+        raw?["full"] = full
+        guard acceptsPresentation(.incoming, revision: revision, rust: true),
+              let connection = connection else {
+            deliver(revision, dart)
+            return
+        }
+        connection.sendPresentation("incoming_timers", revision: revision, payload: clock,
+                                    expecting: "timers", large: true) { [weak self] timers in
+            guard let self = self, self.acceptsPresentation(.incoming, revision: revision, rust: true) else { return }
+            if let timers = timers, NSDictionary(dictionary: timers).isEqual(to: dart) {
+                deliver(revision, timers)
+            } else {
+                self.disablePresentation(.incoming, "Rust timers differ from Dart")
+                self.refresh()
+                deliver(revision, dart)
+            }
+        }
+    }
+
+    private static func bindIncomingTimers(_ timers: [String: Any], into full: inout [String: Any]) {
+        guard let title = timers["title"] as? String, let durations = timers["durations"] as? [String: String],
+              let rows = full["sessions"] as? [[String: Any]] else { return }
+        full["title"] = title
+        full["sessions"] = rows.map { row -> [String: Any] in
+            var row = row
+            if let id = row["id"] as? Int, let duration = durations[String(id)] {
+                row["duration"] = duration
+            }
+            return row
         }
     }
 
@@ -176,7 +358,17 @@ final class MdNativeCore {
         var favoritesRevision = mergeFavorites(into: &state)
         var assistPageRevision = mergeAssistPage(into: &state)
         var accountRevision = mergeAccount(into: &state)
-        if !apply(state) {
+        var presentationRevisions = mergePresentations(into: &state)
+        var applied = apply(state)
+        if !applied, !presentationRevisions.isEmpty {
+            for surface in presentationRevisions.keys {
+                disablePresentation(surface, "native renderer rejected the snapshot")
+                for field in surface.fields { state[field] = raw[field] }
+            }
+            presentationRevisions.removeAll()
+            applied = apply(state)
+        }
+        if !applied {
             if pageRevision != nil || favoritesRevision != nil ||
                 assistPageRevision != nil || accountRevision != nil {
                 if pageRevision != nil { disableAllDevices("native renderer rejected the snapshot") }
@@ -201,6 +393,8 @@ final class MdNativeCore {
                 return false
             }
         }
+        displayedPresentations = presentationRevisions
+        for (surface, revision) in presentationRevisions { logAdoption(surface.rawValue, revision) }
         // A cover or shell-off report can leave the old views in place.
         if raw["on"] as? Bool == true, !(raw["full"] is [String: Any]) {
             displayedRevision = revision
@@ -351,6 +545,8 @@ final class MdNativeCore {
         clearFavorites()
         clearAssistPage()
         clearAccount()
+        presentations.removeAll()
+        displayedPresentations.removeAll()
     }
 }
 
@@ -862,6 +1058,18 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         }, receive: receive)
     }
 
+    func sendPresentation(_ op: String, revision: Int, payload: [String: Any], expecting: String, large: Bool,
+                          receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
+        let payload = Payload(values: payload)
+        send(revision: revision, expecting: expecting, replyLimit: large ? Self.maxPageReplyLength : Self.maxJSONLength,
+             makeInput: {
+            let request: [String: Any] = ["op": op, "revision": revision, "payload": payload.values]
+            guard let input = try? JSONSerialization.data(withJSONObject: request),
+                  input.count <= (large ? Self.maxPageInputLength : Self.maxJSONLength) else { return nil }
+            return input
+        }, receive: receive)
+    }
+
     func sendAssistPageContext(_ payload: [String: Any], revision: Int,
                                receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
         let payload = Payload(values: payload)
@@ -925,10 +1133,11 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         }
     }
 
-    private func send(revision: Int, expecting: String, makeInput: @escaping @Sendable () -> Data?,
+    private func send(revision: Int, expecting: String, replyLimit: Int = maxJSONLength,
+                      makeInput: @escaping @Sendable () -> Data?,
                       receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
         Self.queue.async {
-            let reply = self.request(makeInput)
+            let reply = self.request(makeInput, replyLimit: replyLimit)
             DispatchQueue.main.async {
                 guard let data = reply,
                       let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],

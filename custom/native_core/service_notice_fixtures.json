@@ -1,0 +1,94 @@
+[
+  {
+    "context": {
+      "op": "service_notice_context",
+      "revision": 1,
+      "payload": {
+        "needed": false,
+        "dismissed": false,
+        "busy": false,
+        "title": "Background service needs an update",
+        "body": "A new version was installed but the background service is still the old one. Update it so remote control at the login screen and settings sync work. You'll be asked for your computer password once.",
+        "reload": "Update now",
+        "reloading": "Updating…",
+        "later": "Later"
+      }
+    },
+    "dart": {
+      "notice": null
+    },
+    "actionable": false
+  },
+  {
+    "context": {
+      "op": "service_notice_context",
+      "revision": 2,
+      "payload": {
+        "needed": true,
+        "dismissed": false,
+        "busy": false,
+        "title": "后台服务需要更新",
+        "body": "刚安装了新版本，后台服务还在运行旧版本。更新后登录界面远控、设置同步等功能才会正常。需要输入一次电脑密码。",
+        "reload": "立即更新",
+        "reloading": "正在更新…",
+        "later": "稍后"
+      }
+    },
+    "dart": {
+      "notice": {
+        "title": "后台服务需要更新",
+        "body": "刚安装了新版本，后台服务还在运行旧版本。更新后登录界面远控、设置同步等功能才会正常。需要输入一次电脑密码。",
+        "reload": "立即更新",
+        "later": "稍后",
+        "busy": false
+      }
+    },
+    "actionable": true
+  },
+  {
+    "context": {
+      "op": "service_notice_context",
+      "revision": 3,
+      "payload": {
+        "needed": true,
+        "dismissed": false,
+        "busy": true,
+        "title": "Background service needs an update",
+        "body": "A new version was installed but the background service is still the old one. Update it so remote control at the login screen and settings sync work. You'll be asked for your computer password once.",
+        "reload": "Update now",
+        "reloading": "Updating…",
+        "later": "Later"
+      }
+    },
+    "dart": {
+      "notice": {
+        "title": "Background service needs an update",
+        "body": "A new version was installed but the background service is still the old one. Update it so remote control at the login screen and settings sync work. You'll be asked for your computer password once.",
+        "reload": "Updating…",
+        "later": "Later",
+        "busy": true
+      }
+    },
+    "actionable": false
+  },
+  {
+    "context": {
+      "op": "service_notice_context",
+      "revision": 4,
+      "payload": {
+        "needed": true,
+        "dismissed": true,
+        "busy": false,
+        "title": "背景服務需要更新",
+        "body": "剛安裝了新版本，背景服務仍在執行舊版本。更新後登入畫面遠端控制、設定同步等功能才會正常。需要輸入一次電腦密碼。",
+        "reload": "立即更新",
+        "reloading": "正在更新…",
+        "later": "稍後"
+      }
+    },
+    "dart": {
+      "notice": null
+    },
+    "actionable": false
+  }
+]

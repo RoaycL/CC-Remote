@@ -142,7 +142,10 @@ pub unsafe extern "C" fn md_native_core_event(handle: u64, json: *const u8, len:
             let operation: Operation = serde_json::from_str(json).map_err(|_| Status::Invalid)?;
             if !matches!(
                 operation.op.as_ref(),
-                "all_devices_context" | "favorites_context"
+                "all_devices_context"
+                    | "favorites_context"
+                    | "incoming_context"
+                    | "incoming_timers"
             ) {
                 return Err(Status::Invalid);
             }

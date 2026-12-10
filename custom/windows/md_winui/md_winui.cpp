@@ -1130,8 +1130,16 @@ MUX::UIElement BuildBannerCard(const MdJsonValue& banner) {
       ring.Visibility(MUX::Visibility::Collapsed);
     }
   });
-  btn.Click([](winrt::Windows::Foundation::IInspectable const&,
-               MUX::RoutedEventArgs const&) { EmitShellEvent("banner"); });
+  const auto revision = banner.GetInt("nativeCoreInputRevision");
+  const bool rust = revision > 0 && banner.GetInt("nativeCoreRevision") == revision;
+  btn.Click([revision, rust](winrt::Windows::Foundation::IInspectable const&,
+                             MUX::RoutedEventArgs const&) {
+    if (revision > 0) {
+      SendNativeCoreIncomingAction(revision, rust, "banner");
+    } else {
+      EmitShellEvent("banner");
+    }
+  });
 
   g_state.banner_button = btn;
   g_state.banner_title_text = title;
@@ -1578,11 +1586,17 @@ void UpdateSidebar(const MdJsonValue& state) {
   };
   const auto& banner = get("banner");
   const auto& notice = get("notice");
-  UpdateSettingsFooter(get("settings"));
+  const bool incoming_banner_only = state.Find("nativeCoreIncoming") &&
+      state.Find("full") && !state.Find("sections");
+  if (!incoming_banner_only) UpdateSettingsFooter(get("settings"));
   if (g_state.last_sections.IsNull() ||
       !(banner == g_state.last_banner && notice == g_state.last_notice)) {
     if (banner.IsObject() && g_state.last_banner.IsObject() &&
         notice == g_state.last_notice && g_state.banner_button &&
+        banner.GetInt("nativeCoreInputRevision") ==
+            g_state.last_banner.GetInt("nativeCoreInputRevision") &&
+        banner.GetInt("nativeCoreRevision") ==
+            g_state.last_banner.GetInt("nativeCoreRevision") &&
         g_state.banner_title_text && g_state.banner_subtitle_text) {
       g_state.banner_title_text.Text(Utf8ToWide(banner.GetString("title")));
       g_state.banner_subtitle_text.Text(
@@ -1603,6 +1617,7 @@ void UpdateSidebar(const MdJsonValue& state) {
     g_state.last_notice = notice;
   }
 
+  if (incoming_banner_only) return;
   const auto& sections = get("sections");
   if (sections == g_state.last_sections) return;
   auto children = g_state.sections_host.Children();
@@ -3354,7 +3369,11 @@ static char* CallWinui(std::string_view name, const char* json_args) {
       MdJsonValue args;
       if (g_state.page_hwnd && json_args &&
           MdJsonParse(json_args, &args) && args.IsObject()) {
-        UpdateIncomingTimers(args);
+        if (args.Find("nativeCoreIncoming")) {
+          UpdateNativeCoreIncomingTimers(args);
+        } else {
+          UpdateIncomingTimers(args);
+        }
       }
       return AllocUtf8("{\"ok\":true}");
     }
@@ -3408,7 +3427,7 @@ static char* CallWinui(std::string_view name, const char* json_args) {
           }
         }
         auto render = [&](const MdJsonValue& content) {
-          if (!has_incoming || content.Find("sections") != nullptr) {
+          if (!has_incoming || content.Find("sections") || content.Find("banner")) {
             UpdateSidebar(content);
           } else if (g_state.banner_subtitle_text) {
             auto sub = full->GetString("subtitle");
@@ -3425,7 +3444,7 @@ static char* CallWinui(std::string_view name, const char* json_args) {
           }
           UpdateNativePage(content);
         };
-        if (HasNativeCore() || state.Find("nativeCore")) {
+        if (HasNativeCore() || state.Find("nativeCore") || state.Find("nativeCoreIncoming")) {
           UpdateNativeCore(state, render);
         } else {
           render(state);

@@ -8,7 +8,10 @@ mod devices;
 mod favorites;
 mod ffi;
 pub(crate) mod general;
+mod incoming;
+mod lock_cover;
 pub(crate) mod profile;
+mod service_notice;
 
 #[derive(Debug, PartialEq, Eq)]
 #[repr(i32)]
@@ -75,6 +78,41 @@ enum Event {
     AccountContext {
         revision: u64,
         payload: account::Context,
+    },
+    #[serde(rename = "service_notice_context")]
+    ServiceNoticeContext {
+        revision: u64,
+        payload: service_notice::Context,
+    },
+    #[serde(rename = "service_notice_activate")]
+    ServiceNoticeActivate {
+        revision: u64,
+        payload: Activation,
+    },
+    #[serde(rename = "incoming_context")]
+    IncomingContext {
+        revision: u64,
+        payload: incoming::Context,
+    },
+    #[serde(rename = "incoming_activate")]
+    IncomingActivate {
+        revision: u64,
+        payload: incoming::Action,
+    },
+    #[serde(rename = "incoming_timers")]
+    IncomingTimers {
+        revision: u64,
+        payload: incoming::Clock,
+    },
+    #[serde(rename = "lock_cover_context")]
+    LockCoverContext {
+        revision: u64,
+        payload: lock_cover::Context,
+    },
+    #[serde(rename = "lock_cover_activate")]
+    LockCoverActivate {
+        revision: u64,
+        payload: Activation,
     },
 }
 
@@ -148,6 +186,9 @@ struct Controller {
     all_devices: Option<(u64, all_devices::Page)>,
     favorites: Option<(u64, favorites::Page)>,
     assist_page: Option<(u64, assist_page::Actions)>,
+    service_notice: Option<(u64, service_notice::Context)>,
+    incoming: Option<(u64, incoming::Context)>,
+    lock_cover: Option<(u64, lock_cover::Context)>,
 }
 
 impl Controller {
@@ -275,6 +316,94 @@ impl Controller {
             Event::AccountContext { revision, payload } => {
                 let snapshot = payload.snapshot()?;
                 Ok(json!({"op": "snapshot", "revision": revision, "payload": snapshot}))
+            }
+            Event::ServiceNoticeContext { revision, payload } => {
+                if self
+                    .service_notice
+                    .as_ref()
+                    .is_some_and(|(current, _)| revision <= *current)
+                {
+                    return Err(Status::Stale);
+                }
+                let snapshot = payload.snapshot();
+                self.service_notice = Some((revision, payload));
+                Ok(json!({"op": "snapshot", "revision": revision, "payload": snapshot}))
+            }
+            Event::ServiceNoticeActivate { revision, payload } => {
+                let (_, notice) = self
+                    .service_notice
+                    .as_ref()
+                    .filter(|(current, _)| revision == *current)
+                    .ok_or(Status::Stale)?;
+                let action = if notice.accepts(&payload.id) {
+                    json!({"id": payload.id})
+                } else {
+                    json!({"rejected": true})
+                };
+                Ok(json!({"op": "presentation_action", "revision": revision, "payload": action}))
+            }
+            Event::IncomingContext { revision, payload } => {
+                if self
+                    .incoming
+                    .as_ref()
+                    .is_some_and(|(current, _)| revision <= *current)
+                {
+                    return Err(Status::Stale);
+                }
+                let snapshot = payload.snapshot();
+                let reply = json!({"op": "snapshot", "revision": revision, "payload": snapshot});
+                if reply.to_string().len() > all_devices::MAX_REPLY {
+                    return Err(Status::Invalid);
+                }
+                self.incoming = Some((revision, payload));
+                Ok(reply)
+            }
+            Event::IncomingActivate { revision, payload } => {
+                let (_, incoming) = self
+                    .incoming
+                    .as_ref()
+                    .filter(|(current, _)| revision == *current)
+                    .ok_or(Status::Stale)?;
+                let action = if incoming.accepts(&payload) {
+                    json!(payload)
+                } else {
+                    json!({"rejected": true})
+                };
+                Ok(json!({"op": "presentation_action", "revision": revision, "payload": action}))
+            }
+            Event::IncomingTimers { revision, payload } => {
+                let (_, incoming) = self
+                    .incoming
+                    .as_ref()
+                    .filter(|(current, _)| revision == *current)
+                    .ok_or(Status::Stale)?;
+                let timers = incoming.timers(payload)?;
+                Ok(json!({"op": "timers", "revision": revision, "payload": timers}))
+            }
+            Event::LockCoverContext { revision, payload } => {
+                if self
+                    .lock_cover
+                    .as_ref()
+                    .is_some_and(|(current, _)| revision <= *current)
+                {
+                    return Err(Status::Stale);
+                }
+                let snapshot = payload.snapshot();
+                self.lock_cover = Some((revision, payload));
+                Ok(json!({"op": "snapshot", "revision": revision, "payload": snapshot}))
+            }
+            Event::LockCoverActivate { revision, payload } => {
+                let (_, lock) = self
+                    .lock_cover
+                    .as_ref()
+                    .filter(|(current, _)| revision == *current)
+                    .ok_or(Status::Stale)?;
+                let action = if lock.accepts(&payload.id) {
+                    json!({"id": payload.id})
+                } else {
+                    json!({"rejected": true})
+                };
+                Ok(json!({"op": "presentation_action", "revision": revision, "payload": action}))
             }
         }
     }
