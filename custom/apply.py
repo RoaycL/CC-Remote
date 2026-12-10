@@ -5347,6 +5347,7 @@ def patch_macos_native(overlay):
                (ROOT / "custom/macos/md_shell.swift").read_text() +
                (ROOT / "custom/macos/MdUpdateSheet.swift").read_text() +
                (ROOT / "custom/macos/MdBridge.swift").read_text() +
+               (ROOT / "custom/macos/MdNativeCore.swift").read_text() +
                (ROOT / "custom/macos/MdSwiftDevices.swift").read_text() +
                (ROOT / "custom/macos/MdSwiftPages.swift").read_text() +
                (ROOT / "custom/macos/MdSwiftShell.swift").read_text() +
@@ -10413,19 +10414,26 @@ def patch_macos_file_transfer_bridge(overlay):
 
 def patch_macos_swift_bridge(overlay):
     anchor = '#[cfg(target_os = "macos")]\nmod manual_update;'
-    previous = (
+    older = (
         anchor
         + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_swift_bridge.rs"]\nmod md_swift_bridge;'
         + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_events.rs"]\nmod md_bridge_events;'
         + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_onlines.rs"]\nmod md_bridge_onlines;'
     )
+    previous = older + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_account.rs"]\nmod md_bridge_account;'
     overlay.literal(
         "src/lib.rs",
         "Include the macOS Swift C-ABI bridge and event hooks",
         anchor,
         previous
-        + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_account.rs"]\nmod md_bridge_account;',
-        previous=previous,
+        + '\n#[cfg(all(target_os = "macos", feature = "flutter"))]\n'
+        '#[path = "../custom/native_core/mod.rs"]\nmod native_core;',
+        previous=(previous, older),
+    )
+    anchor = 'pub const OPTION_THEME: &str = "theme";'
+    overlay.literal(
+        "libs/base/src/config/keys.rs", "Define the native core opt-in",
+        anchor, anchor + '\npub const OPTION_MD_NATIVE_CORE: &str = "md-native-core";',
     )
 
     path = "src/flutter.rs"

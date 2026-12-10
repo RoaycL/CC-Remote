@@ -1,0 +1,252 @@
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+mod ffi;
+
+#[derive(Debug, PartialEq, Eq)]
+#[repr(i32)]
+enum Status {
+    Ok = 0,
+    Unavailable = 1,
+    Invalid = 2,
+    Stale = 3,
+    AlreadyStarted = 4,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum Event {
+    Context { revision: u64, payload: Context },
+    Activate { revision: u64, payload: Activation },
+}
+
+#[derive(Deserialize)]
+struct Context {
+    locale: Locale,
+    selected: Selection,
+    open: bool,
+}
+
+#[derive(Deserialize)]
+enum Locale {
+    #[serde(rename = "zhCN")]
+    SimplifiedChinese,
+    #[serde(rename = "zhTW")]
+    TraditionalChinese,
+    #[serde(rename = "en")]
+    English,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Selection {
+    Assist,
+    Favorites,
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Activation {
+    id: String,
+}
+
+impl Context {
+    fn section(&self) -> Value {
+        let (title, assist, favorites) = match self.locale {
+            Locale::SimplifiedChinese => ("远程协助", "开始协助", "收藏设备"),
+            Locale::TraditionalChinese => ("遠端協助", "開始協助", "收藏裝置"),
+            Locale::English => ("Remote assistance", "Assist", "Favorites"),
+        };
+        json!({
+            "id": "assist",
+            "title": title,
+            "symbol": "person.2",
+            "open": self.open,
+            "items": [
+                {
+                    "id": "assist",
+                    "kind": "tile",
+                    "label": assist,
+                    "symbol": "person.line.dotted.person.fill",
+                    "fallback": "person.2.fill",
+                    "selected": self.selected == Selection::Assist,
+                },
+                {
+                    "id": "favorites",
+                    "kind": "tile",
+                    "label": favorites,
+                    "symbol": "bookmark.fill",
+                    "selected": self.selected == Selection::Favorites,
+                },
+            ],
+        })
+    }
+}
+
+#[derive(Default)]
+struct Controller {
+    active: Option<(u64, Context)>,
+}
+
+impl Controller {
+    fn event(&mut self, event: Event) -> Result<Value, Status> {
+        match event {
+            Event::Context { revision, payload } => {
+                if self
+                    .active
+                    .as_ref()
+                    .is_some_and(|(current, _)| revision <= *current)
+                {
+                    return Err(Status::Stale);
+                }
+                let section = payload.section();
+                self.active = Some((revision, payload));
+                Ok(json!({"op": "snapshot", "revision": revision, "payload": section}))
+            }
+            Event::Activate { revision, payload } => {
+                let (_, context) = self
+                    .active
+                    .as_ref()
+                    .filter(|(current, _)| revision == *current)
+                    .ok_or(Status::Stale)?;
+                if !context.open || !matches!(payload.id.as_str(), "assist" | "favorites") {
+                    return Err(Status::Invalid);
+                }
+                Ok(json!({"op": "navigate", "revision": revision, "payload": {"id": payload.id}}))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ffi, Controller, Status};
+    use serde_json::{json, Value};
+    use std::{ffi::c_void, slice};
+
+    fn context(revision: u64, locale: &str, selected: &str, open: bool) -> Value {
+        json!({"op": "context", "revision": revision, "payload": {
+            "locale": locale, "selected": selected, "open": open,
+        }})
+    }
+
+    #[test]
+    fn assist_section_matches_legacy_projection() {
+        let mut controller = Controller::default();
+        for (i, (locale, selected, open, title, assist, favorites)) in [
+            ("zhCN", "assist", true, "远程协助", "开始协助", "收藏设备"),
+            (
+                "zhTW",
+                "favorites",
+                false,
+                "遠端協助",
+                "開始協助",
+                "收藏裝置",
+            ),
+            (
+                "en",
+                "other",
+                true,
+                "Remote assistance",
+                "Assist",
+                "Favorites",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let revision = i as u64 + 1;
+            let event = serde_json::from_value(context(revision, locale, selected, open)).unwrap();
+            assert_eq!(
+                controller.event(event).unwrap(),
+                json!({
+                    "op": "snapshot", "revision": revision, "payload": {
+                        "id": "assist", "title": title, "symbol": "person.2", "open": open,
+                        "items": [
+                            {"id": "assist", "kind": "tile", "label": assist,
+                             "symbol": "person.line.dotted.person.fill", "fallback": "person.2.fill",
+                             "selected": selected == "assist"},
+                            {"id": "favorites", "kind": "tile", "label": favorites,
+                             "symbol": "bookmark.fill", "selected": selected == "favorites"},
+                        ],
+                    },
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn activation_requires_current_open_section_and_known_tile() {
+        let mut controller = Controller::default();
+        let activate = |revision, id| {
+            serde_json::from_value(json!({
+                "op": "activate", "revision": revision, "payload": {"id": id},
+            }))
+            .unwrap()
+        };
+        let open = serde_json::from_value(context(7, "en", "other", true)).unwrap();
+        controller.event(open).unwrap();
+        for id in ["assist", "favorites"] {
+            assert_eq!(
+                controller.event(activate(7, id)).unwrap(),
+                json!({"op": "navigate", "revision": 7, "payload": {"id": id}})
+            );
+        }
+        assert_eq!(controller.event(activate(7, "all")), Err(Status::Invalid));
+        let closed = serde_json::from_value(context(8, "en", "assist", false)).unwrap();
+        controller.event(closed).unwrap();
+        assert_eq!(
+            controller.event(activate(8, "assist")),
+            Err(Status::Invalid)
+        );
+        assert_eq!(
+            controller.event(activate(7, "favorites")),
+            Err(Status::Stale)
+        );
+    }
+
+    #[test]
+    fn abi_start_context_stop_and_late_event() {
+        unsafe extern "C" fn record(handle: u64, json: *const u8, len: usize, ctx: *mut c_void) {
+            let entries = &mut *ctx.cast::<Vec<(u64, Vec<u8>)>>();
+            entries.push((handle, slice::from_raw_parts(json, len).to_vec()));
+        }
+
+        let mut entries: Vec<(u64, Vec<u8>)> = Vec::new();
+        let ctx = std::ptr::addr_of_mut!(entries).cast();
+        let request = context(7, "en", "assist", true).to_string();
+        assert_eq!(ffi::md_native_core_abi_version(), 1);
+        unsafe {
+            for option in ["", "N"] {
+                let mut handle = 42;
+                assert_eq!(
+                    ffi::start_with_option(option, Some(record), ctx, &mut handle),
+                    1
+                );
+                assert_eq!(handle, 0);
+            }
+            let mut handle = 0;
+            assert_eq!(
+                ffi::start_with_option("Y", Some(record), ctx, &mut handle),
+                0
+            );
+            assert_ne!(handle, 0);
+            assert!(entries.is_empty());
+            assert_eq!(
+                ffi::md_native_core_event(handle, request.as_ptr(), request.len()),
+                0
+            );
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].0, handle);
+            let reply: Value = serde_json::from_slice(&entries[0].1).unwrap();
+            assert_eq!(reply["op"], "snapshot");
+            assert_eq!(reply["revision"], 7);
+            assert_eq!(ffi::md_native_core_stop(handle), 0);
+            assert_eq!(
+                ffi::md_native_core_event(handle, request.as_ptr(), request.len()),
+                3
+            );
+            assert_eq!(entries.len(), 1);
+        }
+    }
+}

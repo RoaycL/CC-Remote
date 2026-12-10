@@ -155,6 +155,10 @@ It reads the local opt-in at startup. Its only action is navigation. [home_shell
 
 The overlay writes Runner and `src/lib.rs` at build time. The tracked implementation diff stays in the files above. The new producer uses the hand-written C ABI and current Flutter channel, so the Flutter Rust Bridge surface and generated bindings stay on the existing build path.
 
+Implementation note for NC-M1. `patch_macos_swift_bridge` also writes the
+option declaration into `libs/base/src/config/keys.rs` at overlay time to keep
+the upstream option list under the same overlay rule as `src/lib.rs`.
+
 ### v1 C ABI and handoff
 
 ```c

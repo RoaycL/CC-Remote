@@ -46,6 +46,8 @@ import 'widgets/service_reload_notice.dart' show MdServiceReload;
 import 'widgets/top_bar.dart' show mdPeerMenuItems, mdPeerMenuRun;
 import 'account/md_login_sheet.dart';
 
+typedef _MdNativeCoreContext = ({MdLang locale, String selected, bool open});
+
 /// The page shown for [s] (account falls back to assist when logged out),
 /// its peer and its top-bar title. Shared with the Flutter top bar.
 ({MdNav page, Peer? peer, String title}) mdHomePage(MdNavState s) {
@@ -104,6 +106,10 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   }
 
   static const _maxSidebarDevices = 8;
+  static bool? _nativeCoreOptIn;
+  static int _lastNativeCoreRevision = 0;
+  int _nativeCoreRevision = 0;
+  _MdNativeCoreContext? _nativeCoreContext;
   final _open = {'devices': true, 'assist': true};
   final _subs = <StreamSubscription<dynamic>>[];
   late final List<Listenable> _sources = [
@@ -159,6 +165,14 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     if (MdShell.available == false) return;
     MdShell.probe().then((ok) {
       if (!ok || !mounted) return;
+      if (isMacOS && _nativeCoreOptIn == null) {
+        try {
+          _nativeCoreOptIn =
+              bind.mainGetLocalOption(key: 'md-native-core') == 'Y';
+        } catch (_) {
+          _nativeCoreOptIn = false;
+        }
+      }
       MdShell.onEvent = _onEvent;
       for (final source in _sources) {
         source.addListener(shellChanged);
@@ -177,6 +191,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
           if (on) {
             shellChanged();
           } else {
+            if (_nativeCoreOptIn == true) _trackNativeCoreContext(null);
             _showNative(null);
           }
         }
@@ -199,6 +214,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     }
     MdRemoteSessions.instance.unwatch();
     _showNative(null);
+    if (_nativeCoreOptIn == true) _trackNativeCoreContext(null);
     MdShell.off();
   }
 
@@ -237,11 +253,53 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
 
   /// Re-sends the state after the current burst of changes.
   void shellChanged() {
+    if (_nativeCoreOptIn == true) {
+      _trackNativeCoreContext(_liveNativeCoreContext());
+    }
     if (MdShell.available == true) _reportUpdate.schedule();
+  }
+
+  _MdNativeCoreContext? _liveNativeCoreContext() {
+    if (MdShell.available != true ||
+        MdShellRouteObserver.instance.blocked ||
+        shellFullWindow) {
+      return null;
+    }
+    return (
+      locale: MdI18n.current,
+      selected: switch (shellNav.nav) {
+        MdNav.assist => 'assist',
+        MdNav.favorites => 'favorites',
+        _ => 'other',
+      },
+      open: _open['assist']!,
+    );
+  }
+
+  void _trackNativeCoreContext(_MdNativeCoreContext? context) {
+    if (context == _nativeCoreContext) return;
+    _nativeCoreContext = context;
+    _nativeCoreRevision = ++_lastNativeCoreRevision;
+  }
+
+  bool _acceptNativeCoreNavigation(String? id, Object? revision) {
+    if (_nativeCoreOptIn != true ||
+        !shellOn ||
+        (id != 'assist' && id != 'favorites') ||
+        revision is! int ||
+        revision != _nativeCoreRevision) {
+      return false;
+    }
+    final live = _liveNativeCoreContext();
+    return live != null && live.open && live == _nativeCoreContext;
   }
 
   void _report() {
     if (MdShell.available != true) return;
+    final nativeCore = _nativeCoreOptIn == true
+        ? _liveNativeCoreContext()
+        : null;
+    if (_nativeCoreOptIn == true) _trackNativeCoreContext(nativeCore);
     final native = shellNativePage(shellNav) && !shellFullWindow;
     if (shellOn) _showNative(native ? mdHomePage(shellNav).page : null);
     final routes = MdShellRouteObserver.instance;
@@ -293,6 +351,13 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       'on': true,
       'blocked': routes.blocked,
       'dim': routes.dim,
+      if (nativeCore != null)
+        'nativeCore': {
+          'revision': _nativeCoreRevision,
+          'locale': nativeCore.locale.name,
+          'selected': nativeCore.selected,
+          'open': nativeCore.open,
+        },
       if (incoming.count > 0)
         'banner': {
           'title': tr('本机被控中'),
@@ -492,6 +557,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       }
     }
     switch (type) {
+      case 'nativeCoreNavigate' when _acceptNativeCoreNavigation(id, value):
       case 'nav':
         if (id == null) return;
         if (id.startsWith('device:')) {

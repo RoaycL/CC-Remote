@@ -12,6 +12,7 @@ enum MdNative {
         let rememberWindow = releaseOnClose(registrar) { window in
             releaseRelativeCapture()
             if let window = window {
+                (window.contentViewController as? MdShellController)?.stopNativeCore()
                 if #available(macOS 11, *) { MdRemoteChrome.detach(from: window) }
                 MdNativeAlert.dismiss(in: window, ids: nil)
                 MdFormSheet.close(in: window)

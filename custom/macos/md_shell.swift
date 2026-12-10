@@ -157,6 +157,7 @@ final class MdShellController: NSViewController {
     private var page: MdNativePage?
     private var on = false
     private var failed = false
+    private var nativeCore: MdNativeCore?
     private weak var shellToolbar: NSToolbar?
     private let flutterBackground: NSColor?
     /// A full-window native page (lock cover): no sidebar or top bar.
@@ -322,6 +323,7 @@ final class MdShellController: NSViewController {
     func update(_ state: [String: Any]?, channel: FlutterMethodChannel) -> Bool {
         self.channel = channel
         guard let state = state, let enable = state["on"] as? Bool else {
+            stopNativeCore()
             apply([:])
             return false
         }
@@ -329,14 +331,41 @@ final class MdShellController: NSViewController {
             guard !failed, view.window != nil, flutter.view.superview === view,
                   view.bounds.width > MdShellStyle.sidebarWidth,
                   view.bounds.height > MdShellStyle.barHeight else {
+                stopNativeCore()
                 apply([:])
                 return false
             }
         }
-        if MdPressGuard.hold(self, { [weak self] in _ = self?.update(state, channel: channel) }) { return true }
+        if nativeCore == nil, state["nativeCore"] != nil {
+            nativeCore = MdNativeCore(refresh: { [weak self] in self?.refreshNativeCore() },
+                                      navigate: { [weak self] id, revision in
+                guard let self = self, self.canNavigateNativeCore else { return }
+                self.send("nativeCoreNavigate", id, revision)
+            })
+        }
+        nativeCore?.receive(state)
+        if MdPressGuard.hold(self, { [weak self] in
+            guard let self = self else { return }
+            if self.nativeCore != nil { self.refreshNativeCore() }
+            else { _ = self.update(state, channel: channel) }
+        }) { return true }
         let start = CACurrentMediaTime()
         defer { MdPressGuard.logSlow("shell", since: start) }
+        if let nativeCore = nativeCore { return nativeCore.applyLatest(apply) }
         return apply(state)
+    }
+
+    private func refreshNativeCore() {
+        guard let state = nativeCore?.raw, let channel = channel else { return }
+        if !update(state, channel: channel) { channel.invokeMethod("shellFailed", arguments: nil) }
+    }
+
+    func stopNativeCore() { nativeCore?.close() }
+
+    private var canNavigateNativeCore: Bool {
+        guard on, !blocked, !full, !incomingExpanded, let window = view.window,
+              window.contentViewController === self else { return false }
+        return window.isVisible && window.attachedSheet == nil && NSApp.modalWindow == nil
     }
 
     fileprivate func bridgeFailed(_ error: Error) {
@@ -599,6 +628,8 @@ final class MdShellController: NSViewController {
 
     fileprivate func send(_ type: String, _ id: String? = nil, _ value: Any? = nil) {
         guard !blocked else { return }
+        if type == "nav", let id = id, id == "assist" || id == "favorites",
+           nativeCore?.activate(id, allowed: canNavigateNativeCore) == true { return }
         var args: [String: Any] = ["type": type]
         if let id = id { args["id"] = id }
         if let value = value { args["value"] = value }
