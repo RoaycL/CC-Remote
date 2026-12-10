@@ -123,8 +123,8 @@ fn send_matching(conns: &[AuthedConn], by_account: bool, matches: impl Fn(&Authe
         } else {
             Data::MyDeskCloseIncoming
         };
-        if let Err(err) = conn.sender.send(close) {
-            hbb_common::log::trace!("Incoming session {} already closed: {err}", conn.conn_id);
+        if conn.sender.send(close).is_err() {
+            hbb_common::log::trace!("Incoming session already closed");
         }
     }
 }

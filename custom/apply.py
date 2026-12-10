@@ -3204,8 +3204,7 @@ def patch_ui(overlay, brand):
 """,
     )
     anchor = "pub fn main_set_common(_key: String, _value: String) {\n"
-    overlay.literal(
-        "src/flutter_ffi.rs", "MyDesk incoming disconnect bridge dispatch", anchor,
+    incoming_disconnect = (
         anchor
         + f"    {desktop} // MYDESK_UI\n"
         + """    if _key == "mydesk-disconnect-incoming" {
@@ -3220,7 +3219,18 @@ def patch_ui(overlay, brand):
         }
         return;
     }
-""",
+"""
+    )
+    overlay.literal(
+        "src/flutter_ffi.rs", "MyDesk incoming disconnect bridge dispatch", anchor,
+        incoming_disconnect
+        .replace("if let Err(err) = sender.send(crate::ipc::Data::MyDeskIncomingRequest(Some(target)))",
+                 "if sender.send(crate::ipc::Data::MyDeskIncomingRequest(Some(target))).is_err()")
+        .replace("Err(err) => log::trace!(\"Invalid MyDesk incoming disconnect target: {err}\")",
+                 "Err(_) => log::trace!(\"Invalid MyDesk incoming disconnect target\")")
+        .replace("Could not queue MyDesk incoming disconnect: {err}",
+                 "Could not queue MyDesk incoming disconnect"),
+        previous=incoming_disconnect,
     )
 
     remote_tab = "flutter/lib/desktop/pages/remote_tab_page.dart"

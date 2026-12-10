@@ -202,14 +202,8 @@ final class MdNativeCore {
                 var dart = state[field] as? [String: Any]
                 dart?.removeValue(forKey: "nativeCoreInputRevision")
                 if var projected = snapshot[field] as? [String: Any], let dart = dart {
-                    if surface == .incoming && field == "full", let title = dart["title"] as? String {
-                        let rows = dart["sessions"] as? [[String: Any]] ?? []
-                        let durations = rows.reduce(into: [String: String]()) { durations, row in
-                            if let id = row["id"] as? Int, let duration = row["duration"] as? String {
-                                durations[String(id)] = duration
-                            }
-                        }
-                        Self.bindIncomingTimers(["title": title, "durations": durations], into: &projected)
+                    if surface == .incoming && field == "full", let timers = Self.incomingDisplayTimers(dart) {
+                        Self.bindIncomingTimers(timers, into: &projected)
                     }
                     guard NSDictionary(dictionary: dart).isEqual(to: projected) else { continue }
                     projected["nativeCoreInputRevision"] = entry.revision
@@ -288,7 +282,9 @@ final class MdNativeCore {
         }
         connection.sendPresentation("incoming_timers", revision: revision, payload: clock,
                                     expecting: "timers", large: true) { [weak self] timers in
-            guard let self = self, self.acceptsPresentation(.incoming, revision: revision, rust: true) else { return }
+            guard let self = self, self.acceptsPresentation(.incoming, revision: revision, rust: true),
+                  let full = self.raw?["full"] as? [String: Any], let latest = Self.incomingDisplayTimers(full),
+                  NSDictionary(dictionary: latest).isEqual(to: dart) else { return }
             if let timers = timers, NSDictionary(dictionary: timers).isEqual(to: dart) {
                 deliver(revision, timers)
             } else {
@@ -297,6 +293,16 @@ final class MdNativeCore {
                 deliver(revision, dart)
             }
         }
+    }
+
+    private static func incomingDisplayTimers(_ full: [String: Any]) -> [String: Any]? {
+        guard let title = full["title"] as? String, let rows = full["sessions"] as? [[String: Any]] else { return nil }
+        let durations = rows.reduce(into: [String: String]()) { durations, row in
+            if let id = row["id"] as? Int, let duration = row["duration"] as? String {
+                durations[String(id)] = duration
+            }
+        }
+        return ["title": title, "durations": durations]
     }
 
     private static func bindIncomingTimers(_ timers: [String: Any], into full: inout [String: Any]) {

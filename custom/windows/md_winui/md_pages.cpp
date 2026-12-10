@@ -3038,13 +3038,65 @@ void EmitIncomingAction(int64_t revision, bool rust, std::string_view id,
   }
 }
 
-void EmitIncomingAction(std::string_view id) {
+void EmitIncomingHeroAction(int64_t revision, std::string_view id) {
   const auto& state = g_pages.incoming_last_structure;
-  const auto revision = state.GetInt("nativeCoreInputRevision");
+  if (revision != state.GetInt("nativeCoreInputRevision") ||
+      (revision > 0 && !g_pages.incoming_expanded)) return;
   EmitIncomingAction(revision, state.GetInt("nativeCoreRevision") == revision, id);
 }
 
-void EnsureIncomingOverlayBuilt() {
+void BuildIncomingHeroActions(const MUXC::Grid& hero_grid, int64_t revision) {
+  // UU Windows controlled_collapse_{normal,hover,clicked}.svg: 32x32, radius 4.
+  MUXC::Button collapse_btn;
+  collapse_btn.Width(32.0);
+  collapse_btn.Height(32.0);
+  collapse_btn.Padding(MUX::Thickness{0, 0, 0, 0});
+  collapse_btn.CornerRadius(UniformRadius(4.0));
+  collapse_btn.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+  collapse_btn.VerticalAlignment(MUX::VerticalAlignment::Top);
+  collapse_btn.Margin(MUX::Thickness{0, 10, 12, 0});
+  StyleFlatButton(collapse_btn, kColorTransparent,
+                  WUI::Color{0x1A, 0xFF, 0xFF, 0xFF},
+                  WUI::Color{0x08, 0x00, 0x00, 0x00}, kColorWhite, kColorWhite,
+                  kColorWhite);
+  collapse_btn.Content(
+      MakeIcon("arrow.down.right.and.arrow.up.left", 14.0, kColorWhite));
+  g_pages.incoming_collapse_revoker = collapse_btn.Click(
+      winrt::auto_revoke,
+      [revision](winrt::Windows::Foundation::IInspectable const&,
+                 MUX::RoutedEventArgs const&) { EmitIncomingHeroAction(revision, "collapse"); });
+
+  auto disconnect_all_btn = MakeIncomingPillButton(
+      "", kColorWhite, kColorIncomingPillWhiteHover,
+      kColorIncomingPillWhitePressed, 88.0, true);
+  disconnect_all_btn.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+  disconnect_all_btn.VerticalAlignment(MUX::VerticalAlignment::Bottom);
+  disconnect_all_btn.Margin(MUX::Thickness{0, 0, 32, 34});
+  disconnect_all_btn.Visibility(MUX::Visibility::Collapsed);
+  g_pages.incoming_disconnect_all_revoker = disconnect_all_btn.Click(
+      winrt::auto_revoke,
+      [revision](winrt::Windows::Foundation::IInspectable const&,
+                 MUX::RoutedEventArgs const&) {
+        if (!g_pages.incoming_busy_cached) {
+          EmitIncomingHeroAction(revision, "disconnectAll");
+        }
+      });
+
+  auto children = hero_grid.Children();
+  const auto put = [&](MUXC::Button& current, const MUXC::Button& next) {
+    uint32_t index = 0;
+    if (current && children.IndexOf(current, index)) {
+      children.SetAt(index, next);
+    } else {
+      children.Append(next);
+    }
+    current = next;
+  };
+  put(g_pages.incoming_collapse_btn, collapse_btn);
+  put(g_pages.incoming_disconnect_all_btn, disconnect_all_btn);
+}
+
+void EnsureIncomingOverlayBuilt(int64_t revision) {
   if (g_pages.incoming_panel || !g_pages.incoming_host) {
     return;
   }
@@ -3114,44 +3166,7 @@ void EnsureIncomingOverlayBuilt() {
   title_col.Children().Append(title);
   title_col.Children().Append(subtitle);
   hero_grid.Children().Append(title_col);
-
-  // UU Windows controlled_collapse_{normal,hover,clicked}.svg: 32x32, radius 4.
-  MUXC::Button collapse_btn;
-  collapse_btn.Width(32.0);
-  collapse_btn.Height(32.0);
-  collapse_btn.Padding(MUX::Thickness{0, 0, 0, 0});
-  collapse_btn.CornerRadius(UniformRadius(4.0));
-  collapse_btn.HorizontalAlignment(MUX::HorizontalAlignment::Right);
-  collapse_btn.VerticalAlignment(MUX::VerticalAlignment::Top);
-  collapse_btn.Margin(MUX::Thickness{0, 10, 12, 0});
-  StyleFlatButton(collapse_btn, kColorTransparent,
-                  WUI::Color{0x1A, 0xFF, 0xFF, 0xFF},
-                  WUI::Color{0x08, 0x00, 0x00, 0x00}, kColorWhite, kColorWhite,
-                  kColorWhite);
-  collapse_btn.Content(
-      MakeIcon("arrow.down.right.and.arrow.up.left", 14.0, kColorWhite));
-  g_pages.incoming_collapse_revoker = collapse_btn.Click(
-      winrt::auto_revoke,
-      [](winrt::Windows::Foundation::IInspectable const&,
-         MUX::RoutedEventArgs const&) { EmitIncomingAction("collapse"); });
-  hero_grid.Children().Append(collapse_btn);
-
-  auto disconnect_all_btn = MakeIncomingPillButton(
-      "", kColorWhite, kColorIncomingPillWhiteHover,
-      kColorIncomingPillWhitePressed, 88.0, true);
-  disconnect_all_btn.HorizontalAlignment(MUX::HorizontalAlignment::Right);
-  disconnect_all_btn.VerticalAlignment(MUX::VerticalAlignment::Bottom);
-  disconnect_all_btn.Margin(MUX::Thickness{0, 0, 32, 34});
-  disconnect_all_btn.Visibility(MUX::Visibility::Collapsed);
-  g_pages.incoming_disconnect_all_revoker = disconnect_all_btn.Click(
-      winrt::auto_revoke,
-      [](winrt::Windows::Foundation::IInspectable const&,
-         MUX::RoutedEventArgs const&) {
-        if (!g_pages.incoming_busy_cached) {
-          EmitIncomingAction("disconnectAll");
-        }
-      });
-  hero_grid.Children().Append(disconnect_all_btn);
+  BuildIncomingHeroActions(hero_grid, revision);
 
   hero_border.Child(hero_grid);
   panel_grid.Children().Append(hero_border);
@@ -3174,8 +3189,6 @@ void EnsureIncomingOverlayBuilt() {
   g_pages.incoming_panel = panel;
   g_pages.incoming_title_text = title;
   g_pages.incoming_subtitle_text = subtitle;
-  g_pages.incoming_collapse_btn = collapse_btn;
-  g_pages.incoming_disconnect_all_btn = disconnect_all_btn;
   g_pages.incoming_scroll = body_scroll;
   g_pages.incoming_list_host = list_host;
 }
@@ -3326,7 +3339,15 @@ MUX::UIElement BuildIncomingSessionCard(const MdJsonValue& row, bool busy,
 }
 
 void UpdateIncomingOverlayContent(const MdJsonValue& full) {
-  EnsureIncomingOverlayBuilt();
+  const auto revision = full.GetInt("nativeCoreInputRevision");
+  if (g_pages.incoming_panel &&
+      revision != g_pages.incoming_last_structure.GetInt("nativeCoreInputRevision")) {
+    // A held button must keep the revision of the controls it was pressed on.
+    BuildIncomingHeroActions(g_pages.incoming_collapse_btn.Parent().as<MUXC::Grid>(), revision);
+    g_pages.incoming_collapse_tip_cached.clear();
+    g_pages.incoming_disconnect_all_cached.clear();
+  }
+  EnsureIncomingOverlayBuilt(revision);
   if (!g_pages.incoming_panel || !g_pages.incoming_list_host) {
     return;
   }
@@ -3422,7 +3443,6 @@ void UpdateIncomingOverlayContent(const MdJsonValue& full) {
     children.Append(n);
   }
   if (sessions && sessions->IsArray()) {
-    const auto revision = full.GetInt("nativeCoreInputRevision");
     const bool rust = revision > 0 && full.GetInt("nativeCoreRevision") == revision;
     for (const auto& r : sessions->array_val) {
       if (!r.IsObject()) continue;

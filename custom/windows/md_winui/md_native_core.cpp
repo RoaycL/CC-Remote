@@ -438,7 +438,7 @@ class NativeCore {
       return;
     }
     if (surfaces_[kAssist].failed) {
-      render(state);
+      RenderDartFallback(state, render);
       return;
     }
 
@@ -484,7 +484,9 @@ class NativeCore {
     }
     if (!Send({revision, "incoming_timers", "timers", clock, true},
               [this, revision, dart](MdJsonValue reply) {
-                if (!DisplaysIncoming(revision)) return;
+                const auto* full = raw_.Find("full");
+                if (!DisplaysIncoming(revision) || !full ||
+                    !(IncomingDisplayTimers(*full) == dart)) return;
                 if (!(reply == dart)) {
                   Fail(kIncoming, "Rust timers differ from Dart");
                   Refresh();
@@ -497,6 +499,13 @@ class NativeCore {
       Refresh();
       UpdateIncomingTimers(dart, revision);
     }
+  }
+
+  bool CanUseDartIncoming(int64_t revision) const {
+    const auto* args = raw_.Find(kSurfaces[kIncoming].key);
+    const auto& incoming = surfaces_[kIncoming];
+    return !incoming.displayed &&
+        (args ? Revision(*args) : incoming.revision) == revision;
   }
 
   void Activate(size_t index, int64_t revision, std::string_view id,
@@ -809,7 +818,13 @@ class NativeCore {
   void RenderDartFallback(const NativeCoreRender& render) {
     auto state = std::move(raw_);
     raw_.Clear();
+    RenderDartFallback(state, render);
+  }
+
+  void RenderDartFallback(const MdJsonValue& state, const NativeCoreRender& render) {
     render(state);
+    const auto* args = state.Find(kSurfaces[kIncoming].key);
+    surfaces_[kIncoming].revision = args ? Revision(*args) : 0;
   }
 
   void Refresh() noexcept {
@@ -908,13 +923,11 @@ void SendNativeCoreAssistAction(int64_t revision, std::string_view id,
 void SendNativeCoreIncomingAction(int64_t revision, bool rust, std::string_view id,
                                   const int64_t* value) noexcept {
   try {
-    if (IsShellBlocked() || !IsWindow(GetHostHwnd())) return;
+    if (!g_native_core || IsShellBlocked() || !IsWindow(GetHostHwnd())) return;
     if (rust) {
-      if (g_native_core) {
-        g_native_core->Activate(kIncoming, revision, id,
-                                value ? JsonInt(*value) : MdJsonValue{}, false);
-      }
-    } else {
+      g_native_core->Activate(kIncoming, revision, id,
+                              value ? JsonInt(*value) : MdJsonValue{}, false);
+    } else if (g_native_core->CanUseDartIncoming(revision)) {
       auto event = JsonObject();
       event.object_val["revision"] = JsonInt(revision);
       if (value) event.object_val["value"] = JsonInt(*value);
