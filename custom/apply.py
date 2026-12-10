@@ -5377,6 +5377,7 @@ def patch_macos_native(overlay):
     patch_macos_native_devices(overlay)
     patch_macos_native_all_devices(overlay)
     patch_macos_native_favorites(overlay)
+    patch_native_core_account(overlay)
     main = "flutter/lib/main.dart"
     # The main window's app (class App), not _runApp's sub-window apps.
     overlay.literal(main, "MyDesk native shell route observer",
@@ -5708,6 +5709,43 @@ def patch_macos_native_favorites(overlay):
                     "          when _nativeCoreOptIn == true &&\n"
                     "              _liveNativeCoreContext() != null &&\n"
                     "              shellNav.nav == MdNav.favorites:\n" + anchor)
+
+
+def patch_native_core_account(overlay):
+    home = "flutter/lib/mydesk/home_shell.dart"
+    begin, end = "// MYDESK_NATIVE_ACCOUNT_BEGIN", "// MYDESK_NATIVE_ACCOUNT_END"
+    helpers = (ROOT / "custom/native_core/home_shell_native_account.dart").read_text()
+    overlay.block(home, "native account context helper",
+                  "mixin MdHomeShell<T extends StatefulWidget> on State<T> {",
+                  f"{begin}\n{helpers}{end}\n", begin, end)
+    anchor = "import 'dart:async';\n"
+    overlay.literal(home, "native account avatar fingerprint", anchor,
+                    anchor + "import 'dart:convert' show utf8;\n")
+    anchor = "import 'package:flutter/foundation.dart' show listEquals, mapEquals;\n"
+    overlay.literal(home, "native account SHA-256", anchor,
+                    "import 'package:crypto/crypto.dart' show sha256;\n" + anchor)
+    anchor = "  _MdNativeCoreFavorites? _nativeCoreFavorites;\n"
+    overlay.literal(home, "native account context tracker", anchor,
+                    anchor + "  _MdNativeCoreAccount? _nativeCoreAccount;\n")
+    anchor = "    if (_nativeCoreOptIn == true) _trackNativeCoreContext(nativeCore);\n"
+    overlay.literal(home, "clear native account context when ineligible", anchor,
+                    anchor + "    if (nativeCore == null) _nativeCoreAccount?.clear();\n")
+    anchor = "    final reload = MdServiceReload.instance;\n"
+    overlay.literal(home, "reuse the Dart page for account lookup state",
+                    anchor + "    MdShell.update({\n",
+                    anchor + "    final report = <String, Object?>{\n")
+    anchor = "      'hideFlutter': _hideFlutter(routes, native: native),\n"
+    overlay.literal(home, "report native account context", anchor + "    });\n",
+                    anchor + "    };\n"
+                    "    if (nativeCore != null) {\n"
+                    "      report.addAll((_nativeCoreAccount ??= _MdNativeCoreAccount())\n"
+                    "          .report(report['page'] as Map<String, Object?>?));\n"
+                    "    }\n"
+                    "    MdShell.update(report);\n")
+    anchor = 'pub const OPTION_THEME: &str = "theme";'
+    overlay.literal("libs/base/src/config/keys.rs", "Account cache option keys", anchor,
+                    'pub const OPTION_ACCESS_TOKEN: &str = "access_token";\n'
+                    'pub const OPTION_USER_INFO: &str = "user_info";\n' + anchor)
 
 
 def patch_wallpaper(overlay):

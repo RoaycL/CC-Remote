@@ -247,6 +247,48 @@ restart to test off. [custom/README.md:10](../../custom/README.md#L10) · [custo
 - WinUI validates actions against the revision of the rendered control and discards stale actions. Dart rechecks the live context and executes navigation, preferences and session actions through its existing handlers. Keep the WinUI single- and double-click timing and the continuation from a list row to its device details.
 - On Windows, verify the DLL exports and compare all four surfaces with the option unset, off and on. Exercise sign-in, dialogs and covers, shell shutdown, rapid clicks across a refresh, and recovery with a missing or mismatched ABI or a rejected snapshot.
 
+## Milestone 3 plan
+
+Run each cut with `md-native-core=Y` on macOS (AppKit and SwiftUI) and
+Windows (WinUI). Compare the flag-on output and actions with the Dart producer
+using the same fixtures. Smoke-test the unset and `N` paths on every cut.
+Keep the Dart report available during rollout and fall back per surface.
+
+| Cut | Ownership and HTTP endpoints | Parity cases |
+| --- | --- | --- |
+| **3a · Cached account state** | Rust reads the current user from the existing local options and projects the account tool and account page header. Dart still calls `POST /api/currentUser`, `GET /api/user/info`, `POST /api/login`, `POST /api/logout`, `POST /api/user/profile` and `POST /api/user/avatar`. It supplies live email lookup and edit state and delivers the existing avatar image bytes to the hosts. | Signed out, account disabled, cached sign-in at launch, missing or invalid cache, nickname and avatar changes, localized labels, email lookup states, sign-out and account changes while a snapshot is queued. |
+| **3b · Live profile** | Move profile reads and writes to one Rust service using `POST /api/currentUser`, `GET /api/user/info`, `POST /api/user/profile` and `POST /api/user/avatar`. Keep file picking and account-center presentation on the host. Publish cache changes to the remaining Dart consumers. | Offline cached launch, loading/empty/failed email and retry, malformed replies, name mismatches, `400/401`, mutation validation and size errors, and a profile change or sign-out during a request. |
+| **3c · Sign-in and sign-out** | Move `POST /api/login` (including email and two-factor challenges), `GET /api/login-options` and `POST /api/logout`. Reuse Rust OIDC (`POST /api/oidc/auth`, `GET /api/oidc/auth-query`). | Password login, OIDC completion and cancellation, email/2FA verification, API switch during login, and local sign-out after a timeout. |
+| **3d · Registration** | Move `GET /api/mydesk/auth/captcha` and `POST /api/mydesk/auth/register` with the existing server policy checks. | CAPTCHA expiry and retry, validation errors, unsupported registration, and API switch while a challenge is open. |
+| **3e · Address book reads** | Move `GET /api/ab` and the POST reads at `/api/ab/settings`, `/api/ab/personal`, `/api/ab/shared/profiles`, `/api/ab/peers` and `/api/ab/tags/{guid}`. | Legacy and newer server shapes, current-book selection, compression and pagination, cached startup, and partial pulls. |
+| **3f · Address book writes** | Move `POST /api/ab` for legacy books and the peer/tag add (POST), update/rename (PUT) and removal (DELETE) routes under `/api/ab/peer` and `/api/ab/tag`. | Shared-book permissions, credential and alias precedence, expiry during a write, and mutation readback. |
+| **3g · Groups and signed-in devices** | Move `GET /api/device-group/accessible`, `GET /api/users` and `GET /api/peers` for groups, and `GET /api/peers` with MyDesk's owned-device filters. Reuse the Rust bridge reader where the contracts match. Adopt signed-in lists after merged order and presence agree. | Group access and user labels, paginated and empty lists, ownership filtering for admins, duplicate IDs, self and presence, and AB/favorite/recent/account precedence. |
+| **3h · Account event feed** | Move `GET /api/mydesk/events` (ETag and long poll) and `POST /api/mydesk/events` (topic bump). Transfer invalidation and fallback scheduling with each consumer that adopts the feed. | First baseline, `304`, epoch and topic changes, unavailable feed with periodic refresh, auth failure and API switch mid-poll. |
+| **3i · Device names and specs** | Move `GET /api/mydesk/device-names` and `GET /api/mydesk/device-info`, plus the `PUT` to each route's `/{id}` child. | Local and synced name precedence, hardware formatting, empty results, and scope changes during publication. |
+| **3j · Device wallpaper** | Move `GET/DELETE /api/mydesk/devices/{id}/wallpaper` and coordinate with the existing Rust publisher. | Cache and ETags, removal, unsupported servers, and account changes during image loads. |
+| **3k · Remote sessions** | Move `GET /api/mydesk/sessions`, `POST /api/mydesk/devices/{id}/sessions/ended` and `POST /api/mydesk/devices/{id}/disconnect`. | Watch results, disconnect one or all, pending timeout, and scope change during a request. |
+| **3l · Power and wake** | Move `POST /api/mydesk/devices/{id}/power` and then the network metadata, wake agent and job routes under `/api/mydesk`. The metadata routes are `devices/network`, `devices/{id}/network` and `wake/availability`. Agent and job routes are `wake-agent`, `wake-agent/poll`, `wake`, `wake/{job}` and `wake/{job}/result`. | Power outcomes, wake permissions and rate limits, job expiry and cancellation, and account change mid-operation. |
+
+Keep the existing `LocalConfig` options `access_token` (opaque string) and
+`user_info` (JSON). 3a reads both where Dart's local-option calls read them.
+An absent token means signed out. An unusable profile or a snapshot that
+disagrees with the current Dart report leaves that report in control. 3a
+observes Dart's existing expiry resets and makes no HTTP requests. Keep the
+email result tied to the account that requested it. Use Dart's existing
+Unicode formatting for the avatar initial. Use the existing image cache and
+verify that the image reference corresponds to the cached profile.
+
+For HTTP cuts, scope requests and caches to the effective API, account and
+token, and discard obsolete completions before publishing or writing. Preserve
+`/api/currentUser`'s local reset on `400` and the additional AB/group reset
+on `401`. A transport or decode failure preserves the cached profile and
+offers the existing retry. Keep endpoint-specific `401/403` behavior, such as
+the event feed backing off and profile edits reporting an authorization
+error. Preserve AB/group cache formats and the existing token-match check.
+Switch one writer or polling loop at a time. Read back uncertain mutations
+before accepting another write. Keep tokens, emails and names out of logs.
+[user_model.dart](../../flutter/lib/models/user_model.dart) · [profile.dart](../../flutter/lib/mydesk/account/profile.dart) · [account.dart](../../flutter/lib/mydesk/account.dart) · [register_model.dart](../../flutter/lib/mydesk/account/register_model.dart) · [ab_model.dart](../../flutter/lib/models/ab_model.dart) · [group_model.dart](../../flutter/lib/models/group_model.dart) · [account_devices.dart](../../flutter/lib/mydesk/account_devices.dart) · [account_events.dart](../../flutter/lib/mydesk/sync/account_events.dart)
+
 ## Later milestones
 
 Each cutover is a buildable flag-on slice with an off-path smoke test. Use
@@ -254,7 +296,7 @@ both macOS renderers where applicable and compare with the legacy producer
 against the same data.
 
 2. **Local peers.** Transfer the Devices sidebar, All Devices and Favorites in separate cuts. Preserve self and duplicate precedence, tips/group preferences, peer-menu/info/rename/delete, never-connected favorites and saved codes. Move local Device Detail and tool order after the lists. Test disabled tools and session launch/focus through the original dispatcher.
-3. **Account and signed-in devices.** Port login/profile, AB/group and the feed plus account-backed device services in increments. Migrate signed-in pages when permissions, alias/credential precedence, remote session actions, power, wake and wallpaper agree. Test OIDC cancel, CAPTCHA and verification, and account/API changes while pulls or mutations are pending.
+3. **Account and signed-in devices.** See [Milestone 3 plan](#milestone-3-plan).
 4. **Assist, sidebar notices and covers.** Move Assist setup/code/service, the reload notice, incoming banner/expanded state and the lock cover with their forms. Verify OS permission, locked/fallback startup, incoming count-only display and disconnect against a replaced server instance.
 5. **Settings.** Move General/Keyboard before Security/Network. Transfer the shared unlock grant with the latter pair and migrate their sheets, alerts and the legacy SOCKS editor. Verify live form revisions/focus, readback, fixed settings, PIN relock, vault join/cancel and Tailscale login/logout.
 6. **Main-shell cutover.** Move the top bar, menu dispatch, update lifecycle, About and remaining main-window effects. Start the flag-on Swift/Rust main UI independently of Dart home state. Keep a usable legacy bootstrap for recovery and keep the session dispatcher. Verify launch, reopen, deep links, update warnings with active sessions and session-to-main requests before making this path available.

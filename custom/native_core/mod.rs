@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod account;
 mod all_devices;
 mod devices;
 mod favorites;
@@ -56,6 +57,11 @@ enum Event {
     FavoritesActivate {
         revision: u64,
         payload: favorites::Action,
+    },
+    #[serde(rename = "account_context")]
+    AccountContext {
+        revision: u64,
+        payload: account::Context,
     },
 }
 
@@ -226,6 +232,10 @@ impl Controller {
                     .ok_or(Status::Stale)?;
                 page.validate(&payload)?;
                 Ok(json!({"op": "page_action", "revision": revision, "payload": payload}))
+            }
+            Event::AccountContext { revision, payload } => {
+                let snapshot = payload.snapshot()?;
+                Ok(json!({"op": "snapshot", "revision": revision, "payload": snapshot}))
             }
         }
     }

@@ -1548,7 +1548,7 @@ void RebuildTopBarTools(const MdJsonValue& tools) {
     }
     if (!img_key.empty()) {
       avatar_bmp = FindCachedImage(img_key);
-    } else if (tool_id == "account") {
+    } else if (tool_id == "account" && !tool.Find("avatar")) {
       avatar_bmp = FindCachedImage("avatar");
     }
 
@@ -2206,6 +2206,7 @@ void RenderNativeCoreSidebar(const MdJsonValue& state) {
 
 void RenderNativeCoreContent(const MdJsonValue& state) {
   UpdateSidebar(state);
+  if (state.Find("nativeCoreAccount")) UpdateTopBar(state);
   UpdateNativePage(state);
 }
 
