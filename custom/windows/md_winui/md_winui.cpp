@@ -1817,13 +1817,13 @@ void UpdateTopBar(const MdJsonValue& state) {
     RebuildTopBarTools(MdJsonValue{});
     g_state.last_tools.Clear();
   }
+  const MdJsonValue* bar = state.Find("bar");
+  g_state.top_bar_revision = bar ? bar->GetInt("nativeCoreRevision") : 0;
   if (sig == g_state.last_topbar_sig) {
     return;
   }
   g_state.last_topbar_sig = std::move(sig);
 
-  const MdJsonValue* bar = state.Find("bar");
-  g_state.top_bar_revision = bar ? bar->GetInt("nativeCoreRevision") : 0;
   if (bar && bar->IsObject()) {
     for (const auto& [button, key] : {
              std::pair{g_state.min_button, "minimize"},

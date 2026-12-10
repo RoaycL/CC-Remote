@@ -1272,7 +1272,7 @@ pub fn is_empty_uni_link(arg: &str) -> bool {{
     overlay.literal("src/core_main.rs", "forward either URI scheme over D-Bus",
                     "args[0].starts_with(&crate::get_uri_prefix())",
                     "crate::common::strip_app_uri_prefix(&args[0]).is_some()")
-    dart = "bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {"
+    dart = "bool handleUriLink("
     overlay.literal("flutter/lib/common.dart", "recognize both desktop URI schemes",
                     "// uri link handler\n" + dart, f'''bool isAppUriLink(String url) {{
   final prefix = bind.mainUriPrefixSync();
@@ -6740,30 +6740,53 @@ def patch_native_core_main_effects(overlay):
     overlay.literal("flutter/macos/Runner/MainFlutterWindow.swift",
                     "Start main UI status before the AppKit host attaches",
                     anchor, anchor + "        MdNativeCore.prepareMain()\n")
+    runner = "flutter/windows/runner/main.cpp"
+    trim = ("  // Remove possible trailing whitespace from command line arguments\n"
+            "  for (auto& argument : command_line_arguments) {\n"
+            '    argument.erase(argument.find_last_not_of(" \\n\\r\\t"));\n'
+            "  }\n")
+    overlay.literal(runner, "defer argument handling until the Rust option is available",
+                    trim + "\n  int args_len = 0;\n", "  int args_len = 0;\n")
+    anchor = "  free_c_args(c_args, args_len);\n"
+    overlay.literal(runner, "preserve opted-in session arguments before instance routing",
+                    anchor, anchor + '''  using CoreOption = int (*)();
+  const auto native_core_enabled = reinterpret_cast<CoreOption>(
+      GetProcAddress(hInstance, "md_native_core_option_enabled"));
+  const bool native_core = native_core_enabled && native_core_enabled() == 0;
+  if (!native_core) {
+''' + re.sub(r"^", "  ", trim.rstrip("\n"), flags=re.M) + "\n  }\n")
     anchor = "  command_line_arguments.insert(command_line_arguments.end(), rust_args.begin(), rust_args.end());\n"
-    overlay.literal("flutter/windows/runner/main.cpp",
-                    "Start main UI status after Windows instance routing",
-                    anchor, '''  if (!is_cm_page && !is_install_page) {
+    overlay.literal(runner, "Start main UI status after Windows instance routing",
+                    anchor, '''  if (native_core) {
+    is_install_page =
+        std::find(rust_args.begin(), rust_args.end(), installParam) != rust_args.end() ||
+        std::find(command_line_arguments.begin(), command_line_arguments.end(),
+                  installParam) != command_line_arguments.end();
+  }
+  if (native_core && !is_cm_page && !is_install_page) {
     using PrepareMain = int (*)();
     if (auto prepare = reinterpret_cast<PrepareMain>(
-            GetProcAddress(hInstance, "md_native_core_prepare_main"));
-        prepare && prepare() == 0) {
-      // Keep launch credentials intact for the session dispatcher. The
-      // legacy argument trimming above can remove the last character.
-      command_line_arguments = GetCommandLineArguments();
-      if (is_disable_installation) {
-        command_line_arguments.erase(
-            std::remove(command_line_arguments.begin(),
-                        command_line_arguments.end(), installParam),
-            command_line_arguments.end());
-      }
-      is_install_page = std::find(command_line_arguments.begin(),
-                                 command_line_arguments.end(), installParam) !=
-                        command_line_arguments.end();
+            GetProcAddress(hInstance, "md_native_core_prepare_main"))) {
+      prepare();
     }
   }
 
 ''' + anchor)
+    core_main = "src/core_main.rs"
+    anchor = "    let mut param_array = vec![];\n"
+    overlay.literal(core_main, "escape credentials for opted-in warm desktop launches", anchor,
+                    anchor + '''    let launch_value = |value: String| {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if config::LocalConfig::get_option(keys::OPTION_MD_NATIVE_CORE) == "Y" {
+            return crate::native_core::bootstrap::encode_launch_query(&value);
+        }
+        value
+    };
+''')
+    for key in ("password", "switch_uuid"):
+        anchor = f'                    param_array.push(format!("{key}={{{key}}}"));'
+        overlay.literal(core_main, f"keep the forwarded {key} opaque", anchor,
+                        f'                    param_array.push(format!("{key}={{}}", launch_value({key})));')
 
 
 def patch_native_core_bootstrap(overlay):
@@ -6806,8 +6829,26 @@ part 'session_bootstrap.dart';
 
     shell = "flutter/lib/mydesk/native/md_shell.dart"
     anchor = "  static MdShellEvent? _onEvent;\n"
-    overlay.literal(shell, "register recovery for a session-only bootstrap", anchor,
-                    anchor + "  static VoidCallback? onBootstrapFailure;\n")
+    overlay.literal(shell, "manage the session-only shell lifecycle", anchor, anchor + """  static VoidCallback? onBootstrapFailure;
+
+  static bool acceptBootstrap() {
+    if (available != true) return false;
+    flutterHidden.value = true;
+    active.value = true;
+    return true;
+  }
+
+  static Future<void> releaseBootstrap(Duration timeout) async {
+    flutterHidden.value = false;
+    active.value = false;
+    try {
+      final off = await mdNativeCall<bool>('shellUpdate', const {'on': false})
+          .timeout(timeout);
+      if (off == true) return;
+    } catch (_) {}
+    _fallBack();
+  }
+""", previous=anchor + "  static VoidCallback? onBootstrapFailure;\n")
     anchor = "    mdNativeResetCapabilities();\n"
     overlay.literal(shell, "recover the legacy main when the host fails", anchor,
                     anchor + "    onBootstrapFailure?.call();\n")
@@ -6887,6 +6928,45 @@ part 'session_bootstrap.dart';
     overlay.literal(common, "omit credentials from live URI logging",
                     '    debugPrint("A uri was received: $uri. handleByFlutter $handleByFlutter");\n'
                     + anchor, anchor)
+    anchor = '  } catch (err) {\n    debugPrintStack(label: "$err");\n    return false;\n  }\n}\n\n/// Listen for uni links.'
+    overlay.literal(common, "omit cold link contents from errors", anchor,
+                    anchor.replace('catch (err)', 'catch (_)')
+                    .replace('debugPrintStack(label: "$err");', "debugPrint('Initial link unavailable');"))
+    anchor = "  }, onError: (err) {\n    print(\"uni links error: $err\");\n"
+    overlay.literal(common, "omit live link contents from errors", anchor,
+                    "  }, onError: (Object _) {\n    debugPrint('Desktop link delivery failed');\n")
+    anchor = "bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {\n"
+    overlay.literal(common, "recover a native main whose session could not open", anchor, """bool handleUriLink({
+  List<String>? cmdArgs,
+  Uri? uri,
+  String? uriString,
+  VoidCallback? onDesktopLaunchError,
+}) {
+""")
+    start = "  if (type != null && id != null) {\n"
+    end = "List<String>? urlLinkToCmdArgs(Uri uri) {\n"
+    source = overlay.read(common).decode("utf-8").replace("\r\n", "\n")
+    launch = source[source.index(start):source.index(end)]
+    if "void launch(" in launch:
+        overlay.matched(common, "observe failed native session launches", "applied")
+    else:
+        launch_with_recovery = launch.replace(start, start + """    void launch(Future<MultiWindowCallResult> Function() open) {
+      Future.delayed(Duration.zero, () {
+        final pending = open();
+        if (onDesktopLaunchError != null) {
+          unawaited(pending.then<void>((_) {}, onError: (Object _) {
+            debugPrint('Desktop session launch failed');
+            onDesktopLaunchError();
+          }));
+        }
+      });
+    }
+
+""", 1).replace(
+            "        Future.delayed(Duration.zero, () {\n          rustDeskWinManager.",
+            "        launch(() => rustDeskWinManager.",
+        ).replace(");\n        });\n        break;", "));\n        break;")
+        overlay.literal(common, "observe failed native session launches", launch, launch_with_recovery)
 
 
 def patch_native_core_account(overlay):

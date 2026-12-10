@@ -1,6 +1,10 @@
 use super::{locale::Locale, Context, Selection};
 use serde_json::{json, Value};
 
+pub(crate) fn encode_launch_query(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
 pub(super) fn shell(locale: Locale) -> Value {
     let tr = |source| locale.translate(source, &[]);
     let assist = Context {
@@ -65,5 +69,13 @@ mod tests {
                 case.dart
             );
         }
+    }
+
+    #[test]
+    fn forwarded_launch_query_preserves_one_opaque_credential() {
+        let password = " a+%&#?台 ";
+        let query = format!("password={}", encode_launch_query(password));
+        let values: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+        assert_eq!(values, [("password".into(), password.into())]);
     }
 }

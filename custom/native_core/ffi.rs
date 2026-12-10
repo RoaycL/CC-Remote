@@ -66,6 +66,18 @@ pub extern "C" fn md_native_core_abi_version() -> u32 {
     1
 }
 
+#[cfg(target_os = "windows")]
+#[no_mangle]
+pub extern "C" fn md_native_core_option_enabled() -> i32 {
+    ffi_status(|| {
+        if LocalConfig::get_option(OPTION_MD_NATIVE_CORE) == "Y" {
+            Ok(())
+        } else {
+            Err(Status::Unavailable)
+        }
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn md_native_core_prepare_main() -> i32 {
     ffi_status(|| {

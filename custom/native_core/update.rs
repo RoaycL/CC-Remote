@@ -230,10 +230,12 @@ impl Update {
             state.has_package = true;
             state.downloaded = state.release.total;
             state.retry = None;
-            state.ready(active, None);
-            drop(state);
             if install_after && !active {
-                self.install(None, &run);
+                state.show(Phase::Installing, None);
+                drop(state);
+                self.apply_install(false, run);
+            } else {
+                state.ready(active, None);
             }
         } else {
             state.fail(Retry::Download, DOWNLOAD_ERROR);
@@ -258,6 +260,10 @@ impl Update {
             }
             state.show(Phase::Installing, None);
         }
+        self.apply_install(confirmed, run);
+    }
+
+    fn apply_install(&self, confirmed: bool, run: impl Fn(&str) -> Value) {
         if sessions(&run) && !confirmed {
             self.0.lock().unwrap().ready(true, Some(ACTIVE_WARNING));
             return;
