@@ -3,7 +3,7 @@ import Darwin
 
 @MainActor
 final class MdNativeCore {
-    private struct Context: Equatable {
+    private struct Context: Equatable, Sendable {
         let revision: Int
         let locale: String
         let selected: String
@@ -21,7 +21,7 @@ final class MdNativeCore {
             self.open = open
         }
 
-        var payload: [String: Any] { ["locale": locale, "selected": selected, "open": open] }
+        var payload: [String: any Sendable] { ["locale": locale, "selected": selected, "open": open] }
 
         func accepts(_ section: [String: Any]) -> Bool {
             guard section["id"] as? String == "assist", section["title"] is String,
@@ -50,6 +50,8 @@ final class MdNativeCore {
         self.refresh = refresh
         self.navigate = navigate
     }
+
+    deinit { connection?.stop() }
 
     func receive(_ state: [String: Any]) {
         raw = state
@@ -94,16 +96,25 @@ final class MdNativeCore {
 
     func applyLatest(_ apply: ([String: Any]) -> Bool) -> Bool {
         guard let raw = raw else { return false }
+        var state = raw
+        var revision: Int?
         if let snapshot = snapshot, let context = context {
-            if let merged = replacingAssist(in: raw, with: snapshot), apply(merged) {
-                displayedRevision = context.revision
-                return true
+            if let merged = replacingAssist(in: raw, with: snapshot) {
+                state = merged
+                revision = context.revision
+            } else {
+                disable()
             }
-            disable()
         }
-        let accepted = apply(raw)
-        if accepted { displayedRevision = nil }
-        return accepted
+        guard apply(state) else {
+            close()
+            return false
+        }
+        // A cover or shell-off report leaves the old sidebar views in place.
+        if raw["on"] as? Bool == true, !(raw["full"] is [String: Any]) {
+            displayedRevision = revision
+        }
+        return true
     }
 
     private func replacingAssist(in state: [String: Any], with snapshot: [String: Any]) -> [String: Any]? {
@@ -135,6 +146,7 @@ final class MdNativeCore {
     }
 
     func close() {
+        failed = true
         raw = nil
         retire()
     }
@@ -162,7 +174,7 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
     private typealias Event = @convention(c) (UInt64, UnsafePointer<UInt8>?, Int) -> Int32
     private typealias Stop = @convention(c) (UInt64) -> Int32
 
-    private struct Symbols {
+    private struct Symbols: Sendable {
         let start: Start
         let event: Event
         let stop: Stop
@@ -211,15 +223,23 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         }
     }
 
-    func send(_ op: String, revision: Int, payload: [String: Any], expecting: String,
-              receive: @escaping @MainActor ([String: Any]?) -> Void) {
+    func send(_ op: String, revision: Int, payload: [String: any Sendable], expecting: String,
+              receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
         Self.queue.async {
-            let payload = self.request(op, revision: revision, payload: payload, expecting: expecting)
-            DispatchQueue.main.async { receive(payload) }
+            let reply = self.request(op, revision: revision, payload: payload)
+            DispatchQueue.main.async {
+                guard let data = reply,
+                      let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      message["op"] as? String == expecting, message["revision"] as? Int == revision else {
+                    receive(nil)
+                    return
+                }
+                receive(message["payload"] as? [String: Any])
+            }
         }
     }
 
-    private func request(_ op: String, revision: Int, payload: [String: Any], expecting: String) -> [String: Any]? {
+    private func request(_ op: String, revision: Int, payload: [String: any Sendable]) -> Data? {
         guard let symbols = Self.symbols, handle != 0,
               let input = try? JSONSerialization.data(withJSONObject: [
                 "op": op, "revision": revision, "payload": payload,
@@ -228,17 +248,18 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         let status = input.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
             symbols.event(handle, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
         }
-        guard status == 0, case .data(let data) = reply,
-              let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              message["op"] as? String == expecting, message["revision"] as? Int == revision else { return nil }
-        return message["payload"] as? [String: Any]
+        guard status == 0, case .data(let data) = reply else { return nil }
+        return data
     }
 
     func stop() {
         Self.queue.async {
             guard let symbols = Self.symbols, self.handle != 0 else { return }
             let status = symbols.stop(self.handle)
-            if status != 0 && status != 3 { NSLog("MyDesk native core stop failed (%d)", status) }
+            guard status == 0 || status == 3 else {
+                NSLog("MyDesk native core stop failed (%d)", status)
+                return
+            }
             self.handle = 0
             Unmanaged.passUnretained(self).release()
         }

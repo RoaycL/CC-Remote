@@ -122,7 +122,7 @@ impl Controller {
 mod tests {
     use super::{ffi, Controller, Status};
     use serde_json::{json, Value};
-    use std::{ffi::c_void, slice};
+    use std::{ffi::c_void, ptr, slice};
 
     fn context(revision: u64, locale: &str, selected: &str, open: bool) -> Value {
         json!({"op": "context", "revision": revision, "payload": {
@@ -207,38 +207,73 @@ mod tests {
 
     #[test]
     fn abi_start_context_stop_and_late_event() {
-        unsafe extern "C" fn record(handle: u64, json: *const u8, len: usize, ctx: *mut c_void) {
-            let entries = &mut *ctx.cast::<Vec<(u64, Vec<u8>)>>();
-            entries.push((handle, slice::from_raw_parts(json, len).to_vec()));
+        #[derive(Default)]
+        struct Calls {
+            entries: Vec<(u64, Vec<u8>)>,
+            reentry: Option<(i32, i32)>,
         }
 
-        let mut entries: Vec<(u64, Vec<u8>)> = Vec::new();
-        let ctx = std::ptr::addr_of_mut!(entries).cast();
+        unsafe extern "C" fn record(handle: u64, json: *const u8, len: usize, ctx: *mut c_void) {
+            let request = br#"{"op":"context","revision":8,"payload":{"locale":"en","selected":"other","open":true}}"#;
+            let event = ffi::md_native_core_event(handle, request.as_ptr(), request.len());
+            let stop = ffi::md_native_core_stop(handle);
+            let calls = &mut *ctx.cast::<Calls>();
+            calls
+                .entries
+                .push((handle, slice::from_raw_parts(json, len).to_vec()));
+            calls.reentry = Some((event, stop));
+        }
+
+        let mut calls = Calls::default();
+        let ctx = ptr::addr_of_mut!(calls).cast();
         let request = context(7, "en", "assist", true).to_string();
         assert_eq!(ffi::md_native_core_abi_version(), 1);
         unsafe {
             for option in ["", "N"] {
                 let mut handle = 42;
                 assert_eq!(
-                    ffi::start_with_option(option, Some(record), ctx, &mut handle),
+                    ffi::start_with_option(|| option.to_owned(), Some(record), ctx, &mut handle),
                     1
                 );
                 assert_eq!(handle, 0);
             }
-            let mut handle = 0;
+            let mut handle = 42;
             assert_eq!(
-                ffi::start_with_option("Y", Some(record), ctx, &mut handle),
+                ffi::md_native_core_start(Some(record), ctx, ptr::null_mut()),
+                2
+            );
+            assert_eq!(ffi::md_native_core_start(None, ctx, &mut handle), 2);
+            assert_eq!(handle, 0);
+            #[cfg(panic = "unwind")]
+            {
+                handle = 42;
+                assert_eq!(
+                    ffi::start_with_option(
+                        || panic!("option read failed"),
+                        Some(record),
+                        ctx,
+                        &mut handle
+                    ),
+                    1
+                );
+                assert_eq!(handle, 0);
+            }
+            assert_eq!(
+                ffi::start_with_option(|| "Y".to_owned(), Some(record), ctx, &mut handle),
                 0
             );
             assert_ne!(handle, 0);
-            assert!(entries.is_empty());
+            assert_eq!(ffi::md_native_core_event(handle, ptr::null(), 1), 2);
+            assert_eq!(ffi::md_native_core_event(handle, [0xff].as_ptr(), 1), 2);
+            assert!(calls.entries.is_empty());
             assert_eq!(
                 ffi::md_native_core_event(handle, request.as_ptr(), request.len()),
                 0
             );
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].0, handle);
-            let reply: Value = serde_json::from_slice(&entries[0].1).unwrap();
+            assert_eq!(calls.entries.len(), 1);
+            assert_eq!(calls.entries[0].0, handle);
+            assert_eq!(calls.reentry, Some((1, 1)));
+            let reply: Value = serde_json::from_slice(&calls.entries[0].1).unwrap();
             assert_eq!(reply["op"], "snapshot");
             assert_eq!(reply["revision"], 7);
             assert_eq!(ffi::md_native_core_stop(handle), 0);
@@ -246,7 +281,7 @@ mod tests {
                 ffi::md_native_core_event(handle, request.as_ptr(), request.len()),
                 3
             );
-            assert_eq!(entries.len(), 1);
+            assert_eq!(calls.entries.len(), 1);
         }
     }
 }

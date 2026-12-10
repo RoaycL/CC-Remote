@@ -336,23 +336,30 @@ final class MdShellController: NSViewController {
                 return false
             }
         }
-        if nativeCore == nil, state["nativeCore"] != nil {
-            nativeCore = MdNativeCore(refresh: { [weak self] in self?.refreshNativeCore() },
-                                      navigate: { [weak self] id, revision in
-                guard let self = self, self.canNavigateNativeCore else { return }
-                self.send("nativeCoreNavigate", id, revision)
-            })
+        if nativeCore != nil || (enable && state["nativeCore"] != nil) {
+            return updateNativeCore(state)
         }
-        nativeCore?.receive(state)
         if MdPressGuard.hold(self, { [weak self] in
-            guard let self = self else { return }
-            if self.nativeCore != nil { self.refreshNativeCore() }
-            else { _ = self.update(state, channel: channel) }
+            guard let self = self, self.nativeCore == nil else { return }
+            _ = self.update(state, channel: channel)
         }) { return true }
         let start = CACurrentMediaTime()
         defer { MdPressGuard.logSlow("shell", since: start) }
-        if let nativeCore = nativeCore { return nativeCore.applyLatest(apply) }
         return apply(state)
+    }
+
+    private func updateNativeCore(_ state: [String: Any]) -> Bool {
+        let core = nativeCore ?? MdNativeCore(refresh: { [weak self] in self?.refreshNativeCore() },
+                                              navigate: { [weak self] id, revision in
+            guard let self = self, self.canNavigateNativeCore else { return }
+            self.send("nativeCoreNavigate", id, revision)
+        })
+        nativeCore = core
+        core.receive(state)
+        if MdPressGuard.hold(self, { [weak self] in self?.refreshNativeCore() }) { return true }
+        let start = CACurrentMediaTime()
+        defer { MdPressGuard.logSlow("shell", since: start) }
+        return core.applyLatest(apply)
     }
 
     private func refreshNativeCore() {
@@ -372,6 +379,7 @@ final class MdShellController: NSViewController {
         guard !failed else { return }
         NSLog("MyDesk native page failed: %@", String(describing: error))
         failed = true
+        stopNativeCore()
         apply([:])
         channel?.invokeMethod("shellFailed", arguments: nil)
     }
@@ -628,8 +636,8 @@ final class MdShellController: NSViewController {
 
     fileprivate func send(_ type: String, _ id: String? = nil, _ value: Any? = nil) {
         guard !blocked else { return }
-        if type == "nav", let id = id, id == "assist" || id == "favorites",
-           nativeCore?.activate(id, allowed: canNavigateNativeCore) == true { return }
+        if let nativeCore = nativeCore, type == "nav", let id = id, id == "assist" || id == "favorites",
+           nativeCore.activate(id, allowed: canNavigateNativeCore) { return }
         var args: [String: Any] = ["type": type]
         if let id = id { args["id"] = id }
         if let value = value { args["value"] = value }
