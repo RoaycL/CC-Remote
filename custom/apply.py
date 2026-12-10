@@ -5753,6 +5753,251 @@ def patch_native_core_account(overlay):
                     'pub const OPTION_USER_INFO: &str = "user_info";\n' + anchor)
 
 
+def patch_live_native_profile(overlay):
+    core = ROOT / "custom/native_core"
+    overlay.asset("flutter/lib/mydesk/account/native_profile.dart",
+                  (core / "native_profile.dart").read_bytes())
+    user = "flutter/lib/models/user_model.dart"
+    profile = "flutter/lib/mydesk/account/profile.dart"
+    account = "flutter/lib/mydesk/account.dart"
+    anchor = "import '../mydesk/server_config.dart'; // MYDESK_UI\n"
+    overlay.literal(user, "Import the opt-in native profile bridge", anchor,
+                    anchor + "import '../mydesk/account/native_profile.dart';\n")
+    anchor = "import 'package:image/image.dart' as im;\n"
+    overlay.literal(profile, "Import the native MyDesk profile service", anchor,
+                    anchor + "\nimport 'native_profile.dart';\n")
+    for file in (account, "flutter/lib/mydesk/home.dart", "flutter/lib/mydesk/home_shell.dart",
+                 "flutter/lib/mydesk/account/profile_ui.dart"):
+        anchor = "import 'profile.dart';\n" if file.endswith("profile_ui.dart") else "import 'i18n/i18n.dart';\n"
+        imp = "native_profile.dart" if file.endswith("profile_ui.dart") else "account/native_profile.dart"
+        overlay.literal(file, "Import native profile scope", anchor, anchor + f"import '{imp}';\n")
+
+    anchor = "    if (bind.isDisableAccount()) return;\n    networkError.value = '';"
+    overlay.literal(user, "Select the native current-user refresh", anchor,
+                    "    if (bind.isDisableAccount()) return;\n"
+                    "    if (MdNativeProfile.enabled) {\n"
+                    "      await _refreshNativeCurrentUser();\n"
+                    "      return;\n"
+                    "    }\n"
+                    "    networkError.value = '';")
+    anchor = '''      debugPrint('Failed to get local user info "$userInfo": $e');'''
+    overlay.literal(user, "Keep opted-in profile cache contents out of logs", anchor,
+                    "      if (!MdNativeProfile.enabled) {\n  " + anchor + "\n      }")
+    begin, end = "  // MYDESK_NATIVE_PROFILE_BEGIN", "  // MYDESK_NATIVE_PROFILE_END"
+    overlay.block(user, "Publish native profile cache to the user model",
+                  "  static Map<String, dynamic>? getLocalUserInfo() {",
+                  f"{begin}\n{(core / 'user_model_native_profile.dart').read_text()}{end}\n",
+                  begin, end)
+
+    anchor = "Future<String> fetchMdAccountEmail(String username) async {\n"
+    overlay.literal(account, "Read email through the native profile service", anchor,
+                    anchor + '''  if (MdNativeProfile.enabled) {
+    final reply = await MdNativeProfile.request('email',
+        scope: MdNativeProfile.scope, value: username);
+    final email = reply['email'];
+    if (email is String) return email;
+    throw StateError('Account email unavailable');
+  }
+''')
+    anchor = "  static Future<void> sync({bool force = false}) async {\n"
+    overlay.literal(profile, "Use one native current-user request path", anchor,
+                    anchor + '''    if (MdNativeProfile.enabled) {
+      await MdNativeProfile.request('sync', scope: MdNativeProfile.scope, value: force);
+      return;
+    }
+''')
+    anchor = '''  static Future<void> setNickname(String nickname) =>
+      _save('profile', () async => {'nickname': nickname});
+
+  static Future<void> setAvatar(Uint8List imageBytes) =>
+      _save('avatar', () async => {'avatar': await _avatarDataUrl(imageBytes)});
+
+  static Future<void> removeAvatar() =>
+      _save('avatar', () async => {'avatar': ''});'''
+    overlay.literal(profile, "Carry the edit's original account scope", anchor,
+                    '''  static Future<void> setNickname(String nickname, {String? scope}) =>
+      _save('profile', () async => {'nickname': nickname}, scope: scope);
+
+  static Future<void> setAvatar(Uint8List imageBytes, {String? scope}) =>
+      _save('avatar', () async => {'avatar': await _avatarDataUrl(imageBytes)}, scope: scope);
+
+  static Future<void> removeAvatar({String? scope}) =>
+      _save('avatar', () async => {'avatar': ''}, scope: scope);''')
+    anchor = "    Future<Map<String, String>> Function() body,\n  ) async {\n"
+    overlay.literal(profile, "Route profile writes to Rust on macOS and Windows", anchor,
+                    '''    Future<Map<String, String>> Function() body, {
+    String? scope,
+  }) async {
+    if (MdNativeProfile.enabled) {
+      final origin = scope ?? MdNativeProfile.scope;
+      if (origin.isEmpty || origin != MdNativeProfile.scope) {
+        throw const MdProfileError(MdProfileErrorKind.unauthorized);
+      }
+      final entry = (await body()).entries.single;
+      final reply = await MdNativeProfile.request(entry.key, scope: origin, value: entry.value);
+      if (reply['result'] == 'ok') return;
+      throw MdProfileError(switch (reply['result']) {
+        'invalid' => MdProfileErrorKind.invalid,
+        'tooLarge' => MdProfileErrorKind.tooLarge,
+        'unauthorized' || 'stale' || 'reset' => MdProfileErrorKind.unauthorized,
+        _ => MdProfileErrorKind.network,
+      });
+    }
+''')
+
+    ui = "flutter/lib/mydesk/account/profile_ui.dart"
+    anchor = "  final username = user.userName.value;\n  final current = user.displayName.value.trim();\n"
+    scope = "  final scope = MdNativeProfile.enabled ? MdNativeProfile.scope : null;\n"
+    overlay.literal(ui, "Bind the nickname dialog to its opening account", anchor, scope + anchor)
+    anchor = "        await MdProfile.setNickname(text);"
+    overlay.literal(ui, "Validate the native nickname dialog's account", anchor,
+                    "        await MdProfile.setNickname(text, scope: scope);")
+    anchor = "    builder: (_) => const _NicknameDialog(),"
+    overlay.literal(ui, "Bind the fallback nickname dialog to the same account", anchor,
+                    "    builder: (_) => _NicknameDialog(scope: scope),")
+    anchor = "  const _NicknameDialog();"
+    overlay.literal(ui, "Remember the fallback nickname edit scope", anchor,
+                    "  const _NicknameDialog({this.scope});\n\n  final String? scope;")
+    anchor = "      await MdProfile.setNickname(_ctrl.text.trim());"
+    overlay.literal(ui, "Validate the fallback nickname dialog's account", anchor,
+                    "      await MdProfile.setNickname(_ctrl.text.trim(), scope: widget.scope);")
+    anchor = "  final remove = action == 'remove';\n"
+    overlay.literal(ui, "Bind the avatar action before the picker opens", anchor, scope + anchor)
+    for old, new in (("MdProfile.removeAvatar()", "MdProfile.removeAvatar(scope: scope)"),
+                     ("MdProfile.setAvatar(bytes)", "MdProfile.setAvatar(bytes, scope: scope)")):
+        overlay.literal(ui, "Validate the avatar action's account", old, new)
+
+    anchor = "            ? '${page.name}:$username'\n"
+    overlay.literal("flutter/lib/mydesk/home_shell.dart", "Reload native email on account scope changes",
+                    anchor, "            ? MdNativeProfile.enabled\n"
+                    "                ? '${page.name}:$username:${MdNativeProfile.scope}'\n"
+                    "                : '${page.name}:$username'\n")
+    anchor = "          key: ValueKey(username),\n"
+    overlay.literal("flutter/lib/mydesk/home.dart", "Reload fallback email on account scope changes",
+                    anchor, "          key: ValueKey(MdNativeProfile.enabled\n"
+                    "              ? '$username:${MdNativeProfile.scope}' : username),\n")
+
+    desktop = 'any(target_os = "macos", target_os = "windows")'
+    native = f'all(feature = "flutter", {desktop})'
+    ffi = "src/flutter_ffi.rs"
+    anchor = "    // Metadata verification performs blocking network requests."
+    overlay.literal(ffi, "Read the native profile scope through the existing bridge", anchor,
+                    f"    #[cfg({desktop})]\n"
+                    '    if key == "md-native-profile-scope" {\n'
+                    '        return SyncReturn(crate::native_core::profile::current_scope());\n'
+                    '    }\n' + anchor)
+    anchor = ('    #[cfg(any(target_os = "windows", target_os = "macos"))]\n'
+              '    {\n        use crate::updater::get_update_download_file_from_url;')
+    overlay.literal(ffi, "Submit native profile requests through the existing bridge", anchor,
+                    f'''    #[cfg({desktop})]
+    if let Some(id) = _key.strip_prefix("md-native-profile:").and_then(|id| id.parse().ok()) {{
+        crate::native_core::profile::submit(id, &_value);
+        return;
+    }}
+''' + anchor)
+
+    ui_rust = "src/ui_interface.rs"
+    anchor = "async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc::Data>) {\n"
+    overlay.literal(ui_rust, "Start native profile work on the existing UI runtime", anchor,
+                    anchor + f"    #[cfg({native})]\n"
+                    "    if reconnect && !crate::common::is_cm() {\n"
+                    "        crate::native_core::profile::start();\n"
+                    "    }\n")
+    anchor = "pub enum DeployResult {"
+    overlay.literal(ui_rust, "Guard profile commits against effective API changes", anchor,
+                    f'''#[cfg({native})]
+pub(crate) fn with_profile_api<T>(f: impl FnOnce(String) -> T) -> T {{
+    let options = OPTIONS.lock().unwrap();
+    let api = crate::get_api_server(
+        options.get(keys::OPTION_API_SERVER).cloned().unwrap_or_default(),
+        options.get(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER).cloned().unwrap_or_default(),
+    );
+    f(api)
+}}
+
+''' + anchor)
+    anchor = "/// Check if we should use raw TCP proxy for API calls."
+    overlay.literal("src/common.rs", "Use the existing HTTP and rendezvous proxy configuration", anchor,
+                    f'#[cfg({native})]\n'
+                    '#[path = "../custom/native_core/profile_http.rs"]\n'
+                    'pub(crate) mod md_profile_http;\n\n' + anchor)
+    anchor = "    let overall_timeout = CONNECT_TIMEOUT + READ_TIMEOUT;\n    timeout(overall_timeout, async {"
+    overlay.literal("src/common.rs", "Send profile traffic without logging the configured URL path", anchor,
+                    '''    tcp_proxy_exchange(method, tcp_addr, path, body, headers).await
+}
+
+async fn tcp_proxy_exchange(
+    method: &str,
+    tcp_addr: String,
+    path: String,
+    body: &[u8],
+    headers: Vec<HeaderEntry>,
+) -> ResultType<HttpProxyResponse> {
+''' + anchor)
+    anchor = "pub fn get_url_for_tls<'a>"
+    overlay.literal("src/hbbs_http/http_client.rs", "Keep profile requests on the scoped API", anchor,
+                    f'''#[cfg({native})]
+pub(crate) fn create_profile_http_client(tls: TlsType, allow_invalid_cert: bool) -> AsyncClient {{
+    let builder = AsyncClient::builder().redirect(reqwest::redirect::Policy::none());
+    configure_http_client!(builder, tls, allow_invalid_cert, AsyncClient)
+}}
+
+''' + anchor)
+    anchor = "#[derive(Debug)]\npub enum HbbHttpResponse<T> {"
+    overlay.literal("src/hbbs_http.rs", "Expose the scoped profile HTTP client", anchor,
+                    f"#[cfg({native})]\npub(crate) use http_client::create_profile_http_client;\n\n" + anchor)
+
+    anchor = 'async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<String>> {'
+    overlay.literal("src/ipc.rs", "Read the current ID without creating an IPC runtime", anchor,
+                    "pub(crate) " + anchor)
+    anchor = '    pub fn get_flutter_option(k: &str) -> String {'
+    overlay.literal(CONFIG, "Conditionally persist the current profile cache and token together", anchor,
+                    '''    pub fn option_values<const N: usize>(keys: [&str; N]) -> [String; N] {
+        let config = LOCAL_CONFIG.read().unwrap();
+        keys.map(|key| get_or(&OVERWRITE_LOCAL_SETTINGS, &config.options, &DEFAULT_LOCAL_SETTINGS, key)
+            .unwrap_or_default())
+    }
+
+    pub fn update_options_if<const N: usize>(
+        keys: [&str; N],
+        expected: &[String; N],
+        updates: &[(&str, String)],
+    ) -> crate::ResultType<bool> {
+        let mut config = LOCAL_CONFIG.write().unwrap();
+        let read = |config: &Self, key| {
+            get_or(&OVERWRITE_LOCAL_SETTINGS, &config.options, &DEFAULT_LOCAL_SETTINGS, key)
+                .unwrap_or_default()
+        };
+        if keys.iter().zip(expected).any(|(key, value)| read(&config, key) != *value) {
+            return Ok(false);
+        }
+        let mut next = config.clone();
+        for (key, value) in updates {
+            if value.is_empty() || !is_option_can_save(&OVERWRITE_LOCAL_SETTINGS, key, &DEFAULT_LOCAL_SETTINGS, value) {
+                next.options.remove(*key);
+            } else {
+                next.options.insert((*key).to_owned(), value.clone());
+            }
+            if read(&next, key) != *value {
+                return Ok(false);
+            }
+        }
+        if next.options != config.options {
+            store_path(Config::file_("_local"), &next)?;
+            *config = next;
+        }
+        Ok(true)
+    }
+
+''' + anchor)
+    anchor = 'url = { version = "2.3", features = ["serde"] }\n'
+    overlay.literal("Cargo.toml", "Use the workspace's Unicode grapheme validator for nicknames", anchor,
+                    anchor + 'unicode-segmentation = "=1.11.0"\n')
+    anchor = ' "ttf-parser",\n "url",\n "uuid",\n "virtual_display",'
+    overlay.literal("Cargo.lock", "Record the existing Unicode dependency for the app", anchor,
+                    anchor.replace(' "url",', ' "unicode-segmentation",\n "url",'))
+
+
 def patch_wallpaper(overlay):
     desktop_flutter = ('all(feature = "flutter", '
                        'any(target_os = "windows", target_os = "macos", target_os = "linux"))')
@@ -12991,6 +13236,7 @@ def main():
             patch_macos_native(overlay)
             patch_windows_session_dialogs(overlay)
             patch_macos_swift_bridge(overlay)
+            patch_live_native_profile(overlay)
             patch_windows_ui_font(overlay)
             patch_windows_native(overlay, brand)
             patch_fallback_settings(overlay)
