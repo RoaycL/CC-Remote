@@ -23,6 +23,7 @@ namespace MUCSB = winrt::Microsoft::UI::Composition::SystemBackdrops;
 namespace MUXH = winrt::Microsoft::UI::Xaml::Hosting;
 namespace MUXM = winrt::Microsoft::UI::Xaml::Markup;
 namespace MUXTI = winrt::Microsoft::UI::Xaml::XamlTypeInfo;
+namespace MRT = winrt::Microsoft::Windows::ApplicationModel::Resources;
 namespace WFC = winrt::Windows::Foundation::Collections;
 namespace WSS = winrt::Windows::Storage::Streams;
 
@@ -96,6 +97,10 @@ struct WinuiState {
 
   bool com_initialized = false;
   bool initialized = false;
+  bool shell_failed = false;
+  const char* shell_step = "WinUI initialization";
+  HANDLE startup_marker = INVALID_HANDLE_VALUE;
+  bool startup_ready_queued = false;
   bool mica_sidebar = false;
   bool mica_topbar = false;
   bool shell_on = false;
@@ -108,6 +113,7 @@ struct WinuiState {
   MUD::DispatcherQueueController dispatcher_controller{nullptr};
   MUD::DispatcherQueue dispatcher_queue{nullptr};
   winrt::com_ptr<MdXamlApplication> app;
+  MUX::Application::UnhandledException_revoker unhandled_exception_revoker;
   MUXH::WindowsXamlManager xaml_manager{nullptr};
 
   MUXH::DesktopWindowXamlSource sidebar_source{nullptr};
@@ -186,6 +192,153 @@ struct WinuiState {
 };
 
 WinuiState g_state;
+
+std::wstring WinuiLogDirectory() {
+  wchar_t appdata[MAX_PATH];
+  DWORD len = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
+  wchar_t exe[MAX_PATH];
+  DWORD exe_len = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  if (len == 0 || len >= MAX_PATH || exe_len == 0 || exe_len >= MAX_PATH) {
+    return {};
+  }
+  std::wstring name(exe, exe_len);
+  size_t slash = name.find_last_of(L"\\/");
+  if (slash != std::wstring::npos) name.erase(0, slash + 1);
+  size_t dot = name.find_last_of(L'.');
+  if (dot != std::wstring::npos) name.erase(dot);
+  if (name.empty()) return {};
+  std::wstring dir = std::wstring(appdata, len) + L"\\" + name;
+  CreateDirectoryW(dir.c_str(), nullptr);
+  dir += L"\\log";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  return dir;
+}
+
+void ClearStartupMarker() noexcept {
+  if (g_state.startup_marker == INVALID_HANDLE_VALUE) return;
+  HANDLE marker = std::exchange(g_state.startup_marker, INVALID_HANDLE_VALUE);
+  FILE_DISPOSITION_INFO remove{TRUE};
+  if (!SetFileInformationByHandle(marker, FileDispositionInfo, &remove,
+                                  sizeof(remove))) {
+    LogHresult("Could not clear WinUI startup marker",
+               HRESULT_FROM_WIN32(GetLastError()));
+  }
+  CloseHandle(marker);
+}
+
+bool ArmStartupMarker() {
+  if (g_state.startup_marker != INVALID_HANDLE_VALUE) return true;
+  const auto dir = WinuiLogDirectory();
+  if (dir.empty()) {
+    LogDebug("WinUI startup marker directory unavailable. Using Flutter UI.");
+    return false;
+  }
+  // An exclusive handle distinguishes a live startup from an abandoned marker.
+  const HANDLE marker =
+      CreateFileW((dir + L"\\md_winui.starting").c_str(), DELETE, 0, nullptr,
+                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  const DWORD error = GetLastError();
+  if (marker == INVALID_HANDLE_VALUE) {
+    LogHresult(error == ERROR_SHARING_VIOLATION
+                   ? "Another WinUI startup is in progress. Using Flutter UI"
+                   : "Could not arm WinUI startup marker. Using Flutter UI",
+               HRESULT_FROM_WIN32(error));
+    return false;
+  }
+  g_state.startup_marker = marker;
+  if (error == ERROR_ALREADY_EXISTS) {
+    ClearStartupMarker();
+    LogDebug("Previous WinUI startup ended before window ready. "
+             "Skipping WinUI for this launch and using Flutter UI.");
+    return false;
+  }
+  return true;
+}
+
+void FailShell(const char* source, HRESULT hr) noexcept {
+  if (g_state.shell_failed) return;
+  g_state.shell_failed = true;
+  g_state.shell_on = false;
+  g_state.hide_flutter = false;
+  char context[256];
+  std::snprintf(context, sizeof(context), "%s at %s. Using Flutter UI",
+                source, g_state.shell_step);
+  LogHresult(context, hr);
+  // The runner's WM_SIZE path restores Flutter when native layout returns 0.
+  auto host = g_state.host_hwnd;
+  RECT client{};
+  if (host && GetClientRect(host, &client)) {
+    const WPARAM size = IsIconic(host) ? SIZE_MINIMIZED
+                        : IsZoomed(host) ? SIZE_MAXIMIZED : SIZE_RESTORED;
+    if (!PostMessageW(host, WM_SIZE, size, MAKELPARAM(client.right, client.bottom))) {
+      LogHresult("Could not request Flutter layout", HRESULT_FROM_WIN32(GetLastError()));
+    }
+  }
+}
+
+int FilterWinuiException(DWORD code) {
+  constexpr DWORD kStatusStowedException = 0xc000027b;
+  return code == kStatusStowedException ||
+                 code == VcppException(ERROR_SEVERITY_ERROR, ERROR_MOD_NOT_FOUND) ||
+                 code == VcppException(ERROR_SEVERITY_ERROR, ERROR_PROC_NOT_FOUND)
+             ? EXCEPTION_EXECUTE_HANDLER
+             : EXCEPTION_CONTINUE_SEARCH;
+}
+
+template <typename Call>
+__declspec(noinline) auto GuardWinuiSeh(const Call& call) -> decltype(call()) {
+  // A true fail-fast bypasses SEH and leaves the startup marker for the next launch.
+  __try {
+    return call();
+  } __except (FilterWinuiException(GetExceptionCode())) {
+    FailShell("WinUI structured exception", static_cast<HRESULT>(GetExceptionCode()));
+    return {};
+  }
+}
+
+template <typename Layout>
+int GuardShellLayout(const Layout& layout) {
+  if (!g_state.initialized || g_state.shell_failed) return 0;
+  return GuardWinuiSeh([&] {
+    try {
+      layout();
+      return g_state.shell_failed ? 0 : 1;
+    } catch (const winrt::hresult_error& e) {
+      FailShell("WinUI layout failed", e.code());
+    } catch (...) {
+      FailShell("WinUI layout threw an unexpected exception", E_FAIL);
+    }
+    return 0;
+  });
+}
+
+void QueueWindowReady() {
+  if (g_state.startup_marker == INVALID_HANDLE_VALUE ||
+      g_state.shell_failed || g_state.startup_ready_queued || !g_state.shell_on ||
+      !(g_state.sidebar_layout.visible || g_state.topbar_layout.visible ||
+        g_state.page_layout.visible)) {
+    return;
+  }
+  // Give WinUI a dispatcher turn for work deferred by the first visible layout.
+  g_state.startup_ready_queued = true;
+  if (!g_state.dispatcher_queue.TryEnqueue(
+          MUD::DispatcherQueuePriority::Low, [lifetime = g_state.lifetime] {
+            if (!lifetime->load()) return;
+            g_state.startup_ready_queued = false;
+            if (!g_state.shell_failed && g_state.startup_marker != INVALID_HANDLE_VALUE) {
+              ClearStartupMarker();
+              LogDebug("Native window ready.");
+            }
+          })) {
+    winrt::throw_hresult(E_FAIL);
+  }
+}
+
+void BeginAttachStep(const char* step) {
+  if (g_state.shell_failed) winrt::throw_hresult(E_ABORT);
+  g_state.shell_step = step;
+  LogDebug(step);
+}
 
 void EmitEvent(const char* event_name, std::string_view json_payload) {
   if (!g_state.event_cb || !event_name) {
@@ -325,7 +478,6 @@ void DeactivateDllManifest() {
 }
 
 void RequireWinuiPri() {
-  namespace MRT = winrt::Microsoft::Windows::ApplicationModel::Resources;
   const auto path = MRT::ResourceLoader::GetDefaultResourceFilePath();
   WIN32_FILE_ATTRIBUTE_DATA file{};
   const BOOL found = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &file);
@@ -385,26 +537,7 @@ const wchar_t* IconFontName() {
 // UU Remote's Windows UI font (system font, Regular and Bold).
 constexpr wchar_t kUiFontFamily[] = L"Microsoft YaHei UI";
 
-std::wstring LoadXamlResourceImpl(int resource_id) {
-  if (!g_state.dll_module) {
-    return {};
-  }
-  HRSRC res = FindResourceW(g_state.dll_module, MAKEINTRESOURCEW(resource_id),
-                            RT_RCDATA);
-  if (!res) {
-    return {};
-  }
-  HGLOBAL loaded = LoadResource(g_state.dll_module, res);
-  if (!loaded) {
-    return {};
-  }
-  DWORD size = SizeofResource(g_state.dll_module, res);
-  const char* data = static_cast<const char*>(LockResource(loaded));
-  if (!data || size == 0) {
-    return {};
-  }
-
-  std::string_view utf8(data, size);
+std::wstring PrepareXaml(std::string_view utf8) {
   if (utf8.size() >= 3 && static_cast<unsigned char>(utf8[0]) == 0xEF &&
       static_cast<unsigned char>(utf8[1]) == 0xBB &&
       static_cast<unsigned char>(utf8[2]) == 0xBF) {
@@ -435,6 +568,35 @@ std::wstring LoadXamlResourceImpl(int resource_id) {
     pos += std::size(kUiFontFamily) - 1;
   }
   return xaml;
+}
+
+std::wstring LoadXamlResourceImpl(int resource_id) {
+  if (!g_state.dll_module) {
+    return {};
+  }
+  HRSRC res = FindResourceW(g_state.dll_module, MAKEINTRESOURCEW(resource_id),
+                            RT_RCDATA);
+  if (!res) {
+    return {};
+  }
+  HGLOBAL loaded = LoadResource(g_state.dll_module, res);
+  if (!loaded) {
+    return {};
+  }
+  DWORD size = SizeofResource(g_state.dll_module, res);
+  const char* data = static_cast<const char*>(LockResource(loaded));
+  if (!data || size == 0) {
+    return {};
+  }
+  return PrepareXaml(std::string_view(data, size));
+}
+
+MUX::FrameworkElement LoadShellXaml(MRT::ResourceMap const& markup,
+                                   const wchar_t* key) {
+  const auto candidate = markup.GetValue(key);
+  if (!candidate) winrt::throw_hresult(E_FAIL);
+  return LoadEmbeddedXaml(PrepareXaml(winrt::to_string(candidate.ValueAsString())))
+      .try_as<MUX::FrameworkElement>();
 }
 
 // Forward declarations for image refresh callbacks.
@@ -1752,8 +1914,9 @@ void LayoutOneSource(MUXH::DesktopWindowXamlSource const& source,
   const auto rect = has_area ? winrt::Windows::Graphics::RectInt32{x, y, w, h}
                              : winrt::Windows::Graphics::RectInt32{};
   visible = visible && has_area;
-  if (!layout.valid || layout.rect.X != rect.X || layout.rect.Y != rect.Y ||
-      layout.rect.Width != rect.Width || layout.rect.Height != rect.Height) {
+  if (has_area &&
+      (!layout.valid || layout.rect.X != rect.X || layout.rect.Y != rect.Y ||
+       layout.rect.Width != rect.Width || layout.rect.Height != rect.Height)) {
     bridge.MoveAndResize(rect);
   }
   if (!layout.valid || layout.visible != visible) {
@@ -1867,23 +2030,8 @@ namespace md_winui_internal {
 // Also appended to the host's %APPDATA%\<exe name>\log\md_winui.log, so a
 // failure reason (e.g. the HRESULT of md_winui_init) reaches the user's log.
 static void AppendToHostLog(const char* message) {
-  wchar_t appdata[MAX_PATH];
-  DWORD len = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
-  wchar_t exe[MAX_PATH];
-  DWORD exe_len = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  if (len == 0 || len >= MAX_PATH || exe_len == 0 || exe_len >= MAX_PATH) {
-    return;
-  }
-  std::wstring name(exe, exe_len);
-  size_t slash = name.find_last_of(L"\\/");
-  if (slash != std::wstring::npos) name.erase(0, slash + 1);
-  size_t dot = name.find_last_of(L'.');
-  if (dot != std::wstring::npos) name.erase(dot);
-  if (name.empty()) return;
-  std::wstring dir = std::wstring(appdata, len) + L"\\" + name;
-  CreateDirectoryW(dir.c_str(), nullptr);
-  dir += L"\\log";
-  CreateDirectoryW(dir.c_str(), nullptr);
+  const auto dir = WinuiLogDirectory();
+  if (dir.empty()) return;
   HANDLE file = CreateFileW((dir + L"\\md_winui.log").c_str(), FILE_APPEND_DATA,
                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -1911,7 +2059,11 @@ void LogDebug(const char* message) {
   OutputDebugStringA("md_winui: ");
   OutputDebugStringA(message);
   OutputDebugStringA("\n");
-  AppendToHostLog(message);
+  try {
+    AppendToHostLog(message);
+  } catch (...) {
+    OutputDebugStringA("md_winui: could not append to the WinUI log.\n");
+  }
 }
 
 void LogHresult(const char* context, HRESULT hr) {
@@ -2669,14 +2821,15 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID /*reserved*/) {
 
 extern "C" {
 
-MD_WINUI_API int md_winui_init(void) {
-  if (g_state.initialized) {
-    return 1;
-  }
-
-  // Which step threw, so a failure in the user's log names it.
-  const char* step = "manifest";
+static int InitializeWinui() {
+  auto& step = g_state.shell_step;
+  step = "WinUI startup marker";
   try {
+    if (!ArmStartupMarker()) {
+      g_state.shell_failed = true;
+      return 0;
+    }
+    step = "manifest";
     TryActivateDllManifest();
     step = "CoInitializeEx";
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -2686,14 +2839,11 @@ MD_WINUI_API int md_winui_init(void) {
     RequireWinuiPri();
     // Dispatcher and XAML callbacks can outlive asynchronous queue shutdown.
     HMODULE pinned_module = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                GET_MODULE_HANDLE_EX_FLAG_PIN,
-                            reinterpret_cast<LPCWSTR>(&g_state),
-                            &pinned_module)) {
-      LogDebug("Could not retain md_winui.dll for pending callbacks.");
-      md_winui_shutdown();
-      return 0;
-    }
+    step = "pin md_winui.dll";
+    winrt::check_bool(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                           GET_MODULE_HANDLE_EX_FLAG_PIN,
+                                       reinterpret_cast<LPCWSTR>(&g_state),
+                                       &pinned_module));
     (void)pinned_module;
 
     g_state.lifetime = std::make_shared<std::atomic<bool>>(true);
@@ -2747,9 +2897,23 @@ MD_WINUI_API int md_winui_init(void) {
     g_state.xaml_manager = MUXH::WindowsXamlManager::InitializeForCurrentThread();
     auto app = MUX::Application::Current();
     if (!app || !g_state.xaml_manager) winrt::throw_hresult(E_FAIL);
+    step = "Application.UnhandledException registration";
+    g_state.unhandled_exception_revoker = app.UnhandledException(
+        winrt::auto_revoke, [](auto const&, MUX::UnhandledExceptionEventArgs const& args) noexcept {
+          try {
+            FailShell("Application.UnhandledException", args.Exception());
+            args.Handled(true);
+          } catch (const winrt::hresult_error& e) {
+            FailShell("Application.UnhandledException", e.code());
+            LogHresult("Application.UnhandledException handler failed", e.code());
+          } catch (...) {
+            FailShell("Application.UnhandledException handler failed", E_FAIL);
+          }
+        });
     // Setting this before WindowsXamlManager exists crashes inside
     // Microsoft.UI.Xaml.dll on some builds (26300). Every root also sets
     // ElementTheme::Light, so a refusal here is harmless.
+    step = "Application.RequestedTheme";
     try {
       app.RequestedTheme(MUX::ApplicationTheme::Light);
     } catch (winrt::hresult_error const& e) {
@@ -2767,53 +2931,64 @@ MD_WINUI_API int md_winui_init(void) {
 
     step = "ContentPreTranslate";
     ResolveContentPreTranslate();
+    if (g_state.shell_failed) return 0;
     g_state.initialized = true;
     LogDebug("Initialized WinUI 3 runtime (W1).");
     return 1;
   } catch (const winrt::hresult_error& e) {
-    const std::string context = std::string("md_winui_init failed at ") + step +
-                                ": " + winrt::to_string(e.message());
-    LogHresult(context.c_str(), e.code());
+    FailShell("md_winui_init failed", e.code());
   } catch (...) {
-    LogDebug((std::string("md_winui_init failed with unknown exception at ") + step)
-                 .c_str());
+    FailShell("md_winui_init threw an unexpected exception", E_FAIL);
   }
-
-  md_winui_shutdown();
   return 0;
 }
 
-MD_WINUI_API HWND md_winui_attach(HWND host) {
-  if (!g_state.initialized || !host || !IsWindow(host)) {
-    return nullptr;
+MD_WINUI_API int md_winui_init(void) {
+  if (g_state.shell_failed) return 0;
+  if (g_state.initialized) return 1;
+  const int result = GuardWinuiSeh(InitializeWinui);
+  if (!result && g_state.startup_marker != INVALID_HANDLE_VALUE) {
+    md_winui_shutdown();
   }
+  return result;
+}
 
+static HWND AttachShell(HWND host) {
   try {
+    BeginAttachStep("prepare WinUI islands");
+    if (!ArmStartupMarker()) {
+      FailShell("md_winui_attach could not start", E_ABORT);
+      return nullptr;
+    }
     DetachIslands();
     g_state.session_windows.clear();
+    BeginAttachStep("GetWindowIdFromWindow for the Flutter host");
+    if (GetWindowThreadProcessId(host, nullptr) != GetCurrentThreadId()) {
+      winrt::throw_hresult(E_INVALIDARG);
+    }
     winrt::Microsoft::UI::WindowId host_id =
         winrt::Microsoft::UI::GetWindowIdFromWindow(host);
 
     // 1. Create and populate Sidebar island.
+    BeginAttachStep("Sidebar DesktopWindowXamlSource construction");
     auto& sidebar_source = g_state.sidebar_source;
     sidebar_source = MUXH::DesktopWindowXamlSource();
+    BeginAttachStep("Sidebar DesktopWindowXamlSource::Initialize");
     sidebar_source.Initialize(host_id);
 
-    MUX::FrameworkElement sidebar_fe{nullptr};
-    std::wstring sidebar_xaml = LoadXamlResourceImpl(IDR_SIDEBAR_XAML);
-    if (!sidebar_xaml.empty()) {
-      try {
-        sidebar_fe =
-            LoadEmbeddedXaml(sidebar_xaml).try_as<MUX::FrameworkElement>();
-      } catch (const winrt::hresult_error& e) {
-        LogHresult("XamlReader::Load(Sidebar.xaml) failed; using fallback",
-                   e.code());
-      }
-    }
+    BeginAttachStep("md_winui PRI subtree");
+    const MRT::ResourceManager resource_manager;
+    const auto main_resources = resource_manager.MainResourceMap();
+    if (!main_resources) winrt::throw_hresult(E_FAIL);
+    const auto markup = main_resources.GetSubtree(L"md_winui");
+    if (!markup) winrt::throw_hresult(E_FAIL);
+    BeginAttachStep("load Sidebar.xaml");
+    auto sidebar_fe = LoadShellXaml(markup, L"Sidebar");
     if (!sidebar_fe) {
       sidebar_fe = BuildFallbackSidebar();
     }
 
+    BeginAttachStep("configure Sidebar root and backdrop");
     g_state.sidebar_root = sidebar_fe.try_as<MUXC::Grid>();
     g_state.mica_sidebar =
         TryApplyBackdrop(sidebar_source, g_state.sidebar_root);
@@ -2832,7 +3007,7 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
         sidebar_fe.FindName(L"SidebarDimOverlay").try_as<MUXC::Border>();
 
     if (!g_state.sidebar_root || !g_state.sections_host || !g_state.brand_drag_area) {
-      return nullptr;
+      winrt::throw_hresult(E_FAIL);
     }
     {
       // Settings footer row, added in code so Sidebar.xaml and the fallback
@@ -2874,41 +3049,30 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
            MUXH::DesktopWindowXamlSourceTakeFocusRequestedEventArgs const&
                args) { HandleIslandTakeFocus(0, args.Request().Reason()); });
 
+    BeginAttachStep("Sidebar DesktopWindowXamlSource::Content");
     sidebar_source.Content(sidebar_fe);
+    BeginAttachStep("Sidebar SiteBridge and initial hide");
     auto sidebar_bridge = sidebar_source.SiteBridge();
-    if (!sidebar_bridge) {
-      LogDebug("Sidebar SiteBridge() returned null.");
-      return nullptr;
-    }
+    if (!sidebar_bridge) winrt::throw_hresult(E_FAIL);
     HWND sidebar_hwnd =
         winrt::Microsoft::UI::GetWindowFromWindowId(sidebar_bridge.WindowId());
-    if (!sidebar_hwnd) {
-      LogDebug("GetWindowFromWindowId(sidebar) returned null.");
-      return nullptr;
-    }
-    sidebar_bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
+    if (!IsWindow(sidebar_hwnd)) winrt::throw_hresult(E_FAIL);
     sidebar_bridge.Hide();
 
     // 2. Create and populate TopBar island.
+    BeginAttachStep("TopBar DesktopWindowXamlSource construction");
     auto& topbar_source = g_state.topbar_source;
     topbar_source = MUXH::DesktopWindowXamlSource();
+    BeginAttachStep("TopBar DesktopWindowXamlSource::Initialize");
     topbar_source.Initialize(host_id);
 
-    MUX::FrameworkElement topbar_fe{nullptr};
-    std::wstring topbar_xaml = LoadXamlResourceImpl(IDR_TOPBAR_XAML);
-    if (!topbar_xaml.empty()) {
-      try {
-        topbar_fe =
-            LoadEmbeddedXaml(topbar_xaml).try_as<MUX::FrameworkElement>();
-      } catch (const winrt::hresult_error& e) {
-        LogHresult("XamlReader::Load(TopBar.xaml) failed; using fallback",
-                   e.code());
-      }
-    }
+    BeginAttachStep("load TopBar.xaml");
+    auto topbar_fe = LoadShellXaml(markup, L"TopBar");
     if (!topbar_fe) {
       topbar_fe = BuildFallbackTopBar();
     }
 
+    BeginAttachStep("configure TopBar root and backdrop");
     g_state.topbar_root = topbar_fe.try_as<MUXC::Grid>();
     g_state.mica_topbar = TryApplyBackdrop(topbar_source, g_state.topbar_root);
 
@@ -2937,7 +3101,7 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
 
     if (!g_state.topbar_root || !g_state.topbar_drag_area ||
         !g_state.tools_host || !g_state.min_button || !g_state.close_button) {
-      return nullptr;
+      winrt::throw_hresult(E_FAIL);
     }
     if (g_state.topbar_drag_area) {
       g_state.topbar_drag_revoker = g_state.topbar_drag_area.PointerPressed(
@@ -3009,47 +3173,31 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
            MUXH::DesktopWindowXamlSourceTakeFocusRequestedEventArgs const&
                args) { HandleIslandTakeFocus(1, args.Request().Reason()); });
 
+    BeginAttachStep("TopBar DesktopWindowXamlSource::Content");
     topbar_source.Content(topbar_fe);
+    BeginAttachStep("TopBar SiteBridge and initial hide");
     auto topbar_bridge = topbar_source.SiteBridge();
-    if (!topbar_bridge) {
-      LogDebug("TopBar SiteBridge() returned null.");
-      return nullptr;
-    }
+    if (!topbar_bridge) winrt::throw_hresult(E_FAIL);
     HWND topbar_hwnd =
         winrt::Microsoft::UI::GetWindowFromWindowId(topbar_bridge.WindowId());
-    if (!topbar_hwnd) {
-      LogDebug("GetWindowFromWindowId(topbar) returned null.");
-      return nullptr;
-    }
-    topbar_bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
+    if (!IsWindow(topbar_hwnd)) winrt::throw_hresult(E_FAIL);
     topbar_bridge.Hide();
 
     // 3. Create and populate PageHost island (W2 native pages).
+    BeginAttachStep("PageHost DesktopWindowXamlSource construction");
     auto& page_source = g_state.page_source;
     page_source = MUXH::DesktopWindowXamlSource();
+    BeginAttachStep("PageHost DesktopWindowXamlSource::Initialize");
     page_source.Initialize(host_id);
 
-    MUX::FrameworkElement page_fe{nullptr};
-    std::wstring page_xaml = LoadXamlResourceImpl(IDR_PAGEHOST_XAML);
-    if (!page_xaml.empty()) {
-      try {
-        page_fe =
-            LoadEmbeddedXaml(page_xaml).try_as<MUX::FrameworkElement>();
-      } catch (const winrt::hresult_error& e) {
-        LogHresult("XamlReader::Load(PageHost.xaml) failed; using fallback",
-                   e.code());
-      }
-    }
+    BeginAttachStep("load PageHost.xaml");
+    auto page_fe = LoadShellXaml(markup, L"PageHost");
     if (!page_fe) {
       page_fe = BuildFallbackPageHost();
     }
 
-    try {
-      InitPageHost(page_fe);
-    } catch (const winrt::hresult_error& e) {
-      LogHresult("PageHost initialization failed", e.code());
-      return nullptr;
-    }
+    BeginAttachStep("configure PageHost root");
+    InitPageHost(page_fe);
 
     g_state.page_focus_revoker = page_source.TakeFocusRequested(
         winrt::auto_revoke,
@@ -3057,23 +3205,17 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
            MUXH::DesktopWindowXamlSourceTakeFocusRequestedEventArgs const&
                args) { HandleIslandTakeFocus(2, args.Request().Reason()); });
 
+    BeginAttachStep("PageHost DesktopWindowXamlSource::Content");
     page_source.Content(page_fe);
+    BeginAttachStep("PageHost SiteBridge and initial hide");
     auto page_bridge = page_source.SiteBridge();
-    if (!page_bridge) {
-      LogDebug("PageHost SiteBridge() returned null.");
-      DetachPageHost();
-      return nullptr;
-    }
+    if (!page_bridge) winrt::throw_hresult(E_FAIL);
     HWND page_hwnd =
         winrt::Microsoft::UI::GetWindowFromWindowId(page_bridge.WindowId());
-    if (!page_hwnd) {
-      LogDebug("GetWindowFromWindowId(page) returned null.");
-      DetachPageHost();
-      return nullptr;
-    }
-    page_bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
+    if (!IsWindow(page_hwnd)) winrt::throw_hresult(E_FAIL);
     page_bridge.Hide();
 
+    BeginAttachStep("finalize WinUI island attachment");
     g_state.host_hwnd = host;
     g_state.sidebar_hwnd = sidebar_hwnd;
     g_state.topbar_hwnd = topbar_hwnd;
@@ -3081,32 +3223,38 @@ MD_WINUI_API HWND md_winui_attach(HWND host) {
 
     TryLoadBrandAppIcon();
     ResolveContentPreTranslate();
+    if (g_state.shell_failed) return nullptr;
     LogDebug("Attached W2 Sidebar + TopBar + PageHost XAML Islands (collapsed until shellUpdate).");
     return sidebar_hwnd;
   } catch (const winrt::hresult_error& e) {
-    LogHresult("md_winui_attach failed", e.code());
+    FailShell("md_winui_attach failed", e.code());
   } catch (...) {
-    LogDebug("md_winui_attach failed with unknown exception.");
+    FailShell("md_winui_attach threw an unexpected exception", E_FAIL);
   }
 
   return nullptr;
 }
 
+MD_WINUI_API HWND md_winui_attach(HWND host) {
+  if (!g_state.initialized || g_state.shell_failed || !host || !IsWindow(host)) {
+    return nullptr;
+  }
+  return GuardWinuiSeh([&] { return AttachShell(host); });
+}
+
 MD_WINUI_API HWND md_winui_topbar_hwnd(void) {
-  return g_state.topbar_hwnd;
+  return g_state.shell_failed ? nullptr : g_state.topbar_hwnd;
 }
 
 MD_WINUI_API HWND md_winui_page_hwnd(void) {
-  return g_state.page_hwnd;
+  return g_state.shell_failed ? nullptr : g_state.page_hwnd;
 }
 
 MD_WINUI_API void md_winui_layout(int x, int y, int w, int h) {
-  try {
+  GuardShellLayout([&] {
+    g_state.shell_step = "Sidebar layout";
     LayoutOneSource(g_state.sidebar_source, g_state.sidebar_layout, x, y, w, h);
-  } catch (const winrt::hresult_error& e) {
-    LogHresult("md_winui_layout failed", e.code());
-  } catch (...) {
-  }
+  });
 }
 
 MD_WINUI_API int md_winui_layout_shell(int sidebar_x,
@@ -3117,31 +3265,24 @@ MD_WINUI_API int md_winui_layout_shell(int sidebar_x,
                                         int topbar_y,
                                         int topbar_w,
                                         int topbar_h) {
-  try {
+  return GuardShellLayout([&] {
+    g_state.shell_step = "Sidebar layout";
     LayoutOneSource(g_state.sidebar_source, g_state.sidebar_layout, sidebar_x,
                     sidebar_y, sidebar_w, sidebar_h);
+    if (g_state.shell_failed) return;
+    g_state.shell_step = "TopBar layout";
     LayoutOneSource(g_state.topbar_source, g_state.topbar_layout, topbar_x,
                     topbar_y, topbar_w, topbar_h);
-    return 1;
-  } catch (...) {
-    LogDebug("md_winui_layout_shell failed.");
-    g_state.shell_on = false;
-    g_state.hide_flutter = false;
-    return 0;
-  }
+  });
 }
 
 MD_WINUI_API int md_winui_layout_page(int x, int y, int w, int h, int visible) {
-  try {
+  return GuardShellLayout([&] {
+    g_state.shell_step = "PageHost layout";
     LayoutOneSource(g_state.page_source, g_state.page_layout,
                     x, y, w, h, visible != 0);
-    return 1;
-  } catch (...) {
-    LogDebug("md_winui_layout_page failed.");
-    g_state.shell_on = false;
-    g_state.hide_flutter = false;
-    return 0;
-  }
+    QueueWindowReady();
+  });
 }
 
 MD_WINUI_API void md_winui_set_event_callback(md_winui_event_cb cb, void* ctx) {
@@ -3149,22 +3290,18 @@ MD_WINUI_API void md_winui_set_event_callback(md_winui_event_cb cb, void* ctx) {
   g_state.event_ctx = cb ? ctx : nullptr;
 }
 
-MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
-  if (!method) {
-    return AllocUtf8("{\"ok\":false,\"error\":\"null_method\"}");
-  }
-
+static char* CallWinui(std::string_view name, const char* json_args) {
+  const bool shell_call = name == "shellUpdate" || name == "shellConfig";
   try {
-    std::string_view name(method);
     if (name == "shellAvailable") {
-      bool ready = g_state.sidebar_hwnd != nullptr &&
+      bool ready = !g_state.shell_failed && g_state.sidebar_hwnd != nullptr &&
                    g_state.topbar_hwnd != nullptr &&
                    g_state.page_hwnd != nullptr;
       return AllocUtf8(ready ? "true" : "false");
     }
 
     if (name == "capabilities") {
-      bool ready = g_state.sidebar_hwnd != nullptr &&
+      bool ready = !g_state.shell_failed && g_state.sidebar_hwnd != nullptr &&
                    g_state.topbar_hwnd != nullptr &&
                    g_state.page_hwnd != nullptr;
       if (!ready) {
@@ -3176,6 +3313,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
     }
 
     if (name == "shellConfig") {
+      if (g_state.shell_failed) return nullptr;
       MdJsonValue args;
       if (json_args && MdJsonParse(json_args, &args) && args.IsObject()) {
         std::string app_name = args.GetString("appName");
@@ -3228,6 +3366,14 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       MdJsonValue state;
       if (!json_args || !MdJsonParse(json_args, &state) || !state.IsObject()) {
         return AllocUtf8("{\"ok\":false,\"error\":\"invalid_json\"}");
+      }
+      if (g_state.shell_failed) {
+        if (state.GetBool("layoutFailed", false)) {
+          DeactivateNativeCore();
+          OnMainShellDeactivated(true);
+          ClearStartupMarker();
+        }
+        return nullptr;
       }
       bool enable = state.GetBool("on", false);
       const MdJsonValue* page = state.Find("page");
@@ -3409,6 +3555,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
         return AllocUtf8("{\"ok\":false,\"error\":\"invalid_hwnd\"}");
       }
       g_state.session_windows.insert(owner);
+      if (!g_state.host_hwnd) ClearStartupMarker();
       return AllocUtf8("{\"ok\":true}");
     }
 
@@ -3998,12 +4145,29 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
 
     return AllocUtf8("{\"ok\":false,\"error\":\"unimplemented\"}");
   } catch (const winrt::hresult_error& e) {
-    LogHresult("md_winui_call failed", e.code());
+    if (shell_call) FailShell("md_winui_call failed", e.code());
+    else LogHresult("md_winui_call failed", e.code());
     return AllocUtf8("{\"ok\":false,\"error\":\"winrt_exception\"}");
   } catch (...) {
-    LogDebug("md_winui_call failed with unknown exception.");
+    if (shell_call) FailShell("md_winui_call threw an unexpected exception", E_FAIL);
+    else LogDebug("md_winui_call failed with unknown exception.");
     return AllocUtf8("{\"ok\":false,\"error\":\"exception\"}");
   }
+}
+
+MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
+  if (!method) return AllocUtf8("{\"ok\":false,\"error\":\"null_method\"}");
+  const std::string_view name(method);
+  const bool shell_call = name == "shellConfig" || name == "shellUpdate";
+  if (shell_call) {
+    g_state.shell_step = name == "shellConfig" ? "shellConfig" : "shellUpdate";
+  }
+  char* reply = GuardWinuiSeh([&] { return CallWinui(name, json_args); });
+  if (shell_call && g_state.shell_failed) {
+    std::free(reply);
+    return nullptr;
+  }
+  return reply;
 }
 
 MD_WINUI_API void md_winui_free(void* ptr) {
@@ -4011,7 +4175,8 @@ MD_WINUI_API void md_winui_free(void* ptr) {
 }
 
 MD_WINUI_API int md_winui_pretranslate(MSG* msg) {
-  if (!msg || !g_state.initialized || !g_state.content_pretranslate) {
+  if (!msg || !g_state.initialized || g_state.shell_failed ||
+      !g_state.content_pretranslate) {
     return 0;
   }
   try {
@@ -4024,13 +4189,13 @@ MD_WINUI_API int md_winui_pretranslate(MSG* msg) {
         IsFileTransferFlutterViewHwnd(msg->hwnd)) {
       return 0;
     }
-    return g_state.content_pretranslate(msg) ? 1 : 0;
+    return GuardWinuiSeh([&] { return g_state.content_pretranslate(msg) ? 1 : 0; });
   } catch (...) {
     return 0;
   }
 }
 
-MD_WINUI_API void md_winui_shutdown(void) {
+static int ShutdownWinui() {
   if (g_state.lifetime) {
     g_state.lifetime->store(false);
     g_state.lifetime.reset();
@@ -4054,6 +4219,7 @@ MD_WINUI_API void md_winui_shutdown(void) {
     g_state.xaml_manager = nullptr;
   }
 
+  g_state.unhandled_exception_revoker.revoke();
   g_state.app = nullptr;
 
   if (g_state.dispatcher_controller) {
@@ -4073,6 +4239,7 @@ MD_WINUI_API void md_winui_shutdown(void) {
   }
 
   g_state.initialized = false;
+  g_state.startup_ready_queued = false;
 
   if (g_state.com_initialized) {
     CoUninitialize();
@@ -4080,6 +4247,13 @@ MD_WINUI_API void md_winui_shutdown(void) {
   }
 
   DeactivateDllManifest();
+  return 0;
+}
+
+MD_WINUI_API void md_winui_shutdown(void) {
+  g_state.shell_step = "WinUI shutdown";
+  GuardWinuiSeh(ShutdownWinui);
+  ClearStartupMarker();
 }
 
 }  // extern "C"

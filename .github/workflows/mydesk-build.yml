@@ -658,6 +658,8 @@ jobs:
               throw "Invalid WinUI payload file: $name"
             }
           }
+          python custom/windows/md_winui/stage_resources.py verify (Join-Path $dist.Path 'md_winui.dll') x64
+          if ($LASTEXITCODE -ne 0) { throw 'WinUI resource index verification failed' }
 
       - name: Package the MyDesk MSI
         id: package
