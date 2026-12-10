@@ -3378,10 +3378,13 @@ std::string MdWinuiHost::ReadNativeBootstrap(const std::string& request) {
   if (!version || version() != 1 || !bootstrap) return {};
 
   std::string json;
-  auto copy = [](uint64_t handle, const uint8_t* bytes, size_t size, void* ctx) {
-    if (handle == 0 && bytes && size > 0 && size <= 16 * 1024) {
-      static_cast<std::string*>(ctx)->assign(
-          reinterpret_cast<const char*>(bytes), size);
+  auto copy = [](uint64_t handle, const uint8_t* bytes, size_t size, void* ctx) noexcept {
+    if (handle != 0 || !bytes || size == 0 || size > 16 * 1024) return;
+    auto& output = *static_cast<std::string*>(ctx);
+    try {
+      output.assign(reinterpret_cast<const char*>(bytes), size);
+    } catch (...) {
+      output.clear();
     }
   };
   if (bootstrap(reinterpret_cast<const uint8_t*>(request.data()), request.size(),

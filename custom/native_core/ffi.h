@@ -17,6 +17,10 @@ typedef void (*md_native_core_callback)(uint64_t handle,
                                         void *ctx);
 uint32_t md_native_core_abi_version(void);
 
+/* Windows runner option check before dispatching or rewriting arguments.
+ * Returns 0 when enabled or 1 when unavailable or disabled. */
+int32_t md_native_core_option_enabled(void);
+
 /* Optional startup hook for the accepted main-window process, before the host
  * attaches. Returns 0 if the shared UI status task was started or already runs,
  * or 1 when unavailable or disabled. It does not open a controller handle. */

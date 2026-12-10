@@ -7,11 +7,12 @@ bool get mdSessionBootstrapOwnsDispatcher => _mdSessionBootstrap != null;
 bool mdSessionBootstrapHandleUrl(String url) {
   final bootstrap = _mdSessionBootstrap;
   if (bootstrap == null || !isAppUriLink(url)) return false;
-  bootstrap.handleLink(url);
+  bootstrap.handleLink(url, showUnmatched: true);
   return true;
 }
 
 class _MdSessionBootstrap with WindowListener {
+  static const _startupTimeout = Duration(seconds: 5);
   static bool _guardIncomingLock = false;
 
   static Widget desktopHome(ValueListenable<bool>? recovery) {
@@ -77,6 +78,7 @@ class _MdSessionBootstrap with WindowListener {
 
   static Future<bool> start() async {
     late final _MdSessionBootstrap bootstrap;
+    var attaching = false;
     try {
       if (!(isMacOS || isWindows) ||
           bind.mainGetLocalOption(key: 'md-native-core') != 'Y') {
@@ -87,21 +89,26 @@ class _MdSessionBootstrap with WindowListener {
         kBootArgs = kBootArgs.sublist(1);
         return false;
       }
-      if (!await MdShell.probe()) return false;
+      if ((isWindows && bind.mainGetLocalOption(key: 'md-hide-flutter') == 'N') ||
+          !await MdShell.probe().timeout(_startupTimeout)) {
+        return false;
+      }
       bootstrap = _MdSessionBootstrap();
-      await bootstrap._settings.load();
-      if (!await bootstrap._publish()) {
-        await mdNativeCall<bool>('shellUpdate', const {'on': false});
+      await bootstrap._settings.load().timeout(_startupTimeout);
+      attaching = true;
+      if (!await bootstrap._publish() || !MdShell.active.value) {
+        await MdShell.releaseBootstrap(_startupTimeout);
         return false;
       }
     } catch (_) {
       debugPrint('Native main startup declined');
+      if (attaching) await MdShell.releaseBootstrap(_startupTimeout);
       return false;
     }
 
     _mdSessionBootstrap = bootstrap;
     MdShell.onEvent = bootstrap._onShellEvent;
-    MdShell.onBootstrapFailure = () => unawaited(bootstrap._openLegacy());
+    MdShell.onBootstrapFailure = () => unawaited(bootstrap._recover());
     rustDeskWinManager.setMethodHandler(bootstrap._onWindowCall);
     rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);
     windowManager.addListener(bootstrap);
@@ -224,7 +231,7 @@ class _MdSessionBootstrap with WindowListener {
     final reply = await mdNativeCall<String>(
       'nativeBootstrapReport',
       jsonEncode(request),
-    );
+    ).timeout(_startupTimeout, onTimeout: () => null);
     return reply == null ? null : jsonDecode(reply);
   }
 
@@ -296,7 +303,10 @@ class _MdSessionBootstrap with WindowListener {
         }
       }
     }
-    final accepted = await mdNativeCall<bool>('shellUpdate', raw);
+    final accepted = await mdNativeCall<bool>(
+      'shellUpdate',
+      raw,
+    ).timeout(_startupTimeout);
     if (accepted != true || MdShell.available != true) return false;
     if (_legacy != null) return true;
     _renderedLock = locked;
@@ -343,38 +353,39 @@ class _MdSessionBootstrap with WindowListener {
   Future<void> _configureWindow() async {
     final pendingLinks = <String>[];
     var readingInitial = true;
-    linkStream.listen((link) {
-      if (link == null) return;
-      if (readingInitial) {
-        pendingLinks.add(link);
-      } else {
-        handleLink(link);
-      }
-    }, onError: (Object _) => debugPrint('Desktop link delivery failed'));
-
     final args = kBootArgs;
     kBootArgs = [];
     String? initial;
     try {
-      try {
-        initial = await getInitialLink();
-      } catch (_) {
-        debugPrint('Initial desktop link unavailable');
-      }
+      linkStream.listen((link) {
+        if (link == null) return;
+        if (readingInitial) {
+          pendingLinks.add(link);
+        } else {
+          handleLink(link);
+        }
+      }, onError: (Object _) => debugPrint('Desktop link delivery failed'));
+      initial = await getInitialLink().timeout(_startupTimeout);
+    } catch (_) {
+      debugPrint('Initial desktop link unavailable');
+    }
+    try {
       final options = getHiddenTitleBarWindowOptions(
         isMainWindow: true,
         alwaysOnTop:
             bind.mainGetBuildinOption(key: 'main-window-always-on-top') == 'Y',
       );
-      await windowManager.waitUntilReadyToShow(options);
-      await restoreWindowPosition(WindowType.Main);
-      await ensureMyDeskMinSize();
-      setResizable(!bind.isIncomingOnly());
-      await windowManager.setTitle(getWindowName());
-      await windowManager.setOpacity(1);
+      await windowManager.waitUntilReadyToShow(options).timeout(_startupTimeout);
+      await windowManager.setOpacity(1).timeout(_startupTimeout);
+      await restoreWindowPosition(WindowType.Main).timeout(_startupTimeout);
+      await ensureMyDeskMinSize().timeout(_startupTimeout);
+      await windowManager
+          .setResizable(!bind.isIncomingOnly())
+          .timeout(_startupTimeout);
+      await windowManager.setTitle(getWindowName()).timeout(_startupTimeout);
     } catch (_) {
       debugPrint('Native main window setup failed');
-      unawaited(_openLegacy());
+      unawaited(_recover());
     }
     try {
       final hide =
@@ -382,14 +393,14 @@ class _MdSessionBootstrap with WindowListener {
           _handleLaunch(args: args, cold: true) ??
           false;
       if (hide) {
-        await windowManager.hide();
+        await windowManager.hide().timeout(_startupTimeout);
       } else {
-        await windowOnTop(null);
-        mdResumeServiceOnLaunch();
+        await windowOnTop(null).timeout(_startupTimeout);
+        unawaited(mdResumeServiceOnLaunch());
       }
     } catch (_) {
       debugPrint('Native main window visibility change failed');
-      unawaited(_openLegacy());
+      unawaited(_recover());
     } finally {
       readingInitial = false;
       _windowReady.complete();
@@ -422,17 +433,23 @@ class _MdSessionBootstrap with WindowListener {
     }
     if (bind.isIncomingOnly()) return false;
     try {
-      return handleUriLink(cmdArgs: args, uriString: url) ? true : null;
+      return handleUriLink(
+        cmdArgs: args,
+        uriString: url,
+        onDesktopLaunchError: () => unawaited(_recover()),
+      ) ? true : null;
     } catch (_) {
       debugPrint('Desktop connection link was invalid');
       return null;
     }
   }
 
-  void handleLink(String url) {
+  void handleLink(String url, {bool showUnmatched = false}) {
     unawaited(
-      _windowReady.future.then((_) {
-        _handleLaunch(url: url);
+      _windowReady.future.then((_) async {
+        if (_handleLaunch(url: url) == null && showUnmatched) {
+          await windowOnTop(null);
+        }
       }),
     );
   }
@@ -479,7 +496,13 @@ class _MdSessionBootstrap with WindowListener {
         await _windowReady.future;
         if (bind.isIncomingOnly()) return null;
     }
-    return mdDispatchDesktopWindowCall(call);
+    try {
+      return await mdDispatchDesktopWindowCall(call);
+    } catch (_) {
+      debugPrint('Desktop window command failed');
+      if (call.method == kWindowConnect) unawaited(_recover());
+      return null;
+    }
   }
 
   void _onShellEvent(String type, String? id, Object? value) {
@@ -487,7 +510,10 @@ class _MdSessionBootstrap with WindowListener {
     unawaited(
       _dispatchShellEvent(type, id, value).catchError((Object _) {
         debugPrint('Native main window action failed');
-        if (id == 'connect') showToast(tr('连接失败'));
+        if (id == 'connect') {
+          unawaited(_recover());
+          showToast(tr('连接失败'));
+        }
       }),
     );
   }
@@ -712,7 +738,6 @@ class _MdSessionBootstrap with WindowListener {
   Future<void> _openLegacy() => _legacy ??= _mountLegacy();
 
   Future<void> _mountLegacy() async {
-    await _windowReady.future;
     MdShell.onBootstrapFailure = null;
     MdShell.onEvent = null;
     _lock.removeListener(_onLockChange);
@@ -730,13 +755,14 @@ class _MdSessionBootstrap with WindowListener {
     _renderedIncoming = null;
     _renderedProfile = _profileOwner = null;
     _renderedTools = const [];
-    await mdNativeCall<bool>('shellUpdate', const {'on': false});
-    MdShell.active.value = false;
-    MdShell.flutterHidden.value = false;
+    await MdShell.releaseBootstrap(_startupTimeout);
     if (bind.isIncomingOnly()) {
       try {
-        await windowManager.setMinimumSize(Size.zero);
-        await windowManager.setSize(getIncomingOnlyHomeSize());
+        await _windowReady.future;
+        await windowManager.setMinimumSize(Size.zero).timeout(_startupTimeout);
+        await windowManager
+            .setSize(getIncomingOnlyHomeSize())
+            .timeout(_startupTimeout);
       } catch (_) {
         debugPrint('Legacy incoming window could not restore its size');
       }
@@ -745,6 +771,22 @@ class _MdSessionBootstrap with WindowListener {
     windowManager.removeListener(this);
     _startServerSettings();
     await WidgetsBinding.instance.endOfFrame;
+  }
+
+  Future<void> _recover() async {
+    final mounted = _openLegacy();
+    await _windowReady.future;
+    try {
+      await windowManager.setOpacity(1).timeout(_startupTimeout);
+    } catch (_) {
+      debugPrint('Main window recovery could not restore opacity');
+    }
+    try {
+      await windowOnTop(null).timeout(_startupTimeout);
+    } catch (_) {
+      unawaited(mdNativeCall<void>('mainWindowFront'));
+    }
+    await mounted;
   }
 
   @override
@@ -766,7 +808,11 @@ class _MdSessionBootstrap with WindowListener {
   @override
   void onWindowClose() async {
     if (_legacy != null) return;
-    await saveWindowPosition(WindowType.Main);
+    try {
+      await saveWindowPosition(WindowType.Main, flush: true);
+    } catch (_) {
+      debugPrint('Main window position could not be saved');
+    }
     await windowManager.hide();
     await rustDeskWinManager.unregisterActiveWindow(kWindowMainId);
   }

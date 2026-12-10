@@ -5,6 +5,10 @@ use super::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+pub(crate) fn encode_launch_query(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Request {
@@ -365,5 +369,13 @@ mod tests {
             assert_eq!(locked[surface], case.lock);
             assert!(locked.get("banner").is_none());
         }
+    }
+
+    #[test]
+    fn forwarded_launch_query_preserves_one_opaque_credential() {
+        let password = " a+%&#?台 ";
+        let query = format!("password={}", encode_launch_query(password));
+        let values: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+        assert_eq!(values, [("password".into(), password.into())]);
     }
 }
