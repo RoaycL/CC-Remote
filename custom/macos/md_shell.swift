@@ -333,6 +333,9 @@ final class MdShellController: NSViewController {
                 return false
             }
         }
+        if MdPressGuard.hold(self, { [weak self] in _ = self?.update(state, channel: channel) }) { return true }
+        let start = CACurrentMediaTime()
+        defer { MdPressGuard.logSlow("shell", since: start) }
         return apply(state)
     }
 
@@ -1798,29 +1801,18 @@ private class MdCardView: MdHotView {
         paletteBackground = (hot ? hoverColor! : restColor)
     }
 
-    private var pendingClick: DispatchWorkItem?
-
     override func mouseUp(with event: NSEvent) {
         guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         guard let double = onDoubleClick else {
             if event.clickCount == 1 { onClick?() }
             return
         }
-        // Like Flutter's onTap beside onDoubleTap: the single click waits
-        // out the double-click interval so a double click is not also an
-        // open (which would leave the page before the second click).
-        pendingClick?.cancel()
-        pendingClick = nil
-        if event.clickCount >= 2 {
-            if event.clickCount == 2 { double() }
-            return
-        }
-        let work = DispatchWorkItem { [weak self] in
-            self?.pendingClick = nil
-            self?.onClick?()
-        }
-        pendingClick = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: work)
+        // A single click acts at once (no waiting out the double-click
+        // interval); the second click of a double click, which may land on
+        // the page the first one opened, connects instead.
+        guard event.clickCount == 1 else { return }
+        onClick?()
+        MdDoubleClickFollow.arm(double)
     }
 }
 
@@ -4206,6 +4198,7 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
 
     func update(_ state: [String: Any]) {
         if form.deferRender(in: window, { [weak self] in self?.update(state) }) { return }
+        if MdPressGuard.hold(self, { [weak self] in self?.update(state) }) { return }
         let oldTabs = tabs.map { $0["id"] as? String ?? "" }
         self.state = state
         let newTabs = tabs.map { $0["id"] as? String ?? "" }
@@ -4221,7 +4214,9 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
         window?.toolbar?.selectedItemIdentifier = NSToolbarItem.Identifier(current)
         window?.title = tabs.first { $0["id"] as? String == current }?["label"] as? String
             ?? state["title"] as? String ?? ""
+        let start = CACurrentMediaTime()
         rebuild(resize: switched)
+        MdPressGuard.logSlow("settings", since: start)
     }
 
     // MARK: Toolbar
@@ -4436,6 +4431,7 @@ final class MdFormSheet: NSObject {
 
     func update(_ state: [String: Any]) {
         if form.deferRender(in: panel, { [weak self] in self?.update(state) }) { return }
+        if MdPressGuard.hold(self, { [weak self] in self?.update(state) }) { return }
         self.state = state
         setCapture(state["capture"] as? Bool == true)
         if let update = state["update"] as? [String: Any] {

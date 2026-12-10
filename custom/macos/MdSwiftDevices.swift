@@ -423,13 +423,11 @@ private struct MdSwiftDeviceCard: View, Equatable {
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
-            .gesture(TapGesture(count: canConnect ? 2 : 1).exclusively(before: TapGesture()).onEnded { click in
-                if case .first = click, canConnect {
-                    send("connect", row.id)
-                } else {
-                    send(row.isSelf ? "info" : "open", row.id)
-                }
-            })
+            .onTapGesture {
+                // At once; a following double click connects (MdDoubleClickFollow).
+                send(row.isSelf ? "info" : "open", row.id)
+                if canConnect { MdDoubleClickFollow.arm { send("connect", row.id) } }
+            }
 
             if canConnect {
                 iconButton("play.rectangle", size: 16, action: "connect")

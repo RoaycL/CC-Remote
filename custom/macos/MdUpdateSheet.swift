@@ -405,3 +405,68 @@ private final class MdUpdateButton: NSButton {
         ])
     }
 }
+
+// MARK: - Click reliability
+
+/// Native views are rebuilt from Flutter's state. A rebuild between mouse down
+/// and mouse up replaces the control being clicked, so the click is lost (the
+/// "press twice" feel). While the left button is held in this app, the latest
+/// render per owner waits and runs once the button is released.
+enum MdPressGuard {
+    private static var pending: [ObjectIdentifier: () -> Void] = [:]
+    private static var timer: Timer?
+
+    /// Logs native rebuilds slower than 40 ms (they delay clicks).
+    static func logSlow(_ what: String, since start: CFTimeInterval) {
+        let ms = (CACurrentMediaTime() - start) * 1000
+        if ms > 40 { NSLog("MyDesk slow render: %@ %.0f ms", what, ms) }
+    }
+
+    static func hold(_ owner: AnyObject, _ render: @escaping () -> Void) -> Bool {
+        let key = ObjectIdentifier(owner)
+        guard NSApp.isActive, NSEvent.pressedMouseButtons & 1 != 0 else {
+            pending[key] = nil
+            return false
+        }
+        pending[key] = render
+        if timer == nil {
+            let t = Timer(timeInterval: 0.02, repeats: true) { t in
+                guard NSEvent.pressedMouseButtons & 1 == 0 || !NSApp.isActive else { return }
+                t.invalidate()
+                timer = nil
+                let renders = Array(pending.values)
+                pending = [:]
+                // After the click's own action has been dispatched.
+                DispatchQueue.main.async { renders.forEach { $0() } }
+            }
+            // .common: also fires while a control tracks the mouse.
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
+        return true
+    }
+}
+
+/// Device cards act on a single click at once; a second click that the
+/// system counts as a double click (wherever it lands after the page
+/// changed) runs the double-click action instead and is swallowed.
+enum MdDoubleClickFollow {
+    private static var armed: (window: NSWindow, point: NSPoint, until: TimeInterval, action: () -> Void)?
+    private static var monitor: Any?
+
+    static func arm(_ action: @escaping () -> Void) {
+        guard let event = NSApp.currentEvent, let window = event.window else { return }
+        armed = (window, event.locationInWindow, event.timestamp + NSEvent.doubleClickInterval, action)
+        if monitor == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { event in
+                guard let a = armed else { return event }
+                if event.timestamp > a.until || event.window !== a.window { armed = nil; return event }
+                let d = hypot(event.locationInWindow.x - a.point.x, event.locationInWindow.y - a.point.y)
+                guard event.clickCount == 2, d <= 6 else { armed = nil; return event }
+                armed = nil
+                a.action()
+                return nil
+            }
+        }
+    }
+}

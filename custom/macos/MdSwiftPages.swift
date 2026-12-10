@@ -180,9 +180,10 @@ private struct MdSwiftFavoriteRow: View, Equatable {
             }
             .frame(height: 56)
             .contentShape(Rectangle())
-            .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { click in
-                if case .first = click { send("connect", row.id) } else { send("open", row.id) }
-            })
+            .onTapGesture {
+                send("open", row.id)
+                MdDoubleClickFollow.arm { send("connect", row.id) }
+            }
             mdSwiftGrey(connect, height: 22) { send("connect", row.id) }
             MdSwiftControl(make: {
                 let button = MdIconButton(symbol: "ellipsis", size: 14, tint: MdShellStyle.textMuted)
