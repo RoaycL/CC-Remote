@@ -350,9 +350,9 @@ final class MdShellController: NSViewController {
 
     private func updateNativeCore(_ state: [String: Any]) -> Bool {
         let core = nativeCore ?? MdNativeCore(refresh: { [weak self] in self?.refreshNativeCore() },
-                                              navigate: { [weak self] id, revision in
+                                              dispatch: { [weak self] type, id, revision in
             guard let self = self, self.canNavigateNativeCore else { return }
-            self.send("nativeCoreNavigate", id, revision)
+            self.send(type, id, revision)
         })
         nativeCore = core
         core.receive(state)
@@ -638,6 +638,9 @@ final class MdShellController: NSViewController {
         guard !blocked else { return }
         if let nativeCore = nativeCore, type == "nav", let id = id, id == "assist" || id == "favorites",
            nativeCore.activate(id, allowed: canNavigateNativeCore) { return }
+        if let nativeCore = nativeCore, let id = id,
+           (type == "toggle" && id == "devices" || type == "nav" && (id == "all" || id.hasPrefix("device:"))),
+           nativeCore.activateDevices(id, allowed: canNavigateNativeCore) { return }
         var args: [String: Any] = ["type": type]
         if let id = id { args["id"] = id }
         if let value = value { args["value"] = value }

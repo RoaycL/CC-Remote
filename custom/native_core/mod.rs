@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod devices;
 mod ffi;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -16,8 +17,24 @@ enum Status {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Event {
-    Context { revision: u64, payload: Context },
-    Activate { revision: u64, payload: Activation },
+    Context {
+        revision: u64,
+        payload: Context,
+    },
+    Activate {
+        revision: u64,
+        payload: Activation,
+    },
+    #[serde(rename = "devices_context")]
+    DevicesContext {
+        revision: u64,
+        payload: devices::Context,
+    },
+    #[serde(rename = "devices_activate")]
+    DevicesActivate {
+        revision: u64,
+        payload: Activation,
+    },
 }
 
 #[derive(Deserialize)]
@@ -86,6 +103,7 @@ impl Context {
 #[derive(Default)]
 struct Controller {
     active: Option<(u64, Context)>,
+    devices: Option<(u64, devices::Section)>,
 }
 
 impl Controller {
@@ -113,6 +131,27 @@ impl Controller {
                     return Err(Status::Invalid);
                 }
                 Ok(json!({"op": "navigate", "revision": revision, "payload": {"id": payload.id}}))
+            }
+            Event::DevicesContext { revision, payload } => {
+                if self
+                    .devices
+                    .as_ref()
+                    .is_some_and(|(current, _)| revision <= *current)
+                {
+                    return Err(Status::Stale);
+                }
+                let (section, snapshot) = payload.project();
+                self.devices = Some((revision, section));
+                Ok(json!({"op": "snapshot", "revision": revision, "payload": snapshot}))
+            }
+            Event::DevicesActivate { revision, payload } => {
+                let (_, section) = self
+                    .devices
+                    .as_ref()
+                    .filter(|(current, _)| revision == *current)
+                    .ok_or(Status::Stale)?;
+                let op = section.action(&payload.id)?;
+                Ok(json!({"op": op, "revision": revision, "payload": {"id": payload.id}}))
             }
         }
     }

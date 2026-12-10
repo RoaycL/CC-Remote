@@ -37,18 +37,22 @@ final class MdNativeCore {
     }
 
     private let refresh: () -> Void
-    private let navigate: (String, Int) -> Void
+    private let dispatch: (String, String, Int) -> Void
     private var connection: MdNativeCoreConnection?
     private var context: Context?
     private var requestedRevision: Int?
     private var snapshot: [String: Any]?
     private var displayedRevision: Int?
     private var failed = false
+    private var devicesRevision: Int?
+    private var devicesSnapshot: [String: Any]?
+    private var displayedDevicesRevision: Int?
+    private var devicesFailed = false
     private(set) var raw: [String: Any]?
 
-    init(refresh: @escaping () -> Void, navigate: @escaping (String, Int) -> Void) {
+    init(refresh: @escaping () -> Void, dispatch: @escaping (String, String, Int) -> Void) {
         self.refresh = refresh
-        self.navigate = navigate
+        self.dispatch = dispatch
     }
 
     deinit { connection?.stop() }
@@ -64,11 +68,17 @@ final class MdNativeCore {
               let value = state["nativeCore"] else {
             context = nil
             snapshot = nil
+            clearDevices()
             return
         }
         guard let next = Context(value) else {
             disable()
             return
+        }
+        defer {
+            if let connection = connection {
+                receiveDevices(state["nativeCoreDevices"], through: connection)
+            }
         }
         if next == context { return }
         if let requestedRevision = requestedRevision, next.revision <= requestedRevision {
@@ -94,6 +104,32 @@ final class MdNativeCore {
         }
     }
 
+    private func receiveDevices(_ value: Any?, through connection: MdNativeCoreConnection) {
+        guard !devicesFailed, let value = value else {
+            clearDevices()
+            return
+        }
+        guard let args = value as? [String: Any],
+              let revision = args["revision"] as? Int, revision >= 0,
+              let payload = args["payload"] as? [String: Any] else {
+            disableDevices()
+            return
+        }
+        guard revision != devicesRevision else { return }
+        devicesRevision = revision
+        devicesSnapshot = nil
+        connection.sendDevicesContext(payload, revision: revision) { [weak self, weak connection] payload in
+            guard let self = self, let connection = connection, self.connection === connection,
+                  self.devicesRevision == revision else { return }
+            if let payload = payload, payload["id"] as? String == "devices" {
+                self.devicesSnapshot = payload
+            } else {
+                self.disableDevices()
+            }
+            self.refresh()
+        }
+    }
+
     func applyLatest(_ apply: ([String: Any]) -> Bool) -> Bool {
         guard let raw = raw else { return false }
         var state = raw
@@ -106,6 +142,7 @@ final class MdNativeCore {
                 disable()
             }
         }
+        let devicesRevision = mergeDevices(into: &state)
         guard apply(state) else {
             close()
             return false
@@ -113,6 +150,7 @@ final class MdNativeCore {
         // A cover or shell-off report leaves the old sidebar views in place.
         if raw["on"] as? Bool == true, !(raw["full"] is [String: Any]) {
             displayedRevision = revision
+            displayedDevicesRevision = devicesRevision
         }
         return true
     }
@@ -125,6 +163,23 @@ final class MdNativeCore {
         var merged = state
         merged["sections"] = sections
         return merged
+    }
+
+    private func mergeDevices(into state: inout [String: Any]) -> Int? {
+        guard let revision = devicesRevision, let snapshot = devicesSnapshot else { return nil }
+        guard var sections = state["sections"] as? [[String: Any]] else {
+            disableDevices()
+            return nil
+        }
+        let matches = sections.indices.filter { sections[$0]["id"] as? String == "devices" }
+        guard matches.count == 1, let index = matches.first,
+              NSDictionary(dictionary: snapshot).isEqual(to: sections[index]) else {
+            disableDevices()
+            return nil
+        }
+        sections[index] = snapshot
+        state["sections"] = sections
+        return revision
     }
 
     func activate(_ id: String, allowed: Bool) -> Bool {
@@ -140,7 +195,25 @@ final class MdNativeCore {
                 self.refresh()
                 return
             }
-            self.navigate(id, revision)
+            self.dispatch("nativeCoreNavigate", id, revision)
+        }
+        return true
+    }
+
+    func activateDevices(_ id: String, allowed: Bool) -> Bool {
+        guard let revision = displayedDevicesRevision else { return false }
+        guard allowed, devicesRevision == revision, let connection = connection else { return true }
+        let toggle = id == "devices"
+        connection.send("devices_activate", revision: revision, payload: ["id": id],
+                        expecting: toggle ? "toggle" : "navigate") { [weak self, weak connection] payload in
+            guard let self = self, let connection = connection, self.connection === connection,
+                  self.devicesRevision == revision, self.displayedDevicesRevision == revision else { return }
+            guard payload?["id"] as? String == id else {
+                self.disableDevices()
+                self.refresh()
+                return
+            }
+            self.dispatch(toggle ? "nativeCoreDevicesToggle" : "nativeCoreDevicesNavigate", id, revision)
         }
         return true
     }
@@ -156,12 +229,23 @@ final class MdNativeCore {
         retire()
     }
 
+    private func disableDevices() {
+        devicesFailed = true
+        clearDevices()
+    }
+
+    private func clearDevices() {
+        devicesRevision = nil
+        devicesSnapshot = nil
+    }
+
     private func retire() {
         connection?.stop()
         connection = nil
         context = nil
         requestedRevision = nil
         snapshot = nil
+        clearDevices()
     }
 }
 
@@ -225,8 +309,23 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
 
     func send(_ op: String, revision: Int, payload: [String: any Sendable], expecting: String,
               receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
+        send(revision: revision, expecting: expecting, makeInput: {
+            try? JSONSerialization.data(withJSONObject: ["op": op, "revision": revision, "payload": payload])
+        }, receive: receive)
+    }
+
+    func sendDevicesContext(_ payload: [String: Any], revision: Int,
+                            receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
+        let input = try? JSONSerialization.data(withJSONObject: [
+            "op": "devices_context", "revision": revision, "payload": payload,
+        ])
+        send(revision: revision, expecting: "snapshot", makeInput: { input }, receive: receive)
+    }
+
+    private func send(revision: Int, expecting: String, makeInput: @escaping @Sendable () -> Data?,
+                      receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
         Self.queue.async {
-            let reply = self.request(op, revision: revision, payload: payload)
+            let reply = self.request(makeInput)
             DispatchQueue.main.async {
                 guard let data = reply,
                       let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -239,11 +338,8 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         }
     }
 
-    private func request(_ op: String, revision: Int, payload: [String: any Sendable]) -> Data? {
-        guard let symbols = Self.symbols, handle != 0,
-              let input = try? JSONSerialization.data(withJSONObject: [
-                "op": op, "revision": revision, "payload": payload,
-              ]) else { return nil }
+    private func request(_ makeInput: () -> Data?) -> Data? {
+        guard let symbols = Self.symbols, handle != 0, let input = makeInput() else { return nil }
         defer { reply = .empty }
         let status = input.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
             symbols.event(handle, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)

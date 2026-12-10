@@ -5373,6 +5373,7 @@ def patch_macos_native(overlay):
                     "        MdAppearance.apply()\n"
                     "        self.contentViewController = MdShellController.wrap(flutterViewController) // MYDESK_UI\n",
                     previous="        self.contentViewController = MdShellController.wrap(flutterViewController) // MYDESK_UI\n")
+    patch_macos_native_devices(overlay)
     main = "flutter/lib/main.dart"
     # The main window's app (class App), not _runApp's sub-window apps.
     overlay.literal(main, "MyDesk native shell route observer",
@@ -5480,6 +5481,37 @@ def patch_macos_native(overlay):
                     "                          mdTitleBarDoubleClick() // MYDESK_UI\n"
                     "                              .then((zoomed) async => zoomed ?? await toggleMaximize(isMainWindow))\n"
                     "                              .then((value) => stateGlobal.setMaximized(value));")
+
+
+def patch_macos_native_devices(overlay):
+    home = "flutter/lib/mydesk/home_shell.dart"
+    begin, end = "// MYDESK_NATIVE_DEVICES_BEGIN", "// MYDESK_NATIVE_DEVICES_END"
+    helpers = (ROOT / "custom/native_core/home_shell_native_devices.dart").read_text()
+    overlay.block(home, "native Devices context helpers",
+                  "mixin MdHomeShell<T extends StatefulWidget> on State<T> {",
+                  f"{begin}\n{helpers}{end}\n", begin, end)
+    anchor = "import 'package:flutter/material.dart';\n"
+    overlay.literal(home, "native Devices context equality", anchor,
+                    "import 'package:flutter/foundation.dart' show listEquals;\n" + anchor)
+    anchor = "  _MdNativeCoreContext? _nativeCoreContext;\n"
+    overlay.literal(home, "native Devices context tracker", anchor,
+                    anchor + "  late final _nativeCoreDevices = _MdNativeCoreDevices();\n")
+    anchor = "  void _trackNativeCoreContext(_MdNativeCoreContext? context) {\n"
+    overlay.literal(home, "track signed-out Devices inputs", anchor,
+                    anchor + "    _nativeCoreDevices.track(_liveNativeDevices(context));\n")
+    anchor = "          'open': nativeCore.open,\n        },\n"
+    overlay.literal(home, "report signed-out Devices inputs", anchor,
+                    anchor + "      if (nativeCore != null) ..._nativeCoreDevices.report(),\n")
+    anchor = "      case 'nav':\n"
+    overlay.literal(home, "dispatch validated Devices navigation", anchor,
+                    "      case 'nativeCoreDevicesNavigate'\n"
+                    "          when (id == 'all' || id?.startsWith('device:') == true) &&\n"
+                    "              _acceptNativeCoreDevicesEvent(value, requiresOpen: true):\n" + anchor)
+    anchor = "      case 'toggle':\n"
+    overlay.literal(home, "dispatch validated Devices toggle", anchor,
+                    "      case 'nativeCoreDevicesToggle'\n"
+                    "          when id == 'devices' &&\n"
+                    "              _acceptNativeCoreDevicesEvent(value, requiresOpen: false):\n" + anchor)
 
 
 def patch_wallpaper(overlay):

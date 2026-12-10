@@ -217,6 +217,14 @@ Test the bundle in place with an isolated profile. Set `md-native-core = "Y"`
 under `[options]` in the profile's `CC-Remote_local.toml` before launch, and
 restart to test off. [custom/README.md:10](../../custom/README.md#L10) · [custom/README.md:29](../../custom/README.md#L29) · [mydesk-build.yml:152](../../.github/workflows/mydesk-build.yml#L152) · [build.py:831](../../build.py#L831) · [project.pbxproj:77](../../flutter/macos/Runner.xcodeproj/project.pbxproj#L77) · [config.rs:2303](../../libs/hbb_common/src/config.rs#L2303) · [config.rs:900](../../libs/hbb_common/src/config.rs#L900)
 
+## Milestone 2a · Local Devices sidebar
+
+- Under `md-native-core=Y`, an eligible signed-out macOS report adds a revisioned Devices context alongside Assist. Dart supplies the effective locale, self ID, selection, expansion and the ordered favorite and recent model records with their current presence and session counts. The existing model loaders, presence polling, and complete Dart report stay in use. Wire the Dart additions into the home shell through the overlay.
+- Rust projects `sections[id=devices]`. It skips empty IDs and self, keeps the first occurrence across favorites then recents, stably puts online peers first, and takes eight. It maps platform symbols, chooses alias then hostname then the localized default, and emits the existing badge, selection and All Devices tile fields.
+- Add `devices_context` and `devices_activate` operations to the v1 handle. Devices revisions advance independently of Assist. Rust accepts the header toggle at the current revision and accepts `all` or a projected `device:<id>` only while open. Swift uses the common sidebar update and click dispatch for both renderers. It adopts the snapshot after a successful apply, drops stale clicks during a pending swap, and returns validated actions to the existing Dart navigation and toggle handlers after live context checks.
+- Apply the Rust section when it matches the legacy section at the current revision. Use the Dart section during startup, when signed in or blocked, or if the Devices operation fails, including a report beyond the v1 size limit. A Devices failure leaves Assist available. All Devices and Favorites page state still comes from their existing producers.
+- Test the projection and click validation against local fixtures, including duplicate and self precedence, presence order, truncation, locales and selection. In a clean scratch copy, apply the overlay twice, check it, run the Rust tests offline, and type-check Runner. In an isolated app profile, compare both renderers with the flag off and on, then exercise sign-in, modal and cover transitions, and sidebar clicks during a refresh.
+
 ## Later milestones
 
 Each cutover is a buildable flag-on slice with an off-path smoke test. Use
