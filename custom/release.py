@@ -60,15 +60,24 @@ def tagged_version(tag):
     return version
 
 
-def build_version():
+def build_version(*, preview=False):
     base = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     ref = os.environ.get("GITHUB_REF", "")
     if ref.startswith("refs/tags/"):
+        if preview:
+            raise ValueError("Dispatch Windows previews from a branch")
         tag = ref.removeprefix("refs/tags/")
         match = TAG.fullmatch(tag)
         if not match or match[1] != base:
             raise ValueError(f"{tag} must match v{base}-b<build>")
         version = f"{base}+{match[2]}"
+    elif preview:
+        tag = subprocess.check_output([
+            "gh", "api", "repos/{owner}/{repo}/releases/latest", "--jq", ".tag_name",
+        ], encoding="utf-8").strip()
+        version = tagged_version(tag)
+        if version is None:
+            raise ValueError(f"Unexpected latest release tag: {tag}")
     else:
         version = f'{base}+{os.environ["GITHUB_RUN_NUMBER"]}'
     release_tag(version)
@@ -178,7 +187,8 @@ def publish(artifacts, output):
     version = build_version()
     tag = release_tag(version)
     releases = json.loads(subprocess.check_output([
-        "gh", "release", "list", "--limit", "100", "--json", "tagName,isDraft,isLatest",
+        "gh", "release", "list", "--exclude-pre-releases", "--limit", "100",
+        "--json", "tagName,isDraft,isLatest",
     ], text=True))
     latest = next((release["tagName"] for release in releases if release["isLatest"]), None)
     latest_version = tagged_version(latest) if latest else None
@@ -238,16 +248,77 @@ def publish(artifacts, output):
     ], check=True)
 
 
+def preview_tag(branch, run_number):
+    sanitized = re.sub(r"[^A-Za-z0-9_-]+", "-", branch).strip("-") or "branch"
+    return f"preview-{sanitized}-{run_number}"
+
+
+def preview_notes(branch, sha):
+    branch = re.sub("uu", "…", branch, flags=re.IGNORECASE)
+    notes = (
+        "此预览版仅供手动下载和测试。应用内更新仅推送正式版。\n\n"
+        f"分支 `{branch}`，提交 `{sha[:7]}`。"
+    )
+    try:
+        changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return notes
+    sections = re.split(r"(?m)(?=^## )", changelog, maxsplit=2)
+    if len(sections) > 1:
+        top = "\n".join(line for line in sections[1].splitlines() if "uu" not in line.casefold()).strip()
+        if top:
+            notes += f"\n\n{top}"
+    return notes
+
+
+def publish_preview(artifacts, stem):
+    branch = os.environ["GITHUB_REF_NAME"]
+    run_number = os.environ["GITHUB_RUN_NUMBER"]
+    sha = os.environ["GITHUB_SHA"]
+    tag = preview_tag(branch, run_number)
+    tagged = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"],
+        capture_output=True, text=True,
+    )
+    if tagged.returncode == 0 and tagged.stdout.strip() != sha:
+        raise ValueError(f"{tag} already points to another commit")
+
+    paths = []
+    for name in (f"{stem}.msi", f"{stem}-setup.exe"):
+        source = artifacts / name
+        size = source.stat().st_size
+        if not 0 < size <= 1024**3:
+            raise ValueError(f"Invalid installer size for {name}: {size}")
+        with source.open("rb") as artifact:
+            sha256 = hashlib.file_digest(artifact, "sha256").hexdigest()
+        checksum = f"{sha256}  {name}\n"
+        checksum_path = source.with_name(f"{name}.sha256")
+        if name.endswith(".exe") and checksum_path.read_text(encoding="utf-8") != checksum:
+            raise ValueError(f"CI checksum mismatch for {name}")
+        checksum_path.write_text(checksum, encoding="utf-8")
+        paths.extend((str(source), str(checksum_path)))
+
+    subprocess.run([
+        "gh", "release", "create", tag, "--prerelease", "--latest=false", "--target", sha,
+        "--title", f"预览版 {branch} #{run_number}", "--notes", preview_notes(branch, sha), *paths,
+    ], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
-    subcommands.add_parser("version")
+    subcommands.add_parser("version").add_argument("--preview", action="store_true")
     release = subcommands.add_parser("publish")
     release.add_argument("artifacts", type=Path)
     release.add_argument("output", type=Path)
+    preview = subcommands.add_parser("preview")
+    preview.add_argument("artifacts", type=Path)
+    preview.add_argument("stem")
     args = parser.parse_args()
     if args.command == "version":
-        print(f"CC_REMOTE_VERSION={build_version()}")
+        print(f"CC_REMOTE_VERSION={build_version(preview=args.preview)}")
+    elif args.command == "preview":
+        publish_preview(args.artifacts, args.stem)
     else:
         publish(args.artifacts, args.output)
 
