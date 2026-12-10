@@ -58,9 +58,9 @@ Future<void> showMdUpdateDialog(BuildContext context) async {
   if (MdSheet.available && MdSheet.busy) return;
   _dialogOpen = true;
   try {
-    // macOS keeps the native sheet for checking / failed only: the new-version
-    // dialog is UU's own layout (art, changelog, 118×36 buttons).
-    if (!(Platform.isMacOS && mdUpdatePending) && await _showNative()) return;
+    // macOS: every state is a native sheet; the new-version one uses UU's
+    // own layout (MdUpdateSheetView: art, changelog, 118×36 buttons).
+    if (await _showNative()) return;
     if (!context.mounted) return;
     await showDialog<void>(
       context: context,
@@ -176,6 +176,7 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
           ].join('  '),
         if (m.phase == MdUpdatePhase.installing) tr('正在安装更新，完成后会自动重启…'),
       ].join('\n');
+      if (Platform.isMacOS) return _uuState(m, ready, version, button);
       final String? warning = m.phase == MdUpdatePhase.ready
           ? [
               if (m.error != null) m.error!,
@@ -216,6 +217,97 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
         },
       };
   }
+}
+
+/// Release notes as lines for MdUpdateSheetView: k = h (heading), b (bullet,
+/// i = indent level), p (paragraph) or gap; **bold** / `code` stay inline.
+List<Map<String, Object?>> _notesLines(String? notes) {
+  final lines = <Map<String, Object?>>[];
+  for (final raw in (notes ?? '').trim().split('\n')) {
+    final line = raw.trimRight();
+    if (line.trim().isEmpty) {
+      if (lines.isNotEmpty && lines.last['k'] != 'gap') lines.add({'k': 'gap'});
+      continue;
+    }
+    final h = RegExp(r'^#{1,6}\s+(.*)$').firstMatch(line.trim());
+    if (h != null) {
+      lines.add({'k': 'h', 't': h.group(1)!});
+      continue;
+    }
+    final b = RegExp(r'^(\s*)[-*•]\s+(.*)$').firstMatch(line);
+    if (b != null) {
+      lines.add({'k': 'b', 't': b.group(2)!, 'i': b.group(1)!.length ~/ 2});
+      continue;
+    }
+    lines.add({'k': 'p', 't': line.trim()});
+  }
+  if (lines.isNotEmpty && lines.last['k'] == 'gap') lines.removeLast();
+  if (lines.isEmpty) lines.add({'k': 'p', 't': tr('本次更新包含问题修复和体验改进。')});
+  return lines;
+}
+
+/// macOS new-version sheet in UU's layout (see md_shell.swift MdFormSheet).
+Map<String, Object?> _uuState(
+    MdUpdateModel m,
+    bool ready,
+    String version,
+    Map<String, Object?> Function(String, String, {bool primary, bool cancel})
+        button) {
+  final downloading = m.phase == MdUpdatePhase.downloading;
+  final total = m.totalBytes;
+  final done = m.downloadedBytes;
+  String? note;
+  String? tone;
+  var spinner = false;
+  if (m.phase == MdUpdatePhase.installing) {
+    note = tr('正在安装更新，完成后会自动重启…');
+    spinner = true;
+  } else if (m.phase == MdUpdatePhase.ready) {
+    final parts = [
+      if (m.error != null) m.error!,
+      if (m.hasActiveSessions) tr('当前有远程会话，更新时连接会短暂中断'),
+    ];
+    if (parts.isNotEmpty) {
+      note = parts.join('  ');
+      tone = 'warn';
+    }
+  }
+  return {
+    'update': {
+      'title': ready ? tr('新版本已准备好！') : tr('有新版本发布！'),
+      'subtitle': ready
+          ? tr('{0} 已下载完成，重启即可完成更新', [version])
+          : tr('请更新到新版本 {0}', [version]),
+      'notes': _notesLines(m.notes),
+      if (downloading) ...{
+        'progress': m.progress,
+        'progressText': total != null && done != null
+            ? tr('正在下载 {0} / {1}', [_mb(done), _mb(total)])
+            : tr('正在下载…'),
+      },
+      if (note != null) 'note': note,
+      if (tone != null) 'noteTone': tone,
+      if (spinner) 'spinner': true,
+    },
+    'buttons': switch (m.phase) {
+      MdUpdatePhase.available => [
+          button('close', tr('稍后再说'), cancel: true),
+          m.canInstallInPlace
+              ? button('download', tr('立即更新'), primary: true)
+              : button('page', tr('前往下载'), primary: true),
+        ],
+      MdUpdatePhase.downloading => [
+          button('cancelDownload', tr('取消下载')),
+          button('close', tr('后台下载'), primary: true, cancel: true),
+        ],
+      MdUpdatePhase.ready => [
+          button('close', tr('稍后再说'), cancel: true),
+          button(m.hasActiveSessions ? 'installWarned' : 'install', tr('重启更新'),
+              primary: true),
+        ],
+      _ => const <Map<String, Object?>>[],
+    },
+  };
 }
 
 /// True when the native sheet was shown (and has closed).

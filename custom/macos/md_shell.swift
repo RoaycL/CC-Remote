@@ -3723,6 +3723,7 @@ final class MdForm: NSObject, NSTextFieldDelegate {
         case "step": return stepRow(row, width: width)
         case "capture": return captureRow(row, width: width)
         case "chips": return chipsRow(row, width: width)
+        case "code": return codeRow(row, width: width)
         default: break
         }
         let view = MdFlippedView()
@@ -3968,6 +3969,29 @@ final class MdForm: NSObject, NSTextFieldDelegate {
             x = tag.frame.maxX + 6
         }
         view.frame.size = NSSize(width: width, height: 24)
+        return view
+    }
+
+    /// A large selectable code (30-pt bold, tabular digits), centred; use in
+    /// a "plain" group.
+    private func codeRow(_ row: [String: Any], width: CGFloat) -> NSView {
+        let view = MdFlippedView()
+        let label = NSTextField(labelWithString: row["code"] as? String ?? "")
+        label.isSelectable = true
+        label.alignment = .center
+        label.font = .monospacedDigitSystemFont(ofSize: 30, weight: .bold)
+        label.textColor = MdShellStyle.text
+        let kern: [NSAttributedString.Key: Any] = [
+            .kern: 2, .font: label.font as Any, .foregroundColor: MdShellStyle.text,
+        ]
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        var attrs = kern
+        attrs[.paragraphStyle] = paragraph
+        label.attributedStringValue = NSAttributedString(string: row["code"] as? String ?? "", attributes: attrs)
+        label.frame = NSRect(x: 0, y: 8, width: width, height: 38)
+        view.addSubview(label)
+        view.frame.size = NSSize(width: width, height: 54)
         return view
     }
 
@@ -4285,8 +4309,9 @@ final class MdFormSheet: NSObject {
     static private var sheets: [String: MdFormSheet] = [:]
     private weak var channel: FlutterMethodChannel?
     private weak var parent: NSWindow?
-    private let panel: NSWindow
-    private let content = MdFlippedView()
+    fileprivate let panel: NSWindow
+    fileprivate let content = MdFlippedView()
+    fileprivate var updateView: MdUpdateSheetView?
     private let form = MdForm()
     private let scroll = NSScrollView()
     private var state: [String: Any] = [:]
@@ -4401,6 +4426,8 @@ final class MdFormSheet: NSObject {
         if panel.sheetParent != nil { parent?.endSheet(panel) }
     }
 
+    fileprivate func sendEvent(_ id: String) { send(id) }
+
     private func send(_ id: String, _ value: Any? = nil) {
         var args: [String: Any] = ["sheet": dartToken, "id": id]
         if let value = value { args["value"] = value }
@@ -4411,6 +4438,11 @@ final class MdFormSheet: NSObject {
         if form.deferRender(in: panel, { [weak self] in self?.update(state) }) { return }
         self.state = state
         setCapture(state["capture"] as? Bool == true)
+        if let update = state["update"] as? [String: Any] {
+            renderUpdate(update, buttons: state["buttons"] as? [[String: Any]] ?? [])
+            return
+        }
+        updateView = nil
         let restore = form.begin(in: panel)
         content.subviews.forEach { $0.removeFromSuperview() }
         let width = CGFloat((state["width"] as? NSNumber)?.doubleValue ?? 420)
@@ -4506,6 +4538,32 @@ final class MdFormSheet: NSObject {
            let first = content.firstTextField() {
             panel.makeFirstResponder(first)
         }
+    }
+}
+
+extension MdFormSheet {
+    /// The UU new-version layout (MdUpdateSheetView), kept across updates so
+    /// the notes keep their scroll position while the download runs.
+    fileprivate func renderUpdate(_ update: [String: Any], buttons: [[String: Any]]) {
+        let view: MdUpdateSheetView
+        if let existing = updateView, existing.superview === content {
+            view = existing
+        } else {
+            content.subviews.forEach { $0.removeFromSuperview() }
+            view = MdUpdateSheetView(frame: .zero)
+            view.send = { [weak self] id in self?.sendEvent(id) }
+            content.addSubview(view)
+            updateView = view
+        }
+        view.render(update, buttons: buttons)
+        let size = MdUpdateSheetView.size
+        var frame = panel.frameRect(forContentRect: NSRect(origin: .zero, size: size))
+        frame.origin.x = panel.frame.minX - (frame.width - panel.frame.width) / 2
+        frame.origin.y = panel.frame.maxY - frame.height
+        if frame != panel.frame { panel.setFrame(frame, display: true, animate: panel.isVisible) }
+        content.frame = NSRect(origin: .zero, size: size)
+        view.frame = content.bounds
+        panel.recalculateKeyViewLoop()
     }
 }
 

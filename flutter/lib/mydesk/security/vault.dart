@@ -4,6 +4,7 @@
 // item's plaintext back here.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,6 +13,7 @@ import 'package:flutter_hbb/models/platform_model.dart' show bind;
 import '../i18n/i18n.dart';
 import '../native/md_native.dart';
 import '../native/md_sheet.dart';
+import '../settings/settings_native.dart' show MdNativeSettings;
 import '../theme.dart';
 import '../widgets/md_dialog.dart';
 
@@ -38,7 +40,8 @@ class MdVault extends ChangeNotifier {
   Timer? _poll;
 
   /// {ok: value} -> value; {error: code} -> throws the code.
-  static Future<Object?> _call(String method, [Map<String, Object?>? args]) async {
+  static Future<Object?> _call(String method,
+      [Map<String, Object?>? args]) async {
     final raw = await bind.mainMdVault(
         method: method, args: args == null ? '' : jsonEncode(args));
     final reply = jsonDecode(raw);
@@ -58,13 +61,15 @@ class MdVault extends ChangeNotifier {
     try {
       final status = await _call('status');
       final value = status is Map ? status['state'] : null;
-      _set(switch (value) {
-        'none' => MdVaultState.none,
-        'locked' => MdVaultState.locked,
-        'unlocked' => MdVaultState.unlocked,
-        'joining' => MdVaultState.joining,
-        _ => MdVaultState.unknown,
-      }, code: status is Map ? '${status['code'] ?? ''}' : '');
+      _set(
+          switch (value) {
+            'none' => MdVaultState.none,
+            'locked' => MdVaultState.locked,
+            'unlocked' => MdVaultState.unlocked,
+            'joining' => MdVaultState.joining,
+            _ => MdVaultState.unknown,
+          },
+          code: status is Map ? '${status['code'] ?? ''}' : '');
       final names = [
         if (status is Map && status['items'] is List)
           for (final name in status['items'] as List) '$name',
@@ -94,9 +99,11 @@ class MdVault extends ChangeNotifier {
       if (rows is List)
         for (final row in rows)
           if (row is Map)
-            MdVaultRequest('${row['id']}', '${row['device_name']}', '${row['code']}'),
+            MdVaultRequest(
+                '${row['id']}', '${row['device_name']}', '${row['code']}'),
     ];
-    if (next.map((r) => r.id).join(',') != requests.map((r) => r.id).join(',')) {
+    if (next.map((r) => r.id).join(',') !=
+        requests.map((r) => r.id).join(',')) {
       requests = next;
       notifyListeners();
     }
@@ -207,45 +214,8 @@ class MdVault extends ChangeNotifier {
         }
       }
     });
-    if (!await MdSheet.closeOpen() || !context.mounted) return;
-    final dialog = showMdDialog<bool>(context,
-        barrierDismissible: false,
-        builder: (ctx) {
-          done.future.then((ok) {
-            if (ctx.mounted) Navigator.of(ctx).pop(ok);
-          });
-          return MdDialogFrame(
-            title: tr('从其他设备取得保险箱'),
-            width: 380,
-            actions: [
-              MdButton(
-                  label: tr('取消'), onTap: () => Navigator.of(ctx).pop(null)),
-            ],
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                    tr('在已解锁保险箱的设备上打开「设置 › 安全」，核对下面的校验码一致后点「允许」。10 分钟内有效。'),
-                    style: TextStyle(
-                        fontSize: 13,
-                        height: 1.5,
-                        color: MdColors.secondaryText(ctx))),
-                const SizedBox(height: 16),
-                Center(
-                  child: SelectableText(_spaced(joinCode),
-                      style: TextStyle(
-                          fontSize: 30,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 2,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                          color: MdColors.primaryText(ctx))),
-                ),
-              ],
-            ),
-          );
-        });
-    final ok = await dialog;
+    final native = await _joinNative(done);
+    final ok = native != null ? native.ok : await _joinFlutter(context, done);
     _poll?.cancel();
     if (ok == null) {
       try {
@@ -257,12 +227,87 @@ class MdVault extends ChangeNotifier {
     await refresh();
   }
 
+  /// macOS: the code in a native sheet. Null when no sheet could be shown;
+  /// otherwise ok is true / false from the poll, null when cancelled.
+  Future<({bool? ok})?> _joinNative(Completer<bool> done) async {
+    if (!Platform.isMacOS || !MdSheet.available) return null;
+    MdSheet? open;
+    bool? result;
+    unawaited(done.future.then((ok) {
+      result = ok;
+      open?.close();
+    }));
+    final shown = await MdSheet.show(
+      onCreate: (sheet) => open = sheet,
+      build: () => {
+        if (MdNativeSettings.isOpen) 'parent': 'settings',
+        'title': tr('从其他设备取得保险箱'),
+        'width': 380,
+        'message': tr('在已解锁保险箱的设备上打开「设置 › 安全」，核对下面的校验码一致后点「允许」。10 分钟内有效。'),
+        'groups': [
+          {
+            'plain': true,
+            'rows': [
+              {'t': 'code', 'code': _spaced(joinCode)},
+            ],
+          },
+        ],
+        'buttons': [
+          {'id': 'cancel', 'label': tr('取消'), 'cancel': true},
+        ],
+      },
+      onEvent: (sheet, id, value) async {
+        if (id == 'cancel') await sheet.close();
+      },
+    );
+    if (!shown) return null;
+    return (ok: result);
+  }
+
+  Future<bool?> _joinFlutter(BuildContext context, Completer<bool> done) async {
+    if (!await MdSheet.closeOpen() || !context.mounted) return null;
+    final dialog =
+        showMdDialog<bool>(context, barrierDismissible: false, builder: (ctx) {
+      done.future.then((ok) {
+        if (ctx.mounted) Navigator.of(ctx).pop(ok);
+      });
+      return MdDialogFrame(
+        title: tr('从其他设备取得保险箱'),
+        width: 380,
+        actions: [
+          MdButton(label: tr('取消'), onTap: () => Navigator.of(ctx).pop(null)),
+        ],
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(tr('在已解锁保险箱的设备上打开「设置 › 安全」，核对下面的校验码一致后点「允许」。10 分钟内有效。'),
+                style: TextStyle(
+                    fontSize: 13,
+                    height: 1.5,
+                    color: MdColors.secondaryText(ctx))),
+            const SizedBox(height: 16),
+            Center(
+              child: SelectableText(_spaced(joinCode),
+                  style: TextStyle(
+                      fontSize: 30,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 2,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: MdColors.primaryText(ctx))),
+            ),
+          ],
+        ),
+      );
+    });
+    return dialog;
+  }
+
   /// Approve only after the user saw the same code on both screens.
   Future<void> review(BuildContext context, MdVaultRequest request) async {
     final ok = await showMdConfirm(context,
         title: tr('允许「{0}」使用保险箱？', [request.deviceName]),
-        message: tr(
-            '请确认对方屏幕上显示的校验码是 {0}。不一致或不是你本人发起的，请点「取消」拒绝。',
+        message: tr('请确认对方屏幕上显示的校验码是 {0}。不一致或不是你本人发起的，请点「取消」拒绝。',
             [_spaced(request.code)]),
         confirmLabel: tr('允许'));
     if (!context.mounted) return;
@@ -271,9 +316,8 @@ class MdVault extends ChangeNotifier {
     await refresh();
   }
 
-  static String _spaced(String code) => code.length == 6
-      ? '${code.substring(0, 3)} ${code.substring(3)}'
-      : code;
+  static String _spaced(String code) =>
+      code.length == 6 ? '${code.substring(0, 3)} ${code.substring(3)}' : code;
 
   /// Asks for a new passphrase twice; null when cancelled.
   static Future<String?> _newPassphrase(
@@ -315,12 +359,14 @@ Future<String?> mdPassphrase(BuildContext context,
   if (native != null) return native.button == 0 ? native.text : null;
   if (!await MdSheet.closeOpen() || !context.mounted) return null;
   return showMdDialog<String>(context,
-      builder: (ctx) => _PassphraseDialog(title, message, placeholder, confirm));
+      builder: (ctx) =>
+          _PassphraseDialog(title, message, placeholder, confirm));
 }
 
 class _PassphraseDialog extends StatefulWidget {
   final String title, message, placeholder, confirm;
-  const _PassphraseDialog(this.title, this.message, this.placeholder, this.confirm);
+  const _PassphraseDialog(
+      this.title, this.message, this.placeholder, this.confirm);
 
   @override
   State<_PassphraseDialog> createState() => _PassphraseDialogState();
@@ -341,7 +387,8 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
   @override
   Widget build(BuildContext context) {
     OutlineInputBorder border(Color c) => OutlineInputBorder(
-        borderRadius: BorderRadius.circular(4), borderSide: BorderSide(color: c));
+        borderRadius: BorderRadius.circular(4),
+        borderSide: BorderSide(color: c));
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () =>
@@ -353,7 +400,9 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
         actions: [
           MdButton(label: tr('取消'), onTap: () => Navigator.of(context).pop()),
           MdButton(
-              label: widget.confirm, kind: MdButtonKind.primary, onTap: _submit),
+              label: widget.confirm,
+              kind: MdButtonKind.primary,
+              onTap: _submit),
         ],
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -375,7 +424,8 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
               autocorrect: false,
               onSubmitted: (_) => _submit(),
               cursorColor: MdColors.accent,
-              style: TextStyle(fontSize: 14, color: MdColors.primaryText(context)),
+              style:
+                  TextStyle(fontSize: 14, color: MdColors.primaryText(context)),
               decoration: InputDecoration(
                 isDense: true,
                 hintText: widget.placeholder,

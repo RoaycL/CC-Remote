@@ -5345,6 +5345,7 @@ def patch_macos_native(overlay):
                .removesuffix("// MYDESK_NATIVE_END") +
                (ROOT / "custom/macos/MdPalette.swift").read_text() +
                (ROOT / "custom/macos/md_shell.swift").read_text() +
+               (ROOT / "custom/macos/MdUpdateSheet.swift").read_text() +
                (ROOT / "custom/macos/MdBridge.swift").read_text() +
                (ROOT / "custom/macos/MdSwiftDevices.swift").read_text() +
                (ROOT / "custom/macos/MdSwiftPages.swift").read_text() +
