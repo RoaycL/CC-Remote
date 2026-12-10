@@ -377,9 +377,10 @@ final class MdShellController: NSViewController {
 
     fileprivate func bridgeFailed(_ error: Error) {
         guard !failed else { return }
-        NSLog("MyDesk native page failed: %@", String(describing: error))
+        let reason = "SwiftUI peer bridge failed"
+        NSLog("MyDesk native page failed: %@", nativeCore == nil ? String(describing: error) : reason)
         failed = true
-        stopNativeCore(fallingBack: "SwiftUI peer bridge failed")
+        stopNativeCore(fallingBack: reason)
         apply([:])
         channel?.invokeMethod("shellFailed", arguments: nil)
     }

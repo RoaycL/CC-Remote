@@ -88,7 +88,14 @@ impl Context {
             .iter()
             .map(|peer| (peer, true))
             .chain(self.recent.iter().map(|peer| (peer, false)))
-            .filter(|(peer, _)| !peer.id.is_empty() && seen.insert(peer.id.as_str()))
+            .filter(|(peer, _)| {
+                let id = if is_this_device(&peer.id, &self.self_id) {
+                    &self.self_id
+                } else {
+                    &peer.id
+                };
+                !id.is_empty() && seen.insert(id.as_str())
+            })
             .collect();
         if !self.self_id.is_empty() {
             if let Some(i) = peers
@@ -449,6 +456,13 @@ mod tests {
             inputs["selfPeer"]["online"] = json!(online);
             inputs["recent"][2]["id"] = json!("s elf");
             inputs["recent"][2]["online"] = json!(online);
+            inputs["recent"].as_array_mut().unwrap().push(peer(
+                "self",
+                "",
+                "Duplicate self",
+                "Mac OS",
+                online,
+            ));
             let reply = controller
                 .event(event("all_devices_context", revision, inputs))
                 .unwrap();
