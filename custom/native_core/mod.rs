@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 
 mod all_devices;
 mod devices;
+mod favorites;
 mod ffi;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -45,6 +46,16 @@ enum Event {
     AllDevicesActivate {
         revision: u64,
         payload: all_devices::Action,
+    },
+    #[serde(rename = "favorites_context")]
+    FavoritesContext {
+        revision: u64,
+        payload: favorites::Context,
+    },
+    #[serde(rename = "favorites_activate")]
+    FavoritesActivate {
+        revision: u64,
+        payload: favorites::Action,
     },
 }
 
@@ -116,6 +127,7 @@ struct Controller {
     active: Option<(u64, Context)>,
     devices: Option<(u64, devices::Section)>,
     all_devices: Option<(u64, all_devices::Page)>,
+    favorites: Option<(u64, favorites::Page)>,
 }
 
 impl Controller {
@@ -184,6 +196,31 @@ impl Controller {
             Event::AllDevicesActivate { revision, payload } => {
                 let (_, page) = self
                     .all_devices
+                    .as_ref()
+                    .filter(|(current, _)| revision == *current)
+                    .ok_or(Status::Stale)?;
+                page.validate(&payload)?;
+                Ok(json!({"op": "page_action", "revision": revision, "payload": payload}))
+            }
+            Event::FavoritesContext { revision, payload } => {
+                if self
+                    .favorites
+                    .as_ref()
+                    .is_some_and(|(current, _)| revision <= *current)
+                {
+                    return Err(Status::Stale);
+                }
+                let page = payload.project()?;
+                let reply = json!({"op": "snapshot", "revision": revision, "payload": page.0});
+                if reply.to_string().len() > all_devices::MAX_REPLY {
+                    return Err(Status::Invalid);
+                }
+                self.favorites = Some((revision, page));
+                Ok(reply)
+            }
+            Event::FavoritesActivate { revision, payload } => {
+                let (_, page) = self
+                    .favorites
                     .as_ref()
                     .filter(|(current, _)| revision == *current)
                     .ok_or(Status::Stale)?;

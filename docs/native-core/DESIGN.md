@@ -233,6 +233,13 @@ restart to test off. [custom/README.md:10](../../custom/README.md#L10) · [custo
 - Route clicks from the applied page revision through `all_devices_activate`. Rust checks the tip, group, row, connect and menu controls in that projection. Dart rechecks live inputs and routes, then executes the existing handlers and preference writes. Preserve the existing double-click follow-through to Connect when the first click opens that peer's detail.
 - Test the projection and action rules against Dart fixtures for both renderers. Verify the overlay twice and with `--check` on a clean scratch copy, run the Rust harness offline, and type-check the concatenated Runner sources. Manually compare the flag-off and flag-on pages and exercise reloads, language changes, modal transitions and fallback in an isolated app profile.
 
+## Milestone 2c · Local Favorites page
+
+- For the signed-out macOS Favorites route with `md-native-core=Y`, send a revisioned context through the home shell overlay alongside the complete Dart report. Pass favorite records in model order using their effective aliases, hostnames and platforms, plus the localized labels and renderer choice.
+- Add `favorites_context` and `favorites_activate` to v1 with the All Devices page size limits. Rust projects the flat list, add and connect labels, rename and remove menu, empty state and SwiftUI presence labels. Swift applies it in either renderer after parity with the Dart report. SwiftUI continues to resolve favorite order and presence through its peer store. Opening a row uses the existing detail page and its peer menu. Grouping and tip preferences belong to All Devices. Selection and session badges belong to the sidebar.
+- Validate Add, Open, Connect and both menu choices against the applied revision. Recheck live eligibility and inputs in Dart before calling the existing handlers, including Connect with a saved code and the double-click continuation from that row's detail. Keep the Dart page and action routing available during startup, sign-in, covers, modals and Favorites-specific failure.
+- Exercise both renderer payloads, empty and never-connected favorites, and click validation with Rust fixtures. Apply the overlay twice and check it in a clean scratch copy, run the Rust harness offline, and type-check Runner. Compare both renderers, saved-code connection, favorite edits and fallback in an isolated app profile during manual acceptance.
+
 ## Later milestones
 
 Each cutover is a buildable flag-on slice with an off-path smoke test. Use

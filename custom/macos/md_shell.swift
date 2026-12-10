@@ -623,6 +623,9 @@ final class MdShellController: NSViewController {
         if nativeCore != nil, kind == "allDevices", #available(macOS 11, *) {
             (page as? MdSwiftPage)?.state.allDevicesActions = allDevicesActions(state, swiftUI: true)
         }
+        if nativeCore != nil, kind == "favorites", #available(macOS 11, *) {
+            (page as? MdSwiftPage)?.state.favoritesActions = favoritesActions(state)
+        }
         page?.update(state)
         pageHost.isHidden = false
         return true
@@ -651,6 +654,18 @@ final class MdShellController: NSViewController {
         })
     }
 
+    fileprivate func favoritesActions(_ state: [String: Any])
+        -> (revision: Int, send: (String, Any?) -> Void)? {
+        guard nativeCore != nil, let revision = state["nativeCoreRevision"] as? Int else { return nil }
+        return (revision, { [weak self] id, value in
+            guard let self = self, self.canNavigateNativeCore else { return }
+            self.nativeCore?.activateFavorites(id, value: value, revision: revision) { [weak self] action, event in
+                guard let self = self, self.canNavigateNativeCore else { return }
+                self.send("nativeCoreFavoritesAction", action, event)
+            }
+        })
+    }
+
     fileprivate func send(_ type: String, _ id: String? = nil, _ value: Any? = nil) {
         guard !blocked else { return }
         if let nativeCore = nativeCore, let id = id {
@@ -660,6 +675,8 @@ final class MdShellController: NSViewController {
                nativeCore.activateDevices(id, allowed: canNavigateNativeCore) { return }
             if type == "page", page?.kind == "allDevices", nativeCore.ownsAllDevices,
                ["tip", "group", "open", "info", "connect", "menu"].contains(id) { return }
+            if type == "page", page?.kind == "favorites", nativeCore.ownsFavorites,
+               ["add", "open", "connect", "menu"].contains(id) { return }
         }
         var args: [String: Any] = ["type": type]
         if let id = id { args["id"] = id }
@@ -2823,13 +2840,16 @@ private final class MdGreyButton: MdHotView {
 
 /// 收藏设备: grey rows with 连接 and ···, 「添加收藏设备」 above them.
 private final class MdFavoritesPage: MdScrollPage {
+    private typealias Actions = (String, Any?) -> Void
     override var kind: String { "favorites" }
 
     override func build(_ state: [String: Any], width: CGFloat) -> CGFloat {
+        let native = shell?.favoritesActions(state)?.send
         let left: CGFloat = 40, listWidth = min(1080, width - 80)
         let add = MdGreyButton(state["add"] as? String ?? "", height: 24)
         add.frame.origin = NSPoint(x: left + listWidth - add.frame.width, y: 15)
-        add.onClick = { [weak self] in self?.send("add") }
+        add.onClick = native.map { send in { send("add", nil) } }
+            ?? { [weak self] in self?.send("add") }
         content.addSubview(add)
         var y = add.frame.maxY + 10
         let rows = state["rows"] as? [[String: Any]] ?? []
@@ -2843,14 +2863,14 @@ private final class MdFavoritesPage: MdScrollPage {
         let connect = state["connect"] as? String ?? ""
         let cards = MdDeviceCards(x: left, y: y, width: listWidth, count: rows.count,
                                   clip: scroll.contentView) { [weak self] index in
-            self?.favoriteRow(rows[index], width: listWidth, connect: connect, menu: menu)
+            self?.favoriteRow(rows[index], width: listWidth, connect: connect, menu: menu, native: native)
         }
         content.addSubview(cards)
         return cards.frame.maxY + 20
     }
 
     private func favoriteRow(_ row: [String: Any], width: CGFloat, connect: String,
-                             menu: [[String: Any]]) -> NSView {
+                             menu: [[String: Any]], native: Actions?) -> NSView {
         let id = row["id"] as? String ?? ""
         let card = MdCardView()
         card.frame = NSRect(x: 0, y: 0, width: width, height: 56)
@@ -2858,8 +2878,10 @@ private final class MdFavoritesPage: MdScrollPage {
         card.paletteBorder = NSColor(md: 0xEBEDF0)
         card.restColor = NSColor(md: 0xF7F8FA)
         card.hoverColor = NSColor(md: 0xF2F3F5)
-        card.onClick = { [weak self] in self?.send("open", id) }
-        card.onDoubleClick = { [weak self] in self?.send("connect", id) }
+        card.onClick = native.map { send in { send("open", id) } }
+            ?? { [weak self] in self?.send("open", id) }
+        card.onDoubleClick = native.map { send in { send("followConnect", id) } }
+            ?? { [weak self] in self?.send("connect", id) }
 
         let tile = MdPaletteView(frame: NSRect(x: 15, y: 12, width: 32, height: 32))
         tile.wantsLayer = true
@@ -2878,12 +2900,15 @@ private final class MdFavoritesPage: MdScrollPage {
         more.onClick = { [weak self, weak more] in
             guard let self = self, let more = more,
                   let choice = MdNativeMenu.popUp(menu, below: more, alignLeft: false) else { return }
-            self.send("menu", ["peer": id, "choice": choice])
+            let value: [String: Any] = ["peer": id, "choice": choice]
+            if let native = native { native("menu", value) }
+            else { self.send("menu", value) }
         }
         card.addSubview(more)
         let button = MdGreyButton(connect, height: 22)
         button.frame.origin = NSPoint(x: more.frame.minX - 6 - button.frame.width, y: 17)
-        button.onClick = { [weak self] in self?.send("connect", id) }
+        button.onClick = native.map { send in { send("connect", id) } }
+            ?? { [weak self] in self?.send("connect", id) }
         card.addSubview(button)
 
         let name = MdShellStyle.label(row["name"] as? String ?? "", .systemFont(ofSize: 14), MdShellStyle.text)

@@ -23,10 +23,10 @@ uint32_t md_native_core_abi_version(void);
  * Start requires a callback and a writable out_handle. It writes zero to a
  * valid out_handle on error and never calls back.
  * Event requires a readable buffer of UTF-8 JSON without a NUL terminator.
- * The input limit is 16 KiB. For all_devices_context the input limit is
- * 256 KiB and the reply limit is 1 MiB. While a callback is in progress,
- * valid event and stop calls for its handle return 1. The host can retry
- * after the event returns. */
+ * The input limit is 16 KiB. For all_devices_context and favorites_context
+ * the input limit is 256 KiB and the reply limit is 1 MiB. While a callback
+ * is in progress, valid event and stop calls for its handle return 1.
+ * The host can retry after the event returns. */
 int32_t md_native_core_start(md_native_core_callback callback, void *ctx,
                              uint64_t *out_handle);
 int32_t md_native_core_event(uint64_t handle, const uint8_t *json, size_t len);

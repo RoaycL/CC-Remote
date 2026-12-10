@@ -5375,6 +5375,7 @@ def patch_macos_native(overlay):
                     previous="        self.contentViewController = MdShellController.wrap(flutterViewController) // MYDESK_UI\n")
     patch_macos_native_devices(overlay)
     patch_macos_native_all_devices(overlay)
+    patch_macos_native_favorites(overlay)
     main = "flutter/lib/main.dart"
     # The main window's app (class App), not _runApp's sub-window apps.
     overlay.literal(main, "MyDesk native shell route observer",
@@ -5561,6 +5562,30 @@ def patch_macos_native_all_devices(overlay):
     overlay.literal(home, "dispatch validated All Devices actions", anchor,
                     "      case 'nativeCoreAllDevicesAction':\n"
                     "        _onNativeAllDevicesAction(id, value);\n" + anchor)
+
+
+def patch_macos_native_favorites(overlay):
+    home = "flutter/lib/mydesk/home_shell.dart"
+    begin, end = "// MYDESK_NATIVE_FAVORITES_BEGIN", "// MYDESK_NATIVE_FAVORITES_END"
+    helpers = (ROOT / "custom/native_core/home_shell_native_favorites.dart").read_text()
+    overlay.block(home, "native Favorites context helpers",
+                  "mixin MdHomeShell<T extends StatefulWidget> on State<T> {",
+                  f"{begin}\n{helpers}{end}\n", begin, end)
+    anchor = "  _MdNativeCoreAllDevices? _nativeCoreAllDevices;\n"
+    overlay.literal(home, "native Favorites context tracker", anchor,
+                    anchor + "  _MdNativeCoreFavorites? _nativeCoreFavorites;\n")
+    anchor = "    if (context == _nativeCoreContext) return;\n"
+    overlay.literal(home, "track Favorites eligibility", anchor,
+                    "    _nativeCoreFavorites?.trackRoute(\n"
+                    "        context == null || gFFI.userModel.isLogin ? null : shellNav);\n" + anchor)
+    anchor = "      if (native) 'page': _page(current.page, peer),\n"
+    overlay.literal(home, "report signed-out Favorites inputs", anchor,
+                    "      if (nativeCore != null && native)\n"
+                    "        ..._nativeFavoritesReport(current.page),\n" + anchor)
+    anchor = "      case 'nativeCoreAllDevicesAction':\n"
+    overlay.literal(home, "dispatch validated Favorites actions", anchor,
+                    "      case 'nativeCoreFavoritesAction':\n"
+                    "        await _onNativeFavoritesAction(id, value);\n" + anchor)
 
 
 def patch_wallpaper(overlay):

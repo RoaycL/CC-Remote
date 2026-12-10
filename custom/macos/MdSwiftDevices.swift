@@ -64,6 +64,7 @@ private final class MdSwiftPage: MdNativePage {
 private final class MdSwiftPageState: ObservableObject {
     @Published private(set) var values: [String: Any] = [:]
     var allDevicesActions: (revision: Int, send: (String, Any?) -> Void)?
+    var favoritesActions: (revision: Int, send: (String, Any?) -> Void)?
 
     func update(_ state: [String: Any]) {
         if !NSDictionary(dictionary: values).isEqual(to: state) {

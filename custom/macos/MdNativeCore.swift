@@ -53,6 +53,11 @@ final class MdNativeCore {
     private var displayedAllDevicesRevision: Int?
     private var allDevicesFailed = false
     var ownsAllDevices: Bool { displayedAllDevicesRevision != nil }
+    private var favoritesRevision: Int?
+    private var favoritesSnapshot: [String: Any]?
+    private var displayedFavoritesRevision: Int?
+    private var favoritesFailed = false
+    var ownsFavorites: Bool { displayedFavoritesRevision != nil }
     private(set) var raw: [String: Any]?
 
     init(refresh: @escaping () -> Void, dispatch: @escaping (String, String, Int) -> Void) {
@@ -75,6 +80,7 @@ final class MdNativeCore {
             snapshot = nil
             clearDevices()
             clearAllDevices()
+            clearFavorites()
             return
         }
         guard let next = Context(value) else {
@@ -85,6 +91,7 @@ final class MdNativeCore {
             if let connection = connection {
                 receiveDevices(state["nativeCoreDevices"], through: connection)
                 receiveAllDevices(state["nativeCoreAllDevices"], through: connection)
+                receiveFavorites(state["nativeCoreFavorites"], through: connection)
             }
         }
         if next == context { return }
@@ -151,10 +158,13 @@ final class MdNativeCore {
         }
         let devicesRevision = mergeDevices(into: &state)
         var pageRevision = mergeAllDevices(into: &state)
+        var favoritesRevision = mergeFavorites(into: &state)
         if !apply(state) {
-            if pageRevision != nil {
-                disableAllDevices()
+            if pageRevision != nil || favoritesRevision != nil {
+                if pageRevision != nil { disableAllDevices() }
+                if favoritesRevision != nil { disableFavorites() }
                 pageRevision = nil
+                favoritesRevision = nil
                 state["page"] = raw["page"]
                 guard apply(state) else {
                     close()
@@ -170,6 +180,7 @@ final class MdNativeCore {
             displayedRevision = revision
             displayedDevicesRevision = devicesRevision
             displayedAllDevicesRevision = pageRevision
+            displayedFavoritesRevision = favoritesRevision
         }
         return true
     }
@@ -273,6 +284,7 @@ final class MdNativeCore {
         snapshot = nil
         clearDevices()
         clearAllDevices()
+        clearFavorites()
     }
 }
 
@@ -299,7 +311,7 @@ private extension MdNativeCore {
         guard revision != allDevicesRevision else { return }
         allDevicesRevision = revision
         allDevicesSnapshot = nil
-        connection.sendAllDevicesContext(payload, revision: revision) { [weak self, weak connection] payload in
+        connection.sendPageContext("all_devices_context", payload: payload, revision: revision) { [weak self, weak connection] payload in
             guard let self = self, let connection = connection, self.connection === connection,
                   self.allDevicesRevision == revision,
                   (self.raw?["page"] as? [String: Any])?["kind"] as? String == "allDevices" else { return }
@@ -371,6 +383,114 @@ extension MdNativeCore {
                   self.canActivateAllDevices(revision, followPeer: followPeer) else { return }
             guard let payload = payload, NSDictionary(dictionary: action).isEqual(to: payload) else {
                 self.disableAllDevices()
+                self.refresh()
+                return
+            }
+            var event = payload
+            event["revision"] = revision
+            if follow { event["follow"] = true }
+            dispatch(actionID, event)
+        }
+    }
+}
+
+private extension MdNativeCore {
+    func receiveFavorites(_ value: Any?, through connection: MdNativeCoreConnection) {
+        guard !favoritesFailed, let value = value else {
+            clearFavorites()
+            return
+        }
+        guard let args = value as? [String: Any], let revision = args["revision"] as? Int,
+              revision > 0, let page = raw?["page"] as? [String: Any] else {
+            disableFavorites()
+            return
+        }
+        if page["kind"] as? String == "device", args["payload"] == nil {
+            // Keep the revision for the second click of the gesture that opened this detail.
+            if favoritesRevision != revision { clearFavorites() }
+            return
+        }
+        guard page["kind"] as? String == "favorites", let payload = args["payload"] as? [String: Any] else {
+            disableFavorites()
+            return
+        }
+        guard revision != favoritesRevision else { return }
+        favoritesRevision = revision
+        favoritesSnapshot = nil
+        connection.sendPageContext("favorites_context", payload: payload, revision: revision) { [weak self, weak connection] payload in
+            guard let self = self, let connection = connection, self.connection === connection,
+                  self.favoritesRevision == revision,
+                  (self.raw?["page"] as? [String: Any])?["kind"] as? String == "favorites" else { return }
+            if let payload = payload, payload["kind"] as? String == "favorites" {
+                self.favoritesSnapshot = payload
+            } else {
+                self.disableFavorites()
+            }
+            self.refresh()
+        }
+    }
+
+    func mergeFavorites(into state: inout [String: Any]) -> Int? {
+        guard let revision = favoritesRevision, var snapshot = favoritesSnapshot,
+              let page = state["page"] as? [String: Any], page["kind"] as? String == "favorites" else {
+            return nil
+        }
+        guard NSDictionary(dictionary: snapshot).isEqual(to: page) else {
+            disableFavorites()
+            return nil
+        }
+        snapshot["nativeCoreRevision"] = revision
+        state["page"] = snapshot
+        return revision
+    }
+
+    func canActivateFavorites(_ revision: Int, followPeer: String?) -> Bool {
+        guard favoritesRevision == revision, favoritesSnapshot != nil,
+              let page = raw?["page"] as? [String: Any] else { return false }
+        if page["kind"] as? String == "favorites" { return displayedFavoritesRevision == revision }
+        guard let followPeer = followPeer else { return false }
+        return page["kind"] as? String == "device" && page["id"] as? String == followPeer
+    }
+
+    func disableFavorites() {
+        favoritesFailed = true
+        clearFavorites()
+    }
+
+    func clearFavorites() {
+        favoritesRevision = nil
+        favoritesSnapshot = nil
+    }
+}
+
+extension MdNativeCore {
+    func activateFavorites(_ id: String, value: Any?, revision: Int,
+                           dispatch: @escaping @MainActor @Sendable (String, [String: Any]) -> Void) {
+        let follow = id == "followConnect"
+        let followPeer = follow ? value as? String : nil
+        guard canActivateFavorites(revision, followPeer: followPeer), let connection = connection else { return }
+        let actionID = follow ? "connect" : id
+        var request: [String: any Sendable] = ["id": actionID]
+        switch actionID {
+        case "add":
+            guard value == nil else { return }
+        case "open", "connect":
+            guard let target = value as? String else { return }
+            request["value"] = target
+        case "menu":
+            guard let choice = value as? [String: Any], let peer = choice["peer"] as? String,
+                  let item = choice["choice"] as? Int else { return }
+            let menu: [String: any Sendable] = ["peer": peer, "choice": item]
+            request["value"] = menu
+        default: return
+        }
+        let action = request
+        connection.send("favorites_activate", revision: revision, payload: action,
+                        expecting: "page_action") { [weak self, weak connection] payload in
+            guard let self = self, let connection = connection, self.connection === connection,
+                  self.canActivateFavorites(revision, followPeer: followPeer) else { return }
+            guard let payload = payload, NSDictionary(dictionary: action).isEqual(to: payload) else {
+                self.disableFavorites()
                 self.refresh()
                 return
             }
@@ -469,12 +589,12 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         }, receive: receive)
     }
 
-    func sendAllDevicesContext(_ payload: [String: Any], revision: Int,
-                               receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
+    func sendPageContext(_ op: String, payload: [String: Any], revision: Int,
+                         receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
         let payload = Payload(values: payload)
         Self.queue.async {
             let reply = self.request({
-                let request: [String: Any] = ["op": "all_devices_context", "revision": revision,
+                let request: [String: Any] = ["op": op, "revision": revision,
                                               "payload": payload.values]
                 guard JSONSerialization.isValidJSONObject(request),
                       let input = try? JSONSerialization.data(withJSONObject: request),

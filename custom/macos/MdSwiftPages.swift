@@ -99,6 +99,8 @@ private struct MdSwiftFavoritesView: View {
     }
 
     var body: some View {
+        let native = page.favoritesActions
+        let send = native?.send ?? self.send
         GeometryReader { viewport in
             ScrollView {
                 VStack(alignment: .trailing, spacing: 10) {
@@ -114,7 +116,8 @@ private struct MdSwiftFavoritesView: View {
                             ForEach(rows) { row in
                                 let online = store.statuses[row.id] ?? store.peers[row.id]?.online ?? false
                                 MdSwiftFavoriteRow(row: row, online: online, menu: menu,
-                                                   labels: labels, connect: connect, send: send)
+                                                   labels: labels, connect: connect, send: send,
+                                                   nativeCoreRevision: native?.revision)
                                     .equatable()
                                     .background(GeometryReader { geometry in
                                         let frame = geometry.frame(in: .named(coordinateSpace))
@@ -159,11 +162,13 @@ private struct MdSwiftFavoriteRow: View, Equatable {
     let labels: [String: String]
     let connect: String
     let send: (String, Any?) -> Void
+    let nativeCoreRevision: Int?
     @State private var hovering = false
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.row == rhs.row && lhs.online == rhs.online && lhs.labels == rhs.labels &&
-            lhs.connect == rhs.connect && NSArray(array: lhs.menu).isEqual(to: rhs.menu)
+            lhs.connect == rhs.connect && lhs.nativeCoreRevision == rhs.nativeCoreRevision &&
+            NSArray(array: lhs.menu).isEqual(to: rhs.menu)
     }
 
     var body: some View {
@@ -182,7 +187,7 @@ private struct MdSwiftFavoriteRow: View, Equatable {
             .contentShape(Rectangle())
             .onTapGesture {
                 send("open", row.id)
-                MdDoubleClickFollow.arm { send("connect", row.id) }
+                MdDoubleClickFollow.arm { send(nativeCoreRevision == nil ? "connect" : "followConnect", row.id) }
             }
             mdSwiftGrey(connect, height: 22) { send("connect", row.id) }
             MdSwiftControl(make: {
