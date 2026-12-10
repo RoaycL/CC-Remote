@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod account;
 mod all_devices;
 mod assist_page;
 mod devices;
@@ -67,6 +68,11 @@ enum Event {
     AssistPageActivate {
         revision: u64,
         payload: assist_page::Action,
+    },
+    #[serde(rename = "account_context")]
+    AccountContext {
+        revision: u64,
+        payload: account::Context,
     },
 }
 
@@ -263,6 +269,10 @@ impl Controller {
                     json!({"rejected": true})
                 };
                 Ok(json!({"op": "page_action", "revision": revision, "payload": reply}))
+            }
+            Event::AccountContext { revision, payload } => {
+                let snapshot = payload.snapshot()?;
+                Ok(json!({"op": "snapshot", "revision": revision, "payload": snapshot}))
             }
         }
     }

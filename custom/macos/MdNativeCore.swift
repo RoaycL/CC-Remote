@@ -63,6 +63,9 @@ final class MdNativeCore {
     private var assistPageSnapshot: [String: Any]?
     private var displayedAssistPageRevision: Int?
     private var assistPageFailed = false
+    var ownsAssistPage: Bool { displayedAssistPageRevision != nil }
+    private var accountRevision: Int?
+    private var accountSnapshot: [String: Any]?
     private(set) var raw: [String: Any]?
 
     init(refresh: @escaping () -> Void, dispatch: @escaping (String, String, Int) -> Void) {
@@ -87,6 +90,7 @@ final class MdNativeCore {
             clearAllDevices()
             clearFavorites()
             clearAssistPage()
+            clearAccount()
             return
         }
         guard let next = Context(value) else {
@@ -99,6 +103,7 @@ final class MdNativeCore {
                 receiveAllDevices(state["nativeCoreAllDevices"], through: connection)
                 receiveFavorites(state["nativeCoreFavorites"], through: connection)
                 receiveAssistPage(state["nativeCoreAssistPage"], through: connection)
+                receiveAccount(state["nativeCoreAccount"], through: connection)
             }
         }
         if next == context { return }
@@ -170,8 +175,10 @@ final class MdNativeCore {
         var pageRevision = mergeAllDevices(into: &state)
         var favoritesRevision = mergeFavorites(into: &state)
         var assistPageRevision = mergeAssistPage(into: &state)
+        var accountRevision = mergeAccount(into: &state)
         if !apply(state) {
-            if pageRevision != nil || favoritesRevision != nil || assistPageRevision != nil {
+            if pageRevision != nil || favoritesRevision != nil ||
+                assistPageRevision != nil || accountRevision != nil {
                 if pageRevision != nil { disableAllDevices("native renderer rejected the snapshot") }
                 if favoritesRevision != nil { disableFavorites("native renderer rejected the snapshot") }
                 if assistPageRevision != nil { disableAssistPage("native renderer rejected the snapshot") }
@@ -179,6 +186,12 @@ final class MdNativeCore {
                 favoritesRevision = nil
                 assistPageRevision = nil
                 state["page"] = raw["page"]
+                if accountRevision != nil {
+                    logFallback("account", "native renderer rejected the snapshot")
+                    accountSnapshot = nil
+                    accountRevision = nil
+                    state["tools"] = raw["tools"]
+                }
                 guard apply(state) else {
                     close(fallingBack: "native shell could not render")
                     return false
@@ -200,6 +213,7 @@ final class MdNativeCore {
             logAdoption("allDevices", pageRevision)
             logAdoption("favorites", favoritesRevision)
             logAdoption("assist page", assistPageRevision)
+            logAdoption("account", accountRevision)
         }
         return true
     }
@@ -336,6 +350,7 @@ final class MdNativeCore {
         clearAllDevices()
         clearFavorites()
         clearAssistPage()
+        clearAccount()
     }
 }
 
@@ -372,12 +387,14 @@ private extension MdNativeCore {
         guard let revision = assistPageRevision, var snapshot = assistPageSnapshot,
               let page = state["page"] as? [String: Any], page["kind"] as? String == "assist" else { return nil }
         guard var device = snapshot["device"] as? [String: Any],
-              let code = (page["device"] as? [String: Any])?["code"] as? String else {
+              let code = (page["device"] as? [String: Any])?["code"] as? String,
+              page["nativeCoreAssistRevision"] as? Int == revision else {
             disableAssistPage("Dart device display missing")
             return nil
         }
         device["code"] = device["temp"] as? Bool == true ? code : ""
         snapshot["device"] = device
+        snapshot["nativeCoreAssistRevision"] = revision
         guard NSDictionary(dictionary: snapshot).isEqual(to: page) else {
             disableAssistPage("Rust snapshot differs from Dart")
             return nil
@@ -404,10 +421,11 @@ private extension MdNativeCore {
 }
 
 extension MdNativeCore {
-    var acceptsDartAssistPage: Bool {
+    func acceptsDartAssistPage(_ revision: Int) -> Bool {
         guard displayedAssistPageRevision == nil, let raw = raw, raw["on"] as? Bool == true,
-              raw["blocked"] as? Bool == false, raw["full"] == nil else { return false }
-        return (raw["page"] as? [String: Any])?["kind"] as? String == "assist"
+              raw["blocked"] as? Bool == false, raw["full"] == nil,
+              let page = raw["page"] as? [String: Any] else { return false }
+        return page["kind"] as? String == "assist" && page["nativeCoreAssistRevision"] as? Int == revision
     }
 
     func activateAssistPage(_ id: String, value: Any?, revision: Int,
@@ -443,6 +461,76 @@ extension MdNativeCore {
             event["revision"] = revision
             dispatch(event)
         }
+    }
+}
+
+private extension MdNativeCore {
+    func receiveAccount(_ value: Any?, through connection: MdNativeCoreConnection) {
+        guard let args = value as? [String: Any],
+              let revision = args["revision"] as? Int, revision > 0,
+              let payload = args["payload"] as? [String: String] else {
+            clearAccount()
+            return
+        }
+        guard revision > (accountRevision ?? 0) else { return }
+        accountRevision = revision
+        accountSnapshot = nil
+        connection.send("account_context", revision: revision, payload: payload,
+                        expecting: "snapshot") { [weak self, weak connection] payload in
+            guard let self = self, let connection = connection, self.connection === connection,
+                  self.accountRevision == revision else { return }
+            guard let payload = payload, payload["id"] as? String == "account" else { return }
+            self.accountSnapshot = payload
+            self.refresh()
+        }
+    }
+
+    func clearAccount() {
+        accountRevision = nil
+        accountSnapshot = nil
+    }
+
+    func mergeAccount(into state: inout [String: Any]) -> Int? {
+        guard let revision = accountRevision, let snapshot = accountSnapshot else { return nil }
+        guard replaceAccount(in: &state, with: snapshot) else {
+            accountSnapshot = nil
+            return nil
+        }
+        return revision
+    }
+
+    func replaceAccount(in state: inout [String: Any], with snapshot: [String: Any]) -> Bool {
+        guard var tools = state["tools"] as? [[String: Any]],
+              let tool = snapshot["tool"], let header = snapshot["header"],
+              let avatar = snapshot["avatar"], avatar is NSNull || avatar is String else { return false }
+        let indices = tools.indices.filter {
+            let id = tools[$0]["id"] as? String
+            return id == "login" || id == "account"
+        }
+        let avatarKey = avatar as? String
+        if let tool = tool as? [String: Any] {
+            guard indices.count == 1, let index = indices.first,
+                  NSDictionary(dictionary: tool).isEqual(to: tools[index]) else { return false }
+            tools[index] = tool
+        } else if !(tool is NSNull) || !indices.isEmpty {
+            return false
+        }
+        if var page = state["page"] as? [String: Any], page["kind"] as? String == "account" {
+            guard let header = header as? [String: String],
+                  let name = header["name"], name == page["name"] as? String,
+                  let handle = header["handle"], handle == page["handle"] as? String,
+                  let initial = header["initial"], initial == page["initial"] as? String,
+                  avatarKey == page["avatar"] as? String else { return false }
+            page["name"] = name
+            page["handle"] = handle
+            page["initial"] = initial
+            page["avatar"] = avatarKey
+            state["page"] = page
+        } else if !(header is NSNull) {
+            return false
+        }
+        state["tools"] = tools
+        return true
     }
 }
 

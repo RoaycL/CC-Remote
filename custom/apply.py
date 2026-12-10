@@ -5377,6 +5377,7 @@ def patch_macos_native(overlay):
     patch_macos_native_devices(overlay)
     patch_macos_native_all_devices(overlay)
     patch_macos_native_favorites(overlay)
+    patch_native_core_account(overlay)
     patch_native_core_assist_page(overlay)
     main = "flutter/lib/main.dart"
     # The main window's app (class App), not _runApp's sub-window apps.
@@ -5733,7 +5734,11 @@ def patch_native_core_assist_page(overlay):
     page = "flutter/lib/mydesk/pages/assist_page.dart"
     overlay.literal(page, "share the Assist setup sample with the Dart fallback",
                     "Map<String, Object?> mdAssistNative() {\n",
-                    "Map<String, Object?> mdAssistNative({List<MdSetupItem>? setupItems}) {\n")
+                    "Map<String, Object?> mdAssistNative({List<MdSetupItem>? setupItems, bool? service}) {\n",
+                    previous="Map<String, Object?> mdAssistNative({List<MdSetupItem>? setupItems}) {\n")
+    anchor = "          _MdAssistService.want ?? !mainGetBoolOptionSync(kOptionStopService),\n"
+    overlay.literal(page, "share the Assist service sample with the Dart fallback", anchor,
+                    "          service ?? _MdAssistService.want ?? !mainGetBoolOptionSync(kOptionStopService),\n")
     overlay.literal(page, "use the same setup rows for the Assist fallback",
                     "      for (final item in MdSetupState.instance.items())\n",
                     "      for (final item in setupItems ?? MdSetupState.instance.items())\n")
@@ -5750,9 +5755,6 @@ def patch_native_core_assist_page(overlay):
                   begin, end)
 
     home = "flutter/lib/mydesk/home_shell.dart"
-    anchor = "import 'dart:async';\n"
-    overlay.literal(home, "encode Assist inputs for revision comparison", anchor,
-                    anchor + "import 'dart:convert' show jsonEncode;\n")
     anchor = "import 'pages/assist_page.dart' show mdAssistNative, mdAssistNativeEvent;\n"
     overlay.literal(home, "native Assist input producer", anchor,
                     "import 'pages/assist_page.dart'\n"
@@ -5770,10 +5772,12 @@ def patch_native_core_assist_page(overlay):
                     "    if (context == null || !_showsNativeAssistPage) {\n"
                     "      _nativeCoreAssistPage?.clear();\n"
                     "    }\n" + anchor)
-    anchor = "      'hideFlutter': _hideFlutter(routes, native: native),\n"
-    overlay.literal(home, "report the opted-in Assist page context", anchor,
-                    "      if (nativeCore != null && native && current.page == MdNav.assist)\n"
-                    "        'nativeCoreAssistPage': _nativeCoreAssistPage?.report,\n" + anchor)
+    anchor = "        ..._nativeAllDevicesReport(current.page),\n"
+    hide_flutter = "      'hideFlutter': _hideFlutter(routes, native: native),\n"
+    assist_entry = ("      if (nativeCore != null && native && current.page == MdNav.assist)\n"
+                    "        'nativeCoreAssistPage': _nativeCoreAssistPage?.report,\n")
+    overlay.literal(home, "report the opted-in Assist page context", anchor + hide_flutter,
+                    anchor + assist_entry + hide_flutter)
     anchor = "      case MdNav.assist:\n        return mdAssistNative();\n"
     overlay.literal(home, "sample Assist inputs and fallback together", anchor,
                     "      case MdNav.assist:\n"
@@ -5784,9 +5788,181 @@ def patch_native_core_assist_page(overlay):
     anchor = "      case 'page' when mdHomePage(shellNav).page == MdNav.assist:\n"
     overlay.literal(home, "dispatch Assist actions to the existing Dart handlers", anchor,
                     "      case 'nativeCoreAssistPageAction':\n"
+                    "      case 'nativeCoreAssistPageFallback':\n"
                     "        await _onNativeAssistPageAction(id, value);\n"
-                    "      case 'nativeCoreAssistPageFallback' when _acceptsNativeAssistEvent:\n"
-                    + anchor)
+                    + anchor,
+                    previous=("      case 'nativeCoreAssistPageAction':\n"
+                              "        await _onNativeAssistPageAction(id, value);\n"
+                              "      case 'nativeCoreAssistPageFallback' when _acceptsNativeAssistEvent:\n"
+                              + anchor))
+
+
+def patch_native_core_account(overlay):
+    home = "flutter/lib/mydesk/home_shell.dart"
+    begin, end = "// MYDESK_NATIVE_ACCOUNT_BEGIN", "// MYDESK_NATIVE_ACCOUNT_END"
+    helpers = (ROOT / "custom/native_core/home_shell_native_account.dart").read_text()
+    overlay.block(home, "native account context helper",
+                  "mixin MdHomeShell<T extends StatefulWidget> on State<T> {",
+                  f"{begin}\n{helpers}{end}\n", begin, end)
+    anchor = "import 'dart:async';\n"
+    overlay.literal(home, "native Assist revisions and account avatar fingerprint", anchor,
+                    anchor + "import 'dart:convert' show jsonEncode, utf8;\n",
+                    previous=(anchor + "import 'dart:convert' show utf8;\n",
+                              anchor + "import 'dart:convert' show jsonEncode;\n"))
+    anchor = "import 'package:flutter/foundation.dart' show listEquals, mapEquals;\n"
+    overlay.literal(home, "native account SHA-256", anchor,
+                    "import 'package:crypto/crypto.dart' show sha256;\n" + anchor)
+    anchor = "  _MdNativeCoreFavorites? _nativeCoreFavorites;\n"
+    overlay.literal(home, "native account context tracker", anchor,
+                    anchor + "  _MdNativeCoreAccount? _nativeCoreAccount;\n")
+    anchor = "      MdShell.onEvent = _onEvent;\n"
+    overlay.literal(home, "listen for completed native account cache writes", anchor,
+                    "      if (_nativeCoreOptIn == true) {\n"
+                    "        platformFFI.registerEventHandler(_MdNativeCoreAccount.changeEvent,\n"
+                    "            _MdNativeCoreAccount.listener, (_) async {\n"
+                    "          _nativeCoreAccount?.clear();\n"
+                    "          shellChanged();\n"
+                    "        });\n"
+                    "      }\n" + anchor)
+    anchor = "    if (_subs.isEmpty) return;\n"
+    overlay.literal(home, "remove the native account cache listener", anchor,
+                    anchor + "    if (_nativeCoreOptIn == true) {\n"
+                    "      platformFFI.unregisterEventHandler(\n"
+                    "          _MdNativeCoreAccount.changeEvent, _MdNativeCoreAccount.listener);\n"
+                    "    }\n")
+    anchor = "    if (_nativeCoreOptIn == true) _trackNativeCoreContext(nativeCore);\n"
+    overlay.literal(home, "clear native account context when ineligible", anchor,
+                    anchor + "    if (nativeCore == null) _nativeCoreAccount?.clear();\n")
+    anchor = ("    final native = shellNativePage(shellNav) && !shellFullWindow;\n"
+              "    if (shellOn) _showNative(native ? mdHomePage(shellNav).page : null);\n")
+    overlay.literal(home, "leave the native account page as soon as the token clears", anchor,
+                    "    final hasAccountToken = _nativeCoreOptIn != true || _MdNativeCoreAccount.hasToken;\n"
+                    "    final nav = _nativeShellNav(hasAccountToken: hasAccountToken);\n"
+                    "    final native = shellNativePage(nav) && !shellFullWindow;\n"
+                    "    if (shellOn) _showNative(native ? mdHomePage(nav).page : null);\n",
+                    previous=("    final hasAccountToken = _nativeCoreOptIn != true || _MdNativeCoreAccount.hasToken;\n"
+                              "    final nav = !hasAccountToken && shellNav.nav == MdNav.account\n"
+                              "        ? const MdNavState(MdNav.assist)\n"
+                              "        : shellNav;\n"
+                              "    final native = shellNativePage(nav) && !shellFullWindow;\n"
+                              "    if (shellOn) _showNative(native ? mdHomePage(nav).page : null);\n"))
+    anchor = "        'full': MdIncomingState.instance.nativePage(),\n"
+    overlay.literal(home, "refresh the visible Windows toolbar on account reset", anchor,
+                    anchor + "        if (isWindows && !hasAccountToken)\n"
+                    "          'tools': _tools(hasAccountToken: false),\n")
+    anchor = "    final current = mdHomePage(shellNav);\n    final peer = current.peer;\n"
+    overlay.literal(home, "report the signed-out page and title", anchor,
+                    "    final current = mdHomePage(nav);\n    final peer = current.peer;\n")
+    anchor = "    if (isWindows) {\n      final user = gFFI.userModel;\n"
+    overlay.literal(home, "use unkeyed avatar images only for the legacy toolbar", anchor,
+                    "    if (isWindows && _nativeCoreOptIn != true) {\n"
+                    "      final user = gFFI.userModel;\n")
+    anchor = "    final reload = MdServiceReload.instance;\n"
+    overlay.literal(home, "reuse the Dart page for account lookup state",
+                    anchor + "    MdShell.update({\n",
+                    anchor + "    final user = gFFI.userModel;\n"
+                    "    final toolAvatar = _nativeCoreOptIn == true && hasAccountToken &&\n"
+                    "            user.userName.value.trim().isNotEmpty && !bind.isDisableAccount()\n"
+                    "        ? _MdNativeCoreAccount.avatarKey(user.avatar.value)\n"
+                    "        : null;\n"
+                    "    final report = <String, Object?>{\n",
+                    previous=anchor + "    final report = <String, Object?>{\n")
+    anchor = "      'tools': _tools(),\n"
+    overlay.literal(home, "use the current account tool and avatar in the fallback", anchor,
+                    "      'tools': _tools(hasAccountToken: hasAccountToken, avatar: toolAvatar),\n")
+    anchor = "      'hideFlutter': _hideFlutter(routes, native: native),\n"
+    overlay.literal(home, "report native account context", anchor + "    });\n",
+                    anchor + "    };\n"
+                    "    if (nativeCore != null) {\n"
+                    "      report.addAll((_nativeCoreAccount ??= _MdNativeCoreAccount())\n"
+                    "          .report(report['page'] as Map<String, Object?>?,\n"
+                    "              hasToken: hasAccountToken, toolAvatar: toolAvatar));\n"
+                    "    }\n"
+                    "    MdShell.update(report);\n",
+                    previous=anchor + "    };\n"
+                    "    if (nativeCore != null) {\n"
+                    "      report.addAll((_nativeCoreAccount ??= _MdNativeCoreAccount())\n"
+                    "          .report(report['page'] as Map<String, Object?>?));\n"
+                    "    }\n"
+                    "    MdShell.update(report);\n")
+    anchor = ("  List<Map<String, Object>> _tools() {\n"
+              "    final user = gFFI.userModel;\n"
+              "    final username = user.userName.value.trim();\n")
+    overlay.literal(home, "project the opt-in account tool against the token state", anchor,
+                    "  List<Map<String, Object>> _tools({bool hasAccountToken = true, String? avatar}) {\n"
+                    "    final user = gFFI.userModel;\n"
+                    "    final username = hasAccountToken ? user.userName.value.trim() : '';\n")
+    anchor = "                'tooltip': user.accountLabelWithHandle,\n"
+    overlay.literal(home, "require an exact image key for the opt-in account tool", anchor,
+                    anchor + "                if (_nativeCoreOptIn == true) 'avatar': avatar ?? '',\n")
+    anchor = "              gFFI.userModel.userName.value, MdDevices.instance.accountPeers),\n"
+    overlay.literal(home, "require an exact image key for the opt-in account page", anchor,
+                    anchor + "          if (_nativeCoreOptIn == true) 'nativeCoreAccount': true,\n")
+    anchor = 'pub const OPTION_THEME: &str = "theme";'
+    overlay.literal("libs/base/src/config/keys.rs", "Account cache option keys", anchor,
+                    'pub const OPTION_ACCESS_TOKEN: &str = "access_token";\n'
+                    'pub const OPTION_USER_INFO: &str = "user_info";\n' + anchor)
+    anchor = "    pub fn get_flutter_option(k: &str) -> String {\n"
+    overlay.literal(CONFIG, "Read a local option only while its prerequisite is set", anchor,
+                    "    pub fn get_option_if_set(k: &str, required: &str) -> Option<String> {\n"
+                    "        let config = LOCAL_CONFIG.read().unwrap();\n"
+                    "        let overwrite = OVERWRITE_LOCAL_SETTINGS.read().unwrap();\n"
+                    "        let defaults = DEFAULT_LOCAL_SETTINGS.read().unwrap();\n"
+                    "        let get = |key| {\n"
+                    "            overwrite\n"
+                    "                .get(key)\n"
+                    "                .or_else(|| config.options.get(key))\n"
+                    "                .or_else(|| defaults.get(key))\n"
+                    "        };\n"
+                    "        if get(required).is_some_and(|value| !value.is_empty()) {\n"
+                    "            get(k).cloned()\n"
+                    "        } else {\n"
+                    "            None\n"
+                    "        }\n"
+                    "    }\n\n" + anchor)
+    desktop = 'any(target_os = "macos", target_os = "windows")'
+    path = "src/flutter_ffi.rs"
+    anchor = "    set_local_option(key, value.clone());\n    let is_render_target ="
+    overlay.literal(path, "notify the shell after Dart account cache writes", anchor,
+                    f"    #[cfg({desktop})]\n"
+                    "    let account_cache_key =\n"
+                    "        key == keys::OPTION_ACCESS_TOKEN || key == keys::OPTION_USER_INFO;\n"
+                    "    set_local_option(key, value.clone());\n"
+                    f"    #[cfg({desktop})]\n"
+                    "    if account_cache_key {\n"
+                    "        notify_native_core_account_changed();\n"
+                    "    }\n"
+                    "    let is_render_target =")
+    anchor = "pub fn main_set_local_option(key: String, value: String) {\n"
+    overlay.literal(path, "notify the opted-in Dart shell without cache contents", anchor,
+                    f"#[cfg({desktop})]\n"
+                    "pub(crate) fn notify_native_core_account_changed() {\n"
+                    '    if LocalConfig::get_option(keys::OPTION_MD_NATIVE_CORE) == "Y" {\n'
+                    "        let _ = flutter::push_global_event(\n"
+                    "            flutter::APP_TYPE_MAIN,\n"
+                    '            r#"{"name":"md_native_core_account_changed"}"#.to_owned(),\n'
+                    "        );\n"
+                    "    }\n"
+                    "}\n\n" + anchor)
+    anchor = '    if let Some(args) = key.strip_prefix("resolve-api-server:") {\n'
+    overlay.literal(path, "expose account token presence to the opted-in Dart shell", anchor,
+                    f"    #[cfg({desktop})]\n"
+                    '    if key == "md-native-core:has-account-token" {\n'
+                    "        return SyncReturn(\n"
+                    "            (!LocalConfig::get_option(keys::OPTION_ACCESS_TOKEN).is_empty()).to_string(),\n"
+                    "        );\n"
+                    "    }\n" + anchor)
+    anchor = "                    session.auth_body = Some(auth_body);\n                    return;\n"
+    overlay.literal("src/hbbs_http/account.rs", "notify the shell after OIDC account cache writes", anchor,
+                    f'                    #[cfg(all(feature = "flutter", {desktop}))]\n'
+                    '                    let cached_account = remember_me && auth_body.r#type == "access_token";\n'
+                    "                    session.auth_body = Some(auth_body);\n"
+                    f'                    #[cfg(all(feature = "flutter", {desktop}))]\n'
+                    "                    if cached_account {\n"
+                    "                        drop(session);\n"
+                    "                        crate::flutter_ffi::notify_native_core_account_changed();\n"
+                    "                    }\n"
+                    "                    return;\n")
 
 
 def patch_wallpaper(overlay):

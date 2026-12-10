@@ -190,6 +190,7 @@ final class MdShellController: NSViewController {
                 guard let cg = cg else { return }
                 if let old = self.images[name] { self.blurred[old.key] = nil }
                 self.images[name] = (key, NSImage(cgImage: cg, size: .zero))
+                if name == "avatar" { self.bar.avatarDidLoad(key) }
                 (self.page as? MdScrollPage)?.imageDidLoad(key)
                 if #available(macOS 11, *) { (self.page as? MdSwiftPage)?.imageDidLoad(key) }
             }
@@ -390,6 +391,7 @@ final class MdShellController: NSViewController {
         let enable = state["on"] as? Bool == true
         updateToolbar(enabled: enable)
         let cover = enable ? state["full"] as? [String: Any] : nil
+        if nativeCore != nil, cover != nil { (page as? MdAssistPage)?.clearCode() }
         let incoming = (cover?["kind"] as? String == "incoming") ? cover : nil
         let fullPage = incoming == nil ? cover : nil
         let wasFull = full
@@ -430,7 +432,6 @@ final class MdShellController: NSViewController {
         bar.dimLayer(dialogFull ? 0 : dim)
         if let incoming = incoming {
             if wasFull { _ = setPage(nil) }
-            if nativeCore != nil { (page as? MdAssistPage)?.clearCode() }
             showIncoming(incoming, opening: incomingChanged, modalChanged: modalChanged)
         } else if !setPage(fullPage ?? (enable ? state["page"] as? [String: Any] : nil)) {
             apply([:])
@@ -682,15 +683,21 @@ final class MdShellController: NSViewController {
             if let apply = apply { apply() } else { send("page", id, value) }
             return
         }
-        guard page === source, canNavigateNativeCore else { return }
-        if let revision = revision {
+        guard page === source, canNavigateNativeCore, let revision = revision else { return }
+        if core.ownsAssistPage {
             core.activateAssistPage(id, value: value, revision: revision) { [weak self, weak source] event in
                 guard let self = self, let source = source, self.page === source,
                       self.canNavigateNativeCore else { return }
                 if let apply = apply { apply() } else { self.send("nativeCoreAssistPageAction", id, event) }
             }
-        } else if core.acceptsDartAssistPage {
-            if let apply = apply { apply() } else { send("nativeCoreAssistPageFallback", id, value) }
+        } else if core.acceptsDartAssistPage(revision) {
+            if let apply = apply {
+                apply()
+            } else {
+                var event: [String: Any] = ["revision": revision]
+                if let value = value { event["value"] = value }
+                send("nativeCoreAssistPageFallback", id, event)
+            }
         }
     }
 
@@ -1160,6 +1167,8 @@ private final class MdShellBar: MdDimmable {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    func avatarDidLoad(_ key: String) { cluster.avatarDidLoad(key) }
+
     func update(_ bar: [String: Any], tools: [[String: Any]]) {
         let status = bar["status"] as? String
         let statusText = bar["statusText"] as? String ?? ""
@@ -1332,11 +1341,33 @@ private final class MdToolCluster: NSView {
             let button = buttons[index]
             button.image = MdShellStyle.symbol(item["symbol"] as? String ?? "circle", 15,
                                                fallback: item["fallback"] as? String)
+            if let image = shell?.image(item["avatar"] as? String) {
+                button.image = Self.avatarIcon(image)
+            }
             button.contentTintColor = MdShellStyle.textSecondary
             button.toolTip = item["tooltip"] as? String
             setBadge(on: button, item["badge"] as? Bool == true)
         }
         needsLayout = true
+    }
+
+    func avatarDidLoad(_ key: String) {
+        for (index, item) in items.enumerated() where item["avatar"] as? String == key {
+            guard let image = shell?.image(key) else { return }
+            buttons[index].image = Self.avatarIcon(image)
+        }
+    }
+
+    private static func avatarIcon(_ image: NSImage) -> NSImage {
+        NSImage(size: NSSize(width: 22, height: 22), flipped: false) { rect in
+            let scale = max(rect.width / image.size.width, rect.height / image.size.height)
+            let width = image.size.width * scale
+            let height = image.size.height * scale
+            NSBezierPath(ovalIn: rect).addClip()
+            image.draw(in: NSRect(x: rect.midX - width / 2, y: rect.midY - height / 2,
+                                  width: width, height: height))
+            return true
+        }
     }
 
     override func layout() {
@@ -3009,11 +3040,12 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     private var partnerId: String { partnerField.stringValue.replacingOccurrences(of: " ", with: "") }
 
     func clearCode() {
-        guard var state = state, var device = state["device"] as? [String: Any],
-              let code = device["code"] as? String, !code.isEmpty else { return }
-        device["code"] = ""
-        state["device"] = device
-        update(state)
+        if var state = state, var device = state["device"] as? [String: Any],
+           let code = device["code"] as? String, !code.isEmpty {
+            device["code"] = ""
+            state["device"] = device
+            update(state)
+        }
         if rebuildAfterEditing {
             rebuildAfterEditing = false
             super.rebuild()
@@ -3046,7 +3078,7 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     }
 
     override func build(_ state: [String: Any], width: CGFloat) -> CGFloat {
-        renderedRevision = state["nativeCoreRevision"] as? Int
+        renderedRevision = state["nativeCoreAssistRevision"] as? Int
         let cardWidth = min(680, width - 80)
         let left = floor((width - cardWidth) / 2)
         var y: CGFloat = 28
@@ -3265,15 +3297,18 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     }
 
     @objc private func serviceToggled(_ sender: NSControl) {
+        let revision = sender.tag == 0 ? nil : sender.tag
         let on: Bool
         if #available(macOS 10.15, *), let toggle = sender as? NSSwitch {
             on = toggle.state == .on
+            if revision != nil { toggle.state = on ? .off : .on }
         } else if let toggle = sender as? NSButton {
             on = toggle.state == .on
+            if revision != nil { toggle.state = on ? .off : .on }
         } else {
             return
         }
-        sendAction("service", on, revision: sender.tag == 0 ? nil : sender.tag)
+        sendAction("service", on, revision: revision)
     }
 
     private func partnerCard(_ partner: [String: Any], width: CGFloat) -> NSView {

@@ -22,19 +22,41 @@ class _MdNativeCoreAssistPage {
     return inputs == null ? null : {'revision': _revision, 'payload': inputs};
   }
 
+  int get revision => _revision;
+
   bool accepts(Object? revision, Map<String, Object?> live) =>
       revision is int && revision == _revision && _encoded == jsonEncode(live);
 }
 
 extension<T extends StatefulWidget> on MdHomeShell<T> {
-  bool get _showsNativeAssistPage =>
-      shellNativePage(shellNav) && mdHomePage(shellNav).page == MdNav.assist;
+  MdNavState _nativeShellNav({bool? hasAccountToken}) {
+    final nav = shellNav;
+    if (nav.nav == MdNav.account &&
+        MdHomeShell._nativeCoreOptIn == true &&
+        !(hasAccountToken ?? _MdNativeCoreAccount.hasToken)) {
+      return const MdNavState(MdNav.assist);
+    }
+    return nav;
+  }
+
+  bool get _showsNativeAssistPage {
+    final nav = _nativeShellNav();
+    return shellNativePage(nav) && mdHomePage(nav).page == MdNav.assist;
+  }
 
   Map<String, Object?> _nativeAssistPage() {
     final setup = MdSetupState.instance.items();
-    (_nativeCoreAssistPage ??= _MdNativeCoreAssistPage())
-        .track(mdAssistNativeInputs(setup));
-    return mdAssistNative(setupItems: setup);
+    final inputs = mdAssistNativeInputs(setup);
+    final tracker = _nativeCoreAssistPage ??= _MdNativeCoreAssistPage();
+    tracker.track(inputs);
+    return {
+      ...mdAssistNative(
+        setupItems: setup,
+        service: (inputs['serviceRequested'] as bool?) ??
+            !(inputs['serviceStopped'] as bool),
+      ),
+      'nativeCoreAssistRevision': tracker.revision,
+    };
   }
 
   bool get _acceptsNativeAssistEvent =>

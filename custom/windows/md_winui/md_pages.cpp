@@ -1871,26 +1871,41 @@ MUX::UIElement BuildDevicePage(const MdJsonValue& page,
 
 struct AssistPageActions {
   int64_t revision;
+  bool rust;
   uint64_t generation = g_pages.generation;
+
+  explicit AssistPageActions(const MdJsonValue& page)
+      : revision(page.GetInt("nativeCoreAssistRevision")),
+        rust(page.GetInt("nativeCoreRevision") > 0) {}
 
   bool Current() const {
     return !HasNativeCore() ||
-           (generation == g_pages.generation && !g_pages.incoming_expanded &&
+           (revision > 0 && generation == g_pages.generation &&
+            !g_pages.incoming_expanded &&
             !IsShellBlocked() && IsWindow(GetHostHwnd()));
   }
 
   void Send(std::string_view id, MdJsonValue value = {}) const {
     if (!Current()) return;
-    if (revision) {
+    if (rust) {
       SendNativeCoreAssistAction(revision, id, std::move(value));
       return;
     }
-    const auto type = HasNativeCore() ? "nativeCoreAssistPageFallback" : "page";
+    if (revision > 0) {
+      MdJsonValue event;
+      event.type = MdJsonValue::Type::kObject;
+      auto& marker = event.object_val["revision"];
+      marker.type = MdJsonValue::Type::kInt;
+      marker.int_val = revision;
+      if (!value.IsNull()) event.object_val["value"] = std::move(value);
+      EmitShellEventRawValue("nativeCoreAssistPageFallback", id, MdJsonStringify(event));
+      return;
+    }
     if (value.IsNull()) {
       const std::string action(id);
-      EmitShellEvent(type, &action);
+      EmitShellEvent("page", &action);
     } else {
-      EmitShellEventRawValue(type, id, MdJsonStringify(value));
+      EmitShellEventRawValue("page", id, MdJsonStringify(value));
     }
   }
 
@@ -1917,7 +1932,7 @@ struct AssistPageActions {
 
   void ToggleCode(std::function<void()> apply) const {
     if (!Current()) return;
-    if (revision) {
+    if (rust) {
       SendNativeCoreAssistAction(revision, "toggleCode", {}, std::move(apply));
     } else {
       apply();
@@ -1959,8 +1974,7 @@ MUXC::Border MakeAssistCard(MUX::Thickness padding, double bottom_margin) {
 }
 
 MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
-  const AssistPageActions actions{
-      HasNativeCore() ? page.GetInt("nativeCoreRevision") : 0};
+  const AssistPageActions actions(page);
   MUXC::Grid wrapper;
   wrapper.Padding(MUX::Thickness{40, 28, 40, 28});
 
@@ -2057,12 +2071,18 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
     sw.MinWidth(0.0);
     sw.Padding(MUX::Thickness{0, 0, 0, 0});
     sw.VerticalAlignment(MUX::VerticalAlignment::Center);
-    sw.IsOn(dev->GetBool("service", true));
-    sw.Toggled([actions](winrt::Windows::Foundation::IInspectable const& sender,
-                  MUX::RoutedEventArgs const&) {
-      if (auto ts = sender.try_as<MUXC::ToggleSwitch>()) {
-        actions.Send("service", ts.IsOn());
+    const bool service = dev->GetBool("service", true);
+    sw.IsOn(service);
+    sw.Toggled([actions, service](winrt::Windows::Foundation::IInspectable const& sender,
+                                  MUX::RoutedEventArgs const&) {
+      auto ts = sender.try_as<MUXC::ToggleSwitch>();
+      if (!ts) return;
+      const bool requested = ts.IsOn();
+      if (actions.revision > 0) {
+        if (requested == service) return;
+        ts.IsOn(service);
       }
+      actions.Send("service", requested);
     });
     allow_row.Children().Append(sw);
     MUXC::Grid::SetColumn(allow_row, 1);
@@ -2182,26 +2202,35 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
       auto weak_code = winrt::make_weak(code_tb);
       auto weak_eye_icon = winrt::make_weak(eye_icon);
       auto weak_eye = winrt::make_weak(eye_btn);
-      eye_btn.Click([actions, weak_code, weak_eye_icon, weak_eye, show_tip, hide_tip](
-                        winrt::Windows::Foundation::IInspectable const&,
-                        MUX::RoutedEventArgs const&) {
-        actions.ToggleCode([actions, weak_code, weak_eye_icon, weak_eye, show_tip, hide_tip] {
-          if (!actions.Current()) return;
-          const auto* device = g_pages.last_page.Find("device");
-          if (!device) return;
-          g_pages.assist_show_code = !g_pages.assist_show_code;
-          if (auto tb = weak_code.get()) {
-            FillCodeCells(tb, device->GetString("code"), g_pages.assist_show_code);
-          }
-          if (auto ic = weak_eye_icon.get()) {
-            ic.Glyph(
-                MdMapSfSymbol(g_pages.assist_show_code ? "eye" : "eye.slash"));
-          }
-          if (auto b = weak_eye.get()) {
-            SetTooltipIfNonEmpty(b, g_pages.assist_show_code ? hide_tip : show_tip);
-          }
+      auto repaint = [weak_code, weak_eye_icon, weak_eye, show_tip, hide_tip](
+                         const std::string& code) {
+        g_pages.assist_show_code = !g_pages.assist_show_code;
+        if (auto tb = weak_code.get()) {
+          FillCodeCells(tb, code, g_pages.assist_show_code);
+        }
+        if (auto ic = weak_eye_icon.get()) {
+          ic.Glyph(MdMapSfSymbol(g_pages.assist_show_code ? "eye" : "eye.slash"));
+        }
+        if (auto b = weak_eye.get()) {
+          SetTooltipIfNonEmpty(b, g_pages.assist_show_code ? hide_tip : show_tip);
+        }
+      };
+      if (HasNativeCore()) {
+        eye_btn.Click([actions, repaint](winrt::Windows::Foundation::IInspectable const&,
+                                        MUX::RoutedEventArgs const&) {
+          actions.ToggleCode([actions, repaint] {
+            if (!actions.Current()) return;
+            if (const auto* device = g_pages.last_page.Find("device")) {
+              repaint(device->GetString("code"));
+            }
+          });
         });
-      });
+      } else {
+        eye_btn.Click([repaint, raw_code](winrt::Windows::Foundation::IInspectable const&,
+                                         MUX::RoutedEventArgs const&) {
+          repaint(raw_code);
+        });
+      }
       val_row.Children().Append(eye_btn);
 
       MUXC::Button gear_btn;
@@ -2323,8 +2352,7 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
              MUXI::KeyRoutedEventArgs const& e) {
             if (e.Key() == winrt::Windows::System::VirtualKey::Enter) {
               e.Handled(true);
-              SubmitAssistPartnerConnect({
-                  HasNativeCore() ? g_pages.last_page.GetInt("nativeCoreRevision") : 0});
+              SubmitAssistPartnerConnect(AssistPageActions(g_pages.last_page));
             }
           });
       g_pages.assist_partner_box = tb;
@@ -2392,7 +2420,7 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
   bool busy = page.GetBool("busy", false);
   std::string avatar_key = page.GetString("avatar");
   auto avatar_bmp = FindCachedImage(avatar_key);
-  if (!avatar_bmp && !avatar_key.empty()) {
+  if (!avatar_bmp && !avatar_key.empty() && !page.GetBool("nativeCoreAccount")) {
     avatar_bmp = FindCachedImage("avatar");
   }
 
