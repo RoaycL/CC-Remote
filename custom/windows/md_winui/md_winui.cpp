@@ -312,20 +312,30 @@ int GuardShellLayout(const Layout& layout) {
   });
 }
 
-void QueueWindowReady() {
+bool WindowReady(HWND session_owner) {
+  if (session_owner) {
+    return !g_state.host_hwnd && IsSessionWindowRegistered(session_owner) &&
+           IsWindowVisible(session_owner);
+  }
+  return g_state.shell_on && IsWindowVisible(g_state.host_hwnd) &&
+         (g_state.sidebar_layout.visible || g_state.topbar_layout.visible ||
+          g_state.page_layout.visible);
+}
+
+void QueueWindowReady(HWND session_owner = nullptr) {
   if (g_state.startup_marker == INVALID_HANDLE_VALUE ||
-      g_state.shell_failed || g_state.startup_ready_queued || !g_state.shell_on ||
-      !(g_state.sidebar_layout.visible || g_state.topbar_layout.visible ||
-        g_state.page_layout.visible)) {
+      g_state.shell_failed || g_state.startup_ready_queued ||
+      !WindowReady(session_owner)) {
     return;
   }
   // Give WinUI a dispatcher turn for work deferred by the first visible layout.
   g_state.startup_ready_queued = true;
   if (!g_state.dispatcher_queue.TryEnqueue(
-          MUD::DispatcherQueuePriority::Low, [lifetime = g_state.lifetime] {
+          MUD::DispatcherQueuePriority::Low, [lifetime = g_state.lifetime, session_owner] {
             if (!lifetime->load()) return;
             g_state.startup_ready_queued = false;
-            if (!g_state.shell_failed && g_state.startup_marker != INVALID_HANDLE_VALUE) {
+            if (!g_state.shell_failed && g_state.startup_marker != INVALID_HANDLE_VALUE &&
+                WindowReady(session_owner)) {
               ClearStartupMarker();
               LogDebug("Native window ready.");
             }
@@ -2897,6 +2907,8 @@ static int InitializeWinui() {
     g_state.xaml_manager = MUXH::WindowsXamlManager::InitializeForCurrentThread();
     auto app = MUX::Application::Current();
     if (!app || !g_state.xaml_manager) winrt::throw_hresult(E_FAIL);
+    step = "Application.XamlMetadataProvider";
+    (void)app.as<MUXM::IXamlMetadataProvider>();
     step = "Application.UnhandledException registration";
     g_state.unhandled_exception_revoker = app.UnhandledException(
         winrt::auto_revoke, [](auto const&, MUX::UnhandledExceptionEventArgs const& args) noexcept {
@@ -2910,6 +2922,9 @@ static int InitializeWinui() {
             FailShell("Application.UnhandledException handler failed", E_FAIL);
           }
         });
+    // AcrylicBrush is a WinRT class used in the compiled framework theme.
+    step = "AcrylicBrush activation factory";
+    (void)winrt::get_activation_factory<MUXMedia::AcrylicBrush>();
     // Setting this before WindowsXamlManager exists crashes inside
     // Microsoft.UI.Xaml.dll on some builds (26300). Every root also sets
     // ElementTheme::Light, so a refusal here is harmless.
@@ -2924,6 +2939,7 @@ static int InitializeWinui() {
       LogDebug(buf);
     }
     step = "XamlControlsResources";
+    LogDebug("Loading XamlControlsResources.");
     app.Resources().MergedDictionaries().Append(MUXC::XamlControlsResources());
     step = "resources";
     app.Resources().Insert(winrt::box_value(L"ContentControlThemeFontFamily"),
@@ -3371,7 +3387,6 @@ static char* CallWinui(std::string_view name, const char* json_args) {
         if (state.GetBool("layoutFailed", false)) {
           DeactivateNativeCore();
           OnMainShellDeactivated(true);
-          ClearStartupMarker();
         }
         return nullptr;
       }
@@ -3555,7 +3570,6 @@ static char* CallWinui(std::string_view name, const char* json_args) {
         return AllocUtf8("{\"ok\":false,\"error\":\"invalid_hwnd\"}");
       }
       g_state.session_windows.insert(owner);
-      if (!g_state.host_hwnd) ClearStartupMarker();
       return AllocUtf8("{\"ok\":true}");
     }
 
@@ -3618,6 +3632,7 @@ static char* CallWinui(std::string_view name, const char* json_args) {
               static_cast<int>(args.GetInt("w", 0)),
               static_cast<int>(args.GetInt("h", 0)),
               args.GetBool("maximized", false));
+          if (laid_out) QueueWindowReady(owner);
           return AllocUtf8(laid_out ? "{\"ok\":true}" : "{\"ok\":false}");
         }
       }
@@ -3820,6 +3835,7 @@ static char* CallWinui(std::string_view name, const char* json_args) {
               static_cast<int>(args.GetInt("h", 0)),
               args.GetBool("titleOnly", false),
               args.GetBool("maximized", false));
+          if (laid_out) QueueWindowReady(owner);
           return AllocUtf8(laid_out ? "{\"ok\":true}" : "{\"ok\":false}");
         }
       }
@@ -4253,7 +4269,11 @@ static int ShutdownWinui() {
 MD_WINUI_API void md_winui_shutdown(void) {
   g_state.shell_step = "WinUI shutdown";
   GuardWinuiSeh(ShutdownWinui);
-  ClearStartupMarker();
+  // An unfinished startup leaves the marker for the next launch.
+  if (HANDLE marker = std::exchange(g_state.startup_marker, INVALID_HANDLE_VALUE);
+      marker != INVALID_HANDLE_VALUE) {
+    CloseHandle(marker);
+  }
 }
 
 }  // extern "C"

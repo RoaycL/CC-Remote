@@ -12,6 +12,7 @@ from zipfile import ZipFile
 PROJECT_DIR = Path(__file__).resolve().parent
 RUNTIME_DLLS = (
     "Microsoft.UI.Xaml.dll",
+    "Microsoft.UI.Xaml.Controls.dll",
     "Microsoft.UI.Windowing.Core.dll",
     "Microsoft.WindowsAppRuntime.dll",
     "MRM.dll",
@@ -118,8 +119,14 @@ def candidates(entry: ET.Element) -> set:
     }
 
 
+def verify_framework_file(archive: ZipFile, entry: str, staged: Path) -> None:
+    with archive.open(entry) as source, staged.open("rb") as copy:
+        if file_digest(source, "sha256").digest() != file_digest(copy, "sha256").digest():
+            raise ValueError(f"{staged} differs from {archive.filename}/{entry}")
+
+
 def verify_pri(framework: ET.Element, merged: ET.Element,
-               markup: dict[str, str], output: Path) -> None:
+               markup: dict[str, str], output: Path, archive: ZipFile) -> None:
     name = primary_map(framework)
     if primary_map(merged) != name:
         raise ValueError(f"Merged PRI changed the WinUI resource map {name}")
@@ -137,10 +144,15 @@ def verify_pri(framework: ET.Element, merged: ET.Element,
                 xbf_paths.add(value.replace("\\", "/"))
     if not xbf_paths:
         raise ValueError("No framework XBF paths in the Windows App SDK PRI")
+    files = {name.lower(): name for name in archive.namelist()}
     for path in sorted(xbf_paths):
         file = output / path
         if not file.is_file() or not file.stat().st_size:
             raise ValueError(f"Missing or empty framework XBF: {path}")
+        entry = files.get(path.lower())
+        if entry is None:
+            raise ValueError(f"{path} is missing from {archive.filename}")
+        verify_framework_file(archive, entry, file)
     for key, value in markup.items():
         uri = f"ms-resource://{name}/md_winui/{key}".lower()
         if uri not in staged or not any(
@@ -163,21 +175,18 @@ def main(mode: str, dll: str, platform: str) -> None:
     package = (stage_resources(sdk, output, platform) if mode == "build"
                else framework_package(sdk, platform))
     markup = shell_markup()
-    with TemporaryDirectory(prefix="md-winui-pri-") as temporary:
+    with TemporaryDirectory(prefix="md-winui-pri-") as temporary, ZipFile(package) as archive:
         work = Path(temporary)
-        with ZipFile(package) as archive:
-            files = {name.lower(): name for name in archive.namelist()}
-            for name in RUNTIME_DLLS:
-                with archive.open(files[name.lower()]) as source, (output / name).open("rb") as staged:
-                    if file_digest(source, "sha256").digest() != file_digest(staged, "sha256").digest():
-                        raise ValueError(f"{name} differs from {sdk.name}/{package.name}")
-            framework_index = work / "framework.pri"
-            framework_index.write_bytes(archive.read(files["resources.pri"]))
+        files = {name.lower(): name for name in archive.namelist()}
+        for name in RUNTIME_DLLS:
+            verify_framework_file(archive, files[name.lower()], output / name)
+        framework_index = work / "framework.pri"
+        framework_index.write_bytes(archive.read(files["resources.pri"]))
         framework = dump_pri(makepri, framework_index, work / "framework.xml")
         staged = output / "resources.pri"
         if mode == "build":
             staged = build_pri(makepri, framework_index, primary_map(framework), markup, work)
-        verify_pri(framework, dump_pri(makepri, staged, work / "staged.xml"), markup, output)
+        verify_pri(framework, dump_pri(makepri, staged, work / "staged.xml"), markup, output, archive)
         if mode == "build":
             (output / "resources.pri").write_bytes(staged.read_bytes())
         print(f"Verified runtime DLLs from {sdk.name}/{package.name}")

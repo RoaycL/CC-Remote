@@ -645,6 +645,7 @@ jobs:
             Copy-Item -Path $_.FullName -Destination $target -Force
           }
           $required = @('md_winui.dll', 'Microsoft.UI.Xaml.dll',
+                        'Microsoft.UI.Xaml.Controls.dll',
                         'Microsoft.UI.Windowing.Core.dll', 'Microsoft.WindowsAppRuntime.dll',
                         'MRM.dll', 'resources.pri')
           $required += @(Get-ChildItem -LiteralPath $winui.Path -Recurse -File |
