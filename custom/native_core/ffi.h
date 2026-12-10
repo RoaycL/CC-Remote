@@ -29,8 +29,9 @@ int32_t md_native_core_prepare_main(void);
 int32_t md_native_core_bootstrap_main(int32_t locale,
                                      md_native_core_callback callback,
                                      void *ctx);
-/* Optional startup report for live Assist and lock inputs. The UTF-8 JSON
- * request and handle-zero reply are each capped at 16 KiB. */
+/* Optional startup projection for the main window. The UTF-8 JSON request
+ * and synchronous handle-zero reply are each capped at 16 KiB. With an
+ * assistAction the reply is a JSON boolean for the supplied live inputs. */
 int32_t md_native_core_bootstrap_report(const uint8_t *request, size_t len,
                                        md_native_core_callback callback,
                                        void *ctx);

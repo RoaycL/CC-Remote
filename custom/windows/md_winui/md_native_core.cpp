@@ -1030,6 +1030,15 @@ void SendNativeCoreIncomingAction(int64_t revision, bool rust, std::string_view 
   }
 }
 
+void SendBootstrapIncomingAction(int64_t revision, std::string_view id,
+                                 const int64_t* value) {
+  if (revision <= 0 || IsShellBlocked() || !IsWindowVisible(GetHostHwnd())) return;
+  auto event = JsonObject();
+  event.object_val["revision"] = JsonInt(revision);
+  if (value) event.object_val["value"] = JsonInt(*value);
+  EmitShellEventRawValue("bootstrapIncoming", id, MdJsonStringify(event));
+}
+
 void DispatchTopBarAction(int64_t revision, std::string_view id,
                           const int64_t* choice) {
   if (revision <= 0) {

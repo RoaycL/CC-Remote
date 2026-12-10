@@ -21,7 +21,16 @@ impl Context {
         unlock: String,
         error: String,
     ) -> Value {
-        let mut snapshot = Self { locked: true, busy, failed, title, desc, unlock, error }.snapshot();
+        let mut snapshot = Self {
+            locked: true,
+            busy,
+            failed,
+            title,
+            desc,
+            unlock,
+            error,
+        }
+        .snapshot();
         snapshot["full"].take()
     }
 

@@ -2,19 +2,24 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_hbb/mydesk/i18n/i18n.dart';
+import 'package:flutter_hbb/mydesk/pages/server_settings_page.dart';
+import 'package:flutter_hbb/mydesk/security/app_lock.dart';
+import 'package:flutter_hbb/mydesk/security/lock_native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+List _fixtures() =>
+    jsonDecode(
+          File(
+            '../custom/native_core/bootstrap_fixtures.json',
+          ).readAsStringSync(),
+        )
+        as List;
+
 void main() {
+  tearDown(() => MdI18n.override = null);
+
   test('native startup uses the Dart Assist labels', () {
-    addTearDown(() => MdI18n.override = null);
-    final cases =
-        jsonDecode(
-              File(
-                '../custom/native_core/bootstrap_fixtures.json',
-              ).readAsStringSync(),
-            )
-            as List;
-    for (final entry in cases) {
+    for (final entry in _fixtures()) {
       MdI18n.override = MdLang.values.byName(entry['locale'] as String);
       expect([
         tr('CC远程'),
@@ -29,6 +34,39 @@ void main() {
           'connect': tr('连接'),
         },
       ], entry['dart']);
+      expect({
+        'title': tr('本设备'),
+        'allow': tr('允许他人远程协助'),
+        'idLabel': tr('本设备 ID'),
+        'methodLabel': tr('验证方式：'),
+        'methods': [tr('仅使用临时验证码'), tr('仅使用自定义验证码'), tr('同时使用两种验证码')],
+        'show': tr('显示'),
+        'hide': tr('隐藏'),
+        'codeSettings': tr('验证码设置'),
+        'refresh': tr('立即刷新'),
+        'share': tr('复制并分享'),
+        'change': tr('修改'),
+        'copyId': tr('复制 ID'),
+        'temporaryCaption': tr('每次远控结束后自动刷新'),
+        'permanentCaption': tr('使用你设置的自定义验证码连接本机'),
+      }, entry['device']);
+    }
+  });
+
+  test('native startup lock and menu match the Dart producers', () {
+    final lock = MdAppLock.instance;
+    lock.isDesktopOverride = false;
+    lock.canUseSystemAuthOverride = true;
+    addTearDown(() {
+      lock.isDesktopOverride = null;
+      lock.canUseSystemAuthOverride = null;
+    });
+    for (final entry in _fixtures()) {
+      MdI18n.override = MdLang.values.byName(entry['locale'] as String);
+      expect(MdLockNative.instance.state(), entry['lock']);
+      expect(mdSettingsMenuNative(), entry['menu']);
+      expect({'minimize': tr('最小化'), 'close': tr('关闭')}, entry['captions']);
+      expect(tr('我的'), entry['profileTitle']);
     }
   });
 }

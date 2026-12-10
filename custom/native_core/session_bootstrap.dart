@@ -12,25 +12,86 @@ bool mdSessionBootstrapHandleUrl(String url) {
 }
 
 class _MdSessionBootstrap with WindowListener {
+  static bool _guardIncomingLock = false;
+
+  static Widget desktopHome(ValueListenable<bool>? recovery) {
+    if (recovery != null) {
+      return ValueListenableBuilder<bool>(
+        valueListenable: recovery,
+        builder: (_, recovered, __) =>
+            recovered ? desktopHome(null) : const SizedBox.expand(),
+      );
+    }
+    if (!_guardIncomingLock) return const DesktopTabPage();
+    return ListenableBuilder(
+      listenable: MdAppLock.instance,
+      builder: (_, __) => MdAppLock.instance.locked
+          ? const MdLockView()
+          : const DesktopTabPage(),
+    );
+  }
+
   Future<void>? _legacy;
+  final _recovery = ValueNotifier(false);
   final _windowReady = Completer<void>();
+  final _routes = MdShellRouteObserver.instance;
+  final _lock = MdAppLock.instance;
+  final _lockCover = MdLockNative.instance;
+  final _incoming = MdIncomingState.instance;
+  final _notice = MdServiceReload.instance;
+  final _settings = MdSettings.instance;
+  final _setup = MdSetupState.instance;
+  late final Future<void> _cachesReady;
+  Timer? _assistPoll;
+  bool _polling = false;
+  bool? _serviceStopped;
+  bool _dirty = false;
+  bool _rendering = false;
+  String? _assistInputs;
+  int _assistRevision = 0;
+  bool _renderedLock = false;
+  int _incomingRevision = 0;
+  ({int revision, String inputs})? _renderedIncoming;
+  List<dynamic> _renderedTools = const [];
+  String? _profileOwner;
+  String? _renderedProfile;
+  final _accountSubscriptions = <StreamSubscription<String>>[];
+  bool _checkingUpdatePrompt = false;
+  String? _promptedVersion;
+
+  bool get _incomingExpanded => _incoming.expanded && _incoming.count > 0;
+  bool get _hasAccount =>
+      !bind.isDisableAccount() &&
+      !bind.isIncomingOnly() &&
+      bind.mainGetLocalOption(key: 'access_token').isNotEmpty;
+  bool get _settingsAvailable =>
+      !bind.isDisableSettings() && !bind.isIncomingOnly();
+  String? get _profile =>
+      _hasAccount && _profileOwner == gFFI.userModel.userName.value
+      ? _profileOwner
+      : null;
+  bool get _canAct =>
+      _legacy == null && MdShell.available == true && !_routes.blocked;
+  bool get _canUseMain => _canAct && !_lock.locked && !_incomingExpanded;
+  bool get _canUseAssist => _canUseMain && _profile == null;
 
   static Future<bool> start() async {
+    late final _MdSessionBootstrap bootstrap;
     try {
       if (!(isMacOS || isWindows) ||
-          (kBootArgs.isNotEmpty && kBootArgs.first == '--md-legacy-home') ||
-          bind.mainGetLocalOption(key: 'md-native-core') != 'Y' ||
-          MdAppLock.instance.locked ||
-          bind.mainGetLocalOption(key: 'access_token').isNotEmpty ||
-          bind.isIncomingOnly() ||
-          !await MdShell.probe()) {
+          bind.mainGetLocalOption(key: 'md-native-core') != 'Y') {
         return false;
       }
-      final accepted = await mdNativeCall<bool>(
-        'nativeBootstrapStart',
-        MdI18n.current.index,
-      );
-      if (accepted != true || MdShell.available != true) {
+      _guardIncomingLock = bind.isIncomingOnly();
+      if (kBootArgs.isNotEmpty && kBootArgs.first == '--md-legacy-home') {
+        kBootArgs = kBootArgs.sublist(1);
+        return false;
+      }
+      if (!await MdShell.probe()) return false;
+      bootstrap = _MdSessionBootstrap();
+      await bootstrap._settings.load();
+      if (!await bootstrap._publish()) {
+        await mdNativeCall<bool>('shellUpdate', const {'on': false});
         return false;
       }
     } catch (_) {
@@ -38,24 +99,245 @@ class _MdSessionBootstrap with WindowListener {
       return false;
     }
 
-    final bootstrap = _MdSessionBootstrap();
     _mdSessionBootstrap = bootstrap;
     MdShell.onEvent = bootstrap._onShellEvent;
     MdShell.onBootstrapFailure = () => unawaited(bootstrap._openLegacy());
     rustDeskWinManager.setMethodHandler(bootstrap._onWindowCall);
     rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);
     windowManager.addListener(bootstrap);
-    MdIncomingState.instance.addListener(bootstrap._onIncoming);
-    MdIncomingState.instance.start();
+    bootstrap._listen();
     MdUpdateModel.instance.addListener(bootstrap._onUpdate);
 
-    // desktop_multi_window registers its main dispatcher on this engine. Give
-    // the view a first frame without mounting either Flutter home.
-    _runApp('', const SizedBox.shrink(), MyTheme.currentThemeMode());
-    MdServerSettings.instance.start();
+    runApp(App(bootstrapRecovery: bootstrap._recovery));
+    bootstrap._cachesReady = _loadMainCaches().catchError((Object _) {
+      debugPrint('Main window could not load its caches');
+    });
+    if (!bind.isIncomingOnly()) {
+      unawaited(bootstrap._cachesReady.then((_) => MdDevices.instance.start()));
+    }
+    bootstrap._startServerSettings();
+    bootstrap._incoming.start();
     bootstrap._onUpdate();
     await bootstrap._configureWindow();
     return true;
+  }
+
+  void _listen() {
+    _lock.addListener(_onLockChange);
+    _incoming.ticker.addListener(_tickIncoming);
+    for (final source in _presentationSources) {
+      source.addListener(_changed);
+    }
+    _setup.attach();
+    if (isMacOS) _notice.start();
+    _assistPoll = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _pollAssist(),
+    );
+    unawaited(_pollAssist());
+    final user = gFFI.userModel;
+    for (final source in [user.userName, user.displayName, user.avatar]) {
+      _accountSubscriptions.add(
+        source.listen((_) {
+          if (_profile == null) _profileOwner = null;
+          _changed();
+        }),
+      );
+    }
+  }
+
+  List<Listenable> get _presentationSources => [
+    _routes.revision,
+    _lockCover,
+    _incoming,
+    if (isMacOS) _notice,
+    _settings,
+    _setup,
+    MdServerSettings.instance,
+    MdAccountNative.instance,
+    MdDevices.instance,
+    gFFI.serverModel.serverId,
+    gFFI.serverModel.serverPasswd,
+  ];
+
+  void _startServerSettings() {
+    if (bind.isIncomingOnly()) return;
+    unawaited(
+      _cachesReady.then((_) {
+        if (!_lock.locked) MdServerSettings.instance.start();
+      }),
+    );
+  }
+
+  void _onLockChange() {
+    if (_lock.locked && MdNativeSettings.isOpen) {
+      unawaited(mdNativeCall<bool>('settingsClose'));
+    }
+    _startServerSettings();
+    _changed();
+    _onUpdate();
+  }
+
+  Future<void> _pollAssist() async {
+    if (_legacy != null || _lock.locked || _polling) return;
+    _polling = true;
+    try {
+      await gFFI.serverModel.fetchID();
+      if (_legacy != null) return;
+      final stopped = mainGetBoolOptionSync(kOptionStopService);
+      if (_serviceStopped != stopped) {
+        _serviceStopped = stopped;
+        _changed();
+      }
+    } catch (_) {
+      unawaited(_openLegacy());
+    } finally {
+      _polling = false;
+    }
+  }
+
+  Map<String, Object?> _incomingInputs() =>
+      _incoming.nativeInputs(expanded: _incomingExpanded, windows: isWindows);
+
+  String _incomingKey(Map<String, Object?> inputs) =>
+      jsonEncode([_incoming.nativeServerInstance, inputs]);
+
+  Map<String, Object?> _request(Map<String, Object?>? assist) {
+    final lock = _lockCover.state();
+    return {
+      'locale': MdI18n.current.name,
+      'windows': isWindows,
+      'incomingOnly': bind.isIncomingOnly(),
+      'locked': _lock.locked,
+      'unlocking': lock['busy'],
+      'unlockFailed': lock.containsKey('error'),
+      'assist': assist,
+      'assistRevision': _assistRevision,
+      'accountOpen': _profile != null,
+      'settingsAvailable': _settingsAvailable,
+      'lockAvailable': _lock.available,
+      'updatePending': mdUpdatePending,
+    };
+  }
+
+  Future<Object?> _readReport(Map<String, Object?> request) async {
+    final reply = await mdNativeCall<String>(
+      'nativeBootstrapReport',
+      jsonEncode(request),
+    );
+    return reply == null ? null : jsonDecode(reply);
+  }
+
+  Future<bool> _publish() async {
+    final locked = _lock.locked;
+    final profile = locked ? null : _profile;
+    final incoming = !locked && _incoming.count > 0 ? _incomingInputs() : null;
+    final incomingKey = incoming == null ? null : _incomingKey(incoming);
+    final assist = locked ? null : mdAssistNativeInputs(_setup.items());
+    final inputs =
+        assist == null ||
+            profile != null ||
+            _incomingExpanded ||
+            _routes.blocked
+        ? null
+        : jsonEncode(assist);
+    if (_assistInputs != inputs || _assistRevision == 0) {
+      _assistInputs = inputs;
+      _assistRevision++;
+    }
+    final request = _request(assist);
+    if (!locked && isMacOS && _notice.show) {
+      request['serviceNotice'] = _notice.nativeInputs();
+    }
+    if (incoming != null) {
+      request['incoming'] = incoming;
+      if (_incomingExpanded) {
+        request['incomingClock'] = _incoming.nativeClock(DateTime.now());
+      }
+    }
+    final raw = await _readReport(request);
+    if (_legacy != null || locked != _lock.locked || _dirty) return true;
+    if (raw is! Map<String, dynamic> ||
+        raw['on'] != true ||
+        MdShell.available != true) {
+      return false;
+    }
+    final blocked = _routes.blocked;
+    final page = raw['page'];
+    var showsProfile = false;
+    if (profile != null && page is Map && page['kind'] == 'account') {
+      if (_profile != profile) return true;
+      raw['page'] = {
+        ...mdAccountNative(profile, MdDevices.instance.accountPeers),
+        if (MdShell.swiftUIPages) 'swiftUI': true,
+      };
+      showsProfile = true;
+    } else if (inputs != null && !blocked && page is Map) {
+      final device = page['device'];
+      if (device is Map && device['temp'] == true) {
+        device['code'] = gFFI.serverModel.serverPasswd.text;
+      }
+    }
+    raw['blocked'] = blocked;
+    raw['dim'] = _routes.dim;
+    raw['hideFlutter'] = !blocked;
+    var renderedIncoming = _renderedIncoming;
+    if (incomingKey == null) {
+      renderedIncoming = null;
+    } else if (incomingKey != renderedIncoming?.inputs) {
+      renderedIncoming = (revision: ++_incomingRevision, inputs: incomingKey);
+    }
+    if (renderedIncoming != null) {
+      for (final key in ['banner', 'full']) {
+        final surface = raw[key];
+        if (surface is Map) {
+          surface['bootstrapIncoming'] = true;
+          surface['nativeCoreInputRevision'] = renderedIncoming.revision;
+        }
+      }
+    }
+    final accepted = await mdNativeCall<bool>('shellUpdate', raw);
+    if (accepted != true || MdShell.available != true) return false;
+    if (_legacy != null) return true;
+    _renderedLock = locked;
+    _renderedIncoming = renderedIncoming;
+    _renderedTools = raw['tools'] as List? ?? const [];
+    _renderedProfile = showsProfile ? profile : null;
+    MdShell.flutterHidden.value = !blocked;
+    MdShell.active.value = true;
+    return true;
+  }
+
+  void _changed() {
+    if (_legacy != null) return;
+    _dirty = true;
+    if (!_rendering) unawaited(_refresh());
+  }
+
+  Future<void> _refresh() async {
+    _rendering = true;
+    try {
+      while (_dirty && _legacy == null) {
+        _dirty = false;
+        if (!await _publish()) {
+          unawaited(_openLegacy());
+          break;
+        }
+      }
+    } catch (_) {
+      unawaited(_openLegacy());
+    } finally {
+      _rendering = false;
+    }
+    _onUpdate();
+  }
+
+  void _tickIncoming() {
+    if (!_lock.locked &&
+        _incomingExpanded &&
+        _renderedIncoming?.inputs == _incomingKey(_incomingInputs())) {
+      MdShell.incomingTimers(_incoming.nativeTimers());
+    }
   }
 
   Future<void> _configureWindow() async {
@@ -87,6 +369,7 @@ class _MdSessionBootstrap with WindowListener {
       await windowManager.waitUntilReadyToShow(options);
       await restoreWindowPosition(WindowType.Main);
       await ensureMyDeskMinSize();
+      setResizable(!bind.isIncomingOnly());
       await windowManager.setTitle(getWindowName());
       await windowManager.setOpacity(1);
     } catch (_) {
@@ -111,8 +394,9 @@ class _MdSessionBootstrap with WindowListener {
       readingInitial = false;
       _windowReady.complete();
     }
+    _onUpdate();
     // AppKit can expose the first URL via both the getter and the stream.
-    if (initial != null) pendingLinks.remove(initial);
+    if (initial != null) pendingLinks.removeWhere((link) => link == initial);
     for (final link in pendingLinks) {
       handleLink(link);
     }
@@ -127,15 +411,16 @@ class _MdSessionBootstrap with WindowListener {
         unawaited(_openTrayAction(link));
         return false;
       }
-      if (cold &&
-          uri != null &&
+      if (uri != null &&
           uri.authority.isEmpty &&
           uri.path.replaceAll('/', '').isEmpty) {
+        if (!cold) unawaited(windowOnTop(null));
         return false;
       }
     } else if (url != null) {
       return null;
     }
+    if (bind.isIncomingOnly()) return false;
     try {
       return handleUriLink(cmdArgs: args, uriString: url) ? true : null;
     } catch (_) {
@@ -155,7 +440,6 @@ class _MdSessionBootstrap with WindowListener {
   Future<void> _openTrayAction(String url) async {
     await _windowReady.future;
     await windowOnTop(null);
-    await _openLegacy();
     mdHandleTrayLink(url, showWindow: false);
   }
 
@@ -165,46 +449,263 @@ class _MdSessionBootstrap with WindowListener {
       case kMdOpenRelaySettings:
         await _windowReady.future;
         await windowOnTop(null);
-        await _openLegacy();
-      case kWindowRefreshCurrentUser:
-      case kWindowActionRebuild:
+        if (_lock.locked) return null;
         if (_legacy == null) {
-          unawaited(_openLegacy());
+          final context = globalKey.currentContext;
+          if (context == null ||
+              !_canUseMain ||
+              await mdRemoteBlocked() ||
+              !_canUseMain ||
+              !context.mounted) {
+            return null;
+          }
+          if (call.method == kMdOpenLogin &&
+              !_hasAccount &&
+              !bind.isDisableAccount() &&
+              !bind.isIncomingOnly()) {
+            await mdLogin();
+          } else if (call.method == kMdOpenRelaySettings &&
+              _settingsAvailable) {
+            openMdRelaySettings(context);
+          }
           return null;
         }
+        await _legacy;
+      case kWindowActionRebuild:
+        _changed();
       case kWindowMainWindowOnTop:
         await _windowReady.future;
+      case kWindowConnect:
+        await _windowReady.future;
+        if (bind.isIncomingOnly()) return null;
     }
     return mdDispatchDesktopWindowCall(call);
   }
 
   void _onShellEvent(String type, String? id, Object? value) {
-    if (_legacy != null) return;
-    if (type == 'tool' && id == 'bootstrapHome') {
-      unawaited(_openLegacy());
-    } else if (type == 'page' && id == 'connect' && value is String) {
-      unawaited(_connect(value));
-    }
+    if (!_canAct) return;
+    unawaited(
+      _dispatchShellEvent(type, id, value).catchError((Object _) {
+        debugPrint('Native main window action failed');
+        if (id == 'connect') showToast(tr('连接失败'));
+      }),
+    );
   }
 
-  Future<void> _connect(String peer) async {
+  Future<void> _dispatchShellEvent(
+    String type,
+    String? id,
+    Object? value,
+  ) async {
     final context = globalKey.currentContext;
-    if (_legacy != null || context == null || !context.mounted) return;
-    try {
-      await mdConnect(context, peer);
-    } catch (_) {
-      debugPrint('Native main window could not launch the session');
-      showToast(tr('连接失败'));
+    if (context == null || !context.mounted) return;
+    if (_lock.locked) {
+      if (_renderedLock && type == 'page' && id == 'unlock') {
+        await _lockCover.onEvent(context, id);
+      }
+      return;
+    }
+    if (_renderedLock) return;
+    if (type == 'bootstrapIncoming' && value is Map) {
+      await _incomingAction(id, value);
+    } else if (type == 'tool' && id != null) {
+      await _runTool(context, id, value);
+    } else if (type == 'notice' &&
+        isMacOS &&
+        _canUseMain &&
+        _notice.show &&
+        !_notice.busy) {
+      if (id == 'reload') await _notice.reload();
+      if (id == 'later') _notice.dismiss();
+    } else if (type == 'nav' && id == 'assist' && _canUseMain) {
+      _profileOwner = null;
+      _changed();
+    } else if (type == 'page' && _renderedProfile != null) {
+      final owner = _renderedProfile;
+      if (owner != _profile) return;
+      await mdAccountNativeEvent(
+        context,
+        id,
+        value,
+        () async =>
+            await mdRemoteBlocked() || !_canUseMain || owner != _profile,
+      );
+    } else if (type == 'nativeCoreAssistPageFallback' &&
+        id != null &&
+        value is Map) {
+      await _assistAction(context, id, value);
     }
   }
 
-  void _onIncoming() {
-    if (MdIncomingState.instance.count > 0) unawaited(_openLegacy());
+  Future<void> _incomingAction(String? id, Map event) async {
+    final rendered = _renderedIncoming;
+    if (rendered == null ||
+        rendered.revision != event['revision'] ||
+        rendered.inputs != _incomingKey(_incomingInputs())) {
+      return;
+    }
+    if (id == 'banner') {
+      if (_incomingExpanded && isWindows) {
+        _incoming.collapse();
+      } else if (!_incomingExpanded) {
+        _incoming.expand();
+      }
+    } else if (_incomingExpanded) {
+      await _incoming.nativeEvent(
+        id,
+        event['value'],
+        () async =>
+            await mdRemoteBlocked() ||
+            !_canAct ||
+            _lock.locked ||
+            !_incomingExpanded ||
+            rendered != _renderedIncoming ||
+            rendered.inputs != _incomingKey(_incomingInputs()),
+      );
+    }
+  }
+
+  bool _showsTool(String id, Object? value) {
+    for (final tool in _renderedTools.whereType<Map>()) {
+      if (tool['id'] != id) continue;
+      final menu = tool['menu'];
+      return menu is List
+          ? menu.whereType<Map>().any(
+              (item) =>
+                  item['t'] == 'item' &&
+                  item['id'] == value &&
+                  item['enabled'] != false,
+            )
+          : value == null;
+    }
+    return false;
+  }
+
+  Future<void> _runTool(BuildContext context, String id, Object? value) async {
+    if (!_showsTool(id, value)) return;
+    if (id == 'bootstrapHome') return _openLegacy();
+    if (!_canUseMain ||
+        await mdRemoteBlocked() ||
+        !_canUseMain ||
+        !context.mounted ||
+        !_showsTool(id, value)) {
+      return;
+    }
+    switch (id) {
+      case 'login'
+          when !_hasAccount &&
+              !bind.isDisableAccount() &&
+              !bind.isIncomingOnly():
+        await mdLogin();
+      case 'account' when _hasAccount:
+        if (value == 1) {
+          final username = gFFI.userModel.userName.value;
+          if (username.isEmpty) return;
+          _profileOwner = username;
+          MdAccountNative.instance.enter(username);
+          _changed();
+        } else if (value == 2) {
+          await mdConfirmLogOut(context);
+        }
+      case 'menu':
+        switch (value) {
+          case 1 when _settingsAvailable:
+            await showMdSettings(context);
+          case 2 when _settingsAvailable:
+            openMdRelaySettings(context);
+          case 3 when _lock.available:
+            _lock.lock();
+          case 4:
+            await showMdCheckUpdate(context);
+          case 5:
+            await showMdAbout(context);
+        }
+    }
+  }
+
+  Future<void> _assistAction(BuildContext context, String id, Map event) async {
+    final revision = event['revision'];
+    final setup = _setup.items();
+    final inputs = mdAssistNativeInputs(setup);
+    bool current(Map<String, Object?> live) =>
+        context.mounted &&
+        _canUseAssist &&
+        revision == _assistRevision &&
+        _assistInputs == jsonEncode(live);
+    if (!current(inputs)) return;
+    final value = event['value'];
+    final accepted = await _readReport({
+      ..._request(inputs),
+      'assistAction': {'id': id, 'value': value},
+    });
+    if (accepted is! bool) return _openLegacy();
+    if (accepted != true || !current(mdAssistNativeInputs(_setup.items()))) {
+      return;
+    }
+    await mdAssistNativeEvent(
+      context,
+      id,
+      value,
+      () async =>
+          await mdRemoteBlocked() ||
+          !current(mdAssistNativeInputs(_setup.items())),
+      _changed,
+      setupItems: setup,
+      canApplyService: () async =>
+          !await mdRemoteBlocked() &&
+          context.mounted &&
+          _canUseAssist &&
+          (inputs['serviceStopped'] ==
+              mainGetBoolOptionSync(kOptionStopService)),
+    );
   }
 
   void _onUpdate() {
-    if (MdUpdateModel.instance.phase == MdUpdatePhase.ready) {
-      unawaited(_openLegacy());
+    if (_legacy != null) return;
+    if (_updatePending != mdUpdatePending) {
+      _updatePending = mdUpdatePending;
+      _changed();
+    }
+    if (_checkingUpdatePrompt ||
+        !_windowReady.isCompleted ||
+        !_canUseMain ||
+        MdUpdateModel.instance.phase != MdUpdatePhase.ready) {
+      return;
+    }
+    unawaited(_promptUpdate());
+  }
+
+  bool _updatePending = false;
+
+  Future<void> _promptUpdate() async {
+    _checkingUpdatePrompt = true;
+    try {
+      if (!await windowManager.isVisible()) return;
+      await MdSheet.waitUntilIdle();
+      final context = globalKey.currentContext;
+      final update = MdUpdateModel.instance;
+      if (context == null ||
+          !context.mounted ||
+          !_canUseMain ||
+          update.phase != MdUpdatePhase.ready ||
+          !await windowManager.isVisible() ||
+          !_canUseMain ||
+          !context.mounted ||
+          MdSheet.busy) {
+        return;
+      }
+      if (update.nativeUpdateEnabled) {
+        if (!update.claimNativeUpdatePrompt()) return;
+      } else if (_promptedVersion == update.latestVersion) {
+        return;
+      } else {
+        _promptedVersion = update.latestVersion;
+      }
+      await showMdUpdateDialog(context);
+    } catch (_) {
+      debugPrint('Native main window update prompt failed');
+    } finally {
+      _checkingUpdatePrompt = false;
     }
   }
 
@@ -214,16 +715,35 @@ class _MdSessionBootstrap with WindowListener {
     await _windowReady.future;
     MdShell.onBootstrapFailure = null;
     MdShell.onEvent = null;
-    MdIncomingState.instance.removeListener(_onIncoming);
-    MdUpdateModel.instance.removeListener(_onUpdate);
-    try {
-      await _loadMainCaches();
-    } catch (_) {
-      debugPrint('Main window could not load its caches');
+    _lock.removeListener(_onLockChange);
+    _incoming.ticker.removeListener(_tickIncoming);
+    for (final source in _presentationSources) {
+      source.removeListener(_changed);
     }
-    windowManager.removeListener(this);
+    for (final subscription in _accountSubscriptions) {
+      await subscription.cancel();
+    }
+    _assistPoll?.cancel();
+    _setup.detach();
+    MdUpdateModel.instance.removeListener(_onUpdate);
+    _assistInputs = null;
+    _renderedIncoming = null;
+    _renderedProfile = _profileOwner = null;
+    _renderedTools = const [];
     await mdNativeCall<bool>('shellUpdate', const {'on': false});
-    runApp(App());
+    MdShell.active.value = false;
+    MdShell.flutterHidden.value = false;
+    if (bind.isIncomingOnly()) {
+      try {
+        await windowManager.setMinimumSize(Size.zero);
+        await windowManager.setSize(getIncomingOnlyHomeSize());
+      } catch (_) {
+        debugPrint('Legacy incoming window could not restore its size');
+      }
+    }
+    _recovery.value = true;
+    windowManager.removeListener(this);
+    _startServerSettings();
     await WidgetsBinding.instance.endOfFrame;
   }
 
@@ -231,6 +751,7 @@ class _MdSessionBootstrap with WindowListener {
   void onWindowFocus() {
     stateGlobal.isFocused.value = true;
     unawaited(rustDeskWinManager.registerActiveWindow(kWindowMainId));
+    _onUpdate();
   }
 
   @override
@@ -244,6 +765,7 @@ class _MdSessionBootstrap with WindowListener {
 
   @override
   void onWindowClose() async {
+    if (_legacy != null) return;
     await saveWindowPosition(WindowType.Main);
     await windowManager.hide();
     await rustDeskWinManager.unregisterActiveWindow(kWindowMainId);

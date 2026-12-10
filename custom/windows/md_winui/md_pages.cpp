@@ -1872,14 +1872,17 @@ MUX::UIElement BuildDevicePage(const MdJsonValue& page,
 struct AssistPageActions {
   int64_t revision;
   bool rust;
+  bool bootstrap;
   uint64_t generation = g_pages.generation;
 
   explicit AssistPageActions(const MdJsonValue& page)
       : revision(page.GetInt("nativeCoreAssistRevision")),
-        rust(page.GetInt("nativeCoreRevision") > 0) {}
+        rust(page.GetInt("nativeCoreRevision") > 0),
+        bootstrap(page.GetBool("bootstrapAssist")) {}
 
   bool Current() const {
-    return !HasNativeCore() ||
+    if (bootstrap && !IsWindowVisible(GetHostHwnd())) return false;
+    return (!bootstrap && !HasNativeCore()) ||
            (revision > 0 && generation == g_pages.generation &&
             !g_pages.incoming_expanded &&
             !IsShellBlocked() && IsWindow(GetHostHwnd()));
@@ -2382,6 +2385,45 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
 
   wrapper.Children().Append(col);
   return wrapper;
+}
+
+MUX::UIElement BuildBootstrapLockPage(const MdJsonValue& page) {
+  MUXC::StackPanel content;
+  content.MaxWidth(440.0);
+  content.Margin(MUX::Thickness{24, 100, 24, 32});
+  content.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+  content.Spacing(14.0);
+
+  auto icon = MakeIcon(page.GetString("symbol", "lock"), 30.0, kColorTextSecondary);
+  icon.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+  content.Children().Append(icon);
+  auto title = MakeText(page.GetString("title"), 24.0, kWeightSemiBold, kColorTextPrimary);
+  title.TextAlignment(MUX::TextAlignment::Center);
+  content.Children().Append(title);
+  auto description = MakeText(page.GetString("desc"), 14.0, kWeightNormal,
+                              kColorTextSecondary);
+  description.TextAlignment(MUX::TextAlignment::Center);
+  description.TextWrapping(MUX::TextWrapping::Wrap);
+  content.Children().Append(description);
+
+  auto unlock = MakeFilledBlueButton(page.GetString("unlock"), 34.0, 96.0,
+                                     14.0, kWeightNormal, 16.0, 4.0);
+  unlock.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+  unlock.IsEnabled(!page.GetBool("busy"));
+  unlock.Click([generation = g_pages.generation](auto const&, auto const&) {
+    if (generation == g_pages.generation && !IsShellBlocked() &&
+        IsWindowVisible(GetHostHwnd())) {
+      EmitPageEvent("unlock");
+    }
+  });
+  content.Children().Append(unlock);
+  if (const auto error = page.GetString("error"); !error.empty()) {
+    auto label = MakeText(error, 12.0, kWeightNormal, kColorTextSecondary);
+    label.TextAlignment(MUX::TextAlignment::Center);
+    label.TextWrapping(MUX::TextWrapping::Wrap);
+    content.Children().Append(label);
+  }
+  return content;
 }
 
 // ---------------------------------------------------------------------------
@@ -2900,6 +2942,8 @@ void RebuildCurrentPage(bool reset_scroll) {
     built = BuildAssistPage(*page);
   } else if (kind == "account") {
     built = BuildAccountPage(*page);
+  } else if (kind == "lock") {
+    built = BuildBootstrapLockPage(*page);
   }
 
   if (built) {
@@ -2923,7 +2967,8 @@ void RebuildCurrentPage(bool reset_scroll) {
 }
 
 void ClearAssistCode() {
-  if (!HasNativeCore() || g_pages.current_kind != "assist") return;
+  if (g_pages.current_kind != "assist" ||
+      (!HasNativeCore() && !g_pages.last_page.GetBool("bootstrapAssist"))) return;
   auto device = g_pages.last_page.object_val.find("device");
   if (device == g_pages.last_page.object_val.end()) return;
   auto code = device->second.object_val.find("code");
@@ -3029,7 +3074,12 @@ void UpdateIncomingPillStyle(MUXC::Button const& btn,
 
 void EmitIncomingAction(int64_t revision, bool rust, std::string_view id,
                         const int64_t* value = nullptr) {
-  if (revision > 0) {
+  const auto& state = g_pages.incoming_last_structure;
+  if (state.GetBool("bootstrapIncoming")) {
+    if (g_pages.incoming_expanded && revision == state.GetInt("nativeCoreInputRevision")) {
+      SendBootstrapIncomingAction(revision, id, value);
+    }
+  } else if (revision > 0) {
     SendNativeCoreIncomingAction(revision, rust, id, value);
   } else if (value) {
     EmitPageEventInt(id, *value);
@@ -3206,6 +3256,7 @@ MdJsonValue BuildIncomingStructureKey(const MdJsonValue& full) {
   copy_field("busy");
   copy_field("nativeCoreInputRevision");
   copy_field("nativeCoreRevision");
+  copy_field("bootstrapIncoming");
   if (const MdJsonValue* sessions = full.Find("sessions");
       sessions && sessions->IsArray()) {
     MdJsonValue arr;
@@ -3735,7 +3786,7 @@ void UpdateNativePage(const MdJsonValue& full_shell_state) {
   }
   if (was_expanded) {
     TransitionIncomingOverlay(/*expanded=*/false,
-                              /*animated=*/enable && !blocked);
+                              /*animated=*/enable && !blocked && kind != "lock");
   }
 }
 

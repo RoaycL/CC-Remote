@@ -60,6 +60,10 @@ impl Context {
             .map_or(self.count, |rows| rows.len() as i64)
     }
 
+    pub(super) fn is_covering(&self) -> bool {
+        self.expanded && self.count() > 0
+    }
+
     pub(super) fn snapshot(&self) -> Value {
         let count = self.count();
         let labels = &self.labels;

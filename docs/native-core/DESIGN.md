@@ -4,12 +4,12 @@ Move the CC远程 main-window state and its action handlers from Dart to Rust on
 
 ## Integration status
 
-The first independent startup slice uses a Rust-produced Assist connection
-form on macOS and Windows. The main Flutter engine retains the session
-dispatcher and can mount the full legacy home on demand. In legacy home the
-flag selects Rust producers within the shell. An unset flag or `N` keeps the
-Dart producers, including on Windows. WinUI startup recovery and SDK resource
-staging apply independently of the flag.
+Independent startup uses the native Assist or lock surface on macOS and
+Windows. The main Flutter engine retains the session dispatcher and can mount
+the full legacy home on demand. In legacy home the flag selects Rust producers
+within the shell. An unset flag or `N` keeps the Dart producers, including on
+Windows. WinUI startup recovery and SDK resource staging apply independently
+of the flag.
 
 | Milestone | Integrated scope |
 | --- | --- |
@@ -19,12 +19,12 @@ staging apply independently of the flag.
 | 5 | Rust produces General, Keyboard, Security and Network form groups for the native Settings windows on both hosts. Existing Dart handlers still own language, setup, prompts and server-config orchestration. Flutter Settings remains available. |
 | 6a | Rust projects the top bar and validates the global, account and peer menus on both hosts. Dart still executes the corresponding effects and supplies the complete fallback. |
 | 6b | Rust runs the opted-in update lifecycle. AppKit and WinUI present updates and About using the existing native sheet channels, with Flutter presentation available if the native shell declines. |
-| 6c (partial) | Both hosts start the Rust UI status task before attachment. Rust validates the Device Detail clipboard action and persists All Devices banner and group preferences. The overlay generates the Rust locale catalog from Dart. |
-| 6d (initial) | Both hosts can start a signed-out, unlocked Assist connection form without mounting Flutter home. The session dispatcher survives the handoff to the full home. |
+| 6c (partial) | Both hosts start the Rust UI status task before attachment. Rust validates the Device Detail clipboard action and persists All Devices preferences. The standalone shell opens Profile, login, Settings, update and About through the existing models and platform presenters. |
+| 6d | Both hosts start signed-in, signed-out, locked and incoming-only profiles without mounting Flutter home. Local Assist, incoming sessions and unlock share the existing actions. The session dispatcher survives the handoff to the full home. |
 
-Live desktop acceptance, full Device Detail presentation, remaining
-main-window effects and expansion of independent startup remain open.
-Session windows continue to use their existing Flutter engines.
+Standalone All Devices, Favorites and Device Detail routes and live desktop
+acceptance remain open. Session windows continue to use their existing
+Flutter engines.
 
 ## Dart fallback baseline
 
@@ -572,35 +572,51 @@ acknowledgement and on subsequent renders, including after a route or modal
 change drops an acknowledgement. Its original handlers still write the
 preferences when the native projection declines. [Preference fixtures](../../custom/native_core/all_devices_preference_fixtures.json)
 
-Remaining M6c work includes native route ownership and the remaining account,
-Settings, Device Detail and Assist effects. Live desktop acceptance remains
-for the preference and clipboard paths and for the M6b updater and About flows.
+The standalone shell opens Profile, login, sign-out, General and Network
+Settings, update and About from the native chrome. Profile uses the existing
+native page renderer and Dart detail report. The cached account menu comes
+from Rust. The same account, Settings and update models handle the effects,
+including their authorization, HTTP transport and readback rules. Flutter
+dialogs can use the main navigator during standalone startup. Session
+requests for login and Network use it as well. The background update prompt
+waits until the main window is visible and unlocked, then claims the existing
+once-per-version prompt. On macOS the standalone sidebar also renders the
+existing service reload notice and keeps its run-scoped dismissal.
 
-### M6d initial implementation
+Remaining M6c work includes the standalone Devices sidebar, All Devices,
+Favorites, Device Detail and conversion of the remaining form and dialog
+effects. Incoming-only profiles can reach their policy-specific Settings
+through the legacy home. Live desktop acceptance remains for the preference
+and clipboard paths and for the M6b updater and About flows.
 
-With `md-native-core=Y`, AppKit and WinUI can render the startup Assist
-connection form from an immutable Rust report before Flutter home mounts.
-The optional ABI v1 startup export takes the effective locale and returns
-the existing shell schema. It has no controller handle or credentials.
-The Flutter engine attaches a minimal app for plugin and session dispatch.
-The existing dispatcher handles native connection requests, command-line
-launches, links and multi-window calls. Launch credentials are passed only
-for the requested session, and cold launch arguments are consumed before any
-handoff. Launches through the native bootstrap use the existing open-or-focus
-lookup in order. The native window remains the existing reopen target.
+### M6d implementation
 
-The startup form offers the full home through **Show main window**. Login
-or Network requests from sessions, an incoming session, a ready update
-and native host failure also bring up legacy home. The existing engine keeps
-the session and link listeners through the handoff. Sessions retain their
-separate Flutter engines. Signed-in, locked and incoming-only profiles use
-legacy startup so their account and policy flows remain available at launch.
-A declined native attachment or `--md-legacy-home` selects the legacy
-bootstrap. The existing updater, service, wake agent and server-config
-workers retain their startup calls.
+With `md-native-core=Y`, AppKit and WinUI can render Assist or the lock
+cover before Flutter home mounts. The optional ABI v1 startup export projects
+the effective locale, live setup and service options, incoming sessions and
+lock state into the existing shell schema. It uses a handle-zero reply.
+Rust validates Assist actions against the live inputs after Dart checks the
+rendered revision. The temporary code is bound only to the visible device
+card. The lock takes precedence over incoming sessions, and unlock uses the
+existing PIN or system-authorization flow. Incoming-only startup keeps the
+local device card and incoming cover and suppresses outgoing launch controls.
+Incoming actions carry the displayed revision and recheck the server instance
+after the remote-configuration guard returns.
 
-The startup form covers outgoing Assist. The local-device card and other
-main-window routes still need standalone producers. Shared Dart and Rust
-fixtures check the startup labels in all three locales. Live desktop
-acceptance remains for cold and warm links, reopen, session handoff with
-an active connection, and recovery from a failed native attachment.
+The Flutter main engine attaches a minimal app for plugin, modal and session
+dispatch. Native connection requests, command-line launches, links and
+multi-window calls use the existing open-or-focus lookup in order. Launch
+credentials go only to the requested session, and the dispatcher consumes
+cold arguments before any handoff. The same native window is the reopen target.
+
+**Show main window**, a declined attachment, a later host failure or
+`--md-legacy-home` brings up legacy home. The dispatcher and navigator survive
+an in-process handoff. Incoming-only recovery restores its compact Flutter
+layout and honors the persisted lock. The updater, service and wake agent
+retain their startup calls. Server-config startup waits for unlock in the
+standalone shell so account confirmations cannot cover the lock.
+
+Shared Dart and Rust fixtures cover the startup labels in all three locales.
+Live desktop acceptance remains for locked startup and unlock, incoming-only
+policy, cold and warm links, reopen, active-session update warnings, and
+recovery from a failed native attachment on both hosts.

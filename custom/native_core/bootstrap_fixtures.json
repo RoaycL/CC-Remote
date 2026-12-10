@@ -13,7 +13,75 @@
         "placeholder": "请输入设备 ID",
         "connect": "连接"
       }
-    ]
+    ],
+    "lock": {
+      "kind": "lock",
+      "symbol": "lock.fill",
+      "title": "已安全锁定",
+      "desc": "CC远程 已锁定，解锁前无法在本机操作。远程连接服务仍在运行，不影响他人连接本机。",
+      "unlock": "解锁",
+      "busy": false
+    },
+    "captions": {
+      "minimize": "最小化",
+      "close": "关闭"
+    },
+    "profileTitle": "我的",
+    "menu": [
+      {
+        "t": "item",
+        "id": 1,
+        "label": "设置",
+        "symbol": "gearshape"
+      },
+      {
+        "t": "item",
+        "id": 2,
+        "label": "服务器设置",
+        "symbol": "server.rack"
+      },
+      {
+        "t": "item",
+        "id": 3,
+        "label": "安全锁定",
+        "symbol": "lock"
+      },
+      {
+        "t": "sep"
+      },
+      {
+        "t": "item",
+        "id": 4,
+        "label": "检查更新",
+        "symbol": "arrow.down.circle"
+      },
+      {
+        "t": "item",
+        "id": 5,
+        "label": "关于",
+        "symbol": "info.circle"
+      }
+    ],
+    "device": {
+      "title": "本设备",
+      "allow": "允许他人远程协助",
+      "idLabel": "本设备 ID",
+      "methodLabel": "验证方式：",
+      "methods": [
+        "仅使用临时验证码",
+        "仅使用自定义验证码",
+        "同时使用两种验证码"
+      ],
+      "show": "显示",
+      "hide": "隐藏",
+      "codeSettings": "验证码设置",
+      "refresh": "立即刷新",
+      "share": "复制并分享",
+      "change": "修改",
+      "copyId": "复制 ID",
+      "temporaryCaption": "每次远控结束后自动刷新",
+      "permanentCaption": "使用你设置的自定义验证码连接本机"
+    }
   },
   {
     "locale": "zhTW",
@@ -29,7 +97,75 @@
         "placeholder": "請輸入裝置 ID",
         "connect": "連線"
       }
-    ]
+    ],
+    "lock": {
+      "kind": "lock",
+      "symbol": "lock.fill",
+      "title": "已安全鎖定",
+      "desc": "CC遠端 已鎖定，解鎖前無法在本機操作。遠端連線服務仍在執行，不影響他人連線本機。",
+      "unlock": "解鎖",
+      "busy": false
+    },
+    "captions": {
+      "minimize": "最小化",
+      "close": "關閉"
+    },
+    "profileTitle": "我的",
+    "menu": [
+      {
+        "t": "item",
+        "id": 1,
+        "label": "設定",
+        "symbol": "gearshape"
+      },
+      {
+        "t": "item",
+        "id": 2,
+        "label": "伺服器設定",
+        "symbol": "server.rack"
+      },
+      {
+        "t": "item",
+        "id": 3,
+        "label": "安全鎖定",
+        "symbol": "lock"
+      },
+      {
+        "t": "sep"
+      },
+      {
+        "t": "item",
+        "id": 4,
+        "label": "檢查更新",
+        "symbol": "arrow.down.circle"
+      },
+      {
+        "t": "item",
+        "id": 5,
+        "label": "關於",
+        "symbol": "info.circle"
+      }
+    ],
+    "device": {
+      "title": "本裝置",
+      "allow": "允許他人遠端協助",
+      "idLabel": "本裝置 ID",
+      "methodLabel": "驗證方式：",
+      "methods": [
+        "僅使用臨時驗證碼",
+        "僅使用自定義驗證碼",
+        "同時使用兩種驗證碼"
+      ],
+      "show": "顯示",
+      "hide": "隱藏",
+      "codeSettings": "驗證碼設定",
+      "refresh": "立即重新整理",
+      "share": "複製並分享",
+      "change": "修改",
+      "copyId": "複製 ID",
+      "temporaryCaption": "每次遠控結束後自動重新整理",
+      "permanentCaption": "使用你設定的自定義驗證碼連線本機"
+    }
   },
   {
     "locale": "en",
@@ -45,6 +181,74 @@
         "placeholder": "Enter a device ID",
         "connect": "Connect"
       }
-    ]
+    ],
+    "lock": {
+      "kind": "lock",
+      "symbol": "lock.fill",
+      "title": "Locked",
+      "desc": "CC Remote is locked and can't be used on this device until unlocked. The remote service keeps running, so others can still connect.",
+      "unlock": "Unlock",
+      "busy": false
+    },
+    "captions": {
+      "minimize": "Minimize",
+      "close": "Close"
+    },
+    "profileTitle": "Me",
+    "menu": [
+      {
+        "t": "item",
+        "id": 1,
+        "label": "Settings",
+        "symbol": "gearshape"
+      },
+      {
+        "t": "item",
+        "id": 2,
+        "label": "Server settings",
+        "symbol": "server.rack"
+      },
+      {
+        "t": "item",
+        "id": 3,
+        "label": "Lock",
+        "symbol": "lock"
+      },
+      {
+        "t": "sep"
+      },
+      {
+        "t": "item",
+        "id": 4,
+        "label": "Check for updates",
+        "symbol": "arrow.down.circle"
+      },
+      {
+        "t": "item",
+        "id": 5,
+        "label": "About",
+        "symbol": "info.circle"
+      }
+    ],
+    "device": {
+      "title": "This device",
+      "allow": "Allow remote assistance",
+      "idLabel": "Device ID",
+      "methodLabel": "Verification: ",
+      "methods": [
+        "One-time code only",
+        "Custom code only",
+        "Use both codes"
+      ],
+      "show": "Show",
+      "hide": "Hide",
+      "codeSettings": "Code settings",
+      "refresh": "Refresh now",
+      "share": "Copy and share",
+      "change": "Change",
+      "copyId": "Copy ID",
+      "temporaryCaption": "Refreshes automatically after each remote session",
+      "permanentCaption": "Peers connect with the custom code you set"
+    }
   }
 ]

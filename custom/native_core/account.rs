@@ -1,4 +1,4 @@
-use super::Status;
+use super::{Locale, Status};
 use base::config::keys::{OPTION_ACCESS_TOKEN, OPTION_USER_INFO};
 use hbb_common::{
     config::{self, LocalConfig},
@@ -40,6 +40,21 @@ fn dart_trim(text: &str) -> &str {
 }
 
 impl Context {
+    pub(super) fn bootstrap_tool(locale: Locale) -> Result<Value, Status> {
+        let label = |key| locale.translate(key, &[]).into_owned();
+        Ok(Self {
+            login: label("登录"),
+            profile: label("个人中心"),
+            sign_out: label("退出登录"),
+            avatar_key: None,
+            avatar_digest: None,
+            email_detail: None,
+            initial: None,
+        }
+        .snapshot()?["tool"]
+            .take())
+    }
+
     pub(super) fn snapshot(&self) -> Result<Value, Status> {
         let user = CurrentUser::read()?;
         self.project(user.as_ref(), config::is_disable_account())

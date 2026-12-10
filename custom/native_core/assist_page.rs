@@ -162,6 +162,12 @@ pub(super) struct Action {
     value: Value,
 }
 
+impl Action {
+    pub(super) fn is_connect(&self) -> bool {
+        self.id == "connect"
+    }
+}
+
 impl Actions {
     pub(super) fn accepts(&self, action: &Action) -> bool {
         match (action.id.as_str(), &action.value) {

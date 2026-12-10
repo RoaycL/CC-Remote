@@ -26,6 +26,8 @@ void SendNativeCoreAssistAction(int64_t revision, std::string_view id,
                                 std::function<void()> apply = {}) noexcept;
 void SendNativeCoreIncomingAction(int64_t revision, bool rust, std::string_view id,
                                   const int64_t* value = nullptr) noexcept;
+void SendBootstrapIncomingAction(int64_t revision, std::string_view id,
+                                 const int64_t* value = nullptr);
 void UpdateNativeCoreIncomingTimers(const MdJsonValue& args);
 void DispatchTopBarAction(int64_t revision, std::string_view id,
                           const int64_t* choice = nullptr);

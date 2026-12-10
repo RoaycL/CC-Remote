@@ -6515,7 +6515,9 @@ def patch_native_core_assist_page(overlay):
                     "      for (final item in setupItems ?? MdSetupState.instance.items())\n")
     overlay.literal(page, "pass the rechecked Assist setup sample to the Dart handler",
                     "    VoidCallback changed) async {\n",
-                    "    VoidCallback changed, {List<MdSetupItem>? setupItems}) async {\n")
+                    "    VoidCallback changed, {List<MdSetupItem>? setupItems,\n"
+                    "    Future<bool> Function()? canApplyService}) async {\n",
+                    previous="    VoidCallback changed, {List<MdSetupItem>? setupItems}) async {\n")
     overlay.literal(page, "dispatch the exact setup row checked for the Assist action",
                     "      final items = MdSetupState.instance.items();\n",
                     "      final items = setupItems ?? MdSetupState.instance.items();\n")
@@ -6773,7 +6775,35 @@ def patch_native_core_bootstrap(overlay):
     overlay.asset("flutter/test/native_core_bootstrap_parity_test.dart",
                   (sources / "bootstrap_parity_test.dart").read_bytes())
     anchor = "/// Basic window and launch properties.\n"
-    overlay.literal(main, "session bootstrap imports", anchor, """import 'package:uni_links/uni_links.dart' show getInitialLink, linkStream;
+    overlay.literal(main, "session bootstrap imports", anchor, """import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:uni_links/uni_links.dart' show getInitialLink, linkStream;
+
+import 'desktop/pages/desktop_home_page.dart' show mdDispatchDesktopWindowCall;
+import 'mydesk/account.dart' show mdConfirmLogOut;
+import 'mydesk/account/md_login_sheet.dart' show mdLogin;
+import 'mydesk/devices.dart' show MdDevices;
+import 'mydesk/i18n/i18n.dart' show MdI18n, tr;
+import 'mydesk/native/md_native.dart' show mdNativeCall;
+import 'mydesk/native/md_sheet.dart' show MdSheet;
+import 'mydesk/native/md_shell.dart' show MdShell, mdRemoteBlocked;
+import 'mydesk/pages/account_page.dart' show MdAccountNative, mdAccountNative, mdAccountNativeEvent;
+import 'mydesk/pages/assist_page.dart' show mdAssistNativeEvent, mdAssistNativeInputs;
+import 'mydesk/pages/server_settings_page.dart' show showMdAbout;
+import 'mydesk/security/app_lock.dart' show MdAppLock;
+import 'mydesk/security/lock_native.dart' show MdLockNative;
+import 'mydesk/settings/settings_model.dart' show MdSettings;
+import 'mydesk/settings/settings_native.dart' show MdNativeSettings;
+import 'mydesk/settings/settings_page.dart' show showMdSettings;
+import 'mydesk/update.dart' show mdUpdatePending, showMdCheckUpdate, showMdUpdateDialog;
+import 'mydesk/widgets/incoming_banner.dart' show MdIncomingCoreInputs, MdIncomingNative, MdIncomingState;
+import 'mydesk/widgets/lock_view.dart' show MdLockView;
+import 'mydesk/widgets/relay_guide.dart' show kMdOpenLogin, kMdOpenRelaySettings, openMdRelaySettings;
+import 'mydesk/widgets/service_reload_notice.dart' show MdServiceReload, MdServiceReloadNative;
+import 'mydesk/widgets/setup_cards.dart' show MdSetupState;
+
+part 'session_bootstrap.dart';
+
+""" + anchor, previous="""import 'package:uni_links/uni_links.dart' show getInitialLink, linkStream;
 
 import 'desktop/pages/desktop_home_page.dart' show mdDispatchDesktopWindowCall;
 import 'mydesk/connect.dart' show mdConnect;
@@ -6803,6 +6833,14 @@ part 'session_bootstrap.dart';
     anchor = "void runMobileApp() async {\n"
     overlay.literal(main, "reuse legacy main cache initialization during recovery", anchor,
                     "Future<void> _loadMainCaches() async {\n" + caches + "}\n\n" + anchor)
+    anchor = "class App extends StatefulWidget {\n"
+    overlay.literal(main, "keep the main navigator through recovery", anchor,
+                    anchor + "  App({this.bootstrapRecovery});\n\n"
+                    "  final ValueListenable<bool>? bootstrapRecovery;\n\n")
+    overlay.literal(main, "keep Flutter home unmounted during native startup",
+                    "          home: isDesktop\n              ? const DesktopTabPage()\n",
+                    "          home: isDesktop\n"
+                    "              ? _MdSessionBootstrap.desktopHome(widget.bootstrapRecovery)\n")
 
     shell = "flutter/lib/mydesk/native/md_shell.dart"
     anchor = "  static MdShellEvent? _onEvent;\n"
@@ -6811,6 +6849,17 @@ part 'session_bootstrap.dart';
     anchor = "    mdNativeResetCapabilities();\n"
     overlay.literal(shell, "recover the legacy main when the host fails", anchor,
                     anchor + "    onBootstrapFailure?.call();\n")
+
+    assist = "flutter/lib/mydesk/pages/assist_page.dart"
+    anchor = "        if (ok) await (on ? model.startService() : model.stopService());\n"
+    overlay.literal(assist, "keep a stale standalone service action from applying", anchor,
+                    "        if (ok && (canApplyService == null || await canApplyService())) {\n"
+                    "          await (on ? model.startService() : model.stopService());\n"
+                    "        }\n")
+    incoming = "flutter/lib/mydesk/widgets/incoming_banner.dart"
+    overlay.literal(incoming, "omit incoming-session data from parse failures",
+                    "    } catch (error) {\n      debugPrint('Could not read incoming session status: $error');\n",
+                    "    } catch (_) {\n      debugPrint('Could not read incoming session status');\n")
 
     home = HOME_PAGE
     anchor = "class DesktopHomePage extends StatefulWidget {\n"

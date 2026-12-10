@@ -1141,9 +1141,12 @@ MUX::UIElement BuildBannerCard(const MdJsonValue& banner) {
   });
   const auto revision = banner.GetInt("nativeCoreInputRevision");
   const bool rust = revision > 0 && banner.GetInt("nativeCoreRevision") == revision;
-  btn.Click([revision, rust](winrt::Windows::Foundation::IInspectable const&,
+  const bool bootstrap = banner.GetBool("bootstrapIncoming");
+  btn.Click([revision, rust, bootstrap](winrt::Windows::Foundation::IInspectable const&,
                              MUX::RoutedEventArgs const&) {
-    if (revision > 0) {
+    if (bootstrap) {
+      SendBootstrapIncomingAction(revision, "banner");
+    } else if (revision > 0) {
       SendNativeCoreIncomingAction(revision, rust, "banner");
     } else {
       EmitShellEvent("banner");
@@ -1606,6 +1609,7 @@ void UpdateSidebar(const MdJsonValue& state) {
             g_state.last_banner.GetInt("nativeCoreInputRevision") &&
         banner.GetInt("nativeCoreRevision") ==
             g_state.last_banner.GetInt("nativeCoreRevision") &&
+        banner.GetBool("bootstrapIncoming") == g_state.last_banner.GetBool("bootstrapIncoming") &&
         g_state.banner_title_text && g_state.banner_subtitle_text) {
       g_state.banner_title_text.Text(Utf8ToWide(banner.GetString("title")));
       g_state.banner_subtitle_text.Text(

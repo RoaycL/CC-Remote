@@ -391,7 +391,8 @@ final class MdShellController: NSViewController {
         let enable = state["on"] as? Bool == true
         updateToolbar(enabled: enable)
         let cover = enable ? state["full"] as? [String: Any] : nil
-        if nativeCore != nil, cover != nil { (page as? MdAssistPage)?.clearCode() }
+        if cover != nil, let assist = page as? MdAssistPage,
+           nativeCore != nil || assist.isBootstrap { assist.clearCode() }
         let incoming = (cover?["kind"] as? String == "incoming") ? cover : nil
         let fullPage = incoming == nil ? cover : nil
         let wasFull = full
@@ -582,7 +583,9 @@ final class MdShellController: NSViewController {
 
     private func setPage(_ state: [String: Any]?) -> Bool {
         guard let state = state else {
-            if nativeCore != nil { (page as? MdAssistPage)?.clearCode() }
+            if let assist = page as? MdAssistPage, nativeCore != nil || assist.isBootstrap {
+                assist.clearCode()
+            }
             if #available(macOS 11, *), page is MdSwiftPage {
                 page?.removeFromSuperview()
                 page = nil
@@ -686,18 +689,19 @@ final class MdShellController: NSViewController {
 
     fileprivate func sendAssistPage(from source: MdNativePage, revision: Int?, _ id: String,
                                     _ value: Any?, apply: (@MainActor @Sendable () -> Void)?) {
-        guard let core = nativeCore else {
-            if let revision = revision, (source as? MdAssistPage)?.isBootstrap == true {
-                guard page === source, canActOnPresentation, !incomingExpanded else { return }
-                if let apply = apply {
-                    apply()
-                } else {
-                    var event: [String: Any] = ["revision": revision]
-                    if let value = value { event["value"] = value }
-                    send("nativeCoreAssistPageFallback", id, event)
-                }
-                return
+        if (source as? MdAssistPage)?.isBootstrap == true {
+            guard let revision = revision, page === source, canActOnPresentation,
+                  !incomingExpanded else { return }
+            if let apply = apply {
+                apply()
+            } else {
+                var event: [String: Any] = ["revision": revision]
+                if let value = value { event["value"] = value }
+                send("nativeCoreAssistPageFallback", id, event)
             }
+            return
+        }
+        guard let core = nativeCore else {
             if let apply = apply { apply() } else { send("page", id, value) }
             return
         }
@@ -721,6 +725,13 @@ final class MdShellController: NSViewController {
 
     func sendPresentation(_ surface: MdNativeCore.Presentation, from state: [String: Any],
                           _ id: String, _ value: Int? = nil) {
+        if state["bootstrapIncoming"] as? Bool == true {
+            guard canActOnPresentation, let revision = state["nativeCoreInputRevision"] as? Int else { return }
+            var event = ["revision": revision]
+            if let value = value { event["value"] = value }
+            send("bootstrapIncoming", id, event)
+            return
+        }
         guard let core = nativeCore, let revision = state["nativeCoreInputRevision"] as? Int else {
             if surface == .notice { send("notice", id) }
             else if id == "banner" { send("banner") }

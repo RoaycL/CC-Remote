@@ -120,7 +120,7 @@ pub unsafe extern "C" fn md_native_core_bootstrap_report(
         let request: super::bootstrap::Request =
             serde_json::from_slice(unsafe { slice::from_raw_parts(request, len) })
                 .map_err(|_| Status::Invalid)?;
-        let report = request.project().to_string();
+        let report = request.project()?.to_string();
         if report.len() > MAX_INPUT {
             return Err(Status::Invalid);
         }
