@@ -1,6 +1,6 @@
 # NC0 · Rust state for the macOS main window
 
-Move the CC远程 main-window state and its action handlers from Dart to Rust one surface at a time. Keep the existing AppKit and SwiftUI renderers and their payloads. On macOS, the controller opts in at launch with the local option `md-native-core=Y`. With the option unset or off, the existing Dart producer and its native and Flutter fallbacks run as before. Session windows still start their own Flutter engines, including sessions with native chrome. Linux keeps Flutter. The Rust producer can later serve Windows through a WinUI adapter.
+Move the CC远程 main-window state and its action handlers from Dart to Rust one surface at a time. Keep the existing AppKit, SwiftUI and WinUI renderers and their payloads. On macOS and Windows, the controller opts in at launch with the local option `md-native-core=Y`. With the option unset or off, the existing Dart producer and its native and Flutter fallbacks run as before. Session windows still start their own Flutter engines, including sessions with native chrome. Linux keeps Flutter.
 
 ## What runs today
 
@@ -239,6 +239,13 @@ restart to test off. [custom/README.md:10](../../custom/README.md#L10) · [custo
 - Add `favorites_context` and `favorites_activate` to v1 with the All Devices page size limits. Rust projects the flat list, add and connect labels, rename and remove menu, empty state and SwiftUI presence labels. Swift applies it in either renderer after parity with the Dart report. SwiftUI continues to resolve favorite order and presence through its peer store. Opening a row uses the existing detail page and its peer menu. Grouping and tip preferences belong to All Devices. Selection and session badges belong to the sidebar.
 - Validate Add, Open, Connect and both menu choices against the applied revision. Recheck live eligibility and inputs in Dart before calling the existing handlers, including Connect with a saved code and the double-click continuation from that row's detail. Keep the Dart page and action routing available during startup, sign-in, covers, modals and Favorites-specific failure.
 - Exercise both renderer payloads, empty and never-connected favorites, and click validation with Rust fixtures. Apply the overlay twice and check it in a clean scratch copy, run the Rust harness offline, and type-check Runner. Compare both renderers, saved-code connection, favorite edits and fallback in an isolated app profile during manual acceptance.
+
+## Windows parity (W1)
+
+- With `md-native-core=Y`, the Windows main shell uses the same Rust v1 ABI for the Assist and Devices sidebar sections and for the All Devices and Favorites pages. Dart sends the full WinUI report and the same revisioned inputs as macOS, using the non-SwiftUI page payloads. The signed-in, modal and cover eligibility rules still apply.
+- The WinUI adapter resolves the four exports from the loaded `librustdesk.dll`. It serializes calls on a worker thread, copies the callback bytes before returning to Rust and delivers replies through the shell's DispatcherQueue. The adapter adopts each matching snapshot after the existing renderer accepts it. A rejected Devices or page operation falls back independently. An ABI or renderer failure restores the latest Dart report. The adapter stops its handle when the shell turns off or detaches. An unset or off option sends no native-core context and starts no adapter work.
+- WinUI validates actions against the revision of the rendered control and discards stale actions. Dart rechecks the live context and executes navigation, preferences and session actions through its existing handlers. Keep the WinUI single- and double-click timing and the continuation from a list row to its device details.
+- On Windows, verify the DLL exports and compare all four surfaces with the option unset, off and on. Exercise sign-in, dialogs and covers, shell shutdown, rapid clicks across a refresh, and recovery with a missing or mismatched ABI or a rejected snapshot.
 
 ## Later milestones
 

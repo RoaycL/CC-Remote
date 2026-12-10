@@ -1,5 +1,6 @@
 #include "pch.h"
 
+#include "md_native_core.h"
 #include "md_winui_internal.h"
 #include "md_open_session_icon.h"
 
@@ -100,6 +101,22 @@ void EmitPageEventString(std::string_view id, std::string_view value) {
 void EmitPageEventBool(std::string_view id, bool value) {
   EmitShellEventBool("page", id, value);
 }
+
+struct ListPageActions {
+  NativeCoreSurface surface;
+  int64_t revision;
+
+  void Send(std::string_view id, std::optional<std::string_view> value = {},
+            bool double_click = false) const {
+    if (revision) {
+      SendNativeCoreAction(surface, revision, id, value, double_click);
+    } else if (value) {
+      EmitPageEventString(id, *value);
+    } else {
+      EmitPageEvent(id);
+    }
+  }
+};
 
 void StopClickTimer() {
   g_pages.click_timer_revoker.revoke();
@@ -485,6 +502,9 @@ void RebuildCurrentPage(bool reset_scroll);
 // ---------------------------------------------------------------------------
 
 MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
+  const ListPageActions actions{
+      NativeCoreSurface::AllDevices,
+      HasNativeCore() ? page.GetInt("nativeCoreRevision") : 0};
   MUXC::StackPanel outer;
   outer.Padding(MUX::Thickness{40, 24, 40, 28});
   outer.MaxWidth(1080.0 + 80.0);
@@ -537,8 +557,8 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
                     kColorTextMuted, kColorTextPrimary, kColorTextPrimary);
     SetTooltipIfNonEmpty(close_btn, tip->GetString("close"));
     close_btn.Content(MakeIcon("xmark", 11.0, kColorTextMuted));
-    close_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
-                       MUX::RoutedEventArgs const&) { EmitPageEvent("tip"); });
+    close_btn.Click([actions](winrt::Windows::Foundation::IInspectable const&,
+                              MUX::RoutedEventArgs const&) { actions.Send("tip"); });
     MUXC::Grid::SetColumn(close_btn, 2);
 
     row.Children().Append(info_icon);
@@ -616,9 +636,9 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
     hdr_row.Children().Append(
         MakeText(std::to_string(count), 14.0, kWeightNormal, kColorTextMuted));
     hdr_btn.Content(hdr_row);
-    hdr_btn.Click([group_id](winrt::Windows::Foundation::IInspectable const&,
-                             MUX::RoutedEventArgs const&) {
-      EmitPageEventString("group", group_id);
+    hdr_btn.Click([group_id, actions](winrt::Windows::Foundation::IInspectable const&,
+                                      MUX::RoutedEventArgs const&) {
+      actions.Send("group", group_id);
     });
     outer.Children().Append(hdr_btn);
 
@@ -630,7 +650,7 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
           if (row.IsObject()) data.push_back(row);
         }
         const auto count = data.size();
-        auto rows_col = MakeVirtualRows([data = std::move(data)](size_t index) {
+        auto rows_col = MakeVirtualRows([data = std::move(data), actions](size_t index) {
           const auto& row_val = data[index];
           std::string peer_id = row_val.GetString("id");
           bool is_self = row_val.GetBool("self", false);
@@ -660,25 +680,26 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
           });
 
           if (can_connect && !is_self) {
-            card.Tapped([peer_id](winrt::Windows::Foundation::IInspectable const&,
-                                  MUXI::TappedRoutedEventArgs const& e) {
-              if (e.Handled()) return;
-              ScheduleSingleClick(
-                  [peer_id]() { EmitPageEventString("open", peer_id); });
-            });
-            card.DoubleTapped(
-                [peer_id](winrt::Windows::Foundation::IInspectable const&,
-                          MUXI::DoubleTappedRoutedEventArgs const& e) {
-                  if (e.Handled()) return;
-                  StopClickTimer();
-                  EmitPageEventString("connect", peer_id);
-                });
-          } else {
-            card.Tapped([peer_id, is_self](
+            card.Tapped([peer_id, actions](
                             winrt::Windows::Foundation::IInspectable const&,
                             MUXI::TappedRoutedEventArgs const& e) {
               if (e.Handled()) return;
-              EmitPageEventString(is_self ? "info" : "open", peer_id);
+              ScheduleSingleClick(
+                  [peer_id, actions]() { actions.Send("open", peer_id); });
+            });
+            card.DoubleTapped(
+                [peer_id, actions](winrt::Windows::Foundation::IInspectable const&,
+                                   MUXI::DoubleTappedRoutedEventArgs const& e) {
+                  if (e.Handled()) return;
+                  StopClickTimer();
+                  actions.Send("connect", peer_id, /*double_click=*/true);
+                });
+          } else {
+            card.Tapped([peer_id, is_self, actions](
+                            winrt::Windows::Foundation::IInspectable const&,
+                            MUXI::TappedRoutedEventArgs const& e) {
+              if (e.Handled()) return;
+              actions.Send(is_self ? "info" : "open", peer_id);
             });
           }
 
@@ -752,10 +773,11 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
           SetTooltipIfNonEmpty(info_btn, row_val.GetString("tooltip"));
           info_btn.Content(MakeIcon("info.circle", 15.0, kColorTextSecondary));
           SuppressCardTapOnButton(info_btn);
-          info_btn.Click([peer_id](winrt::Windows::Foundation::IInspectable const&,
-                                   MUX::RoutedEventArgs const&) {
+          info_btn.Click([peer_id, actions](
+                             winrt::Windows::Foundation::IInspectable const&,
+                             MUX::RoutedEventArgs const&) {
             StopClickTimer();
-            EmitPageEventString("info", peer_id);
+            actions.Send("info", peer_id);
           });
           MUXC::Grid::SetColumn(info_btn, 2);
 
@@ -791,6 +813,9 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
 // ---------------------------------------------------------------------------
 
 MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
+  const ListPageActions actions{
+      NativeCoreSurface::Favorites,
+      HasNativeCore() ? page.GetInt("nativeCoreRevision") : 0};
   MUXC::StackPanel outer;
   outer.Padding(MUX::Thickness{40, 15, 40, 28});
   outer.MaxWidth(1080.0 + 80.0);
@@ -800,8 +825,8 @@ MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
   auto add_btn = MakeGreyButton(page.GetString("add"), 32.0, 122.0);
   add_btn.HorizontalAlignment(MUX::HorizontalAlignment::Right);
   add_btn.Margin(MUX::Thickness{0, 0, 0, 10});
-  add_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
-                   MUX::RoutedEventArgs const&) { EmitPageEvent("add"); });
+  add_btn.Click([actions](winrt::Windows::Foundation::IInspectable const&,
+                          MUX::RoutedEventArgs const&) { actions.Send("add"); });
   outer.Children().Append(add_btn);
 
   const MdJsonValue* rows = page.Find("rows");
@@ -865,16 +890,17 @@ MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
         b.Background(Brush(kColorFavRowBg));
       }
     });
-    card.Tapped([peer_id](winrt::Windows::Foundation::IInspectable const&,
-                          MUXI::TappedRoutedEventArgs const& e) {
+    card.Tapped([peer_id, actions](winrt::Windows::Foundation::IInspectable const&,
+                                   MUXI::TappedRoutedEventArgs const& e) {
       if (e.Handled()) return;
-      ScheduleSingleClick([peer_id]() { EmitPageEventString("open", peer_id); });
+      ScheduleSingleClick([peer_id, actions]() { actions.Send("open", peer_id); });
     });
-    card.DoubleTapped([peer_id](winrt::Windows::Foundation::IInspectable const&,
-                                MUXI::DoubleTappedRoutedEventArgs const& e) {
+    card.DoubleTapped([peer_id, actions](
+                          winrt::Windows::Foundation::IInspectable const&,
+                          MUXI::DoubleTappedRoutedEventArgs const& e) {
       if (e.Handled()) return;
       StopClickTimer();
-      EmitPageEventString("connect", peer_id);
+      actions.Send("connect", peer_id, /*double_click=*/true);
     });
 
     MUXC::Grid grid;
@@ -903,10 +929,10 @@ MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
 
     auto conn_btn = MakeGreyButton(connect_label, 24.0, 72.0);
     SuppressCardTapOnButton(conn_btn);
-    conn_btn.Click([peer_id](winrt::Windows::Foundation::IInspectable const&,
-                             MUX::RoutedEventArgs const&) {
+    conn_btn.Click([peer_id, actions](winrt::Windows::Foundation::IInspectable const&,
+                                      MUX::RoutedEventArgs const&) {
       StopClickTimer();
-      EmitPageEventString("connect", peer_id);
+      actions.Send("connect", peer_id);
     });
     MUXC::Grid::SetColumn(conn_btn, 2);
 
@@ -922,14 +948,18 @@ MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
                     kColorTextPrimary, kColorTextPrimary);
     more_btn.Content(MakeIcon("ellipsis", 14.0, kColorTextMuted));
     SuppressCardTapOnButton(more_btn);
-    more_btn.Click([peer_id, menu_copy](
+    more_btn.Click([peer_id, menu_copy, actions](
                        winrt::Windows::Foundation::IInspectable const& sender,
                        MUX::RoutedEventArgs const&) {
       StopClickTimer();
       if (auto anchor = sender.try_as<MUX::FrameworkElement>()) {
         ShowMenuFlyoutAt(
             anchor, menu_copy, MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight,
-            [peer_id](int64_t choice) {
+            [peer_id, actions](int64_t choice) {
+              if (actions.revision) {
+                SendNativeCoreFavoriteMenu(actions.revision, peer_id, choice);
+                return;
+              }
               std::string payload = "{\"peer\":\"";
               payload += MdJsonEscape(peer_id);
               payload += "\",\"choice\":";
@@ -3547,6 +3577,13 @@ void UpdateNativePage(const MdJsonValue& full_shell_state) {
     TransitionIncomingOverlay(/*expanded=*/false,
                               /*animated=*/enable && !blocked);
   }
+}
+
+void InvalidateNativeCorePage() {
+  // A partial rebuild may have already cached the incoming page. Keep this
+  // non-null so a Dart report with no page also clears the partial UI.
+  g_pages.last_page.Clear();
+  g_pages.last_page.type = MdJsonValue::Type::kObject;
 }
 
 void UpdateIncomingTimers(const MdJsonValue& timers) {

@@ -7,6 +7,7 @@
 
 #define MD_WINUI_EXPORTS
 #include "md_json.h"
+#include "md_native_core.h"
 #include "md_open_session_icon.h"
 #include "md_symbols.h"
 #include "md_winui.h"
@@ -1121,9 +1122,14 @@ MUX::UIElement BuildSectionHeaderRow(const MdJsonValue& section, bool first) {
   row.Children().Append(chev);
 
   btn.Content(row);
-  btn.Click([section_id](winrt::Windows::Foundation::IInspectable const&,
-                         MUX::RoutedEventArgs const&) {
-    EmitShellEvent("toggle", &section_id);
+  const auto revision = HasNativeCore() ? section.GetInt("nativeCoreRevision") : 0;
+  btn.Click([section_id, revision](winrt::Windows::Foundation::IInspectable const&,
+                                  MUX::RoutedEventArgs const&) {
+    if (revision) {
+      SendNativeCoreAction(NativeCoreSurface::Devices, revision, section_id);
+    } else {
+      EmitShellEvent("toggle", &section_id);
+    }
   });
   return btn;
 }
@@ -1312,9 +1318,17 @@ MUX::UIElement BuildSidebarItemRow(const MdJsonValue& item) {
   }
 
   btn.Content(row);
-  btn.Click([item_id](winrt::Windows::Foundation::IInspectable const&,
-                      MUX::RoutedEventArgs const&) {
-    EmitShellEvent("nav", &item_id);
+  const auto revision = HasNativeCore() ? item.GetInt("nativeCoreRevision") : 0;
+  const auto surface = revision && kind == "tile" ? NativeCoreSurface::Assist
+                                                   : NativeCoreSurface::Devices;
+  btn.Click([item_id, revision, surface](
+                winrt::Windows::Foundation::IInspectable const&,
+                MUX::RoutedEventArgs const&) {
+    if (revision) {
+      SendNativeCoreAction(surface, revision, item_id);
+    } else {
+      EmitShellEvent("nav", &item_id);
+    }
   });
   return btn;
 }
@@ -1753,6 +1767,7 @@ void LayoutOneSource(MUXH::DesktopWindowXamlSource const& source,
 }
 
 void DetachIslands() {
+  DetachNativeCore();
   ShutdownRemotePanels();
   ShutdownFileTransfers();
   ShutdownRemoteChromes();
@@ -2183,6 +2198,24 @@ void EmitShellEventRawValue(std::string_view type,
   json += raw_json_value;
   json.push_back('}');
   EmitEvent("shellEvent", json);
+}
+
+void RenderNativeCoreSidebar(const MdJsonValue& state) {
+  UpdateSidebar(state);
+}
+
+void RenderNativeCoreContent(const MdJsonValue& state) {
+  UpdateSidebar(state);
+  UpdateNativePage(state);
+}
+
+void InvalidateNativeCoreContent() {
+  g_state.last_sections.Clear();
+  InvalidateNativeCorePage();
+}
+
+void EmitNativeCoreShellFailed() {
+  EmitEvent("shellEvent", R"({"type":"nativeCoreShellFailed"})");
 }
 
 MUXC::ItemsRepeater MakeVirtualRows(
@@ -3203,6 +3236,7 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
       bool has_incoming =
           has_full && full->GetString("kind") == "incoming";
       if (enable && has_full && !has_incoming) {
+        DeactivateNativeCore();
         return AllocUtf8("{\"ok\":false,\"error\":\"unsupported_full\"}");
       }
       bool blocked = enable && state.GetBool("blocked", false);
@@ -3226,19 +3260,27 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
             g_state.brand_title_text.Text(Utf8ToWide(g_state.brand_name));
           }
         }
-        if (!has_incoming || state.Find("sections") != nullptr) {
-          UpdateSidebar(state);
-        } else if (g_state.banner_subtitle_text) {
-          auto sub = full->GetString("subtitle");
-          if (!sub.empty()) {
-            g_state.banner_subtitle_text.Text(Utf8ToWide(sub));
+        auto render = [&](const MdJsonValue& content) {
+          if (!has_incoming || content.Find("sections") != nullptr) {
+            UpdateSidebar(content);
+          } else if (g_state.banner_subtitle_text) {
+            auto sub = full->GetString("subtitle");
+            if (!sub.empty()) {
+              g_state.banner_subtitle_text.Text(Utf8ToWide(sub));
+            }
           }
+          if (!has_incoming || content.Find("bar") != nullptr) {
+            UpdateTopBar(content);
+          }
+          UpdateNativePage(content);
+        };
+        if (HasNativeCore() || state.Find("nativeCore")) {
+          UpdateNativeCore(state, render);
+        } else {
+          render(state);
         }
-        if (!has_incoming || state.Find("bar") != nullptr) {
-          UpdateTopBar(state);
-        }
-        UpdateNativePage(state);
       } else {
+        DeactivateNativeCore();
         OnMainShellDeactivated(state.GetBool("layoutFailed", false));
         UpdateNativePage(MdJsonValue{});
       }

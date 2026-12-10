@@ -1,0 +1,31 @@
+#pragma once
+
+#include <functional>
+#include <optional>
+
+#include "md_json.h"
+
+namespace md_winui_internal {
+
+enum class NativeCoreSurface { Assist, Devices, AllDevices, Favorites };
+
+using NativeCoreRender = std::function<void(const MdJsonValue&)>;
+
+bool HasNativeCore();
+void UpdateNativeCore(const MdJsonValue& state, const NativeCoreRender& render);
+void DeactivateNativeCore();
+void DetachNativeCore();
+void SendNativeCoreAction(NativeCoreSurface surface, int64_t revision,
+                          std::string_view id,
+                          std::optional<std::string_view> value = {},
+                          bool double_click = false);
+void SendNativeCoreFavoriteMenu(int64_t revision, std::string_view peer,
+                                int64_t choice);
+
+void RenderNativeCoreSidebar(const MdJsonValue& state);
+void RenderNativeCoreContent(const MdJsonValue& state);
+void InvalidateNativeCoreContent();
+void InvalidateNativeCorePage();
+void EmitNativeCoreShellFailed();
+
+}  // namespace md_winui_internal

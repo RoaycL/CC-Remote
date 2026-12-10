@@ -1,0 +1,573 @@
+#include "pch.h"
+
+#include <array>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+#include "../../native_core/ffi.h"
+#include "md_native_core.h"
+#include "md_winui_internal.h"
+
+namespace md_winui_internal {
+namespace {
+
+constexpr size_t kJsonLimit = 16 * 1024;
+constexpr size_t kPageInputLimit = 256 * 1024;
+constexpr size_t kPageReplyLimit = 1024 * 1024;
+constexpr size_t kAssist = static_cast<size_t>(NativeCoreSurface::Assist);
+constexpr size_t kDevices = static_cast<size_t>(NativeCoreSurface::Devices);
+
+struct SurfaceSpec {
+  const char* key;
+  const char* kind;
+  const char* context_op;
+  const char* action_op;
+  const char* event;
+  bool page;
+};
+
+constexpr std::array<SurfaceSpec, 4> kSurfaces{{
+    {"nativeCore", "assist", "context", "activate", "nativeCoreNavigate", false},
+    {"nativeCoreDevices", "devices", "devices_context", "devices_activate",
+     "nativeCoreDevicesNavigate", false},
+    {"nativeCoreAllDevices", "allDevices", "all_devices_context",
+     "all_devices_activate", "nativeCoreAllDevicesAction", true},
+    {"nativeCoreFavorites", "favorites", "favorites_context",
+     "favorites_activate", "nativeCoreFavoritesAction", true},
+}};
+
+MdJsonValue JsonObject() {
+  MdJsonValue value;
+  value.type = MdJsonValue::Type::kObject;
+  return value;
+}
+
+MdJsonValue JsonInt(int64_t number) {
+  MdJsonValue value;
+  value.type = MdJsonValue::Type::kInt;
+  value.int_val = number;
+  return value;
+}
+
+MdJsonValue JsonString(std::string_view str) {
+  MdJsonValue value;
+  value.type = MdJsonValue::Type::kString;
+  value.string_val = str;
+  return value;
+}
+
+int64_t Revision(const MdJsonValue& value) {
+  const auto* revision = value.Find("revision");
+  return revision && revision->IsInt() ? revision->int_val : 0;
+}
+
+struct Request {
+  int64_t revision;
+  const char* op;
+  const char* expected_op;
+  MdJsonValue payload;
+  bool page_context = false;
+};
+
+using ReceiveReply = std::function<void(MdJsonValue)>;
+
+class Connection {
+ public:
+  explicit Connection(MUD::DispatcherQueue queue)
+      : queue_(std::move(queue)), worker_([this] { Run(); }) {}
+
+  ~Connection() {
+    {
+      std::lock_guard lock(mutex_);
+      closing_ = true;
+      jobs_.clear();
+    }
+    ready_.notify_one();
+    worker_.join();
+  }
+
+  bool Send(Request request, ReceiveReply receive) {
+    std::lock_guard lock(mutex_);
+    if (delivery_failed_.load()) return false;
+    jobs_.push_back({std::move(request), std::move(receive)});
+    ready_.notify_one();
+    return true;
+  }
+
+  bool DeliveryFailed() const { return delivery_failed_.load(); }
+
+ private:
+  struct Job {
+    Request request{};
+    ReceiveReply receive;
+  };
+
+  struct ReplySlot {
+    uint64_t handle = 0;
+    size_t limit = kJsonLimit;
+    bool invalid = false;
+    std::string bytes;
+  };
+
+  // The v1 callback runs synchronously on worker_, with bytes borrowed
+  // from Rust. Keep the callback context alive until stop accepts it.
+  static void CollectReply(uint64_t handle, const uint8_t* json, size_t len,
+                           void* ctx) noexcept {
+    auto& reply = *static_cast<ReplySlot*>(ctx);
+    if (reply.invalid || !reply.bytes.empty() || handle != reply.handle ||
+        !json || !len || len > reply.limit) {
+      reply.invalid = true;
+      return;
+    }
+    try {
+      reply.bytes.assign(reinterpret_cast<const char*>(json), len);
+    } catch (...) {
+      reply.invalid = true;
+    }
+  }
+
+  void Start() {
+    const HMODULE module = GetModuleHandleW(L"librustdesk.dll");
+    if (!module) return;
+    const auto version = reinterpret_cast<decltype(&md_native_core_abi_version)>(
+        GetProcAddress(module, "md_native_core_abi_version"));
+    const auto start = reinterpret_cast<decltype(&md_native_core_start)>(
+        GetProcAddress(module, "md_native_core_start"));
+    event_ = reinterpret_cast<decltype(&md_native_core_event)>(
+        GetProcAddress(module, "md_native_core_event"));
+    stop_ = reinterpret_cast<decltype(&md_native_core_stop)>(
+        GetProcAddress(module, "md_native_core_stop"));
+    if (!version || !start || !event_ || !stop_ || version() != 1) return;
+    uint64_t handle = 0;
+    if (start(CollectReply, reply_.get(), &handle) == 0) reply_->handle = handle;
+  }
+
+  MdJsonValue Call(const Request& request) {
+    if (!reply_->handle) return {};
+    std::string input = "{\"op\":\"";
+    input += request.op;
+    input += "\",\"revision\":";
+    input += std::to_string(request.revision);
+    input += ",\"payload\":";
+    MdJsonStringifyInto(request.payload, &input);
+    input.push_back('}');
+    if (input.size() > (request.page_context ? kPageInputLimit : kJsonLimit)) {
+      return {};
+    }
+    reply_->limit = request.page_context ? kPageReplyLimit : kJsonLimit;
+    reply_->invalid = false;
+    reply_->bytes.clear();
+    const int32_t status = event_(reply_->handle,
+                                  reinterpret_cast<const uint8_t*>(input.data()),
+                                  input.size());
+    MdJsonValue message;
+    if (status != 0 || reply_->invalid ||
+        !MdJsonParse(reply_->bytes, &message) ||
+        message.GetString("op") != request.expected_op ||
+        Revision(message) != request.revision) {
+      return {};
+    }
+    auto payload = message.object_val.find("payload");
+    if (payload == message.object_val.end() || !payload->second.IsObject()) {
+      return {};
+    }
+    return std::move(payload->second);
+  }
+
+  void Run() {
+    const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(apartment)) Start();
+    for (;;) {
+      Job job;
+      {
+        std::unique_lock lock(mutex_);
+        ready_.wait(lock, [this] { return closing_ || !jobs_.empty(); });
+        if (closing_) break;
+        job = std::move(jobs_.front());
+        jobs_.pop_front();
+      }
+      MdJsonValue reply;
+      try {
+        reply = Call(job.request);
+      } catch (...) {
+        // An empty reply takes the affected surface back to Dart.
+      }
+      try {
+        if (queue_.TryEnqueue([receive = std::move(job.receive),
+                               reply = std::move(reply)]() mutable {
+              receive(std::move(reply));
+            })) {
+          continue;
+        }
+      } catch (...) {
+        // Treat dispatcher failure the same as a queue that has shut down.
+      }
+      delivery_failed_.store(true);
+      LogDebug("WinUI native core could not deliver a reply.");
+      break;
+    }
+    if (reply_->handle) {
+      const int32_t status = stop_(reply_->handle);
+      if (status != 0 && status != 3) {
+        LogDebug("WinUI native core could not stop the Rust handle.");
+        (void)reply_.release();
+      }
+    }
+    if (SUCCEEDED(apartment)) CoUninitialize();
+  }
+
+  MUD::DispatcherQueue queue_;
+  std::mutex mutex_;
+  std::condition_variable ready_;
+  std::deque<Job> jobs_;
+  bool closing_ = false;
+  std::atomic<bool> delivery_failed_{false};
+  std::unique_ptr<ReplySlot> reply_ = std::make_unique<ReplySlot>();
+  decltype(&md_native_core_event) event_ = nullptr;
+  decltype(&md_native_core_stop) stop_ = nullptr;
+  std::thread worker_;
+};
+
+struct SurfaceState {
+  bool failed = false;
+  int64_t revision = 0;
+  int64_t displayed = 0;
+  MdJsonValue snapshot;
+
+  void Clear() {
+    revision = 0;
+    displayed = 0;
+    snapshot.Clear();
+  }
+};
+
+MdJsonValue* FindSection(MdJsonValue& state, std::string_view id) {
+  auto sections = state.object_val.find("sections");
+  if (sections == state.object_val.end() || !sections->second.IsArray()) {
+    return nullptr;
+  }
+  MdJsonValue* match = nullptr;
+  for (auto& section : sections->second.array_val) {
+    if (section.GetString("id") != id) continue;
+    if (match) return nullptr;
+    match = &section;
+  }
+  return match;
+}
+
+void MarkSection(MdJsonValue& section, bool toggle, int64_t revision) {
+  if (toggle) section.object_val["nativeCoreRevision"] = JsonInt(revision);
+  auto& items = section.object_val.at("items").array_val;
+  for (auto& item : items) {
+    item.object_val["nativeCoreRevision"] = JsonInt(revision);
+  }
+}
+
+class NativeCore {
+ public:
+  void Update(const MdJsonValue& state, const NativeCoreRender& render) {
+    if (!state.Find("nativeCore") || state.GetBool("blocked") ||
+        state.Find("full")) {
+      // The incoming overlay covers just the page on Windows. Restore the
+      // last Dart sidebar so it can still navigate while that overlay is up.
+      const bool restore_sidebar = state.Find("full") &&
+          !state.Find("sections") &&
+          (surfaces_[kAssist].displayed || surfaces_[kDevices].displayed);
+      ClearContexts();
+      if (restore_sidebar) RenderNativeCoreSidebar(raw_);
+      raw_.Clear();
+      render(state);
+      return;
+    }
+    if (surfaces_[kAssist].failed) {
+      render(state);
+      return;
+    }
+
+    raw_ = state;
+    try {
+      if (!connection_) {
+        if (auto queue = GetDispatcherQueue()) {
+          connection_ = std::make_shared<Connection>(std::move(queue));
+        }
+      }
+      if (!connection_ || connection_->DeliveryFailed()) Fail(kAssist);
+      for (size_t i = 0; i < kSurfaces.size() && connection_; ++i) {
+        ReceiveContext(i);
+      }
+    } catch (...) {
+      Fail(kAssist);
+    }
+    ApplyLatest(render);
+  }
+
+  void Deactivate() {
+    connection_.reset();
+    ClearContexts();
+    raw_.Clear();
+  }
+
+  void Activate(size_t index, int64_t revision, std::string_view id,
+                MdJsonValue value, bool double_click) {
+    if (!connection_) return;
+    if (connection_->DeliveryFailed()) {
+      Fail(kAssist);
+      Refresh();
+      return;
+    }
+    const std::string peer = double_click && value.IsString()
+                                 ? value.string_val : std::string{};
+    if (!CanActivate(index, revision, peer)) return;
+    const auto& spec = kSurfaces[index];
+    const bool toggle = index == kDevices && id == "devices";
+    MdJsonValue action = JsonObject();
+    action.object_val["id"] = JsonString(id);
+    if (!value.IsNull()) action.object_val["value"] = std::move(value);
+    try {
+      const bool sent = Send(
+          {revision, spec.action_op,
+           spec.page ? "page_action" : (toggle ? "toggle" : "navigate"), action},
+          [this, index, revision, action, peer, double_click, toggle](
+              MdJsonValue reply) {
+            if (!CanActivate(index, revision, peer)) return;
+            if (!(reply == action)) {
+              Fail(index);
+              Refresh();
+              return;
+            }
+            const auto id = reply.GetString("id");
+            const auto& spec = kSurfaces[index];
+            if (spec.page) {
+              reply.object_val["revision"] = JsonInt(revision);
+              if (double_click) {
+                auto& follow = reply.object_val["follow"];
+                follow.type = MdJsonValue::Type::kBool;
+                follow.bool_val = true;
+              }
+              EmitShellEventRawValue(spec.event, id, MdJsonStringify(reply));
+            } else {
+              EmitShellEvent(toggle ? "nativeCoreDevicesToggle" : spec.event,
+                             &id, &revision);
+            }
+          });
+      if (!sent) {
+        Fail(kAssist);
+        Refresh();
+      }
+    } catch (...) {
+      Fail(kAssist);
+      Refresh();
+    }
+  }
+
+ private:
+  void ClearContexts() {
+    for (auto& surface : surfaces_) surface.Clear();
+  }
+
+  void Fail(size_t index) {
+    if (!surfaces_[index].failed) {
+      char message[128];
+      std::snprintf(message, sizeof(message),
+                    "WinUI native core falling back to Dart for %s.",
+                    kSurfaces[index].kind);
+      LogDebug(message);
+    }
+    surfaces_[index].failed = true;
+    surfaces_[index].Clear();
+    if (index == kAssist) {
+      connection_.reset();
+      ClearContexts();
+    }
+  }
+
+  bool Send(Request request, ReceiveReply receive) {
+    const std::weak_ptr<Connection> active = connection_;
+    return connection_->Send(
+        std::move(request),
+        [active, receive = std::move(receive)](MdJsonValue reply) {
+          if (!active.expired()) receive(std::move(reply));
+        });
+  }
+
+  void ReceiveContext(size_t index) {
+    auto& surface = surfaces_[index];
+    const auto& spec = kSurfaces[index];
+    const auto* args = raw_.Find(spec.key);
+    if (!args || surface.failed) {
+      surface.Clear();
+      return;
+    }
+    const int64_t revision = Revision(*args);
+    const auto* payload = index == kAssist ? args : args->Find("payload");
+    const auto* page = spec.page ? raw_.Find("page") : nullptr;
+    const auto kind = page ? page->GetString("kind") : std::string{};
+    if (kind == "device" && !payload && revision > 0) {
+      // Dart omits the payload on the detail opened by this page's row.
+      if (surface.revision != revision) surface.Clear();
+      return;
+    }
+    if (revision <= 0 || !payload || !payload->IsObject() ||
+        (spec.page && kind != spec.kind) ||
+        (surface.revision && revision < surface.revision)) {
+      Fail(index);
+      return;
+    }
+    if (surface.revision == revision) return;
+    surface.revision = revision;
+    surface.snapshot.Clear();
+    Request request{revision, spec.context_op, "snapshot", *payload, spec.page};
+    if (index == kAssist) request.payload.object_val.erase("revision");
+    const bool sent = Send(
+        std::move(request), [this, index, revision](MdJsonValue snapshot) {
+          auto& surface = surfaces_[index];
+          const auto& spec = kSurfaces[index];
+          if (surface.revision != revision) return;
+          if (spec.page) {
+            const auto* page = raw_.Find("page");
+            if (!page || page->GetString("kind") != spec.kind) return;
+          }
+          if (snapshot.GetString(spec.page ? "kind" : "id") == spec.kind) {
+            surface.snapshot = std::move(snapshot);
+          } else {
+            Fail(index);
+          }
+          Refresh();
+        });
+    if (!sent) Fail(kAssist);
+  }
+
+  bool CanActivate(size_t index, int64_t revision, std::string_view peer) const {
+    const auto& surface = surfaces_[index];
+    if (surface.revision != revision || !surface.snapshot.IsObject() ||
+        IsShellBlocked() || !IsWindow(GetHostHwnd())) {
+      return false;
+    }
+    const auto& spec = kSurfaces[index];
+    if (!spec.page) return surface.displayed == revision;
+    const auto* page = raw_.Find("page");
+    if (!page) return false;
+    const auto kind = page->GetString("kind");
+    if (kind == spec.kind) return surface.displayed == revision;
+    return kind == "device" && !peer.empty() && page->GetString("id") == peer;
+  }
+
+  void ApplyLatest(const NativeCoreRender& render) {
+    MdJsonValue merged;
+    std::array<int64_t, kSurfaces.size()> displayed{};
+    for (size_t i = 0; i < kSurfaces.size(); ++i) {
+      auto& surface = surfaces_[i];
+      const auto& spec = kSurfaces[i];
+      if (!surface.snapshot.IsObject()) continue;
+      if (merged.IsNull()) merged = raw_;
+      MdJsonValue* target;
+      if (spec.page) {
+        auto page = merged.object_val.find("page");
+        if (page == merged.object_val.end() ||
+            page->second.GetString("kind") != spec.kind) continue;
+        target = &page->second;
+      } else {
+        target = FindSection(merged, spec.kind);
+      }
+      if (!target || !(*target == surface.snapshot)) {
+        Fail(i);
+        if (i == kAssist) {
+          render(raw_);
+          return;
+        }
+        continue;
+      }
+      *target = surface.snapshot;
+      if (spec.page) {
+        target->object_val["nativeCoreRevision"] = JsonInt(surface.revision);
+      } else {
+        MarkSection(*target, i == kDevices, surface.revision);
+      }
+      displayed[i] = surface.revision;
+    }
+    if (std::all_of(displayed.begin(), displayed.end(),
+                    [](int64_t revision) { return revision == 0; })) {
+      render(raw_);
+    } else {
+      try {
+        render(merged);
+      } catch (...) {
+        Fail(kAssist);
+        InvalidateNativeCoreContent();
+        render(raw_);
+        return;
+      }
+    }
+    for (size_t i = 0; i < kSurfaces.size(); ++i) {
+      surfaces_[i].displayed = displayed[i];
+    }
+  }
+
+  void Refresh() {
+    try {
+      ApplyLatest(RenderNativeCoreContent);
+      return;
+    } catch (const winrt::hresult_error& error) {
+      LogHresult("WinUI native core could not restore Dart state", error.code());
+    } catch (...) {
+      LogDebug("WinUI native core could not restore Dart state.");
+    }
+    Fail(kAssist);
+    raw_.Clear();
+    EmitNativeCoreShellFailed();
+  }
+
+  MdJsonValue raw_;
+  std::array<SurfaceState, kSurfaces.size()> surfaces_;
+  std::shared_ptr<Connection> connection_;
+};
+
+std::unique_ptr<NativeCore> g_native_core;
+
+}  // namespace
+
+bool HasNativeCore() {
+  return g_native_core != nullptr;
+}
+
+void UpdateNativeCore(const MdJsonValue& state, const NativeCoreRender& render) {
+  try {
+    if (!g_native_core) g_native_core = std::make_unique<NativeCore>();
+    g_native_core->Update(state, render);
+  } catch (...) {
+    DeactivateNativeCore();
+    throw;
+  }
+}
+
+void DeactivateNativeCore() {
+  if (g_native_core) g_native_core->Deactivate();
+}
+
+void DetachNativeCore() {
+  g_native_core.reset();
+}
+
+void SendNativeCoreAction(NativeCoreSurface surface, int64_t revision,
+                          std::string_view id,
+                          std::optional<std::string_view> value,
+                          bool double_click) {
+  if (g_native_core) {
+    g_native_core->Activate(static_cast<size_t>(surface), revision, id,
+                            value ? JsonString(*value) : MdJsonValue{},
+                            double_click);
+  }
+}
+
+void SendNativeCoreFavoriteMenu(int64_t revision, std::string_view peer,
+                                int64_t choice) {
+  if (!g_native_core) return;
+  auto value = JsonObject();
+  value.object_val["peer"] = JsonString(peer);
+  value.object_val["choice"] = JsonInt(choice);
+  g_native_core->Activate(static_cast<size_t>(NativeCoreSurface::Favorites),
+                          revision, "menu", std::move(value), false);
+}
+
+}  // namespace md_winui_internal

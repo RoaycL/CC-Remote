@@ -5373,6 +5373,7 @@ def patch_macos_native(overlay):
                     "        MdAppearance.apply()\n"
                     "        self.contentViewController = MdShellController.wrap(flutterViewController) // MYDESK_UI\n",
                     previous="        self.contentViewController = MdShellController.wrap(flutterViewController) // MYDESK_UI\n")
+    patch_native_core_shell(overlay)
     patch_macos_native_devices(overlay)
     patch_macos_native_all_devices(overlay)
     patch_macos_native_favorites(overlay)
@@ -5483,6 +5484,21 @@ def patch_macos_native(overlay):
                     "                          mdTitleBarDoubleClick() // MYDESK_UI\n"
                     "                              .then((zoomed) async => zoomed ?? await toggleMaximize(isMainWindow))\n"
                     "                              .then((value) => stateGlobal.setMaximized(value));")
+
+
+def patch_native_core_shell(overlay):
+    home = "flutter/lib/mydesk/home_shell.dart"
+    overlay.literal(home, "native core opt-in on Windows",
+                    "      if (isMacOS && _nativeCoreOptIn == null) {\n",
+                    "      if ((isMacOS || isWindows) && _nativeCoreOptIn == null) {\n")
+    shell = "flutter/lib/mydesk/native/md_shell.dart"
+    anchor = "    if (call.method != 'shellEvent') return null;\n"
+    overlay.literal(shell, "Windows native core renderer fallback", anchor,
+                    anchor + "    if (isWindows && args['type'] == 'nativeCoreShellFailed') {\n"
+                    "      off();\n"
+                    "      _fallBack();\n"
+                    "      return null;\n"
+                    "    }\n")
 
 
 def patch_macos_native_devices(overlay):
@@ -10770,14 +10786,16 @@ def patch_macos_swift_bridge(overlay):
         + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_onlines.rs"]\nmod md_bridge_onlines;'
     )
     previous = older + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_account.rs"]\nmod md_bridge_account;'
+    native_core_module = '#[path = "../custom/native_core/mod.rs"]\nmod native_core;'
     overlay.literal(
         "src/lib.rs",
         "Include the macOS Swift C-ABI bridge and event hooks",
         anchor,
         previous
-        + '\n#[cfg(all(target_os = "macos", feature = "flutter"))]\n'
-        '#[path = "../custom/native_core/mod.rs"]\nmod native_core;',
-        previous=(previous, older),
+        + '\n#[cfg(all(any(target_os = "macos", target_os = "windows"), feature = "flutter"))]\n'
+        + native_core_module,
+        previous=(previous + '\n#[cfg(all(target_os = "macos", feature = "flutter"))]\n'
+                  + native_core_module, previous, older),
     )
     anchor = 'pub const OPTION_THEME: &str = "theme";'
     overlay.literal(

@@ -135,7 +135,9 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
         target is String &&
         nav.deviceId == target &&
         tracker._openedPeer == target;
-    if (!(follow ? followingOpen : onPage) ||
+    if (!(follow
+            ? followingOpen || (isWindows && onPage && id == 'connect')
+            : onPage) ||
         !tracker.accepts(
           value['revision'],
           _nativeFavoritesInputs(),

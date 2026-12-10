@@ -18,6 +18,9 @@
     <ClInclude Include="md_json.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="md_native_core.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="md_symbols.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -39,6 +42,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="md_file_transfer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="md_native_core.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="md_pages.cpp">
