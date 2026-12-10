@@ -5574,6 +5574,11 @@ def patch_macos_native_all_devices(overlay):
     overlay.literal(page, "find the local All Devices row", anchor,
                     "  final existingIdx = peers.indexWhere((p) =>\n"
                     "      matchFormattedId ? isThisDevice(p, selfId: selfId) : p.id == selfId);\n")
+    anchor = "    final self = list.removeAt(existingIdx);\n"
+    overlay.literal(page, "keep one local All Devices row", anchor,
+                    anchor + "    if (matchFormattedId) {\n"
+                    "      list.removeWhere((p) => isThisDevice(p, selfId: selfId));\n"
+                    "    }\n")
     anchor = ("Map<String, Object> mdAllDevicesNative(List<Peer> all) {\n"
               "  final prefs = MdDevicePrefs.instance;\n"
               "  final peers = mdPeersWithSelf(all);\n"

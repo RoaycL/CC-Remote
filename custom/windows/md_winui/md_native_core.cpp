@@ -480,11 +480,18 @@ class NativeCore {
     if (!surfaces_[index].failed) {
       LogFallback(index, reason);
       if (index == kAssist) {
-        for (size_t i = kAssist + 1; i < surfaces_.size(); ++i) {
-          const auto& surface = surfaces_[i];
-          if (!surface.failed && (surface.revision || surface.displayed)) {
-            LogFallback(i, reason);
+        try {
+          const auto* page = raw_.Find("page");
+          const auto kind = page ? page->GetString("kind") : std::string{};
+          for (size_t i = kAssist + 1; i < surfaces_.size(); ++i) {
+            const auto& spec = kSurfaces[i];
+            if (!surfaces_[i].failed && raw_.Find(spec.key) &&
+                (!spec.page || kind == spec.kind)) {
+              LogFallback(i, reason);
+            }
           }
+        } catch (...) {
+          // A failed diagnostic must still allow the shell to fall back.
         }
       }
     }
