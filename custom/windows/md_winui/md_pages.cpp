@@ -105,15 +105,31 @@ void EmitPageEventBool(std::string_view id, bool value) {
 struct ListPageActions {
   NativeCoreSurface surface;
   int64_t revision;
+  uint64_t generation = g_pages.generation;
+
+  std::string_view DartEventType() const {
+    if (!HasNativeCore()) return "page";
+    if (generation != g_pages.generation || g_pages.incoming_expanded ||
+        IsShellBlocked() || !IsWindow(GetHostHwnd())) {
+      return {};
+    }
+    return surface == NativeCoreSurface::Favorites ? "nativeCoreFavoritesFallback"
+                                                   : "nativeCoreAllDevicesFallback";
+  }
 
   void Send(std::string_view id, std::optional<std::string_view> value = {},
             bool double_click = false) const {
     if (revision) {
       SendNativeCoreAction(surface, revision, id, value, double_click);
-    } else if (value) {
-      EmitPageEventString(id, *value);
-    } else {
-      EmitPageEvent(id);
+      return;
+    }
+    if (const auto type = DartEventType(); !type.empty()) {
+      if (value) {
+        EmitShellEventString(type, id, *value);
+      } else {
+        const std::string owned(id);
+        EmitShellEvent(type, &owned);
+      }
     }
   }
 };
@@ -960,12 +976,14 @@ MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
                 SendNativeCoreFavoriteMenu(actions.revision, peer_id, choice);
                 return;
               }
+              const auto type = actions.DartEventType();
+              if (type.empty()) return;
               std::string payload = "{\"peer\":\"";
               payload += MdJsonEscape(peer_id);
               payload += "\",\"choice\":";
               payload += std::to_string(choice);
               payload += "}";
-              EmitShellEventRawValue("page", "menu", payload);
+              EmitShellEventRawValue(type, "menu", payload);
             });
       }
     });

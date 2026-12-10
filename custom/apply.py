@@ -5578,6 +5578,12 @@ def patch_macos_native_all_devices(overlay):
     overlay.literal(home, "dispatch validated All Devices actions", anchor,
                     "      case 'nativeCoreAllDevicesAction':\n"
                     "        _onNativeAllDevicesAction(id, value);\n" + anchor)
+    anchor = "      case 'page':\n        mdAllDevicesNativeEvent(\n"
+    overlay.literal(home, "keep Dart All Devices actions on their originating page", anchor,
+                    "      case 'nativeCoreAllDevicesFallback'\n"
+                    "          when isWindows && _nativeCoreOptIn == true &&\n"
+                    "              _liveNativeCoreContext() != null &&\n"
+                    "              shellNav.nav == MdNav.allDevices:\n" + anchor)
 
 
 def patch_macos_native_favorites(overlay):

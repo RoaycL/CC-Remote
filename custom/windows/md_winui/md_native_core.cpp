@@ -1,5 +1,7 @@
 #include "pch.h"
 
+#include <objbase.h>
+
 #include <array>
 #include <condition_variable>
 #include <mutex>
@@ -36,6 +38,14 @@ constexpr std::array<SurfaceSpec, 4> kSurfaces{{
     {"nativeCoreFavorites", "favorites", "favorites_context",
      "favorites_activate", "nativeCoreFavoritesAction", true},
 }};
+
+void LogFailure(const char* message) noexcept {
+  try {
+    LogDebug(message);
+  } catch (...) {
+    // LogDebug writes to the debugger before appending to the log file.
+  }
+}
 
 MdJsonValue JsonObject() {
   MdJsonValue value;
@@ -128,6 +138,7 @@ class Connection {
   }
 
   void Start() {
+    // The Flutter runner keeps this module loaded through shell shutdown.
     const HMODULE module = GetModuleHandleW(L"librustdesk.dll");
     if (!module) return;
     const auto version = reinterpret_cast<decltype(&md_native_core_abi_version)>(
@@ -175,9 +186,26 @@ class Connection {
     return std::move(payload->second);
   }
 
-  void Run() {
+  void Run() noexcept {
     const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (SUCCEEDED(apartment)) Start();
+    try {
+      if (SUCCEEDED(apartment)) Start();
+      RunJobs();
+    } catch (...) {
+      delivery_failed_.store(true);
+      LogFailure("WinUI native core worker failed.");
+    }
+    if (reply_->handle) {
+      const int32_t status = stop_(reply_->handle);
+      if (status != 0 && status != 3) {
+        LogFailure("WinUI native core could not stop the Rust handle.");
+        (void)reply_.release();
+      }
+    }
+    if (SUCCEEDED(apartment)) CoUninitialize();
+  }
+
+  void RunJobs() {
     for (;;) {
       Job job;
       {
@@ -204,17 +232,9 @@ class Connection {
         // Treat dispatcher failure the same as a queue that has shut down.
       }
       delivery_failed_.store(true);
-      LogDebug("WinUI native core could not deliver a reply.");
+      LogFailure("WinUI native core could not deliver a reply.");
       break;
     }
-    if (reply_->handle) {
-      const int32_t status = stop_(reply_->handle);
-      if (status != 0 && status != 3) {
-        LogDebug("WinUI native core could not stop the Rust handle.");
-        (void)reply_.release();
-      }
-    }
-    if (SUCCEEDED(apartment)) CoUninitialize();
   }
 
   MUD::DispatcherQueue queue_;
@@ -366,13 +386,13 @@ class NativeCore {
     for (auto& surface : surfaces_) surface.Clear();
   }
 
-  void Fail(size_t index) {
+  void Fail(size_t index) noexcept {
     if (!surfaces_[index].failed) {
       char message[128];
       std::snprintf(message, sizeof(message),
                     "WinUI native core falling back to Dart for %s.",
                     kSurfaces[index].kind);
-      LogDebug(message);
+      LogFailure(message);
     }
     surfaces_[index].failed = true;
     surfaces_[index].Clear();
@@ -386,8 +406,15 @@ class NativeCore {
     const std::weak_ptr<Connection> active = connection_;
     return connection_->Send(
         std::move(request),
-        [active, receive = std::move(receive)](MdJsonValue reply) {
-          if (!active.expired()) receive(std::move(reply));
+        [this, active, receive = std::move(receive)](MdJsonValue reply) {
+          if (active.expired() || !IsWindow(GetHostHwnd())) return;
+          try {
+            receive(std::move(reply));
+          } catch (...) {
+            LogFailure("WinUI native core could not process a reply.");
+            Fail(kAssist);
+            Refresh();
+          }
         });
   }
 
@@ -504,18 +531,26 @@ class NativeCore {
     }
   }
 
-  void Refresh() {
+  void Refresh() noexcept {
     try {
       ApplyLatest(RenderNativeCoreContent);
       return;
     } catch (const winrt::hresult_error& error) {
-      LogHresult("WinUI native core could not restore Dart state", error.code());
+      char message[128];
+      std::snprintf(message, sizeof(message),
+                    "WinUI native core could not restore Dart state (hr=0x%08lX).",
+                    static_cast<unsigned long>(static_cast<HRESULT>(error.code())));
+      LogFailure(message);
     } catch (...) {
-      LogDebug("WinUI native core could not restore Dart state.");
+      LogFailure("WinUI native core could not restore Dart state.");
     }
     Fail(kAssist);
     raw_.Clear();
-    EmitNativeCoreShellFailed();
+    try {
+      EmitNativeCoreShellFailed();
+    } catch (...) {
+      LogFailure("WinUI native core could not notify the Flutter shell.");
+    }
   }
 
   MdJsonValue raw_;
@@ -552,22 +587,29 @@ void DetachNativeCore() {
 void SendNativeCoreAction(NativeCoreSurface surface, int64_t revision,
                           std::string_view id,
                           std::optional<std::string_view> value,
-                          bool double_click) {
-  if (g_native_core) {
+                          bool double_click) noexcept {
+  if (!g_native_core) return;
+  try {
     g_native_core->Activate(static_cast<size_t>(surface), revision, id,
                             value ? JsonString(*value) : MdJsonValue{},
                             double_click);
+  } catch (...) {
+    LogFailure("WinUI native core could not send an action.");
   }
 }
 
 void SendNativeCoreFavoriteMenu(int64_t revision, std::string_view peer,
-                                int64_t choice) {
+                                int64_t choice) noexcept {
   if (!g_native_core) return;
-  auto value = JsonObject();
-  value.object_val["peer"] = JsonString(peer);
-  value.object_val["choice"] = JsonInt(choice);
-  g_native_core->Activate(static_cast<size_t>(NativeCoreSurface::Favorites),
-                          revision, "menu", std::move(value), false);
+  try {
+    auto value = JsonObject();
+    value.object_val["peer"] = JsonString(peer);
+    value.object_val["choice"] = JsonInt(choice);
+    g_native_core->Activate(static_cast<size_t>(NativeCoreSurface::Favorites),
+                            revision, "menu", std::move(value), false);
+  } catch (...) {
+    LogFailure("WinUI native core could not send a Favorites menu action.");
+  }
 }
 
 }  // namespace md_winui_internal

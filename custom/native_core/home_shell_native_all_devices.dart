@@ -211,6 +211,7 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
         )) {
       return;
     }
+    if (isWindows && followingOpen) tracker._openedPeer = null;
     mdAllDevicesNativeEvent(
       context,
       id,

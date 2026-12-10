@@ -18,9 +18,9 @@ void DetachNativeCore();
 void SendNativeCoreAction(NativeCoreSurface surface, int64_t revision,
                           std::string_view id,
                           std::optional<std::string_view> value = {},
-                          bool double_click = false);
+                          bool double_click = false) noexcept;
 void SendNativeCoreFavoriteMenu(int64_t revision, std::string_view peer,
-                                int64_t choice);
+                                int64_t choice) noexcept;
 
 void RenderNativeCoreSidebar(const MdJsonValue& state);
 void RenderNativeCoreContent(const MdJsonValue& state);
