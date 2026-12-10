@@ -7256,13 +7256,15 @@ Widget _tailnetSettings(BuildContext context, MdTailnet tailnet,
 
     test = "flutter/test/mydesk_settings_model_test.dart"
     anchor = "import 'package:flutter_hbb/common.dart' show gFFI, initGlobalFFI, isTest;\n"
-    overlay.literal(test, "fallback settings test imports", anchor, """\
-import 'package:flutter/material.dart' show MaterialApp;
+    imports = """\
+import 'package:flutter/material.dart' show MaterialApp, Scaffold;
 """ + anchor + """\
 import 'package:flutter_hbb/mydesk/lan/tailnet.dart';
 import 'package:flutter_hbb/mydesk/security/vault.dart';
 import 'package:flutter_hbb/mydesk/settings/settings_page.dart';
-""")
+"""
+    overlay.literal(test, "fallback settings test imports", anchor, imports,
+                    previous=imports.replace('MaterialApp, Scaffold;', 'MaterialApp;'))
     anchor = "  bool installed = false;\n"
     overlay.literal(test, "fallback settings test responses", anchor, anchor + """\
   String vaultStatus = '{"error":"signed_out"}';
@@ -7286,13 +7288,13 @@ import 'package:flutter_hbb/mydesk/settings/settings_page.dart';
 
 """)
     anchor = "  test('enum choices read and write the upstream option values', () async {"
-    overlay.literal(test, "fallback settings visibility regression", anchor, """\
+    visibility = """\
   testWidgets('fallback settings show available vault and Tailscale groups',
       (tester) async {
     binding.vaultStatus = '{"ok":{"state":"none"}}';
     binding.tailnetStatus = '{"ok":{"state":"off"}}';
     await tester.pumpWidget(const MaterialApp(
-        home: MdSettingsPage(initial: MdSettingsTab.security)));
+        home: Scaffold(body: MdSettingsPage(initial: MdSettingsTab.security))));
     await tester.pumpAndSettle();
     expect(find.text('端对端加密保险箱'), findsOneWidget);
     expect(find.text('创建'), findsOneWidget);
@@ -7314,7 +7316,11 @@ import 'package:flutter_hbb/mydesk/settings/settings_page.dart';
     expect(find.text('端对端加密保险箱'), findsNothing);
   });
 
-""" + anchor)
+""" + anchor
+    overlay.literal(test, "fallback settings visibility regression", anchor, visibility,
+                    previous=visibility.replace(
+                        'Scaffold(body: MdSettingsPage(initial: MdSettingsTab.security))',
+                        'MdSettingsPage(initial: MdSettingsTab.security)'))
 
 
 def patch_webrtc_close_drain(overlay):

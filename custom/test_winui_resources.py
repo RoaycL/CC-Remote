@@ -16,6 +16,7 @@ class WinUIResourceTests(unittest.TestCase):
             output.mkdir()
             (output / "md_winui.pri").write_bytes(b"DLL index")
             theme = "Microsoft.UI.Xaml/Themes/themeresources.xbf"
+            control = "Themes/Generic.xbf"
             for platform in ("x86", "x64"):
                 with ZipFile(sdk / f"framework-{platform}.msix", "w") as archive:
                     archive.writestr("AppxManifest.xml",
@@ -25,12 +26,14 @@ class WinUIResourceTests(unittest.TestCase):
                     archive.writestr("resources.pri", f"{platform} index")
                     archive.writestr("en-US/resources.pri", f"{platform} language index")
                     archive.writestr(theme, b"Theme resources")
+                    archive.writestr(control, b"Control resources")
 
             stage_resources(sdk, output, "x64")
 
             self.assertEqual((output / "resources.pri").read_bytes(), b"x64 index")
             self.assertEqual((output / "en-US/resources.pri").read_bytes(), b"x64 language index")
             self.assertEqual((output / theme).read_bytes(), b"Theme resources")
+            self.assertEqual((output / control).read_bytes(), b"Control resources")
 
 
 if __name__ == "__main__":

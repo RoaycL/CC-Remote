@@ -22,11 +22,10 @@ def stage_resources(sdk: Path, output: Path, platform: str) -> None:
             if not pri or not pri.file_size:
                 raise ValueError(f"{package.name} has no nonempty resources.pri")
 
-            # Unqualified ms-appx URIs use the executable's resource index.
-            # The Flutter runner has no PRI of its own, so keep the SDK's
-            # index and its file-backed resources at their original paths.
+            # resources.pri works with both the installed runner and the
+            # renamed setup runner. The shell's own XAML is Win32 RCDATA.
             for name, entry in files.items():
-                if name.endswith(".pri") or name.startswith("microsoft.ui.xaml/"):
+                if name.endswith((".pri", ".xbf")) or name.startswith("microsoft.ui.xaml/"):
                     archive.extract(entry, output)
             print(f"WinUI PRI: {package.name} -> {output / pri.filename}")
             return

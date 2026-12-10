@@ -323,18 +323,19 @@ void DeactivateDllManifest() {
   }
 }
 
-void LogWinuiPriPath() {
+void RequireWinuiPri() {
   namespace MRT = winrt::Microsoft::Windows::ApplicationModel::Resources;
-  try {
-    const auto path = MRT::ResourceLoader::GetDefaultResourceFilePath();
-    const DWORD attributes = GetFileAttributesW(path.c_str());
-    const bool present = attributes != INVALID_FILE_ATTRIBUTES &&
-                         !(attributes & FILE_ATTRIBUTE_DIRECTORY);
-    const auto message = "MRT default PRI: " + winrt::to_string(path) +
-                         (present ? " (present)" : " (missing)");
-    LogDebug(message.c_str());
-  } catch (winrt::hresult_error const& e) {
-    LogHresult("Could not resolve MRT default PRI", e.code());
+  const auto path = MRT::ResourceLoader::GetDefaultResourceFilePath();
+  WIN32_FILE_ATTRIBUTE_DATA file{};
+  const BOOL found = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &file);
+  const DWORD error = found ? ERROR_INVALID_DATA : GetLastError();
+  const bool present = found && !(file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                       (file.nFileSizeHigh || file.nFileSizeLow);
+  const auto message = "MRT default PRI: " + winrt::to_string(path) +
+                       (present ? " (present)" : " (missing or empty)");
+  LogDebug(message.c_str());
+  if (!present) {
+    winrt::throw_hresult(HRESULT_FROM_WIN32(error));
   }
 }
 
@@ -2647,6 +2648,8 @@ MD_WINUI_API int md_winui_init(void) {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     winrt::check_hresult(hr);
     g_state.com_initialized = true;
+    step = "MRT default PRI";
+    RequireWinuiPri();
     // Dispatcher and XAML callbacks can outlive asynchronous queue shutdown.
     HMODULE pinned_module = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -2723,7 +2726,6 @@ MD_WINUI_API int md_winui_init(void) {
       LogDebug(buf);
     }
     step = "XamlControlsResources";
-    LogWinuiPriPath();
     app.Resources().MergedDictionaries().Append(MUXC::XamlControlsResources());
     step = "resources";
     app.Resources().Insert(winrt::box_value(L"ContentControlThemeFontFamily"),
