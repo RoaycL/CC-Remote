@@ -3569,9 +3569,6 @@ void TransitionIncomingOverlay(bool expanded, bool animated) {
   if (!g_pages.incoming_host) {
     return;
   }
-  if (expanded) {
-    EnsureIncomingOverlayBuilt();
-  }
 
   double from_opacity = expanded ? 0.0 : 1.0;
   double from_scale = expanded ? kIncomingZoomScale : 1.0;

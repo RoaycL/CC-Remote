@@ -478,6 +478,11 @@ jobs:
       - name: Install the upstream x64 Flutter engine
         shell: pwsh
         run: |
+          if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
+            $bin = Join-Path $env:FLUTTER_ROOT 'bin'
+            if (-not (Test-Path (Join-Path $bin 'flutter.bat'))) { throw "flutter not found under $bin" }
+            $env:Path = "$bin;$env:Path"; Add-Content -Path $env:GITHUB_PATH -Value $bin
+          }
           flutter precache --windows
           if ($LASTEXITCODE -ne 0) { throw 'Flutter engine precache failed' }
           Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
