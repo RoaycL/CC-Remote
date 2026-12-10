@@ -830,13 +830,14 @@ MUX::UIElement BuildLockBanner(const MdJsonValue& lock) {
   unlock_btn.Content(
       MakeText(lock.GetString("button"), 13.0, kWeightNormal, kColorWhite));
   StylePrimaryButton(unlock_btn);
-  unlock_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
-                      MUX::RoutedEventArgs const&) {
+  std::string unlock_id = lock.GetString("id", "_unlock");
+  unlock_btn.Click([unlock_id](winrt::Windows::Foundation::IInspectable const&,
+                               MUX::RoutedEventArgs const&) {
     try {
       if (g_settings.building || !g_settings.open) {
         return;
       }
-      EmitSettingsEvent("_unlock", BuildFieldsEventValue());
+      EmitSettingsEvent(unlock_id, BuildFieldsEventValue());
     } catch (...) {
     }
   });
@@ -1450,7 +1451,12 @@ void UpdateSettingsWindow(const MdJsonValue& state) {
 
   const bool general_readback = state.GetBool("nativeCoreGeneralReadback") &&
                                 state.GetString("tab") == "general";
-  if (!general_readback && state == g_settings.last_state) return;
+  const bool readback = general_readback || state.GetBool("nativeCoreSettingsReadback");
+  if (!readback && state == g_settings.last_state) return;
+  if (g_settings.last_state.GetBool("nativeCoreSettingsGrant") &&
+      !state.GetBool("nativeCoreSettingsGrant")) {
+    OnSettingsWindowClosing();
+  }
   auto changed = [&](std::string_view key) {
     const auto* before = g_settings.last_state.Find(key);
     const auto* after = state.Find(key);
@@ -1469,7 +1475,7 @@ void UpdateSettingsWindow(const MdJsonValue& state) {
 
   BuildingScope scope;
   if (tab_switched || changed("tabs")) RebuildTabs(state, tab);
-  if (general_readback || tab_switched || changed("groups") || changed("lock")) {
+  if (readback || tab_switched || changed("groups") || changed("lock")) {
     RebuildForm(state, tab_switched);
   }
   g_settings.last_state = state;

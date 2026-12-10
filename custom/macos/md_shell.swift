@@ -3824,7 +3824,7 @@ final class MdForm: NSObject, NSTextFieldDelegate {
         button.bezelColor = MdShellStyle.accent
         button.sizeToFit()
         button.frame.origin = NSPoint(x: width - 10 - button.frame.width, y: (46 - button.frame.height) / 2)
-        actions[ObjectIdentifier(button)] = ("_unlock", "button")
+        actions[ObjectIdentifier(button)] = (lock["id"] as? String ?? "_unlock", "button")
         let text = MdShellStyle.label(lock["text"] as? String ?? "", .systemFont(ofSize: 13), MdShellStyle.text)
         text.frame = NSRect(x: 40, y: 14, width: button.frame.minX - 48, height: 18)
         [icon, text, button].forEach(banner.addSubview)
@@ -4397,6 +4397,11 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
     func update(_ state: [String: Any]) {
         if form.deferRender(in: window, { [weak self] in self?.update(state) }) { return }
         if MdPressGuard.hold(self, { [weak self] in self?.update(state) }) { return }
+        if self.state["nativeCoreSettingsGrant"] as? Bool == true,
+           state["nativeCoreSettingsGrant"] as? Bool != true, let window = window {
+            MdFormSheet.close(in: window)
+            MdNativeAlert.dismiss(in: window, ids: nil)
+        }
         let oldTabs = tabs.map { $0["id"] as? String ?? "" }
         self.state = state
         let newTabs = tabs.map { $0["id"] as? String ?? "" }
@@ -4447,6 +4452,10 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
     }
 
     func windowWillClose(_ notification: Notification) {
+        if state["nativeCoreSettingsGrant"] as? Bool == true, let window = window {
+            MdFormSheet.close(in: window)
+            MdNativeAlert.dismiss(in: window, ids: nil)
+        }
         send("_closed")
         MdSettingsWindow.shared = nil
     }

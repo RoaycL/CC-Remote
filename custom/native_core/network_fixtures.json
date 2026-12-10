@@ -1,0 +1,63 @@
+[
+  {
+    "live": {
+      "window": 1, "busy": false, "loggedIn": false, "builtIn": true,
+      "proxySummary": "", "fingerprintAvailable": false,
+      "tailnet": {"state": "unavailable", "enabled": false, "busy": false, "vaultKey": false, "summary": "", "error": ""}
+    },
+    "locked": false,
+    "ipDirect": false,
+    "direct": false,
+    "form": {
+      "lockedGroups": 0,
+      "fields": [
+        ["relay", false, "host 或 host:21117"], ["relayKey", true, "中继服务器的公钥，可留空"],
+        ["idServer", false, "留空使用内置服务器"], ["key", true, "服务器公钥"],
+        ["api", false, "留空使用内置服务器"]
+      ],
+      "toggles": [["ipDirect", false], ["directAccess", false]],
+      "buttons": [["test", true], ["save", true], ["proxy", true]]
+    }
+  },
+  {
+    "live": {
+      "window": 1, "busy": true, "loggedIn": true, "builtIn": false,
+      "proxySummary": "SOCKS5 proxy.invalid:1080", "fingerprintAvailable": true,
+      "tailnet": {"state": "needs_login", "enabled": true, "busy": false, "vaultKey": true, "summary": "", "error": ""}
+    },
+    "locked": true,
+    "ipDirect": true,
+    "direct": true,
+    "form": {
+      "lockedGroups": 4,
+      "fields": [
+        ["relay", false, "host 或 host:21117"], ["relayKey", true, "中继服务器的公钥，可留空"],
+        ["idServer", false, "host 或 host:21116"], ["key", true, "服务器公钥"],
+        ["api", false, "留空使用内置服务器"]
+      ],
+      "toggles": [["ipDirect", true], ["directAccess", true], ["tailnetOn", true]],
+      "buttons": [["test", false], ["sync", false], ["save", false], ["clearProxy", true], ["proxy", true], ["copyFingerprint", true],
+        ["tailnetVault", true], ["tailnetKey", true], ["tailnetWeb", true]]
+    }
+  },
+  {
+    "live": {
+      "window": 1, "busy": false, "loggedIn": false, "builtIn": true,
+      "proxySummary": "", "fingerprintAvailable": false,
+      "tailnet": {"state": "running", "enabled": true, "busy": true, "vaultKey": false, "summary": "0 台设备在线", "error": ""}
+    },
+    "locked": false,
+    "ipDirect": false,
+    "direct": false,
+    "form": {
+      "lockedGroups": 0,
+      "fields": [
+        ["relay", false, "host 或 host:21117"], ["relayKey", true, "中继服务器的公钥，可留空"],
+        ["idServer", false, "留空使用内置服务器"], ["key", true, "服务器公钥"],
+        ["api", false, "留空使用内置服务器"]
+      ],
+      "toggles": [["ipDirect", false], ["directAccess", false], ["tailnetOn", true]],
+      "buttons": [["test", true], ["save", true], ["proxy", true], ["tailnetLogout", false]]
+    }
+  }
+]

@@ -1,0 +1,34 @@
+[
+  {
+    "live": {
+      "window": 1, "supportsPrivacy": false, "touchAvailable": true,
+      "wallpaper": true, "vault": "joining", "vaultBusy": false, "vaultRequests": []
+    },
+    "capabilities": {"macos": true, "locked": true, "editPassword": true, "usePin": true, "hasPin": true},
+    "server": {"access-mode": "view", "mydesk-allow-remote-power": "N", "verification-method": "use-permanent-password"},
+    "local": {"md-virtual-display": "Y", "mydesk-auto-unlock": "N"},
+    "form": {
+      "lockGroups": 7,
+      "enabled": ["sameAccount", "wallpaper", "virtualDisplay"],
+      "disabled": ["autoUnlock", "remotePower", "keyboard", "clipboard", "files", "audio", "camera", "terminal", "tunnel", "restart", "record", "touchId"],
+      "selects": [["approve", 0], ["verify", 2]],
+      "buttons": [["permanent", true], ["vaultJoin", true], ["vaultUnlock", true], ["vaultReset", true], ["whitelist", true], ["pin", true]]
+    }
+  },
+  {
+    "live": {
+      "window": 1, "supportsPrivacy": true, "touchAvailable": false,
+      "wallpaper": false, "vault": "unlocked", "vaultBusy": true, "vaultRequests": ["Portable computer"]
+    },
+    "capabilities": {"macos": false, "locked": false, "editPassword": false, "usePin": false, "hasPin": false},
+    "server": {"access-mode": "full", "mydesk-allow-same-account": "N", "approve-mode": "click"},
+    "local": {},
+    "form": {
+      "lockGroups": 0,
+      "enabled": ["autoUnlock", "remotePower", "keyboard", "clipboard", "files", "audio", "camera", "terminal", "tunnel", "restart", "record", "blockInput", "privacy"],
+      "disabled": ["sameAccount", "wallpaper"],
+      "selects": [["approve", 2]],
+      "buttons": [["vaultChange", false], ["vaultLock", false], ["vaultRequest:0", false], ["whitelist", true]]
+    }
+  }
+]

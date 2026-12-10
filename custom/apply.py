@@ -5522,21 +5522,41 @@ def patch_native_core_general(overlay):
                   f"{begin}\n{helpers}{end}\n", begin, end)
     anchor = "  static Future<bool?> _send(String method) async {"
     overlay.literal(native, "allow a forced General settings readback", anchor,
-                    "  static Future<bool?> _send(String method, {bool generalReadback = false}) async {")
+                    "  static Future<bool?> _send(String method, {bool generalReadback = false, "
+                    "bool nativeReadback = false}) async {",
+                    previous=("  static Future<bool?> _send(String method, {bool generalReadback = false}) async {",
+                              "  static Future<bool?> _send(String method, {bool generalReadback = false, "
+                              "bool keyboardReadback = false}) async {"))
     anchor = ("    if (method == 'settingsUpdate' && encoded == _sent) return null;\n"
               "    _sent = encoded;\n"
               "    return mdNativeCall<bool>(method, state);")
     overlay.literal(native, "deliver the General readback to the native control", anchor,
-                    "    if (!generalReadback && method == 'settingsUpdate' && encoded == _sent) return null;\n"
+                    "    if (!generalReadback && !nativeReadback && method == 'settingsUpdate' && encoded == _sent) return null;\n"
                     "    _sent = encoded;\n"
-                    "    return mdNativeCall<bool>(method,\n"
-                    "        generalReadback ? {...state, 'nativeCoreGeneralReadback': true} : state);")
+                    "    return mdNativeCall<bool>(method, {\n"
+                    "      ...state,\n"
+                    "      if (generalReadback) 'nativeCoreGeneralReadback': true,\n"
+                    "      if (nativeReadback) 'nativeCoreSettingsReadback': true,\n"
+                    "    });",
+                    previous="    if (!generalReadback && method == 'settingsUpdate' && encoded == _sent) return null;\n"
+                             "    _sent = encoded;\n"
+                             "    return mdNativeCall<bool>(method,\n"
+                             "        generalReadback ? {...state, 'nativeCoreGeneralReadback': true} : state);")
     anchor = "    if (await mdRemoteBlocked()) return;"
     overlay.literal(native, "dispatch native General actions in arrival order", anchor,
-                    "    if (_isNativeGeneralAction(id)) {\n"
+                    "    if (_isNativeGeneralAction(id) || _isNativeKeyboardAction(id) || "
+                    "_isNativeSecurityAction(id) || _isNativeNetworkAction(id)) {\n"
                     "      await run(value);\n"
                     "      return;\n"
-                    "    }\n" + anchor)
+                    "    }\n" + anchor,
+                    previous=tuple(f"    if ({condition}) {{\n"
+                                   "      await run(value);\n"
+                                   "      return;\n"
+                                   "    }\n" + anchor for condition in (
+                                       "_isNativeGeneralAction(id)",
+                                       "_isNativeGeneralAction(id) || _isNativeKeyboardAction(id)",
+                                       "_isNativeGeneralAction(id) || _isNativeKeyboardAction(id) || _isNativeSecurityAction(id)",
+                                   )))
 
     model = "flutter/lib/mydesk/settings/settings_model.dart"
     anchor = "import '../native/md_shell.dart' show MdShellRouteObserver;"
@@ -5584,8 +5604,8 @@ def patch_native_core_general(overlay):
     desktop_flutter = f'all(feature = "flutter", {desktop})'
     ipc = "src/ipc.rs"
     anchor = "        Data::Config((name, value)) => match value {\n"
-    overlay.literal(ipc, "read and write only the opt-in General service options", anchor,
-                    anchor + f"""            #[cfg({desktop_flutter})]
+    settings_prefix = "md-native-settings-option:"
+    general_service = f"""            #[cfg({desktop_flutter})]
             value if crate::native_core::general::is_server_option(&name) => {{
                 let reply = tokio::task::spawn_blocking(move || {{
                     crate::native_core::general::server_option(name, value)
@@ -5596,13 +5616,29 @@ def patch_native_core_general(overlay):
                     Err(_) => log::trace!("Native General service operation failed"),
                 }}
             }}
-""")
+"""
+    settings_service = f"""            #[cfg({desktop_flutter})]
+            value if name.strip_prefix("{settings_prefix}")
+                .is_some_and(crate::native_core::is_settings_option) => {{
+                let reply = tokio::task::spawn_blocking(move || {{
+                    let key = name.trim_start_matches("{settings_prefix}");
+                    let _restart = value.as_ref().map(|_| CheckIfRestart::new());
+                    let _nat = value.as_ref().map(|_| CheckTestNatType::new());
+                    crate::native_core::change_settings_option(key, value)
+                }}).await;
+                match reply {{
+                    Ok(reply) => allow_err!(stream.send(&reply).await),
+                    Err(_) => log::trace!("Native Settings service operation failed"),
+                }}
+            }}
+"""
+    overlay.literal(ipc, "read and write native Settings service options", anchor,
+                    anchor + settings_service + general_service, previous=anchor + general_service)
     anchor = ('    #[cfg(target_os = "macos")]\n'
               '    if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {\n'
               '        return c.send_after_main_listener_ready(data, TIMEOUT_MS).await;\n'
               '    }')
-    overlay.literal(ipc, "require host confirmation of native General writes", anchor,
-                    f"""    #[cfg({desktop_flutter})]
+    general_confirm = f"""    #[cfg({desktop_flutter})]
     if let Data::Config((key, Some(value))) = data {{
         if crate::native_core::general::is_server_option(key) {{
             c.send(data).await?;
@@ -5612,11 +5648,23 @@ def patch_native_core_general(overlay):
             }};
         }}
     }}
-""" + anchor)
+"""
+    settings_confirm = f"""    #[cfg({desktop_flutter})]
+    if let Data::Config((key, Some(_))) = data {{
+        if key.strip_prefix("{settings_prefix}").is_some_and(crate::native_core::is_settings_option) {{
+            c.send(data).await?;
+            return match c.next_timeout(TIMEOUT_MS).await? {{
+                Some(Data::Config((name, Some(_)))) if &name == key => Ok(()),
+                _ => bail!("The host did not confirm the Settings operation"),
+            }};
+        }}
+    }}
+"""
+    overlay.literal(ipc, "require host confirmation of native Settings writes", anchor,
+                    settings_confirm + general_confirm + anchor, previous=general_confirm + anchor)
 
     anchor = "#[inline]\npub fn install_path() -> String {"
-    overlay.literal("src/ui_interface.rs", "publish the General service readback to the UI cache",
-                    anchor, f"""#[cfg({desktop_flutter})]
+    general_readback = f"""#[cfg({desktop_flutter})]
 pub(crate) fn set_native_general_option(key: &str, value: String) -> hbb_common::ResultType<()> {{
     let result = ipc::set_config(key, value.clone());
     let actual = if result.is_ok() {{
@@ -5630,7 +5678,20 @@ pub(crate) fn set_native_general_option(key: &str, value: String) -> hbb_common:
     result
 }}
 
-""" + anchor)
+"""
+    settings_readback = f"""#[cfg({desktop_flutter})]
+pub(crate) fn set_native_settings_option(key: &str, value: String) -> hbb_common::ResultType<()> {{
+    let service_key = format!("{settings_prefix}{{key}}");
+    let written = ipc::set_config(&service_key, value);
+    let actual = ipc::get_config(&service_key)?.ok_or_else(|| hbb_common::anyhow::anyhow!("Missing Settings readback"))?;
+    OPTIONS.lock().unwrap().insert(key.to_owned(), actual);
+    written
+}}
+
+"""
+    overlay.literal("src/ui_interface.rs", "publish native Settings readback to the UI cache",
+                    anchor, general_readback + settings_readback + anchor,
+                    previous=general_readback + anchor)
 
     anchor = 'pub const OPTION_MD_NATIVE_CORE: &str = "md-native-core";'
     overlay.literal("libs/base/src/config/keys.rs", "name the existing General option keys",
@@ -5639,6 +5700,404 @@ pub const OPTION_MD_AUTO_LAUNCH: &str = "mydesk-auto-launch";
 pub const OPTION_MD_CLOSE_WINDOW: &str = "mydesk-close-window";
 pub const OPTION_MD_DRAG_OVERLAY: &str = "md-drag-overlay";
 pub const OPTION_MD_IDLE_PAUSE: &str = "md-idle-pause";""")
+
+
+def patch_native_core_keyboard(overlay):
+    native = "flutter/lib/mydesk/settings/settings_native.dart"
+    model = "flutter/lib/mydesk/settings/settings_model.dart"
+    anchor = "      case MdSettingsTab.keyboard:\n        _keyboard(form);\n"
+    overlay.literal(native, "use Rust Keyboard settings when available", anchor,
+                    anchor + "        _applyNativeKeyboard(form);\n")
+    anchor = "    _open = false;\n    for (final source in _sources)"
+    overlay.literal(native, "retire the Keyboard revision on close", anchor,
+                    "    _open = false;\n    _nativeKeyboardSnapshot = null;\n"
+                    "    for (final source in _sources)")
+    anchor = "        _send('settingsUpdate');\n        return;\n    }\n    final run = _handlers[id];"
+    overlay.literal(native, "retire the Keyboard revision when leaving its tab", anchor,
+                    "        if (_tab != MdSettingsTab.keyboard) _nativeKeyboardSnapshot = null;\n" + anchor)
+
+    sources = ROOT / "custom/native_core"
+    for path, target, name in (
+        (native, "  static void _keyboard(_Form f) {", "settings_native_keyboard"),
+        (model, "  List<MdKeyboardMode> _availableKeyboardModes() {", "settings_model_keyboard"),
+    ):
+        begin = f"  // MYDESK_{name.upper()}_BEGIN"
+        end = f"  // MYDESK_{name.upper()}_END"
+        helpers = (sources / f"{name}.dart").read_text()
+        overlay.block(path, name, target, f"{begin}\n{helpers}{end}\n", begin, end)
+    anchor = "  Future<void> editShortcut(BuildContext context, String id) async {"
+    overlay.literal(model, "allow the native recorder to commit a function shortcut", anchor,
+                    "  Future<void> editShortcut(BuildContext context, String id,\n"
+                    "      {Future<void> Function(RecordingResult)? nativeSave}) async {")
+    anchor = "  Future<void> editLocalShortcut(BuildContext context, [int? index]) async {"
+    overlay.literal(model, "allow the native recorder to commit a local shortcut", anchor,
+                    "  Future<void> editLocalShortcut(BuildContext context, [int? index,\n"
+                    "      Future<void> Function(RecordingResult)? nativeSave]) async {")
+    anchor = "    if (recorded == null || !context.mounted) return;\n"
+    overlay.literal(model, "commit Keyboard recordings through the selected producer", anchor,
+                    anchor + "    if (nativeSave != null) return nativeSave(recorded);\n", 2)
+
+    desktop = 'any(target_os = "macos", target_os = "windows")'
+    anchor = '    } else if let Some(_input) = key.strip_prefix("md-native-general-write:") {'
+    overlay.literal("src/flutter_ffi.rs", "write native Keyboard settings using the async bridge", anchor,
+                    f"""    }} else if let Some(_input) = key.strip_prefix("md-native-keyboard-write:") {{
+        #[cfg({desktop})]
+        return crate::native_core::keyboard::write(_input).to_owned();
+        #[cfg(not({desktop}))]
+        return String::new();
+""" + anchor)
+    anchor = 'pub const OPTION_MD_IDLE_PAUSE: &str = "md-idle-pause";'
+    overlay.literal("libs/base/src/config/keys.rs", "name the existing Keyboard option keys",
+                    anchor, anchor + """
+pub const OPTION_KEYBOARD_SHORTCUTS: &str = "keyboard-shortcuts";
+pub const OPTION_MD_LOCAL_SHORTCUTS: &str = "md-local-shortcuts";""")
+
+
+def patch_native_core_security(overlay):
+    native = "flutter/lib/mydesk/settings/settings_native.dart"
+    model = "flutter/lib/mydesk/settings/settings_model.dart"
+    dialogs = "flutter/lib/common/widgets/dialog.dart"
+    sheets = "flutter/lib/mydesk/security/md_password_sheets.dart"
+    custom_code = "flutter/lib/mydesk/security/md_custom_code.dart"
+    anchor = "import '../security/vault.dart';\n"
+    overlay.literal(native, "keep the existing Touch ID presentation", anchor,
+                    "import '../security/touch_id.dart' show mdTouchIdVerify;\n" + anchor)
+    anchor = "    MdShell.onSettingsEvent = _onEvent;\n    if (!_open) {\n      _open = true;\n"
+    overlay.literal(native, "start one Rust authorization grant per native Settings window", anchor,
+                    anchor + """      try {
+        if (bind.mainGetLocalOption(key: 'md-native-core') == 'Y') {
+          MdSettings.instance.beginNativeSettings();
+        }
+      } catch (_) {
+        debugPrint('Native Settings authorization unavailable');
+      }
+""")
+    anchor = "    if (!_open) return;\n    _open = false;"
+    overlay.literal(native, "end the grant when native Settings closes", anchor,
+                    "    if (!_open) return;\n"
+                    "    _nativeSecuritySnapshot = null;\n"
+                    "    _nativeNetworkSnapshot = null;\n"
+                    "    MdSettings.instance.endNativeSettings();\n"
+                    "    _open = false;")
+    anchor = "      case MdSettingsTab.security:\n        _security(form);"
+    overlay.literal(native, "fall back to the Dart Security producer when needed", anchor,
+                    "      case MdSettingsTab.security:\n"
+                    "        if (!_applyNativeSecurity(form)) _security(form);")
+    anchor = "    final form = _Form();\n    form.handlers['_unlock']"
+    overlay.literal(native, "retire Settings rows when their tab is replaced", anchor,
+                    "    if (_tab != MdSettingsTab.keyboard) _nativeKeyboardSnapshot = null;\n"
+                    "    if (_tab != MdSettingsTab.security) _nativeSecuritySnapshot = null;\n"
+                    "    if (_tab != MdSettingsTab.network) _nativeNetworkSnapshot = null;\n" + anchor)
+    anchor = "    return form;\n  }\n"
+    overlay.literal(native, "dispatch the unlock from the rendered tab and window", anchor,
+                    """    if (MdSettings.instance.nativeSettingsWindow case final int window) {
+      form.handlers.remove('_unlock');
+      if (_tab == MdSettingsTab.security || _tab == MdSettingsTab.network) {
+        final tab = _tab;
+        form.handlers[_nativeUnlockId(window)] =
+            (_) => _unlockNativeSettings(window, tab);
+      }
+    }
+""" + anchor)
+    anchor = "      'button': tr('解锁'),\n"
+    overlay.literal(native, "associate the shared unlock with the visible native tab", anchor,
+                    anchor + "      if (s.nativeSettingsWindow case final int window)\n"
+                    "        'id': _nativeUnlockId(window),\n")
+    anchor = "      'groups': form.groups,\n"
+    overlay.literal(native, "record native Settings ownership for window teardown", anchor,
+                    anchor + "      if (MdSettings.instance.nativeSettingsWindow != null)\n"
+                    "        'nativeCoreSettingsGrant': true,\n")
+    anchor = "  static void _changed() => _send('settingsUpdate');"
+    overlay.literal(native, "revoke native Settings authorization on shell fallback", anchor,
+                    """  static void nativeSettingsFallback() {
+    if (MdSettings.instance.nativeSettingsWindow == null) return;
+    _close();
+    unawaited(mdNativeCall('settingsClose'));
+  }
+
+""" + anchor)
+    shell = "flutter/lib/mydesk/native/md_shell.dart"
+    anchor = "    available = false;"
+    overlay.literal(shell, "relock native Settings when the shell declines", anchor,
+                    anchor + "\n    MdNativeSettings.nativeSettingsFallback();")
+    anchor = "import 'md_native.dart';"
+    overlay.literal(shell, "reach native Settings during fallback", anchor,
+                    "import '../settings/settings_native.dart' show MdNativeSettings;\n" + anchor)
+
+    sources = ROOT / "custom/native_core"
+    for path, target, name in (
+        (native, "  static void _security(_Form f) {", "settings_native_security"),
+        (model, "  Future<void> unlockSecurity(BuildContext context) =>", "settings_model_security"),
+    ):
+        begin = f"  // MYDESK_{name.upper()}_BEGIN"
+        end = f"  // MYDESK_{name.upper()}_END"
+        helpers = (sources / f"{name}.dart").read_text()
+        overlay.block(path, name, target, f"{begin}\n{helpers}{end}\n", begin, end)
+    old = """  bool get _pinLocked =>
+      !_unlocked &&
+      isDesktop &&
+      bind.mainIsInstalled() &&
+      _settingsUnlockPin.isNotEmpty;"""
+    overlay.literal(model, "use the shared Rust grant while native Settings owns it", old,
+                    """  bool get _pinLocked {
+    if (nativeSettingsWindow case final int window) {
+      return !const ['none', 'unlocked'].contains(_nativePinStatus(window));
+    }
+    return !_unlocked &&
+        isDesktop &&
+        bind.mainIsInstalled() &&
+        _settingsUnlockPin.isNotEmpty;
+  }""")
+    anchor = "    _hasUnlockPin = canUseUnlockPin && bind.mainGetUnlockPin().isNotEmpty;"
+    overlay.literal(model, "use PIN presence from the active Settings grant", anchor,
+                    """    final window = nativeSettingsWindow;
+    _hasUnlockPin = canUseUnlockPin && (window == null
+        ? bind.mainGetUnlockPin().isNotEmpty
+        : const ['locked', 'unlocked'].contains(_nativePinStatus(window)));""")
+    anchor = "  Future<void> editWhitelist(BuildContext context) async {"
+    overlay.literal(model, "commit the existing whitelist editor through Rust when opted in", anchor,
+                    "  Future<void> editWhitelist(BuildContext context,\n"
+                    "      {Future<void> Function(List<String>)? nativeSave}) async {")
+    anchor = "      await _write(\n          kOptionWhitelist,"
+    overlay.literal(model, "pass the validated whitelist to the selected producer", anchor,
+                    "      if (nativeSave != null) return nativeSave(ips);\n" + anchor)
+    anchor = "Future<bool?> mdNativeUnlockPin() async {"
+    overlay.literal(sheets, "retain the native PIN editor with a Rust commit", anchor,
+                    "Future<bool?> mdNativeUnlockPin({Future<String> Function(String)? savePin}) async {")
+    anchor = "  final form = MdUnlockPinForm();"
+    overlay.literal(sheets, "select the PIN commit for this form", anchor,
+                    "  final form = MdUnlockPinForm(\n"
+                    "      savePin: savePin, getMaxLength: () => bind.mainMaxEncryptLen());")
+    anchor = "import 'package:flutter_hbb/common.dart' show translate;\n"
+    overlay.literal(sheets, "keep the existing native PIN length limit", anchor,
+                    anchor + "import 'package:flutter_hbb/models/platform_model.dart' show bind;\n")
+    anchor = """    {bool parentSettings = true}) async {
+  if (!MdSheet.available || pin.isEmpty) return null;
+  final form = MdCheckPinForm(expectedPin: pin);"""
+    overlay.literal(sheets, "verify entered PINs in the owning producer", anchor,
+                    """    {bool parentSettings = true, Future<bool> Function(String)? verifyPin}) async {
+  if (!MdSheet.available || (pin.isEmpty && verifyPin == null)) return null;
+  final form = MdCheckPinForm(expectedPin: pin, verifyPin: verifyPin);""")
+    anchor = "void changeUnlockPinDialog(String oldPin, Function() callback) {"
+    overlay.literal(dialogs, "select the PIN commit for the Flutter fallback form", anchor,
+                    "void changeUnlockPinDialog(String oldPin, Function() callback,\n"
+                    "    {Future<String> Function(String)? savePin}) {")
+    anchor = "      final errorMsg = bind.mainSetUnlockPin(pin: pin);"
+    overlay.literal(dialogs, "preserve PIN fallback validation and optional Rust write", anchor,
+                    "      final errorMsg = savePin == null\n"
+                    "          ? bind.mainSetUnlockPin(pin: pin)\n"
+                    "          : await savePin(pin);")
+    anchor = "void checkUnlockPinDialog(String correctPin, Function() passCallback) {"
+    overlay.literal(dialogs, "allow the Flutter fallback dialog to use Rust PIN verification", anchor,
+                    "void checkUnlockPinDialog(String correctPin, Function() passCallback,\n"
+                    "    {Future<bool> Function(String)? verifyPin}) {")
+    anchor = "      if (correctPin != pin) {"
+    overlay.literal(dialogs, "retain the same wrong PIN feedback", anchor,
+                    "      if (verifyPin == null ? correctPin != pin : !await verifyPin(pin)) {")
+
+    for old, new in (
+        ("Future<bool> mdEditCustomCode(BuildContext context) async {",
+         "Future<bool> mdEditCustomCode(BuildContext context,\n"
+         "    {Future<bool> Function(String)? save}) async {"),
+        ("    final native = await _native(title);", "    final native = await _native(title, save ?? _save);"),
+        ("builder: (_) => _CustomCodeDialog(title: title))", "builder: (_) => _CustomCodeDialog(title: title, save: save ?? _save))"),
+        ("Future<bool?> _native(String title) async {",
+         "Future<bool?> _native(String title, Future<bool> Function(String) save) async {"),
+        ("final ok = await _save(code);", "final ok = await save(code);"),
+        ("  const _CustomCodeDialog({required this.title});",
+         "  final Future<bool> Function(String) save;\n"
+         "  const _CustomCodeDialog({required this.title, required this.save});"),
+        ("final ok = await _save(_code);", "final ok = await widget.save(_code);"),
+    ):
+        overlay.literal(custom_code, "keep the custom code presentation and route the selected writer", old, new)
+
+    patch_native_core_vault_guards(overlay)
+
+    desktop = 'any(target_os = "macos", target_os = "windows")'
+    ffi = "src/flutter_ffi.rs"
+    anchor = '    } else if let Some(_input) = key.strip_prefix("md-native-keyboard-write:") {'
+    overlay.literal(ffi, "write native Security settings and verify PIN through the async bridge", anchor,
+                    f"""    }} else if let Some(_input) = key.strip_prefix("md-native-security-write:") {{
+        #[cfg({desktop})]
+        return crate::native_core::security::write(_input).to_owned();
+        #[cfg(not({desktop}))]
+        return String::new();
+    }} else if let Some(_input) = key.strip_prefix("md-native-settings-grant:") {{
+        #[cfg({desktop})]
+        return crate::native_core::settings_grant::command(_input);
+        #[cfg(not({desktop}))]
+        return String::new();
+""" + anchor)
+    anchor = 'pub const OPTION_MD_LOCAL_SHORTCUTS: &str = "md-local-shortcuts";'
+    overlay.literal("libs/base/src/config/keys.rs", "name the existing Security option keys", anchor,
+                    anchor + """
+pub const OPTION_MD_AUTO_UNLOCK: &str = "mydesk-auto-unlock";
+pub const OPTION_MD_REMOTE_POWER: &str = "mydesk-allow-remote-power";
+pub const OPTION_MD_SAME_ACCOUNT: &str = "mydesk-allow-same-account";
+pub const OPTION_MD_TOUCH_ID: &str = "md-touchid-protect";
+pub const OPTION_MD_VIRTUAL_DISPLAY: &str = "md-virtual-display";""")
+
+
+def patch_native_core_vault_guards(overlay):
+    vault = "flutter/lib/mydesk/security/vault.dart"
+    for method in ("create", "unlock", "changePassphrase", "reset", "join", "review"):
+        params = "BuildContext context" + (", MdVaultRequest request" if method == "review" else "")
+        anchor = f"  Future<void> {method}({params}) async {{"
+        active = ", bool Function()? active" if method == "join" else ""
+        overlay.literal(vault, "recheck the native Settings grant before Vault mutations", anchor,
+                        f"  Future<void> {method}({params}, {{Future<bool> Function()? mayCommit{active}}}) async {{")
+    for command in ("create", "unlock", "reset", "join_start"):
+        anchor = (f"    await _busy(context, () => _call('{command}'" if command != "join_start"
+                  else "    final started = await _busy(context, () => _call('join_start'")
+        overlay.literal(vault, "leave the Vault action pending until its grant is checked", anchor,
+                        "    if (mayCommit != null && !await mayCommit()) return;\n" + anchor)
+    for command in ("change_passphrase", "approve"):
+        anchor = ("    final ok = await _busy(\n        context, () => _call('change_passphrase'" if command == "change_passphrase"
+                  else "    await _busy(\n        context, () => _call(ok ? 'approve'")
+        overlay.literal(vault, "verify authorization after the Vault prompt", anchor,
+                        "    if (mayCommit != null && !await mayCommit()) return;\n" + anchor)
+    anchor = "    if (started is! Map || !context.mounted) return;"
+    overlay.literal(vault, "cancel an enrollment if Settings closes while it starts", anchor,
+                    """    if (started is Map && mayCommit != null && !await mayCommit()) {
+      await _busy(context, () => _call('join_cancel'));
+      await refresh();
+      return;
+    }
+""" + anchor)
+    overlay.literal(vault, "cancel a pending Vault join when Settings is retired",
+                    """    await _showJoin(context);
+  }
+
+  Future<void> _showJoin(BuildContext context) async {
+    final done = Completer<bool>();""",
+                    """    await _showJoin(context, active: active);
+  }
+
+  Future<void> _showJoin(BuildContext context, {bool Function()? active}) async {
+    final done = Completer<bool?>();""")
+    anchor = "    _poll = Timer.periodic(const Duration(seconds: 3), (_) async {\n"
+    overlay.literal(vault, "end the existing Vault poll with a cancellation on close", anchor,
+                    anchor + """      if (active?.call() == false) {
+        _poll?.cancel();
+        if (!done.isCompleted) done.complete(null);
+        return;
+      }
+""")
+    anchor = "_joinFlutter(BuildContext context, Completer<bool> done)"
+    overlay.literal(vault, "allow the Flutter Vault presentation to return cancellation", anchor,
+                    anchor.replace("Completer<bool>", "Completer<bool?>"))
+    anchor = "    final native = await _joinNative(done);"
+    overlay.literal(vault, "present the Vault code on both opted-in Settings hosts", anchor,
+                    "    final native = await _joinNative(done, nativeSettings: active != null);")
+    anchor = """  Future<({bool? ok})?> _joinNative(Completer<bool> done) async {
+    if (!Platform.isMacOS || !MdSheet.available) return null;"""
+    overlay.literal(vault, "allow the native Vault sheet on WinUI", anchor,
+                    """  Future<({bool? ok})?> _joinNative(Completer<bool?> done,
+      {bool nativeSettings = false}) async {
+    if ((!Platform.isMacOS && !nativeSettings) || !MdSheet.available) return null;""")
+
+
+def patch_native_core_network(overlay):
+    native = "flutter/lib/mydesk/settings/settings_native.dart"
+    model = "flutter/lib/mydesk/settings/settings_model.dart"
+    server = "flutter/lib/mydesk/server_config.dart"
+    tailnet = "flutter/lib/mydesk/lan/tailnet.dart"
+    socks = "flutter/lib/desktop/pages/desktop_setting_page.dart"
+    anchor = "      case MdSettingsTab.network:\n        _network(form);"
+    overlay.literal(native, "select the Rust Network form or use the existing producer", anchor,
+                    "      case MdSettingsTab.network:\n"
+                    "        if (!_applyNativeNetwork(form)) _network(form);")
+    anchor = "import '../widgets/md_dialog.dart' show showMdTextInput;"
+    overlay.literal(model, "use the same form presentation for SOCKS", anchor,
+                    "import '../native/md_sheet.dart' show MdSheet, mdSheetField;\n" + anchor)
+    sources = ROOT / "custom/native_core"
+    for path, target, name in (
+        (native, "  static void _network(_Form f) {", "settings_native_network"),
+        (model, "  Future<void> editProxy(BuildContext context) async {", "settings_model_network"),
+    ):
+        begin = f"  // MYDESK_{name.upper()}_BEGIN"
+        end = f"  // MYDESK_{name.upper()}_END"
+        helpers = (sources / f"{name}.dart").read_text()
+        overlay.block(path, name, target, f"{begin}\n{helpers}{end}\n", begin, end)
+    anchor = "void changeSocks5Proxy() async {"
+    overlay.literal(socks, "keep the Flutter SOCKS editor available with the active writer", anchor,
+                    "void changeSocks5Proxy({Future<String> Function(String, String, String)? saveProxy}) async {")
+    anchor = "      if (proxy.isNotEmpty) {\n        String domainPort = proxy;"
+    overlay.literal(socks, "validate and save SOCKS through the selected producer", anchor,
+                    """      if (saveProxy != null) {
+        proxyMsg = await saveProxy(proxy, username, password);
+        if (proxyMsg.isNotEmpty) {
+          cancel();
+        } else {
+          close();
+        }
+        return;
+      }
+
+""" + anchor)
+
+    for anchor, replacement in (
+        ("  Future<void> sync({bool quiet = false}) {",
+         "  Future<void> sync({bool quiet = false, Future<bool> Function()? mayCommit}) {"),
+        ("  Future<void> test(MdServerConfig config) => _run(() async {",
+         "  Future<void> test(MdServerConfig config, {Future<bool> Function()? mayCommit}) => _run(() async {\n"
+         "        if (mayCommit != null && !await mayCommit()) return;"),
+        ("  Future<void> save(MdServerConfig config) => _run(() async {",
+         "  Future<void> save(MdServerConfig config, {Future<bool> Function()? mayCommit}) => _run(() async {"),
+        ("      await _pollRelay();\n      final snapshot = await api.fetch",
+         "      if (mayCommit != null && !await mayCommit()) return;\n"
+         "      await _pollRelay();\n      final snapshot = await api.fetch"),
+        ("            await _offerUpload(api)) {",
+         "            await _offerUpload(api) &&\n"
+         "            (mayCommit == null || await mayCommit())) {"),
+        ("      if (!await api.isActive()) return;\n      await config.apply(current, changeApi: changeApi);",
+         "      if (mayCommit != null && !await mayCommit()) return;\n"
+         "      if (!await api.isActive()) return;\n      await config.apply(current, changeApi: changeApi);"),
+        ("        if ((apiChanged && !changeApi) || !await api.isActive()) return;",
+         "        if ((apiChanged && !changeApi) || (mayCommit != null && !await mayCommit()) ||\n"
+         "            !await api.isActive()) {\n"
+         "          return;\n"
+         "        }"),
+    ):
+        overlay.literal(server, "recheck native Network authorization around existing server actions", anchor, replacement)
+
+    for method in ("loginWeb", "loginKey", "loginVault", "logout"):
+        anchor = f"  Future<void> {method}(BuildContext context) async {{"
+        overlay.literal(tailnet, "gate configured Tailscale actions through native Settings", anchor,
+                        f"  Future<void> {method}(BuildContext context, {{Future<bool> Function()? mayCommit}}) async {{"
+                        + ("\n    if (mayCommit != null && !await mayCommit()) return;"
+                           if method in ("loginWeb", "loginVault") else ""))
+    for anchor in (
+        "      await launchUrl(uri, mode: LaunchMode.externalApplication);",
+        "    final status =\n        await _busy(context, () => _call('login', ",
+        "    final status = await _busy(context, () => _call('logout'));",
+    ):
+        indent = " " * (len(anchor) - len(anchor.lstrip()))
+        overlay.literal(tailnet, "recheck authorization after the Tailscale prompt", anchor,
+                        indent + "if (mayCommit != null && !await mayCommit()) return;\n" + anchor)
+    anchor = """  Future<void> setEnabled(bool on) async {
+    await bind.mainSetOption(key: optionEnabled, value: on ? 'Y' : 'N');"""
+    overlay.literal(tailnet, "preserve Tailscale readback and polling with the selected writer", anchor,
+                    """  Future<void> setEnabled(bool on, {Future<bool> Function()? nativeWrite}) async {
+    if (nativeWrite == null) {
+      await bind.mainSetOption(key: optionEnabled, value: on ? 'Y' : 'N');
+    } else if (!await nativeWrite()) {
+      await refresh();
+      return;
+    }""")
+
+    desktop = 'any(target_os = "macos", target_os = "windows")'
+    anchor = '    } else if let Some(_input) = key.strip_prefix("md-native-security-write:") {'
+    overlay.literal("src/flutter_ffi.rs", "run native Network commands on the async bridge", anchor,
+                    f"""    }} else if let Some(_input) = key.strip_prefix("md-native-network-command:") {{
+        #[cfg({desktop})]
+        return crate::native_core::network::command(_input);
+        #[cfg(not({desktop}))]
+        return String::new();
+""" + anchor)
+    anchor = 'pub const OPTION_MD_VIRTUAL_DISPLAY: &str = "md-virtual-display";'
+    overlay.literal("libs/base/src/config/keys.rs", "name the existing Tailscale option key", anchor,
+                    anchor + '\npub const OPTION_MD_TAILNET_ENABLED: &str = "md-tailnet-embedded";')
 
 
 def patch_macos_native_devices(overlay):
@@ -6327,6 +6786,25 @@ def patch_native_core_sync_commands(overlay):
         return SyncReturn(String::new());
     }}
 """
+    keyboard = f"""    #[cfg({desktop})]
+    if let Some(input) = key.strip_prefix("md-native-keyboard:") {{
+        return SyncReturn(crate::native_core::keyboard::snapshot(input));
+    }}
+"""
+    security = f"""    #[cfg({desktop})]
+    if let Some(input) = key.strip_prefix("md-native-security:") {{
+        return SyncReturn(crate::native_core::security::snapshot(input));
+    }}
+    #[cfg({desktop})]
+    if let Some(input) = key.strip_prefix("md-native-settings-grant:") {{
+        return SyncReturn(crate::native_core::settings_grant::command(input));
+    }}
+"""
+    network = f"""    #[cfg({desktop})]
+    if let Some(input) = key.strip_prefix("md-native-network:") {{
+        return SyncReturn(crate::native_core::network::snapshot(input));
+    }}
+"""
     profile = f"""    #[cfg({desktop})]
     if key == "md-native-profile-available" {{
         return SyncReturn("Y".to_owned());
@@ -6336,9 +6814,11 @@ def patch_native_core_sync_commands(overlay):
         return SyncReturn(crate::native_core::profile::current_scope());
     }}
 """
-    overlay.literal("src/flutter_ffi.rs", "read native General settings and profile scope",
-                    anchor, general + profile + anchor,
-                    previous=(general + anchor, profile + anchor))
+    overlay.literal("src/flutter_ffi.rs", "read native Settings and profile scope",
+                    anchor, general + keyboard + security + network + profile + anchor,
+                    previous=(general + anchor, profile + anchor, general + profile + anchor,
+                              general + keyboard + profile + anchor,
+                              general + keyboard + security + profile + anchor))
 
 
 def patch_wallpaper(overlay):
@@ -13580,6 +14060,9 @@ def main():
             patch_windows_session_dialogs(overlay)
             patch_macos_swift_bridge(overlay)
             patch_native_core_general(overlay)
+            patch_native_core_keyboard(overlay)
+            patch_native_core_security(overlay)
+            patch_native_core_network(overlay)
             patch_live_native_profile(overlay)
             patch_native_core_sync_commands(overlay)
             patch_windows_ui_font(overlay)

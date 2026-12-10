@@ -339,6 +339,44 @@ changes. Keep the existing Settings channel and Dart fallback during rollout.
    then migrate the legacy SOCKS editor. Verify server and proxy readback,
    field revisions and focus, and Tailscale login and logout.
 
+### M5b–M5d implementation
+
+Keyboard, Security and Network use the Settings channel through the same
+Dart-to-Rust bridge as General. AppKit and WinUI receive the existing form
+schema. Rust produces the groups, and Dart translates labels from the
+existing catalog and binds actions to the rendered tab and revision. The
+Dart producer also serves Flutter and supplies the native window's fallback
+form. The shared Settings grant ends when its window closes or the producer
+falls back. A PIN change invalidates existing authorization. PIN entry,
+Touch ID, field focus and presentation use the existing host channels.
+
+- **Keyboard.** Rust reads the two existing chord stores and the user-default
+  keyboard mode. A write checks the configuration that produced the displayed
+  revision. Local-only chord replacement can update both chord lists in one
+  store write. Function changes reload the active shortcut matcher. The
+  AppKit and WinUI recording sheet keeps its physical-key and conflict preview.
+- **Security.** Rust projects the access-mode and verification rows, commits
+  existing Settings options with service readback, and verifies a PIN
+  during its check operation. The separate fixed-code prompt grants access
+  to its editor. Vault operations use the existing transport, prompts,
+  polling and cancellation, with the Settings grant checked at dispatch and
+  after prompts. Both hosts can display the native Vault join sheet.
+- **Network.** Rust projects the forms and Tailscale status. The shared
+  grant protects the server, relay, proxy and Tailscale controls.
+  The existing server-config model supplies the
+  effective field values and revisions and owns the account and relay HTTP
+  operations. HTTPS policy, conditional updates, sign-out ordering and
+  readback stay in that model. The native SOCKS sheet reads credentials when
+  opened and validates and confirms changes through the host configuration.
+  Its Flutter fallback uses the same writer while native Settings owns the
+  grant. Tailscale uses the existing worker and its login, vault-key, URL
+  and logout flows.
+
+Manual acceptance remains on both desktops with the flag unset, `N` and `Y`.
+Exercise active-session shortcut reload, Touch ID and PIN sheets, Vault join
+and cancel, draft focus and server/proxy readback, and Tailscale login and
+logout in an isolated profile.
+
 ## Open questions before later cuts
 
 - Which long-lived Rust GUI task supplies the Tokio handle for account/HTTP reducers after the main Dart home is removed? The synchronous M1 needs no such dependency.

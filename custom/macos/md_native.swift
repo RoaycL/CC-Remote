@@ -83,6 +83,10 @@ enum MdNative {
                     MdSettingsWindow.shared?.update(call.arguments as? [String: Any] ?? [:])
                 }
                 result(nil)
+            case "settingsClose":
+                let owned = MdSettingsWindow.shared != nil && MdSettingsWindow.owned(by: channel)
+                if owned { MdSettingsWindow.close(ownedBy: channel) }
+                result(owned)
             case "aboutPanel":
                 let args = call.arguments as? [String: Any] ?? [:]
                 let paragraph = NSMutableParagraphStyle()

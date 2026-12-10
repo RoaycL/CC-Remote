@@ -8,7 +8,23 @@ mod devices;
 mod favorites;
 mod ffi;
 pub(crate) mod general;
+pub(crate) mod keyboard;
+pub(crate) mod network;
 pub(crate) mod profile;
+pub(crate) mod security;
+pub(crate) mod settings_grant;
+
+pub(crate) fn is_settings_option(key: &str) -> bool {
+    security::is_server_option(key) || network::is_server_option(key)
+}
+
+pub(crate) fn change_settings_option(key: &str, value: Option<String>) -> crate::ipc::Data {
+    if network::is_server_option(key) {
+        network::server_change(key, value)
+    } else {
+        security::server_change(key, value)
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 #[repr(i32)]

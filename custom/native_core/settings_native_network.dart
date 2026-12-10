@@ -1,0 +1,186 @@
+  static const _nativeNetworkPrefix = 'nativeNetwork:';
+  static int _nativeNetworkRevision = 0;
+  static String? _nativeNetworkSnapshot;
+
+  static bool _isNativeNetworkAction(String? id) =>
+      _open && _tab == MdSettingsTab.network &&
+      id != null && id.startsWith(_nativeNetworkPrefix);
+
+  static bool _applyNativeNetwork(_Form form) {
+    final s = MdSettings.instance;
+    final window = s.nativeSettingsWindow;
+    if (window == null) return false;
+    try {
+      final srv = MdServerSettings.instance;
+      final local = srv.local;
+      final revision = '${identityHashCode(local)}';
+      final tailnet = MdTailnet.instance;
+      final summary = [
+        if (tailnet.tailnet.isNotEmpty) tailnet.tailnet,
+        if (tailnet.ips.isNotEmpty) tr('本机 {0}', [tailnet.ips.first]),
+        tr('{0} 台设备在线', [tailnet.peersOnline]),
+      ].join(' · ');
+      final info = s.ipDirectInfo;
+      final input = jsonEncode({
+        'window': window,
+        'busy': srv.busy,
+        'loggedIn': srv.loggedIn,
+        'builtIn': srv.usePublicServer,
+        'message': srv.message,
+        'relayError': srv.relaySyncError,
+        'proxySummary': s.proxySummary,
+        'fingerprintText': mdIpDirectInfoText(info),
+        'fingerprintAvailable': info != null,
+        'tailnet': {
+          'state': tailnet.state,
+          'enabled': tailnet.enabled,
+          'busy': tailnet.busy,
+          'vaultKey': tailnet.canUseVaultKey,
+          'summary': summary,
+          'error': tailnet.error,
+        },
+      });
+      final raw = bind.mainGetCommonSync(key: 'md-native-network:$input');
+      if (raw.isEmpty) throw const FormatException('Empty Network settings');
+      final groups = (jsonDecode(raw) as List).cast<Map<String, Object?>>();
+      if (groups.isEmpty) throw const FormatException('Empty Network settings');
+      final key = '$revision:$raw';
+      if (_nativeNetworkSnapshot != key) _nativeNetworkRevision++;
+      final actionRevision = _nativeNetworkRevision;
+      final handlers = <String, _Handler>{};
+      final fields = {
+        'relay': local?.relayServer ?? '',
+        'relayKey': local?.relayKey ?? '',
+        'idServer': local?.idServer ?? '',
+        'key': local?.key ?? '',
+        'api': mdApiServerFieldText(local?.apiServer ?? ''),
+      };
+
+      void bindAction(Map<String, Object?> row) {
+        final id = row['id'] as String;
+        final rendered = '$_nativeNetworkPrefix$actionRevision:$id';
+        row['id'] = rendered;
+        if (row['enabled'] != false) {
+          handlers[rendered] = (value) =>
+              _runNativeNetwork(window, rendered, id, value);
+        }
+      }
+
+      void button(Map<String, Object?> row) {
+        row['label'] = tr(row['label'] as String);
+        bindAction(row);
+      }
+
+      for (final group in groups) {
+        if (group['header'] case final String text) group['header'] = tr(text);
+        if (group['footer'] case final String text) group['footer'] = tr(text);
+        if (group['action'] case final Map<String, Object?> action) button(action);
+        for (final row in (group['rows'] as List).cast<Map<String, Object?>>()) {
+          if (row['t'] == 'field') {
+            row['label'] = tr(row['label'] as String);
+            row['placeholder'] = tr(row['placeholder'] as String);
+            row['value'] = fields[row['id']] ?? '';
+            row['rev'] = revision;
+            continue;
+          }
+          row['title'] = tr(row['title'] as String);
+          if (row['desc'] case final String text) row['desc'] = tr(text);
+          if (row['buttons'] case final List buttons) {
+            for (final control in buttons.cast<Map<String, Object?>>()) {
+              button(control);
+            }
+          } else {
+            bindAction(row);
+          }
+        }
+      }
+      form.groups.addAll(groups);
+      form.handlers.addAll(handlers);
+      _nativeNetworkSnapshot = key;
+      return true;
+    } catch (_) {
+      _nativeNetworkSnapshot = null;
+      s.endNativeSettings();
+      debugPrint('Native Network settings snapshot failed');
+      return false;
+    }
+  }
+
+  static Future<void> _runNativeNetwork(
+      int window, String action, String id, Object? value) async {
+    final context = _context;
+    if (context == null || !context.mounted) return;
+    final s = MdSettings.instance;
+    bool active() =>
+        _open && _tab == MdSettingsTab.network && context.mounted &&
+        identical(_context, context) && s.nativeSettingsWindow == window;
+    Future<bool> allowed() async =>
+        active() && !await mdRemoteBlocked() && active() && s.nativeNetworkAllowed;
+    Future<bool> write(Object? input) async =>
+        await s.writeNativeNetwork(window, id, input, active) == 'ok';
+
+    try {
+      if (!await allowed() || !_handlers.containsKey(action)) return;
+      final srv = MdServerSettings.instance;
+      final t = MdTailnet.instance;
+      switch (id) {
+        case 'relayGuide':
+          await _dialog(showMdRelayGuide);
+        case 'test':
+        case 'save':
+          final fields = (value is Map ? value['fields'] : null) as Map?;
+          if (fields == null ||
+              !const ['relay', 'relayKey', 'idServer', 'key', 'api']
+                  .every((key) => fields[key] is String)) {
+            return;
+          }
+          String text(String key) => (fields[key] as String).trim();
+          final draft = MdServerConfig(
+            idServer: text('idServer'),
+            relayServer: text('relay'),
+            relayKey: text('relayKey'),
+            key: text('key'),
+            apiServer: mdApiServerFromField(text('api')),
+          );
+          if (id == 'test') {
+            await srv.test(draft, mayCommit: allowed);
+          } else {
+            await srv.save(draft, mayCommit: allowed);
+          }
+        case 'sync':
+          await srv.sync(mayCommit: allowed);
+        case 'proxy':
+          await _dialog((c) => s.editNativeProxy(c, window, active));
+        case 'copyFingerprint':
+          await mdCopyIpDirectFingerprint();
+        case 'tailnetOn':
+          if (value is! bool) return;
+          await t.setEnabled(value, nativeWrite: () async {
+            final ok = await write(value);
+            if (!ok && active()) showToast(tr('设置保存失败，请重试。'));
+            return ok;
+          });
+        case 'tailnetLogout':
+          await _dialog((c) => t.logout(c, mayCommit: allowed));
+        case 'tailnetVault':
+          await _dialog((c) => t.loginVault(c, mayCommit: allowed));
+        case 'tailnetKey':
+          await _dialog((c) => t.loginKey(c, mayCommit: allowed));
+        case 'tailnetWeb':
+        case 'tailnetRetry':
+          await _dialog((c) => t.loginWeb(c, mayCommit: allowed));
+        default:
+          final ok = await write(value);
+          if (!ok && active()) showToast(tr('设置保存失败，请重试。'));
+          if (ok && id == 'ipDirect' && value == true &&
+              (s.ipDirectInfo?.port ?? 0) == 0) {
+            Future.delayed(const Duration(seconds: 2), s.load);
+          }
+      }
+    } catch (_) {
+      if (active()) showToast(tr('设置保存失败，请重试。'));
+    } finally {
+      if (active()) await _send('settingsUpdate', nativeReadback: true);
+    }
+  }
+
