@@ -4,15 +4,16 @@ import Darwin
 @MainActor
 final class MdNativeCore {
     enum Presentation: String, CaseIterable {
-        case notice, incoming, lock
+        case notice, incoming, lock, topBar
 
-        var key: String { "nativeCore" + rawValue.capitalized }
+        var key: String { "nativeCore" + rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
         var event: String { key + "Action" }
         var operation: String {
             switch self {
             case .notice: return "service_notice"
             case .incoming: return "incoming"
             case .lock: return "lock_cover"
+            case .topBar: return "top_bar"
             }
         }
         var fields: [String] {
@@ -20,6 +21,7 @@ final class MdNativeCore {
             case .notice: return ["notice"]
             case .incoming: return ["banner", "full"]
             case .lock: return ["full"]
+            case .topBar: return ["bar", "tools", "windowTitle"]
             }
         }
     }
@@ -185,7 +187,7 @@ final class MdNativeCore {
                       self.presentations[surface]?.revision == revision else { return }
                 if let snapshot = snapshot, Set(snapshot.keys) == Set(surface.fields) {
                     self.presentations[surface]?.snapshot = snapshot
-                } else {
+                } else if surface != .topBar {
                     self.disablePresentation(surface, "Rust snapshot missing or invalid")
                 }
                 self.refresh()
@@ -197,6 +199,12 @@ final class MdNativeCore {
         var displayed: [Presentation: Int] = [:]
         for (surface, entry) in presentations {
             guard let snapshot = entry.snapshot else { continue }
+            if surface == .topBar {
+                if mergeTopBar(snapshot, revision: entry.revision, into: &state) {
+                    displayed[surface] = entry.revision
+                }
+                continue
+            }
             var fields: [String: Any] = [:]
             for field in surface.fields {
                 var dart = state[field] as? [String: Any]
@@ -221,6 +229,23 @@ final class MdNativeCore {
             displayed[surface] = entry.revision
         }
         return displayed
+    }
+
+    private func mergeTopBar(_ snapshot: [String: Any], revision: Int,
+                             into state: inout [String: Any]) -> Bool {
+        guard var bar = snapshot["bar"] as? [String: Any],
+              let dartBar = state["bar"] as? [String: Any],
+              let tools = snapshot["tools"] as? [[String: Any]],
+              let dartTools = state["tools"] as? [[String: Any]],
+              let title = snapshot["windowTitle"] as? String,
+              title == state["windowTitle"] as? String,
+              NSDictionary(dictionary: bar).isEqual(to: dartBar),
+              NSArray(array: tools).isEqual(to: dartTools) else { return false }
+        bar["nativeCoreRevision"] = revision
+        state["bar"] = bar
+        state["tools"] = tools
+        state["windowTitle"] = title
+        return true
     }
 
     private func disablePresentation(_ surface: Presentation, _ reason: String) {

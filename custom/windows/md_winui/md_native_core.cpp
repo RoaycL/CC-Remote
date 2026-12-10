@@ -21,6 +21,7 @@ constexpr size_t kAssist = static_cast<size_t>(NativeCoreSurface::Assist);
 constexpr size_t kDevices = static_cast<size_t>(NativeCoreSurface::Devices);
 constexpr size_t kAssistPage = static_cast<size_t>(NativeCoreSurface::AssistPage);
 constexpr size_t kIncoming = static_cast<size_t>(NativeCoreSurface::Incoming);
+constexpr size_t kTopBar = static_cast<size_t>(NativeCoreSurface::TopBar);
 
 struct SurfaceSpec {
   const char* key;
@@ -31,7 +32,7 @@ struct SurfaceSpec {
   bool page;
 };
 
-constexpr std::array<SurfaceSpec, 7> kSurfaces{{
+constexpr std::array<SurfaceSpec, 8> kSurfaces{{
     {"nativeCore", "assist", "context", "activate", "nativeCoreNavigate", false},
     {"nativeCoreDevices", "devices", "devices_context", "devices_activate",
      "nativeCoreDevicesNavigate", false},
@@ -44,8 +45,10 @@ constexpr std::array<SurfaceSpec, 7> kSurfaces{{
     {"nativeCoreIncoming", "incoming", "incoming_context", "incoming_activate",
      "nativeCoreIncomingAction", false},
     {"nativeCoreAccount", "account", "account_context", nullptr, nullptr, false},
+    {"nativeCoreTopBar", "top bar", "top_bar_context", "top_bar_activate",
+     "nativeCoreTopBarAction", false},
 }};
-constexpr size_t kAccount = kSurfaces.size() - 1;
+constexpr size_t kAccount = static_cast<size_t>(NativeCoreSurface::Account);
 
 void LogCore(const char* message) noexcept {
   try {
@@ -419,9 +422,37 @@ bool MergeIncoming(MdJsonValue& state, const MdJsonValue& snapshot, int64_t revi
   return true;
 }
 
+bool MergeTopBar(MdJsonValue& state, const MdJsonValue& snapshot, int64_t revision) {
+  const auto* bar = snapshot.Find("bar");
+  const auto* tools = snapshot.Find("tools");
+  const auto* dart_bar = state.Find("bar");
+  const auto* dart_tools = state.Find("tools");
+  const auto* title = snapshot.Find("windowTitle");
+  if (!bar || !bar->IsObject() || !tools || !tools->IsArray() ||
+      !title || !title->IsNull() || !dart_bar || !dart_tools ||
+      !(*dart_bar == *bar) || !(*dart_tools == *tools)) return false;
+
+  state.object_val["bar"] = *bar;
+  state.object_val["bar"].object_val["nativeCoreRevision"] = JsonInt(revision);
+  state.object_val["tools"] = *tools;
+  for (auto& tool : state.object_val["tools"].array_val) {
+    tool.object_val["nativeCoreRevision"] = JsonInt(revision);
+  }
+  return true;
+}
+
 class NativeCore {
  public:
-  void Update(const MdJsonValue& state, const NativeCoreRender& render) {
+  void Update(const MdJsonValue& report, const NativeCoreRender& render) {
+    MdJsonValue cover;
+    if (report.Find("full") && !report.Find("tools") && surfaces_[kTopBar].displayed) {
+      if (const auto* tools = raw_.Find("tools")) {
+        // The Windows incoming cover leaves the toolbar interactive.
+        cover = report;
+        cover.object_val["tools"] = *tools;
+      }
+    }
+    const auto& state = cover.IsObject() ? cover : report;
     const bool unblocked = !state.GetBool("blocked");
     const bool normal = unblocked && state.Find("nativeCore") && !state.Find("full");
     const bool incoming = unblocked && state.Find(kSurfaces[kIncoming].key);
@@ -522,19 +553,20 @@ class NativeCore {
     if (!CanActivate(index, revision, peer)) return;
     const auto& spec = kSurfaces[index];
     const bool toggle = index == kDevices && id == "devices";
+    const bool presentation = index == kIncoming || index == kTopBar;
     MdJsonValue action = JsonObject();
     action.object_val["id"] = JsonString(id);
     if (!value.IsNull()) action.object_val["value"] = std::move(value);
     try {
       const bool sent = Send(
           {revision, spec.action_op,
-           index == kIncoming ? "presentation_action"
+           presentation ? "presentation_action"
                               : (spec.page ? "page_action" : (toggle ? "toggle" : "navigate")),
            action},
-          [this, index, revision, action, peer, double_click, toggle,
+          [this, index, revision, action, peer, double_click, toggle, presentation,
            apply = std::move(apply)](MdJsonValue reply) {
             if (!CanActivate(index, revision, peer)) return;
-            if ((index == kAssistPage || index == kIncoming) && reply.object_val.size() == 1 &&
+            if ((index == kAssistPage || presentation) && reply.object_val.size() == 1 &&
                 reply.GetBool("rejected")) return;
             if (!(reply == action)) {
               Fail(index, "Rust action reply missing or invalid");
@@ -547,8 +579,8 @@ class NativeCore {
             }
             const auto id = reply.GetString("id");
             const auto& spec = kSurfaces[index];
-            if (spec.page || index == kIncoming) {
-              if (index == kIncoming) reply.object_val.erase("id");
+            if (spec.page || presentation) {
+              if (presentation) reply.object_val.erase("id");
               reply.object_val["revision"] = JsonInt(revision);
               if (double_click) {
                 auto& follow = reply.object_val["follow"];
@@ -670,14 +702,17 @@ class NativeCore {
             if (!page || page->GetString("kind") != spec.kind) return;
           }
           const auto* device = index == kAssistPage ? snapshot.Find("device") : nullptr;
-          const bool valid = index == kIncoming
+          const bool valid = index == kTopBar
+              ? snapshot.object_val.size() == 3 && snapshot.Find("bar") &&
+                    snapshot.Find("tools") && snapshot.Find("windowTitle")
+              : index == kIncoming
               ? snapshot.object_val.size() == 2 && snapshot.Find("banner") && snapshot.Find("full")
               : snapshot.GetString(spec.page ? "kind" : "id") == spec.kind &&
                     (index != kAssistPage ||
                      (device && device->IsObject() && !device->Find("code")));
           if (valid) {
             surface.snapshot = std::move(snapshot);
-          } else if (index == kAccount) {
+          } else if (index == kAccount || index == kTopBar) {
             return;
           } else {
             Fail(index, "Rust snapshot missing or invalid");
@@ -728,6 +763,12 @@ class NativeCore {
           displayed[i] = surface.revision;
         } else {
           Fail(i, "Rust snapshot differs from Dart");
+        }
+        continue;
+      }
+      if (i == kTopBar) {
+        if (MergeTopBar(merged, surface.snapshot, surface.revision)) {
+          displayed[i] = surface.revision;
         }
         continue;
       }
@@ -937,6 +978,26 @@ void SendNativeCoreIncomingAction(int64_t revision, bool rust, std::string_view 
     }
   } catch (...) {
     LogCore("WinUI native core could not send an incoming action.");
+  }
+}
+
+void DispatchTopBarAction(int64_t revision, std::string_view id,
+                          const int64_t* choice) {
+  if (revision <= 0) {
+    if (id == "peerMenu") {
+      EmitShellEvent("peerMenu", nullptr, choice);
+    } else {
+      const std::string tool(id);
+      EmitShellEvent("tool", &tool, choice);
+    }
+    return;
+  }
+  if (!g_native_core) return;
+  try {
+    g_native_core->Activate(kTopBar, revision, id,
+                            choice ? JsonInt(*choice) : MdJsonValue{}, false);
+  } catch (...) {
+    LogCore("WinUI native core could not send a top bar action.");
   }
 }
 

@@ -7,7 +7,7 @@
 
 namespace md_winui_internal {
 
-enum class NativeCoreSurface { Assist, Devices, AllDevices, Favorites, AssistPage, Incoming };
+enum class NativeCoreSurface { Assist, Devices, AllDevices, Favorites, AssistPage, Incoming, Account, TopBar };
 
 using NativeCoreRender = std::function<void(const MdJsonValue&)>;
 
@@ -27,6 +27,8 @@ void SendNativeCoreAssistAction(int64_t revision, std::string_view id,
 void SendNativeCoreIncomingAction(int64_t revision, bool rust, std::string_view id,
                                   const int64_t* value = nullptr) noexcept;
 void UpdateNativeCoreIncomingTimers(const MdJsonValue& args);
+void DispatchTopBarAction(int64_t revision, std::string_view id,
+                          const int64_t* choice = nullptr);
 
 void RenderNativeCoreSidebar(const MdJsonValue& state);
 void RenderNativeCoreContent(const MdJsonValue& state);

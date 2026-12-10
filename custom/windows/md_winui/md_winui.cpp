@@ -173,6 +173,7 @@ struct WinuiState {
   std::unordered_map<std::string, SidebarRow> sidebar_rows;
   std::string last_topbar_sig;
   MdJsonValue last_peer_menu;
+  int64_t top_bar_revision = 0;
   MdJsonValue last_tools;
   std::unordered_map<std::string, CachedImage> images;
   uint64_t next_image_request = 0;
@@ -1700,6 +1701,7 @@ void RebuildTopBarTools(const MdJsonValue& tools) {
       continue;
     }
     std::string tool_id = tool.GetString("id");
+    const auto revision = tool.GetInt("nativeCoreRevision");
     std::string symbol = tool.GetString("symbol", "circle");
     std::string fallback = tool.GetString("fallback");
     std::string tooltip = tool.GetString("tooltip");
@@ -1773,21 +1775,21 @@ void RebuildTopBarTools(const MdJsonValue& tools) {
     btn.Content(inner);
 
     if (menu_copy.IsArray() && !menu_copy.array_val.empty()) {
-      btn.Click([tool_id, menu_copy](
+      btn.Click([tool_id, menu_copy, revision](
                     winrt::Windows::Foundation::IInspectable const& sender,
                     MUX::RoutedEventArgs const&) {
         if (auto anchor = sender.try_as<MUX::FrameworkElement>()) {
           ShowMenuFlyoutAt(
               anchor, menu_copy, MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight,
-              [tool_id](int64_t chosen_id) {
-                EmitShellEvent("tool", &tool_id, &chosen_id);
+              [tool_id, revision](int64_t chosen_id) {
+                DispatchTopBarAction(revision, tool_id, &chosen_id);
               });
         }
       });
     } else {
-      btn.Click([tool_id](winrt::Windows::Foundation::IInspectable const&,
+      btn.Click([tool_id, revision](winrt::Windows::Foundation::IInspectable const&,
                           MUX::RoutedEventArgs const&) {
-        EmitShellEvent("tool", &tool_id);
+        DispatchTopBarAction(revision, tool_id);
       });
     }
 
@@ -1821,6 +1823,7 @@ void UpdateTopBar(const MdJsonValue& state) {
   g_state.last_topbar_sig = std::move(sig);
 
   const MdJsonValue* bar = state.Find("bar");
+  g_state.top_bar_revision = bar ? bar->GetInt("nativeCoreRevision") : 0;
   if (bar && bar->IsObject()) {
     for (const auto& [button, key] : {
              std::pair{g_state.min_button, "minimize"},
@@ -2005,6 +2008,7 @@ void DetachIslands() {
   g_state.sidebar_rows.clear();
   g_state.last_topbar_sig.clear();
   g_state.last_peer_menu.Clear();
+  g_state.top_bar_revision = 0;
   g_state.last_tools.Clear();
   g_state.images.clear();
   g_state.pending_images.clear();
@@ -2381,7 +2385,7 @@ void RenderNativeCoreSidebar(const MdJsonValue& state) {
 
 void RenderNativeCoreContent(const MdJsonValue& state) {
   UpdateSidebar(state);
-  if (state.Find("nativeCoreAccount")) UpdateTopBar(state);
+  if (state.Find("nativeCoreAccount") || state.Find("nativeCoreTopBar")) UpdateTopBar(state);
   UpdateNativePage(state);
 }
 
@@ -3152,8 +3156,8 @@ static HWND AttachShell(HWND host) {
             ShowMenuFlyoutAt(
                 g_state.peer_more_button, g_state.last_peer_menu,
                 MUXCP::FlyoutPlacementMode::BottomEdgeAlignedLeft,
-                [](int64_t chosen_id) {
-                  EmitShellEvent("peerMenu", nullptr, &chosen_id);
+                [revision = g_state.top_bar_revision](int64_t chosen_id) {
+                  DispatchTopBarAction(revision, "peerMenu", &chosen_id);
                 });
           });
     }

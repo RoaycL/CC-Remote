@@ -1071,7 +1071,7 @@ MUXC::PathIcon MakeVerticalMoreGlyph() {
 }
 
 void ShowDevicePeerMenu(MUX::FrameworkElement const& anchor,
-                        const MdJsonValue& nodes) {
+                        const MdJsonValue& nodes, int64_t revision) {
   if (!anchor || !nodes.IsArray() || nodes.array_val.empty() ||
       IsShellBlocked()) {
     return;
@@ -1110,8 +1110,8 @@ void ShowDevicePeerMenu(MUX::FrameworkElement const& anchor,
     } catch (...) {
     }
 
-    PopulateMenuItems(flyout.Items(), nodes, [](int64_t choice) {
-      EmitShellEvent("peerMenu", nullptr, &choice);
+    PopulateMenuItems(flyout.Items(), nodes, [revision](int64_t choice) {
+      DispatchTopBarAction(revision, "peerMenu", &choice);
     });
 
     // UU Windows 4.50 QMenu::item QSS: 14px Microsoft YaHei UI, #E6000000 fg,
@@ -1221,11 +1221,11 @@ MUX::UIElement BuildDevicePeerHeader(const MdJsonValue& bar) {
     SetTooltipIfNonEmpty(more_btn, bar.GetString("peerMenuTooltip"));
     more_btn.Content(MakeVerticalMoreGlyph());
 
-    more_btn.Click([menu_copy](
+    more_btn.Click([menu_copy, revision = bar.GetInt("nativeCoreRevision")](
                        winrt::Windows::Foundation::IInspectable const& sender,
                        MUX::RoutedEventArgs const&) {
       if (auto anchor = sender.try_as<MUX::FrameworkElement>()) {
-        ShowDevicePeerMenu(anchor, menu_copy);
+        ShowDevicePeerMenu(anchor, menu_copy, revision);
       }
     });
     MUXC::Grid::SetColumn(more_btn, 2);

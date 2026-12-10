@@ -5406,6 +5406,7 @@ def patch_macos_native(overlay):
     patch_native_core_account(overlay)
     patch_native_core_assist_page(overlay)
     patch_native_core_presentations(overlay)
+    patch_native_core_top_bar(overlay)
     main = "flutter/lib/main.dart"
     # The main window's app (class App), not _runApp's sub-window apps.
     overlay.literal(main, "MyDesk native shell route observer",
@@ -6627,6 +6628,36 @@ def patch_native_core_presentations(overlay):
                     "        _onNativeNoticeAction(id, value);\n" + anchor)
 
 
+def patch_native_core_top_bar(overlay):
+    home = "flutter/lib/mydesk/home_shell.dart"
+    sources = ROOT / "custom/native_core"
+    begin = "// MYDESK_NATIVE_TOP_BAR_BEGIN"
+    end = "// MYDESK_NATIVE_TOP_BAR_END"
+    overlay.block(home, "native top bar producer", "mixin MdHomeShell<T extends StatefulWidget> on State<T> {",
+                  f"{begin}\n{(sources / 'home_shell_native_top_bar.dart').read_text()}{end}\n",
+                  begin, end)
+    anchor = "  _MdNativePresentation? _nativeCoreNotice;\n"
+    overlay.literal(home, "track the native top bar revision", anchor,
+                    "  _MdNativePresentation? _nativeCoreTopBar;\n"
+                    "  String? _nativeTopBarAvatar;\n" + anchor)
+    anchor = "      _trackNativeCoreContext(_liveNativeCoreContext());\n"
+    overlay.literal(home, "invalidate a covered top bar", anchor,
+                    anchor + "      if (!_nativePresentationEligible || shellFullWindow) {\n"
+                    "        _nativeCoreTopBar?.clear();\n"
+                    "      }\n")
+    anchor = "      case 'peerMenu':\n"
+    overlay.literal(home, "dispatch native top bar actions", anchor,
+                    "      case 'nativeCoreTopBarAction':\n"
+                    "        await _onNativeTopBarAction(id, value);\n" + anchor)
+    anchor = "  Future<void> _onTool(String? id, int? value) async {\n"
+    overlay.literal(home, "pass a live revision check to top bar effects", anchor,
+                    "  Future<void> _onTool(String? id, int? value, {bool Function()? stillCurrent}) async {\n")
+    anchor = "    if (await mdRemoteBlocked() || !mounted) return;\n    switch (id) {\n"
+    overlay.literal(home, "recheck native top bar after the remote guard", anchor,
+                    "    if (await mdRemoteBlocked() || !mounted || stillCurrent?.call() == false) return;\n"
+                    "    switch (id) {\n")
+
+
 def patch_native_core_account(overlay):
     home = "flutter/lib/mydesk/home_shell.dart"
     begin, end = "// MYDESK_NATIVE_ACCOUNT_BEGIN", "// MYDESK_NATIVE_ACCOUNT_END"
@@ -6735,11 +6766,15 @@ def patch_native_core_account(overlay):
                     "          .report(report['page'] as Map<String, Object?>?,\n"
                     "              hasToken: hasAccountToken, toolAvatar: toolAvatar));\n"
                     "    }\n")
+    presentations = ("    _reportNativeNotice(report);\n"
+                     "    _reportNativeIncoming(report);\n"
+                     "    MdShell.update(report);\n")
     overlay.literal(home, "report native account and presentation contexts", anchor + "    });\n",
-                    account_report + "    _reportNativeNotice(report);\n"
-                    "    _reportNativeIncoming(report);\n"
-                    "    MdShell.update(report);\n",
-                    previous=(account_report + "    MdShell.update(report);\n",
+                    account_report
+                    + "    _reportNativeTopBar(report, (report['bar'] as Map)['title'] as String,\n"
+                    "        barPeer, hasAccountToken, toolAvatar);\n" + presentations,
+                    previous=(account_report + presentations,
+                    account_report + "    MdShell.update(report);\n",
                     anchor + "    };\n"
                     "    if (nativeCore != null) {\n"
                     "      report.addAll((_nativeCoreAccount ??= _MdNativeCoreAccount())\n"

@@ -1,0 +1,231 @@
+use super::{account, Status};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Context {
+    title: String,
+    window_title: Option<String>,
+    captions: Option<Captions>,
+    peer: Option<Peer>,
+    account: account::Context,
+    lock_available: bool,
+    update_pending: bool,
+    labels: Labels,
+}
+
+#[derive(Deserialize)]
+struct Captions {
+    minimize: String,
+    close: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Peer {
+    online: bool,
+    dim: bool,
+    os_password_saved: Option<bool>,
+    favorite: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Labels {
+    refresh_devices: String,
+    menu: String,
+    settings: String,
+    server: String,
+    lock: String,
+    update: String,
+    new_version: String,
+    about: String,
+    online: String,
+    offline: String,
+    more: String,
+    refresh: String,
+    rename: String,
+    info: String,
+    os_password: String,
+    os_password_saved: String,
+    add_favorite: String,
+    remove_favorite: String,
+    copy: String,
+    delete: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct Action {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<u64>,
+}
+
+fn item(id: usize, label: &str, symbol: &str) -> Value {
+    json!({"t": "item", "id": id, "label": label, "symbol": symbol})
+}
+
+fn peer_menu(peer: &Peer, labels: &Labels) -> Vec<Value> {
+    let mut nodes = Vec::new();
+    let mut push = |label, symbol| {
+        let mut node = item(nodes.len(), label, symbol);
+        node["enabled"] = json!(true);
+        nodes.push(node);
+    };
+    push(&labels.refresh, "arrow.clockwise");
+    push(&labels.rename, "pencil");
+    push(&labels.info, "info.circle");
+    if let Some(saved) = peer.os_password_saved {
+        push(
+            if saved {
+                &labels.os_password_saved
+            } else {
+                &labels.os_password
+            },
+            "key",
+        );
+    }
+    if peer.favorite {
+        push(&labels.remove_favorite, "star.slash");
+    } else {
+        push(&labels.add_favorite, "star");
+    }
+    push(&labels.copy, "doc.on.doc");
+    nodes.push(json!({"t": "sep"}));
+    let mut delete = item(nodes.len(), &labels.delete, "trash");
+    delete["enabled"] = json!(true);
+    nodes.push(delete);
+    nodes
+}
+
+impl Context {
+    pub(super) fn snapshot(&self) -> Result<Value, Status> {
+        let mut account = self.account.snapshot()?;
+        Ok(self.project(account["tool"].take()))
+    }
+
+    fn project(&self, account: Value) -> Value {
+        let labels = &self.labels;
+        let mut bar = json!({"title": self.title});
+        if let Some(captions) = &self.captions {
+            bar["minimize"] = json!(captions.minimize);
+            bar["close"] = json!(captions.close);
+        }
+        if let Some(peer) = &self.peer {
+            let (status, label) = if peer.online {
+                ("online", &labels.online)
+            } else {
+                ("offline", &labels.offline)
+            };
+            bar["status"] = json!(status);
+            bar["statusText"] = json!(label);
+            bar["dim"] = json!(peer.dim);
+            bar["peerMenu"] = json!(peer_menu(peer, labels));
+            bar["peerMenuTooltip"] = json!(labels.more);
+        }
+
+        let mut menu = vec![
+            item(1, &labels.settings, "gearshape"),
+            item(2, &labels.server, "server.rack"),
+        ];
+        if self.lock_available {
+            menu.push(item(3, &labels.lock, "lock"));
+        }
+        menu.push(json!({"t": "sep"}));
+        let mut update = item(4, &labels.update, "arrow.down.circle");
+        if self.update_pending {
+            update["hint"] = json!(labels.new_version);
+        }
+        menu.push(update);
+        menu.push(item(5, &labels.about, "info.circle"));
+        let mut menu_tool = json!({
+            "id": "menu", "symbol": "line.3.horizontal", "tooltip": labels.menu, "menu": menu,
+        });
+        if self.update_pending {
+            menu_tool["badge"] = json!(true);
+        }
+        let mut tools = vec![json!({
+            "id": "refresh", "symbol": "arrow.clockwise", "tooltip": labels.refresh_devices,
+        })];
+        if !account.is_null() {
+            tools.push(account);
+        }
+        tools.push(menu_tool);
+        json!({"bar": bar, "tools": tools, "windowTitle": self.window_title})
+    }
+}
+
+impl Action {
+    pub(super) fn enabled(&self, snapshot: &Value) -> bool {
+        let menu = if self.id == "peerMenu" {
+            &snapshot["bar"]["peerMenu"]
+        } else {
+            let Some(tool) = snapshot["tools"]
+                .as_array()
+                .and_then(|tools| tools.iter().find(|tool| tool["id"] == self.id))
+            else {
+                return false;
+            };
+            if tool.get("menu").is_none() {
+                return self.value.is_none();
+            }
+            &tool["menu"]
+        };
+        self.value.is_some_and(|id| {
+            menu.as_array().is_some_and(|nodes| {
+                nodes.iter().any(|node| {
+                    node["t"] == "item"
+                        && node["id"].as_u64() == Some(id)
+                        && node["enabled"] != false
+                })
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_bar_matches_dart_and_actions_require_enabled_controls() {
+        let cases: Value = serde_json::from_str(include_str!("top_bar_fixtures.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let context: Context = serde_json::from_value(case["input"].clone()).unwrap();
+            let expected = &case["dart"];
+            // The existing account fixture tests the independent account projection.
+            let account = expected["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| matches!(tool["id"].as_str(), Some("account" | "login")))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let projected = context.project(account);
+            assert_eq!(&projected, expected, "{}", case["locale"]);
+
+            let enabled = |id: &str, value| {
+                Action {
+                    id: id.to_owned(),
+                    value,
+                }
+                .enabled(&projected)
+            };
+            let locale = case["locale"].as_str().unwrap();
+            assert!(enabled("refresh", None));
+            assert!(!enabled("refresh", Some(1)));
+            assert_eq!(enabled("login", None), locale == "en");
+            assert!(!enabled("account", Some(0)));
+            assert_eq!(enabled("account", Some(2)), locale == "zhCN");
+            assert_eq!(enabled("menu", Some(3)), locale == "en");
+            assert!(enabled("menu", Some(5)));
+            assert!(!enabled("menu", None));
+            assert!(!enabled("other", Some(1)));
+            assert_eq!(enabled("peerMenu", Some(0)), locale != "zhTW");
+            assert_eq!(enabled("peerMenu", Some(5)), locale == "en");
+            assert_eq!(enabled("peerMenu", Some(6)), locale == "zhCN");
+            assert_eq!(enabled("peerMenu", Some(7)), locale == "en");
+        }
+    }
+}

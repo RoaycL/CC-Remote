@@ -1,0 +1,423 @@
+[
+  {
+    "locale": "en",
+    "input": {
+      "title": "Sample PC",
+      "windowTitle": "CC Remote",
+      "peer": {
+        "online": true,
+        "dim": true,
+        "favorite": true,
+        "osPasswordSaved": true
+      },
+      "account": {
+        "login": "Sign in",
+        "profile": "Profile",
+        "signOut": "Sign out"
+      },
+      "lockAvailable": true,
+      "updatePending": true,
+      "labels": {
+        "refreshDevices": "Refresh devices",
+        "menu": "Menu",
+        "settings": "Settings",
+        "server": "Server settings",
+        "lock": "Lock",
+        "update": "Check for updates",
+        "newVersion": "New version",
+        "about": "About",
+        "online": "Online",
+        "offline": "Offline",
+        "more": "More actions",
+        "refresh": "Refresh",
+        "rename": "Rename",
+        "info": "Device info",
+        "osPassword": "Lock-screen password…",
+        "osPasswordSaved": "Lock-screen password (saved)",
+        "addFavorite": "Favorites",
+        "removeFavorite": "Remove from favorites",
+        "copy": "Copy device ID",
+        "delete": "Delete device"
+      }
+    },
+    "dart": {
+      "bar": {
+        "title": "Sample PC",
+        "status": "online",
+        "statusText": "Online",
+        "dim": true,
+        "peerMenu": [
+          {
+            "t": "item",
+            "id": 0,
+            "label": "Refresh",
+            "enabled": true,
+            "symbol": "arrow.clockwise"
+          },
+          {
+            "t": "item",
+            "id": 1,
+            "label": "Rename",
+            "enabled": true,
+            "symbol": "pencil"
+          },
+          {
+            "t": "item",
+            "id": 2,
+            "label": "Device info",
+            "enabled": true,
+            "symbol": "info.circle"
+          },
+          {
+            "t": "item",
+            "id": 3,
+            "label": "Lock-screen password (saved)",
+            "enabled": true,
+            "symbol": "key"
+          },
+          {
+            "t": "item",
+            "id": 4,
+            "label": "Remove from favorites",
+            "enabled": true,
+            "symbol": "star.slash"
+          },
+          {
+            "t": "item",
+            "id": 5,
+            "label": "Copy device ID",
+            "enabled": true,
+            "symbol": "doc.on.doc"
+          },
+          {
+            "t": "sep"
+          },
+          {
+            "t": "item",
+            "id": 7,
+            "label": "Delete device",
+            "enabled": true,
+            "symbol": "trash"
+          }
+        ],
+        "peerMenuTooltip": "More actions"
+      },
+      "windowTitle": "CC Remote",
+      "tools": [
+        {
+          "id": "refresh",
+          "symbol": "arrow.clockwise",
+          "tooltip": "Refresh devices"
+        },
+        {
+          "id": "login",
+          "symbol": "person.crop.circle",
+          "tooltip": "Sign in"
+        },
+        {
+          "id": "menu",
+          "symbol": "line.3.horizontal",
+          "tooltip": "Menu",
+          "badge": true,
+          "menu": [
+            {
+              "t": "item",
+              "id": 1,
+              "label": "Settings",
+              "symbol": "gearshape"
+            },
+            {
+              "t": "item",
+              "id": 2,
+              "label": "Server settings",
+              "symbol": "server.rack"
+            },
+            {
+              "t": "item",
+              "id": 3,
+              "label": "Lock",
+              "symbol": "lock"
+            },
+            {
+              "t": "sep"
+            },
+            {
+              "t": "item",
+              "id": 4,
+              "label": "Check for updates",
+              "symbol": "arrow.down.circle",
+              "hint": "New version"
+            },
+            {
+              "t": "item",
+              "id": 5,
+              "label": "About",
+              "symbol": "info.circle"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "locale": "zhTW",
+    "input": {
+      "title": "收藏裝置",
+      "captions": {
+        "minimize": "最小化",
+        "close": "關閉"
+      },
+      "account": {
+        "login": "登入",
+        "profile": "個人中心",
+        "signOut": "退出登入"
+      },
+      "lockAvailable": false,
+      "updatePending": false,
+      "labels": {
+        "refreshDevices": "重新整理裝置",
+        "menu": "選單",
+        "settings": "設定",
+        "server": "伺服器設定",
+        "lock": "安全鎖定",
+        "update": "檢查更新",
+        "newVersion": "新版本",
+        "about": "關於",
+        "online": "線上",
+        "offline": "離線",
+        "more": "更多操作",
+        "refresh": "重新整理",
+        "rename": "重新命名",
+        "info": "裝置資訊",
+        "osPassword": "鎖定畫面密碼…",
+        "osPasswordSaved": "鎖定畫面密碼（已儲存）",
+        "addFavorite": "收藏裝置",
+        "removeFavorite": "取消收藏",
+        "copy": "複製裝置 ID",
+        "delete": "刪除裝置"
+      }
+    },
+    "dart": {
+      "bar": {
+        "minimize": "最小化",
+        "close": "關閉",
+        "title": "收藏裝置"
+      },
+      "windowTitle": null,
+      "tools": [
+        {
+          "id": "refresh",
+          "symbol": "arrow.clockwise",
+          "tooltip": "重新整理裝置"
+        },
+        {
+          "id": "menu",
+          "symbol": "line.3.horizontal",
+          "tooltip": "選單",
+          "menu": [
+            {
+              "t": "item",
+              "id": 1,
+              "label": "設定",
+              "symbol": "gearshape"
+            },
+            {
+              "t": "item",
+              "id": 2,
+              "label": "伺服器設定",
+              "symbol": "server.rack"
+            },
+            {
+              "t": "sep"
+            },
+            {
+              "t": "item",
+              "id": 4,
+              "label": "檢查更新",
+              "symbol": "arrow.down.circle"
+            },
+            {
+              "t": "item",
+              "id": 5,
+              "label": "關於",
+              "symbol": "info.circle"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "locale": "zhCN",
+    "input": {
+      "title": "测试电脑",
+      "captions": {
+        "minimize": "最小化",
+        "close": "关闭"
+      },
+      "peer": {
+        "online": false,
+        "dim": true,
+        "favorite": false
+      },
+      "account": {
+        "login": "登录",
+        "profile": "个人中心",
+        "signOut": "退出登录"
+      },
+      "lockAvailable": false,
+      "updatePending": false,
+      "labels": {
+        "refreshDevices": "刷新设备",
+        "menu": "菜单",
+        "settings": "设置",
+        "server": "服务器设置",
+        "lock": "安全锁定",
+        "update": "检查更新",
+        "newVersion": "新版本",
+        "about": "关于",
+        "online": "在线",
+        "offline": "离线",
+        "more": "更多操作",
+        "refresh": "刷新",
+        "rename": "重命名",
+        "info": "设备信息",
+        "osPassword": "锁屏密码…",
+        "osPasswordSaved": "锁屏密码（已保存）",
+        "addFavorite": "收藏设备",
+        "removeFavorite": "取消收藏",
+        "copy": "复制设备 ID",
+        "delete": "删除设备"
+      }
+    },
+    "dart": {
+      "bar": {
+        "minimize": "最小化",
+        "close": "关闭",
+        "title": "测试电脑",
+        "status": "offline",
+        "statusText": "离线",
+        "dim": true,
+        "peerMenu": [
+          {
+            "t": "item",
+            "id": 0,
+            "label": "刷新",
+            "enabled": true,
+            "symbol": "arrow.clockwise"
+          },
+          {
+            "t": "item",
+            "id": 1,
+            "label": "重命名",
+            "enabled": true,
+            "symbol": "pencil"
+          },
+          {
+            "t": "item",
+            "id": 2,
+            "label": "设备信息",
+            "enabled": true,
+            "symbol": "info.circle"
+          },
+          {
+            "t": "item",
+            "id": 3,
+            "label": "收藏设备",
+            "enabled": true,
+            "symbol": "star"
+          },
+          {
+            "t": "item",
+            "id": 4,
+            "label": "复制设备 ID",
+            "enabled": true,
+            "symbol": "doc.on.doc"
+          },
+          {
+            "t": "sep"
+          },
+          {
+            "t": "item",
+            "id": 6,
+            "label": "删除设备",
+            "enabled": true,
+            "symbol": "trash"
+          }
+        ],
+        "peerMenuTooltip": "更多操作"
+      },
+      "windowTitle": null,
+      "tools": [
+        {
+          "id": "refresh",
+          "symbol": "arrow.clockwise",
+          "tooltip": "刷新设备"
+        },
+        {
+          "id": "account",
+          "symbol": "person.crop.circle.fill",
+          "tooltip": "Example",
+          "avatar": "",
+          "menu": [
+            {
+              "t": "item",
+              "id": 0,
+              "label": "Example",
+              "enabled": false
+            },
+            {
+              "t": "sep"
+            },
+            {
+              "t": "item",
+              "id": 1,
+              "label": "个人中心",
+              "symbol": "person.crop.circle"
+            },
+            {
+              "t": "item",
+              "id": 2,
+              "label": "退出登录",
+              "symbol": "rectangle.portrait.and.arrow.right"
+            }
+          ]
+        },
+        {
+          "id": "menu",
+          "symbol": "line.3.horizontal",
+          "tooltip": "菜单",
+          "menu": [
+            {
+              "t": "item",
+              "id": 1,
+              "label": "设置",
+              "symbol": "gearshape"
+            },
+            {
+              "t": "item",
+              "id": 2,
+              "label": "服务器设置",
+              "symbol": "server.rack"
+            },
+            {
+              "t": "sep"
+            },
+            {
+              "t": "item",
+              "id": 4,
+              "label": "检查更新",
+              "symbol": "arrow.down.circle"
+            },
+            {
+              "t": "item",
+              "id": 5,
+              "label": "关于",
+              "symbol": "info.circle"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

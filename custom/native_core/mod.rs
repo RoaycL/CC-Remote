@@ -23,6 +23,7 @@ pub(crate) mod power_wake;
 pub(crate) mod profile;
 mod service_notice;
 pub(crate) mod sessions;
+mod top_bar;
 pub(crate) mod wallpaper;
 
 pub(crate) mod keyboard;
@@ -113,6 +114,16 @@ enum Event {
     AccountContext {
         revision: u64,
         payload: account::Context,
+    },
+    #[serde(rename = "top_bar_context")]
+    TopBarContext {
+        revision: u64,
+        payload: top_bar::Context,
+    },
+    #[serde(rename = "top_bar_activate")]
+    TopBarActivate {
+        revision: u64,
+        payload: top_bar::Action,
     },
     #[serde(rename = "service_notice_context")]
     ServiceNoticeContext {
@@ -222,6 +233,7 @@ struct Controller {
     favorites: Option<(u64, favorites::Page)>,
     assist_page: Option<(u64, assist_page::Actions)>,
     account_revision: Option<u64>,
+    top_bar: Option<(u64, Value)>,
     service_notice: Option<(u64, service_notice::Context)>,
     incoming: Option<(u64, incoming::Context)>,
     lock_cover: Option<(u64, lock_cover::Context)>,
@@ -363,6 +375,32 @@ impl Controller {
                 let snapshot = payload.snapshot()?;
                 self.account_revision = Some(revision);
                 Ok(json!({"op": "snapshot", "revision": revision, "payload": snapshot}))
+            }
+            Event::TopBarContext { revision, payload } => {
+                if self
+                    .top_bar
+                    .as_ref()
+                    .is_some_and(|(current, _)| revision <= *current)
+                {
+                    return Err(Status::Stale);
+                }
+                let snapshot = payload.snapshot()?;
+                let reply = json!({"op": "snapshot", "revision": revision, "payload": snapshot});
+                self.top_bar = Some((revision, snapshot));
+                Ok(reply)
+            }
+            Event::TopBarActivate { revision, payload } => {
+                let (_, snapshot) = self
+                    .top_bar
+                    .as_ref()
+                    .filter(|(current, _)| revision == *current)
+                    .ok_or(Status::Stale)?;
+                let action = if payload.enabled(snapshot) {
+                    json!(payload)
+                } else {
+                    json!({"rejected": true})
+                };
+                Ok(json!({"op": "presentation_action", "revision": revision, "payload": action}))
             }
             Event::ServiceNoticeContext { revision, payload } => {
                 if self

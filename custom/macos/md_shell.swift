@@ -729,6 +729,19 @@ final class MdShellController: NSViewController {
         return window.isVisible && window.attachedSheet == nil && NSApp.modalWindow == nil
     }
 
+    fileprivate func sendTopBar(_ id: String, _ value: Int? = nil, revision: Int?) {
+        guard let revision = revision else {
+            if id == "peerMenu" { send(id, nil, value) } else { send("tool", id, value) }
+            return
+        }
+        guard canNavigateNativeCore else { return }
+        nativeCore?.activatePresentation(.topBar, id: id, value: value, revision: revision,
+                                         rust: true) { [weak self] event in
+            guard let self = self, self.canNavigateNativeCore else { return }
+            self.send(MdNativeCore.Presentation.topBar.event, id, event)
+        }
+    }
+
     fileprivate func send(_ type: String, _ id: String? = nil, _ value: Any? = nil) {
         guard !blocked else { return }
         if let nativeCore = nativeCore, let id = id {
@@ -1173,6 +1186,7 @@ private final class MdShellBar: MdDimmable {
     private let title = MdShellStyle.label("", .systemFont(ofSize: 15, weight: .semibold), MdShellStyle.text)
     private let more = NSButton()
     private var peerMenu: [[String: Any]]?
+    private var coreRevision: Int?
     private var lastStatus: String?
     private var lastStatusText = ""
     private let cluster = MdToolCluster()
@@ -1198,6 +1212,7 @@ private final class MdShellBar: MdDimmable {
     func avatarDidLoad(_ key: String) { cluster.avatarDidLoad(key) }
 
     func update(_ bar: [String: Any], tools: [[String: Any]]) {
+        coreRevision = bar["nativeCoreRevision"] as? Int
         let status = bar["status"] as? String
         let statusText = bar["statusText"] as? String ?? ""
         let statusChanged = status != lastStatus || statusText != lastStatusText
@@ -1224,6 +1239,7 @@ private final class MdShellBar: MdDimmable {
         if more.toolTip != tooltip { more.toolTip = tooltip }
 
         cluster.shell = shell
+        cluster.coreRevision = coreRevision
         let width = cluster.fittingSize.width
         cluster.set(tools)
         if statusChanged || titleChanged || visibilityChanged || width != cluster.fittingSize.width {
@@ -1268,11 +1284,12 @@ private final class MdShellBar: MdDimmable {
 
     @objc private func openPeerMenu() {
         guard let items = peerMenu, shell?.blocked == false else { return }
+        let revision = coreRevision
         DispatchQueue.main.async { [weak self] in
             guard let self = self, self.shell?.blocked == false, self.more.window != nil,
                   !self.more.isHiddenOrHasHiddenAncestor,
                   let chosen = MdNativeMenu.popUp(items, below: self.more, alignLeft: true) else { return }
-            self.shell?.send("peerMenu", nil, chosen)
+            self.shell?.sendTopBar("peerMenu", chosen, revision: revision)
         }
     }
 }
@@ -1321,6 +1338,7 @@ private final class MdStatusPill: MdPaletteView {
 /// Glass on macOS 26+ (NSGlassEffectView), a plain grey capsule before.
 private final class MdToolCluster: NSView {
     weak var shell: MdShellController?
+    var coreRevision: Int?
     private let surface: NSView
     private let content = MdFlippedView()
     private var buttons: [MdCircleToolButton] = []
@@ -1440,16 +1458,17 @@ private final class MdToolCluster: NSView {
         guard sender.tag < items.count, shell?.blocked == false else { return }
         let item = items[sender.tag]
         let id = item["id"] as? String ?? ""
+        let revision = coreRevision
         if let menu = item["menu"] as? [[String: Any]] {
             DispatchQueue.main.async { [weak self] in
                 // UU keeps the dark spot while the button's menu is open.
                 sender.held = true
                 defer { sender.held = false }
                 guard let chosen = MdNativeMenu.popUp(menu, below: sender, alignLeft: false) else { return }
-                self?.shell?.send("tool", id, chosen)
+                self?.shell?.sendTopBar(id, chosen, revision: revision)
             }
         } else {
-            shell?.send("tool", id)
+            shell?.sendTopBar(id, revision: revision)
         }
     }
 }

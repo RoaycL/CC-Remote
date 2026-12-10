@@ -15,10 +15,11 @@ startup recovery and SDK resource staging apply independently of the flag.
 | 3 | Both hosts consume the account header and tool projection. They share the Dart bridge for the Rust auth, registration, profile, address book, directory and device service workers. Dart still renders most account and Device Detail rows and handles platform dialogs. |
 | 4 | Both hosts consume Assist and incoming-session projections. The service reload notice and native lock cover are macOS-specific. Windows uses the Flutter lock cover. |
 | 5 | Rust produces General, Keyboard, Security and Network form groups for the native Settings windows on both hosts. Existing Dart handlers still own language, setup, prompts and server-config orchestration. Flutter Settings remains available. |
+| 6a | Rust projects the top bar and validates the global, account and peer menus on both hosts. Dart still executes the corresponding effects and supplies the complete fallback. |
 
-Live desktop acceptance, full Device Detail presentation, top bar and menu
-ownership, and independent native main-window bootstrap remain open. Session
-windows continue to use their existing Flutter engines.
+Live desktop acceptance, full Device Detail presentation, update and About,
+remaining main-window effects and independent native startup remain open.
+Session windows continue to use their existing Flutter engines.
 
 ## Dart fallback baseline
 
@@ -477,8 +478,48 @@ Exercise active-session shortcut reload, Touch ID and PIN sheets, Vault join
 and cancel, draft focus and server/proxy readback, and Tailscale login and
 logout in an isolated profile.
 
-## Open questions before later cuts
+## Milestone 6 plan
 
-- Which long-lived Rust GUI task supplies the Tokio handle for account/HTTP reducers after the main Dart home is removed? The synchronous M1 needs no such dependency.
-- Should the final app retain a session-only Flutter bootstrap or have the native host create each session engine? Both require the current open-or-focus and one-shot credential semantics.
-- Where should the shared MyDesk locale catalog live, and how should the build generate or verify the two language tables before migrating larger surfaces?
+1. **M6a · Top bar and menus.** Project the title bar and menus through
+   ABI v1. Validate selections against the applied revision and route them
+   to the current effects until their native replacements are ready. Check
+   parity against the Dart report on both hosts.
+2. **M6b · Update and About.** Run checks, downloads, cancellation and
+   installation through the existing updater. Keep its feed routing,
+   verification and background staging semantics, the once-per-version
+   prompt, and the active-session warning. Render the update and About
+   presentations on both hosts.
+3. **M6c · Main effects.** Move the remaining routes, dialogs and platform
+   effects off Dart home. Preserve the Milestone 3 endpoint, proxy, auth,
+   cache, polling and mutation rules. Reuse the handle from the reconnecting
+   Rust UI status task (`check_connect_status_`) and start that task before
+   native main attaches. Keep blocking IPC on its existing worker threads.
+4. **M6d · Bootstrap.** Initially retain the session-only Flutter
+   bootstrap as the owner of the multi-window dispatcher. Route native
+   launches, deep links and session-to-main requests through it. Keep
+   the existing open-or-focus behavior and consume launch credentials once.
+   Start the native main independently, with the legacy main available
+   on startup decline or recovery. Verify reopen and active sessions on
+   both hosts before switching startup.
+
+The existing MyDesk Dart dictionaries are the locale source. Generate the
+Rust catalog in the overlay from those dictionaries and verify lookups
+against Dart fixtures, using the effective locale and numbered substitution
+rules in the architecture above. Until native startup takes over, the
+coexisting producers can use the same translated inputs.
+
+### M6a implementation
+
+AppKit and WinUI compare the title, status, captions and tools against the
+Dart report before adopting a Rust revision. SwiftUI shares the same AppKit
+top bar. Rust reuses the account-cache projection and validates menu choices
+against the controls in that revision. Dart checks the live route, peer and
+account before dispatch, and checks again after the remote-config guard
+returns. Windows retains its legacy toolbar actions over the page-area
+incoming cover. A rejected or unavailable snapshot leaves the Dart report
+and its handlers in control.
+
+The fixtures cover all three locales, the split between the Windows title
+bar and device header, account visibility, the update badge and positional
+peer menus. M6b through M6d remain pending. The current main Flutter
+bootstrap still creates the home on both platforms.
