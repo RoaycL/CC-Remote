@@ -4897,13 +4897,27 @@ def patch_windows_tray(overlay):
     anchor = ("    final handledByUniLinks = await initUniLinks();\n"
               '    debugPrint("handled by uni links: $handledByUniLinks");\n'
               "    if (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs)) {\n")
-    overlay.literal(main, "show the main window on a cold tray link", anchor,
+    previous = (
         "    final handledTrayLink = kBootArgs.isNotEmpty && // MYDESK_UI\n"
         "        mdHandleTrayLink(kBootArgs.first, showWindow: false);\n"
         "    final handledByUniLinks = !handledTrayLink && await initUniLinks();\n"
         '    debugPrint("handled by uni links: $handledByUniLinks");\n'
         "    if (!handledTrayLink &&\n"
         "        (handledByUniLinks || handleUriLink(cmdArgs: kBootArgs))) {\n")
+    overlay.literal(main, "show the main window on a cold tray link", anchor,
+        """    final launchArgs = kBootArgs;
+    kBootArgs = [];
+    final handledTrayLink = launchArgs.isNotEmpty && // MYDESK_UI
+        mdHandleTrayLink(launchArgs.first, showWindow: false);
+    final onLaunchError = _MdSessionBootstrap.legacyLaunchFailure;
+    final handledByUniLinks = !handledTrayLink &&
+        await initUniLinks(onDesktopLaunchError: onLaunchError);
+    debugPrint("handled by uni links: $handledByUniLinks");
+    if (!handledTrayLink &&
+        (handledByUniLinks || handleUriLink(
+          cmdArgs: launchArgs, onDesktopLaunchError: onLaunchError,
+        ))) {
+""", previous=previous)
 
 
 def patch_macos_appearance(overlay):
@@ -6789,6 +6803,15 @@ def patch_native_core_main_effects(overlay):
         anchor = f'                    param_array.push(format!("{key}={{{key}}}"));'
         overlay.literal(core_main, f"keep the forwarded {key} opaque", anchor,
                         f'                    param_array.push(format!("{key}={{}}", launch_value({key})));')
+    anchor = "                authority = Some((&arg.to_string()[2..]).to_owned());\n"
+    overlay.literal(core_main, "prevent CLI credentials crossing launch targets", anchor,
+                    '''                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                if authority.is_some()
+                    && config::LocalConfig::get_option(keys::OPTION_MD_NATIVE_CORE) == "Y"
+                {
+                    return Some(Vec::new());
+                }
+''' + anchor)
 
 
 def patch_native_core_bootstrap(overlay):
@@ -6888,7 +6911,7 @@ part 'session_bootstrap.dart';
 
     shell = "flutter/lib/mydesk/native/md_shell.dart"
     anchor = "  static MdShellEvent? _onEvent;\n"
-    overlay.literal(shell, "manage the session-only shell lifecycle", anchor, anchor + """  static VoidCallback? onBootstrapFailure;
+    old_release = anchor + """  static VoidCallback? onBootstrapFailure;
 
   static bool acceptBootstrap() {
     if (available != true) return false;
@@ -6907,7 +6930,31 @@ part 'session_bootstrap.dart';
     } catch (_) {}
     _fallBack();
   }
-""", previous=anchor + "  static VoidCallback? onBootstrapFailure;\n")
+"""
+    overlay.literal(shell, "manage the session-only shell lifecycle", anchor, anchor + """  static VoidCallback? onBootstrapFailure;
+
+  static Future<void> releaseBootstrap(Duration timeout) async {
+    _fallBack(notifyHost: false);
+    available ??= false;
+    try {
+      await mdNativeCall<bool>('shellUpdate', const {'on': false})
+          .timeout(timeout);
+    } catch (_) {
+      debugPrint('Native shell did not acknowledge recovery');
+    }
+  }
+""", previous=(old_release, anchor + "  static VoidCallback? onBootstrapFailure;\n"))
+    anchor = "        available = ok;\n"
+    overlay.literal(shell, "keep a timed-out probe from reclaiming the main window", anchor,
+                    "        if (available == false) return false;\n" + anchor)
+    overlay.literal(shell, "disable native presentation before releasing the host",
+                    "  static void _fallBack() {\n",
+                    "  static void _fallBack({bool notifyHost = true}) {\n")
+    anchor = "    if (isMacOS) mdNativeCall<bool>('shellUpdate', const {'on': false});\n"
+    overlay.literal(shell, "avoid sending the macOS release twice", anchor,
+                    "    if (isMacOS && notifyHost) {\n"
+                    "      mdNativeCall<bool>('shellUpdate', const {'on': false});\n"
+                    "    }\n")
     anchor = "    mdNativeResetCapabilities();\n"
     overlay.literal(shell, "recover the legacy main when the host fails", anchor,
                     anchor + "    onBootstrapFailure?.call();\n")
@@ -6954,6 +7001,11 @@ part 'session_bootstrap.dart';
     else:
         original = replacement
     overlay.literal(home, "only the active bootstrap installs desktop dispatch", original, replacement)
+    anchor = "      password: call.arguments['password'],\n"
+    overlay.literal(home, "keep the session launch password kind",
+                    anchor,
+                    anchor + "      isSharedPassword: mdSessionBootstrapOwnsDispatcher\n"
+                    "          ? call.arguments['isSharedPassword'] as bool? : null,\n")
     anchor = "    rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);\n"
     overlay.literal(home, "keep a single application close handler through recovery", anchor,
                     "    if (!mdSessionBootstrapOwnsDispatcher) {\n  " + anchor + "    }\n")
@@ -6991,6 +7043,13 @@ part 'session_bootstrap.dart';
         replacement = head + "}) => _orderLaunch(() async {\n" + body + "  });\n" + tail
         overlay.literal(windows, f"order {function} through the native dispatcher", original, replacement)
     common = "flutter/lib/common.dart"
+    overlay.literal(common, "observe cold launch results during native-mode recovery",
+                    "Future<bool> initUniLinks() async {\n",
+                    "Future<bool> initUniLinks({VoidCallback? onDesktopLaunchError}) async {\n")
+    overlay.literal(common, "report failed cold link delivery to the main window",
+                    "      return handleUriLink(uriString: initialLink);\n",
+                    "      return handleUriLink(uriString: initialLink,\n"
+                    "          onDesktopLaunchError: onDesktopLaunchError);\n")
     anchor = "    final initialLink = await getInitialLink();\n"
     overlay.literal(common, "omit credentials from initial URI logging",
                     anchor + '    print("initialLink: $initialLink");\n', anchor)
@@ -7013,26 +7072,52 @@ part 'session_bootstrap.dart';
   VoidCallback? onDesktopLaunchError,
 }) {
 """)
+    anchor = "  if (type != null && id != null) {\n"
+    overlay.literal(common, "reject empty targets for native-mode session launches", anchor,
+                    "  if (onDesktopLaunchError != null && (id?.trim().isEmpty ?? false)) return false;\n"
+                    + anchor)
+    anchor = """  var loginMethod = '';
+  for (int i = 0; i < args.length; i++) {
+"""
+    overlay.literal(common, "reject ambiguous native-mode launch targets", anchor,
+                    anchor + """    if (onDesktopLaunchError != null) {
+      final option = args[i];
+      final target = const {
+        '--connect', '--play', '--file-transfer', '--view-camera', '--port-forward',
+        '--rdp', '--terminal', '--terminal-admin',
+      }.contains(option);
+      if ((target && type != null) ||
+          ((target || option == '--password' || option == '--switch_uuid') &&
+              i + 1 == args.length)) return false;
+    }
+""")
     start = "  if (type != null && id != null) {\n"
     end = "List<String>? urlLinkToCmdArgs(Uri uri) {\n"
     source = overlay.read(common).decode("utf-8").replace("\r\n", "\n")
     launch = source[source.index(start):source.index(end)]
-    if "void launch(" in launch:
-        overlay.matched(common, "observe failed native session launches", "applied")
-    else:
-        launch_with_recovery = launch.replace(start, start + """    void launch(Future<MultiWindowCallResult> Function() open) {
-      Future.delayed(Duration.zero, () {
-        final pending = open();
-        if (onDesktopLaunchError != null) {
-          unawaited(pending.then<void>((_) {}, onError: (Object _) {
-            debugPrint('Desktop session launch failed');
-            onDesktopLaunchError();
-          }));
-        }
-      });
+    helper = """    void launch(Future<MultiWindowCallResult> Function() open) {
+      if (onDesktopLaunchError == null) {
+        Future.delayed(Duration.zero, () { open(); });
+        return;
+      }
+      void failed() {
+        debugPrint('Desktop session launch failed');
+        onDesktopLaunchError();
+      }
+      unawaited(Future<MultiWindowCallResult>.delayed(Duration.zero, open)
+          .then<void>((result) {
+        if (result.windowId == kInvalidWindowId) failed();
+      }, onError: (Object _) => failed()));
     }
 
-""", 1).replace(
+"""
+    if helper in launch:
+        overlay.matched(common, "observe failed native session launches", "applied")
+    elif "void launch(" in launch:
+        previous = launch[:launch.index("    switch (type) {")]
+        overlay.literal(common, "observe failed native session launches", previous, start + helper)
+    else:
+        launch_with_recovery = launch.replace(start, start + helper, 1).replace(
             "        Future.delayed(Duration.zero, () {\n          rustDeskWinManager.",
             "        launch(() => rustDeskWinManager.",
         ).replace(");\n        });\n        break;", "));\n        break;")

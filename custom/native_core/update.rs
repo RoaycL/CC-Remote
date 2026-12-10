@@ -273,11 +273,14 @@ impl Update {
         } else {
             "install"
         });
+        let became_active = !confirmed && !reply.is_object() && sessions(&run);
         let mut state = self.0.lock().unwrap();
         if reply["missing"] == true {
             state.has_package = false;
             state.downloaded = None;
             state.fail(Retry::Download, MISSING_ERROR);
+        } else if became_active {
+            state.ready(true, Some(ACTIVE_WARNING));
         } else if !reply.is_object() {
             state.fail(Retry::Install, INSTALL_ERROR);
         } else {
@@ -487,6 +490,28 @@ mod tests {
                 assert_eq!(state.error, Some(MISSING_ERROR));
             }
         }
+    }
+
+    #[test]
+    fn a_session_starting_during_install_requires_a_new_warning() {
+        let cases = fixtures();
+        let worker = Update(Mutex::new(State::default()));
+        let active = Cell::new(false);
+        let backend = |command: &str| match command {
+            "check" => cases["checks"][3]["reply"].clone(),
+            "sessions" => json!({"active": active.get()}),
+            "install" => {
+                active.set(true);
+                Value::Null
+            }
+            _ => panic!("Unexpected update operation"),
+        };
+        worker.check(false, backend);
+        worker.install(None, backend);
+        let snapshot = worker.0.lock().unwrap().snapshot("current");
+        assert_eq!(snapshot["phase"], "ready");
+        assert_eq!(snapshot["activeSessions"], true);
+        assert_eq!(snapshot["error"], ACTIVE_WARNING);
     }
 
     #[test]

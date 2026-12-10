@@ -15,6 +15,12 @@ class _MdSessionBootstrap with WindowListener {
   static const _startupTimeout = Duration(seconds: 5);
   static bool _guardIncomingLock = false;
 
+  static VoidCallback? get legacyLaunchFailure =>
+      (isMacOS || isWindows) &&
+          bind.mainGetLocalOption(key: 'md-native-core') == 'Y'
+      ? () => unawaited(windowOnTop(null))
+      : null;
+
   static Widget desktopHome(ValueListenable<bool>? recovery) {
     if (recovery != null) {
       return ValueListenableBuilder<bool>(
@@ -43,7 +49,9 @@ class _MdSessionBootstrap with WindowListener {
   final _settings = MdSettings.instance;
   final _setup = MdSetupState.instance;
   final _devices = MdBootstrapDevices();
-  late final Future<void> _cachesReady;
+  late final Future<void> _cachesReady = _loadMainCaches().catchError((Object _) {
+    debugPrint('Main window could not load its caches');
+  });
   Timer? _assistPoll;
   bool _polling = false;
   bool? _serviceStopped;
@@ -80,7 +88,7 @@ class _MdSessionBootstrap with WindowListener {
 
   static Future<bool> start() async {
     late final _MdSessionBootstrap bootstrap;
-    var attaching = false;
+    var probing = false;
     try {
       if (!(isMacOS || isWindows) ||
           bind.mainGetLocalOption(key: 'md-native-core') != 'Y') {
@@ -89,45 +97,47 @@ class _MdSessionBootstrap with WindowListener {
       _guardIncomingLock = bind.isIncomingOnly();
       if (kBootArgs.isNotEmpty && kBootArgs.first == '--md-legacy-home') {
         kBootArgs = kBootArgs.sublist(1);
+        await MdShell.releaseBootstrap(_startupTimeout);
         return false;
       }
-      if ((isWindows && bind.mainGetLocalOption(key: 'md-hide-flutter') == 'N') ||
-          !await MdShell.probe().timeout(_startupTimeout)) {
+      if (isWindows && bind.mainGetLocalOption(key: 'md-hide-flutter') == 'N') {
         return false;
       }
+      probing = true;
+      if (!await MdShell.probe().timeout(_startupTimeout)) return false;
       bootstrap = _MdSessionBootstrap();
       await bootstrap._settings.load().timeout(_startupTimeout);
-      attaching = true;
       if (!await bootstrap._publish() || !MdShell.active.value) {
         await MdShell.releaseBootstrap(_startupTimeout);
         return false;
       }
     } catch (_) {
       debugPrint('Native main startup declined');
-      if (attaching) await MdShell.releaseBootstrap(_startupTimeout);
+      if (probing) await MdShell.releaseBootstrap(_startupTimeout);
       return false;
     }
 
     _mdSessionBootstrap = bootstrap;
-    MdShell.onEvent = bootstrap._onShellEvent;
-    MdShell.onBootstrapFailure = () => unawaited(bootstrap._recover());
-    rustDeskWinManager.setMethodHandler(bootstrap._onWindowCall);
-    rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);
-    windowManager.addListener(bootstrap);
-    bootstrap._listen();
-    MdUpdateModel.instance.addListener(bootstrap._onUpdate);
-
     runApp(App(bootstrapRecovery: bootstrap._recovery));
-    bootstrap._cachesReady = _loadMainCaches().catchError((Object _) {
-      debugPrint('Main window could not load its caches');
-    });
-    if (!bind.isIncomingOnly()) {
-      unawaited(bootstrap._cachesReady.then((_) => MdDevices.instance.start()));
-      MdRemoteSessions.instance.watch();
+    try {
+      rustDeskWinManager.setMethodHandler(bootstrap._onWindowCall);
+      rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);
+      MdShell.onEvent = bootstrap._onShellEvent;
+      MdShell.onBootstrapFailure = () => unawaited(bootstrap._recover());
+      windowManager.addListener(bootstrap);
+      if (!bind.isIncomingOnly()) {
+        unawaited(bootstrap._cachesReady.then((_) => MdDevices.instance.start()));
+        MdRemoteSessions.instance.watch();
+      }
+      bootstrap._listen();
+      MdUpdateModel.instance.addListener(bootstrap._onUpdate);
+      bootstrap._startServerSettings();
+      bootstrap._incoming.start();
+      bootstrap._onUpdate();
+    } catch (_) {
+      debugPrint('Native main initialization failed');
+      unawaited(bootstrap._recover());
     }
-    bootstrap._startServerSettings();
-    bootstrap._incoming.start();
-    bootstrap._onUpdate();
     await bootstrap._configureWindow();
     return true;
   }
@@ -208,7 +218,7 @@ class _MdSessionBootstrap with WindowListener {
         _changed();
       }
     } catch (_) {
-      unawaited(_openLegacy());
+      unawaited(_recover());
     } finally {
       _polling = false;
     }
@@ -304,6 +314,7 @@ class _MdSessionBootstrap with WindowListener {
     }
     final blocked = _routes.blocked;
     final page = raw['page'];
+    if (isMacOS) raw['windowTitle'] = getWindowName();
     var showsProfile = false;
     if (profile != null && page is Map && page['kind'] == 'account') {
       if (_profile != profile) return true;
@@ -371,12 +382,12 @@ class _MdSessionBootstrap with WindowListener {
       while (_dirty && _legacy == null) {
         _dirty = false;
         if (!await _publish()) {
-          unawaited(_openLegacy());
+          unawaited(_recover());
           break;
         }
       }
     } catch (_) {
-      unawaited(_openLegacy());
+      unawaited(_recover());
     } finally {
       _rendering = false;
     }
@@ -433,7 +444,7 @@ class _MdSessionBootstrap with WindowListener {
           (initial == null ? null : _handleLaunch(url: initial, cold: true)) ??
           _handleLaunch(args: args, cold: true) ??
           false;
-      if (hide) {
+      if (hide && _legacy == null) {
         await windowManager.hide().timeout(_startupTimeout);
       } else {
         await windowOnTop(null).timeout(_startupTimeout);
@@ -670,15 +681,20 @@ class _MdSessionBootstrap with WindowListener {
       {bool Function()? stillCurrent}) async {
     if (!_showsTool(id, value)) return;
     if (id == 'bootstrapHome') return _openLegacy();
-    if (id == 'refresh' && _canUseMain && !bind.isIncomingOnly()) {
+    bool canUseTool() =>
+        _canUseMain || (isWindows && _canAct && !_lock.locked && _incomingExpanded);
+    if (id == 'refresh' && canUseTool() && !bind.isIncomingOnly()) {
       MdDevices.instance.refresh();
       return;
     }
-    if (!_canUseMain ||
+    final accountScope = id == 'account' ? _devices.scope : null;
+    if (!canUseTool() ||
+        (accountScope != null && !_devices.renderedScopeIsCurrent) ||
         await mdRemoteBlocked() ||
-        !_canUseMain ||
+        !canUseTool() ||
         !context.mounted ||
         stillCurrent?.call() == false ||
+        (accountScope != null && accountScope != _devices.scope) ||
         !_showsTool(id, value)) {
       return;
     }
@@ -731,7 +747,7 @@ class _MdSessionBootstrap with WindowListener {
       ..._request(inputs),
       'assistAction': {'id': id, 'value': value},
     });
-    if (accepted is! bool) return _openLegacy();
+    if (accepted is! bool) return _recover();
     if (accepted != true || !current(mdAssistNativeInputs(_setup.items()))) {
       return;
     }
@@ -802,29 +818,35 @@ class _MdSessionBootstrap with WindowListener {
     }
   }
 
-  Future<void> _openLegacy() => _legacy ??= _mountLegacy();
+  Future<void> _openLegacy() => _legacy ??= Future.microtask(_mountLegacy);
 
   Future<void> _mountLegacy() async {
     MdShell.onBootstrapFailure = null;
     MdShell.onEvent = null;
-    _lock.removeListener(_onLockChange);
-    _incoming.ticker.removeListener(_tickIncoming);
-    for (final source in _presentationSources) {
-      source.removeListener(_changed);
-    }
-    for (final subscription in _accountSubscriptions) {
-      await subscription.cancel();
-    }
     _assistPoll?.cancel();
-    _setup.detach();
+    windowManager.removeListener(this);
     MdUpdateModel.instance.removeListener(_onUpdate);
-    if (!bind.isIncomingOnly()) MdRemoteSessions.instance.unwatch();
+    try {
+      _lock.removeListener(_onLockChange);
+      _incoming.ticker.removeListener(_tickIncoming);
+      for (final source in _presentationSources) {
+        source.removeListener(_changed);
+      }
+      for (final subscription in _accountSubscriptions) {
+        unawaited(subscription.cancel());
+      }
+      _setup.detach();
+      if (!bind.isIncomingOnly()) MdRemoteSessions.instance.unwatch();
+    } catch (_) {
+      debugPrint('Native main listeners could not be released');
+    }
     _devices.suspend();
     _assistInputs = null;
     _renderedIncoming = null;
     _renderedProfile = _profileOwner = null;
     _renderedTools = const [];
     await MdShell.releaseBootstrap(_startupTimeout);
+    _recovery.value = true;
     if (bind.isIncomingOnly()) {
       try {
         await _windowReady.future;
@@ -836,8 +858,6 @@ class _MdSessionBootstrap with WindowListener {
         debugPrint('Legacy incoming window could not restore its size');
       }
     }
-    _recovery.value = true;
-    windowManager.removeListener(this);
     _startServerSettings();
     await WidgetsBinding.instance.endOfFrame;
   }

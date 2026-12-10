@@ -59,6 +59,8 @@ class MdBootstrapDevices {
 
   String get scope => MdNativeAccountData.scope;
 
+  bool get renderedScopeIsCurrent => _rendered?.scope == scope;
+
   void suspend() {
     _assist = null;
     _sidebar.track(null);
