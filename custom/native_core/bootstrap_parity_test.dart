@@ -69,4 +69,23 @@ void main() {
       expect(tr('我的'), entry['profileTitle']);
     }
   });
+
+  test('standalone device routes use the Dart list and detail labels', () {
+    for (final entry in _fixtures()) {
+      MdI18n.override = MdLang.values.byName(entry['locale'] as String);
+      expect({
+        'sidebar': tr('我的设备'),
+        'all': tr('全部设备'),
+        'favorites': tr('收藏设备'),
+        'refresh': tr('刷新设备'),
+        'enter': tr('进入桌面'),
+        'connectedText': tr('已建立远程连接'),
+        'showWindow': tr('显示远控窗口'),
+        'selfText': tr('这是本机，不能远程控制自己'),
+        'powerTip': tr('远程开机'),
+        'wakingTip': tr('正在开机…'),
+        'more': tr('更多工具'),
+      }, entry['deviceRoutes']);
+    }
+  });
 }

@@ -7,6 +7,8 @@ pub(super) struct Context {
     favorites: Vec<Peer>,
     #[serde(rename = "swiftUI")]
     swift_ui: bool,
+    #[serde(rename = "showPresence")]
+    show_presence: Option<bool>,
     labels: Labels,
 }
 
@@ -62,10 +64,12 @@ impl Context {
             } else {
                 &labels.unnamed
             };
-            let row = json!({
+            let mut row = json!({
                 "id": peer.id, "name": name, "symbol": platform_symbol(&peer.platform),
-                "online": peer.online,
             });
+            if self.show_presence.unwrap_or(true) {
+                row["online"] = json!(peer.online);
+            }
             remaining = remaining
                 .checked_sub(row.to_string().len())
                 .ok_or(Status::Invalid)?;

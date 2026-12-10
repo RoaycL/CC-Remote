@@ -13,6 +13,7 @@ mod assist_page;
 pub(crate) mod auth;
 pub(crate) mod bootstrap;
 pub(crate) mod device_commands;
+mod device_detail;
 pub(crate) mod device_http;
 pub(crate) mod device_metadata;
 mod devices;

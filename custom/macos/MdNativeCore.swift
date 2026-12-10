@@ -25,7 +25,7 @@ final class MdNativeCore {
             withUnsafeMutablePointer(to: &data) { output in
                 bootstrap(input.baseAddress, input.count, { handle, bytes, count, context in
                     guard handle == 0, let bytes = bytes, let context = context,
-                          count > 0, count <= 16 * 1024 else { return }
+                          count > 0, count <= 1024 * 1024 else { return }
                     context.assumingMemoryBound(to: Optional<Data>.self).pointee = Data(bytes: bytes, count: count)
                 }, UnsafeMutableRawPointer(output))
             }

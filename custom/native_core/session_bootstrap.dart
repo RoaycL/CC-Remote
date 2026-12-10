@@ -42,6 +42,7 @@ class _MdSessionBootstrap with WindowListener {
   final _notice = MdServiceReload.instance;
   final _settings = MdSettings.instance;
   final _setup = MdSetupState.instance;
+  final _devices = MdBootstrapDevices();
   late final Future<void> _cachesReady;
   Timer? _assistPoll;
   bool _polling = false;
@@ -74,7 +75,8 @@ class _MdSessionBootstrap with WindowListener {
   bool get _canAct =>
       _legacy == null && MdShell.available == true && !_routes.blocked;
   bool get _canUseMain => _canAct && !_lock.locked && !_incomingExpanded;
-  bool get _canUseAssist => _canUseMain && _profile == null;
+  bool get _canUseAssist =>
+      _canUseMain && _profile == null && _devices.route.nav == MdNav.assist;
 
   static Future<bool> start() async {
     late final _MdSessionBootstrap bootstrap;
@@ -121,6 +123,7 @@ class _MdSessionBootstrap with WindowListener {
     });
     if (!bind.isIncomingOnly()) {
       unawaited(bootstrap._cachesReady.then((_) => MdDevices.instance.start()));
+      MdRemoteSessions.instance.watch();
     }
     bootstrap._startServerSettings();
     bootstrap._incoming.start();
@@ -163,6 +166,14 @@ class _MdSessionBootstrap with WindowListener {
     MdServerSettings.instance,
     MdAccountNative.instance,
     MdDevices.instance,
+    if (!bind.isIncomingOnly()) ...[
+      MdRemoteSessions.instance,
+      MdDevicePrefs.instance,
+      MdDeviceActions.instance,
+      MdWake.instance,
+      MdWallpapers.instance,
+      MdDeviceNative.instance,
+    ],
     gFFI.serverModel.serverId,
     gFFI.serverModel.serverPasswd,
   ];
@@ -221,6 +232,11 @@ class _MdSessionBootstrap with WindowListener {
       'assist': assist,
       'assistRevision': _assistRevision,
       'accountOpen': _profile != null,
+      if (!bind.isIncomingOnly())
+        'devices': {
+          'page': _devices.route.nav.name,
+          'assistOpen': _devices.assistOpen,
+        },
       'settingsAvailable': _settingsAvailable,
       'lockAvailable': _lock.available,
       'updatePending': mdUpdatePending,
@@ -237,15 +253,20 @@ class _MdSessionBootstrap with WindowListener {
 
   Future<bool> _publish() async {
     final locked = _lock.locked;
+    final outgoing = !bind.isIncomingOnly();
     final profile = locked ? null : _profile;
+    final route = _devices.route;
+    final scope = outgoing ? _devices.scope : '';
     final incoming = !locked && _incoming.count > 0 ? _incomingInputs() : null;
     final incomingKey = incoming == null ? null : _incomingKey(incoming);
-    final assist = locked ? null : mdAssistNativeInputs(_setup.items());
+    final assist = locked || profile != null || route.nav != MdNav.assist
+        ? null
+        : mdAssistNativeInputs(_setup.items());
+    final detail = locked || profile != null
+        ? null
+        : _devices.detailReport(route);
     final inputs =
-        assist == null ||
-            profile != null ||
-            _incomingExpanded ||
-            _routes.blocked
+        assist == null || _incomingExpanded || _routes.blocked
         ? null
         : jsonEncode(assist);
     if (_assistInputs != inputs || _assistRevision == 0) {
@@ -262,8 +283,20 @@ class _MdSessionBootstrap with WindowListener {
         request['incomingClock'] = _incoming.nativeClock(DateTime.now());
       }
     }
-    final raw = await _readReport(request);
+    final sentDetail = detail != null &&
+        utf8.encode(jsonEncode(detail)).length <= 224 * 1024;
+    var raw = await _readReport({
+      ...request,
+      if (sentDetail) 'detail': detail,
+    });
+    if (raw == null && sentDetail && !_dirty && _legacy == null) {
+      raw = await _readReport(request);
+    }
     if (_legacy != null || locked != _lock.locked || _dirty) return true;
+    if (outgoing && (route != _devices.route || scope != _devices.scope)) {
+      _dirty = true;
+      return true;
+    }
     if (raw is! Map<String, dynamic> ||
         raw['on'] != true ||
         MdShell.available != true) {
@@ -284,6 +317,13 @@ class _MdSessionBootstrap with WindowListener {
       if (device is Map && device['temp'] == true) {
         device['code'] = gFFI.serverModel.serverPasswd.text;
       }
+    }
+    if (!locked && outgoing) {
+      _devices.report(raw, route,
+          eligible: !blocked && !_incomingExpanded, accountOpen: showsProfile,
+          detail: detail);
+    } else {
+      _devices.suspend();
     }
     raw['blocked'] = blocked;
     raw['dim'] = _routes.dim;
@@ -313,6 +353,7 @@ class _MdSessionBootstrap with WindowListener {
     _renderedIncoming = renderedIncoming;
     _renderedTools = raw['tools'] as List? ?? const [];
     _renderedProfile = showsProfile ? profile : null;
+    if (outgoing && !locked) _devices.applied(route, scope, raw);
     MdShell.flutterHidden.value = !blocked;
     MdShell.active.value = true;
     return true;
@@ -536,6 +577,10 @@ class _MdSessionBootstrap with WindowListener {
       await _incomingAction(id, value);
     } else if (type == 'tool' && id != null) {
       await _runTool(context, id, value);
+    } else if (type == 'nativeCoreTopBarAction' && id != null &&
+        id != 'peerMenu' && value is Map && _devices.acceptsTopBar(value)) {
+      await _runTool(context, id, value['value'],
+          stillCurrent: () => _devices.acceptsTopBar(value));
     } else if (type == 'notice' &&
         isMacOS &&
         _canUseMain &&
@@ -543,8 +588,16 @@ class _MdSessionBootstrap with WindowListener {
         !_notice.busy) {
       if (id == 'reload') await _notice.reload();
       if (id == 'later') _notice.dismiss();
-    } else if (type == 'nav' && id == 'assist' && _canUseMain) {
-      _profileOwner = null;
+    } else if (type == 'nav' && id == 'settings' && _settingsAvailable) {
+      await _runTool(context, 'menu', 1);
+    } else if ((_canUseMain || (isWindows && _incomingExpanded && type == 'nav')) &&
+        !bind.isIncomingOnly() && id != null &&
+        _devices.sidebarEvent(type, id, value, accountOpen: _profile != null,
+            navigate: (route) {
+              if (isWindows && _incomingExpanded) _incoming.collapse();
+              _profileOwner = null;
+              _devices.go(route);
+            })) {
       _changed();
     } else if (type == 'page' && _renderedProfile != null) {
       final owner = _renderedProfile;
@@ -560,6 +613,12 @@ class _MdSessionBootstrap with WindowListener {
         id != null &&
         value is Map) {
       await _assistAction(context, id, value);
+    } else if (_canUseMain && _profile == null && !bind.isIncomingOnly()) {
+      await _devices.pageEvent(context, type, id, value,
+          () => _canUseMain && _profile == null, _changed,
+          (detail, action) => _readReport({
+            ..._request(null), 'detail': detail, 'detailAction': action,
+          }));
     }
   }
 
@@ -607,13 +666,19 @@ class _MdSessionBootstrap with WindowListener {
     return false;
   }
 
-  Future<void> _runTool(BuildContext context, String id, Object? value) async {
+  Future<void> _runTool(BuildContext context, String id, Object? value,
+      {bool Function()? stillCurrent}) async {
     if (!_showsTool(id, value)) return;
     if (id == 'bootstrapHome') return _openLegacy();
+    if (id == 'refresh' && _canUseMain && !bind.isIncomingOnly()) {
+      MdDevices.instance.refresh();
+      return;
+    }
     if (!_canUseMain ||
         await mdRemoteBlocked() ||
         !_canUseMain ||
         !context.mounted ||
+        stillCurrent?.call() == false ||
         !_showsTool(id, value)) {
       return;
     }
@@ -623,10 +688,12 @@ class _MdSessionBootstrap with WindowListener {
               !bind.isDisableAccount() &&
               !bind.isIncomingOnly():
         await mdLogin();
+        await MdDevices.instance.refreshAccount();
       case 'account' when _hasAccount:
         if (value == 1) {
           final username = gFFI.userModel.userName.value;
           if (username.isEmpty) return;
+          _devices.go(MdNavState(MdNav.assist));
           _profileOwner = username;
           MdAccountNative.instance.enter(username);
           _changed();
@@ -751,6 +818,8 @@ class _MdSessionBootstrap with WindowListener {
     _assistPoll?.cancel();
     _setup.detach();
     MdUpdateModel.instance.removeListener(_onUpdate);
+    if (!bind.isIncomingOnly()) MdRemoteSessions.instance.unwatch();
+    _devices.suspend();
     _assistInputs = null;
     _renderedIncoming = null;
     _renderedProfile = _profileOwner = null;

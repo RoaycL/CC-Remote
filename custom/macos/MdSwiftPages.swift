@@ -24,8 +24,14 @@ private extension MdSwiftPage {
             }
         case "device":
             return MdSwiftPage(kind: kind) { page in
-                MdSwiftDetailView(page: page.state, send: page.actions, image: page.images,
-                                  blurredImage: page.blurredImages)
+                let send = page.actions
+                return MdSwiftDetailView(page: page.state, send: { [weak page] revision, id, value in
+                    if let revision = revision {
+                        page?.shell?.sendBootstrapDevice(revision, id, value)
+                    } else {
+                        send(id, value)
+                    }
+                }, image: page.images, blurredImage: page.blurredImages)
             }
         case "account":
             return MdSwiftPage(kind: kind) { page in
@@ -215,7 +221,7 @@ private struct MdSwiftFavoriteRow: View, Equatable {
 @available(macOS 11, *)
 private struct MdSwiftDetailView: View {
     @ObservedObject var page: MdSwiftPageState
-    let send: (String, Any?) -> Void
+    let send: (Int?, String, Any?) -> Void
     let image: (String?) -> NSImage?
     let blurredImage: (String?) -> NSImage?
 
@@ -223,6 +229,8 @@ private struct MdSwiftDetailView: View {
         GeometryReader { viewport in
             let width = max(0, min(600, viewport.size.width - 80))
             let state = page.values
+            let revision = state["bootstrapDeviceRevision"] as? Int
+            let send: (String, Any?) -> Void = { self.send(revision, $0, $1) }
             let hero = state["hero"] as? [String: Any] ?? [:]
             ScrollView {
                 VStack(spacing: 14) {
@@ -236,7 +244,7 @@ private struct MdSwiftDetailView: View {
                                           blurredWallpaper: blurredImage(hero["wallpaper"] as? String))
                             .frame(width: width, height: round(width / 2.5))
                         Color(NSColor(md: 0xEBEBEB)).frame(height: 1)
-                        tools(state, width: width)
+                        tools(state, width: width, send: send)
                     }
                     .background(Color(MdPalette.surface))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -250,7 +258,8 @@ private struct MdSwiftDetailView: View {
         }
     }
 
-    private func tools(_ state: [String: Any], width: CGFloat) -> some View {
+    private func tools(_ state: [String: Any], width: CGFloat,
+                       send: @escaping (String, Any?) -> Void) -> some View {
         let tools = state["tools"] as? [[String: Any]] ?? []
         let menu = state["moreMenu"] as? [[String: Any]] ?? []
         let each = max(0, width - 53 - CGFloat(max(0, tools.count - 1))) / CGFloat(max(1, tools.count))

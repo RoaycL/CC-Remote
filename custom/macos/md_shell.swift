@@ -389,6 +389,7 @@ final class MdShellController: NSViewController {
     @discardableResult
     private func apply(_ state: [String: Any]) -> Bool {
         let enable = state["on"] as? Bool == true
+        bootstrapDevices = enable && state["bootstrapDevices"] as? Bool == true
         updateToolbar(enabled: enable)
         let cover = enable ? state["full"] as? [String: Any] : nil
         if cover != nil, let assist = page as? MdAssistPage,
@@ -464,7 +465,8 @@ final class MdShellController: NSViewController {
                 window.title = title
             }
             sidebar.update(state)
-            bar.update(state["bar"] as? [String: Any] ?? [:], tools: state["tools"] as? [[String: Any]] ?? [])
+            bar.update(state["bar"] as? [String: Any] ?? [:], tools: state["tools"] as? [[String: Any]] ?? [],
+                       bootstrapDeviceRevision: bootstrapDeviceRevision)
         }
         layoutParts()
         if incomingChanged && !dismissImmediately {
@@ -581,7 +583,11 @@ final class MdShellController: NSViewController {
         CATransaction.commit()
     }
 
+    private var bootstrapDeviceRevision: Int?
+    private var bootstrapDevices = false
+
     private func setPage(_ state: [String: Any]?) -> Bool {
+        bootstrapDeviceRevision = state?["bootstrapDeviceRevision"] as? Int
         guard let state = state else {
             if let assist = page as? MdAssistPage, nativeCore != nil || assist.isBootstrap {
                 assist.clearCode()
@@ -687,6 +693,14 @@ final class MdShellController: NSViewController {
         }
     }
 
+    fileprivate func sendBootstrapAllDevices(from source: MdNativePage, _ id: String, _ value: Any?) -> Bool {
+        guard bootstrapDevices, source.kind == "allDevices" else { return false }
+        if page === source, canNavigateNativeCore, id == "reloadLocal" || nativeCore?.ownsAllDevices != true {
+            send("nativeCoreAllDevicesFallback", id, value)
+        }
+        return true
+    }
+
     fileprivate func sendAssistPage(from source: MdNativePage, revision: Int?, _ id: String,
                                     _ value: Any?, apply: (@MainActor @Sendable () -> Void)?) {
         if (source as? MdAssistPage)?.isBootstrap == true {
@@ -772,6 +786,13 @@ final class MdShellController: NSViewController {
             }
             self.send(MdNativeCore.Presentation.topBar.event, id, event)
         }
+    }
+
+    fileprivate func sendBootstrapDevice(_ revision: Int, _ id: String, _ value: Any?) {
+        guard revision == bootstrapDeviceRevision, canNavigateNativeCore else { return }
+        var event: [String: Any] = ["revision": revision]
+        if let value = value { event["value"] = value }
+        send("bootstrapDevice", id, event)
     }
 
     fileprivate func send(_ type: String, _ id: String? = nil, _ value: Any? = nil) {
@@ -1219,6 +1240,7 @@ private final class MdShellBar: MdDimmable {
     private let more = NSButton()
     private var peerMenu: [[String: Any]]?
     private var coreRevision: Int?
+    private var bootstrapDeviceRevision: Int?
     private var lastStatus: String?
     private var lastStatusText = ""
     private let cluster = MdToolCluster()
@@ -1243,8 +1265,9 @@ private final class MdShellBar: MdDimmable {
 
     func avatarDidLoad(_ key: String) { cluster.avatarDidLoad(key) }
 
-    func update(_ bar: [String: Any], tools: [[String: Any]]) {
+    func update(_ bar: [String: Any], tools: [[String: Any]], bootstrapDeviceRevision: Int?) {
         coreRevision = bar["nativeCoreRevision"] as? Int
+        self.bootstrapDeviceRevision = bootstrapDeviceRevision
         let status = bar["status"] as? String
         let statusText = bar["statusText"] as? String ?? ""
         let statusChanged = status != lastStatus || statusText != lastStatusText
@@ -1317,11 +1340,16 @@ private final class MdShellBar: MdDimmable {
     @objc private func openPeerMenu() {
         guard let items = peerMenu, shell?.blocked == false else { return }
         let revision = coreRevision
+        let bootstrap = bootstrapDeviceRevision
         DispatchQueue.main.async { [weak self] in
             guard let self = self, self.shell?.blocked == false, self.more.window != nil,
                   !self.more.isHiddenOrHasHiddenAncestor,
                   let chosen = MdNativeMenu.popUp(items, below: self.more, alignLeft: true) else { return }
-            self.shell?.sendTopBar("peerMenu", chosen, revision: revision)
+            if revision == nil, let bootstrap = bootstrap {
+                self.shell?.sendBootstrapDevice(bootstrap, "peerMenu", chosen)
+            } else {
+                self.shell?.sendTopBar("peerMenu", chosen, revision: revision)
+            }
         }
     }
 }
@@ -1563,7 +1591,11 @@ private class MdNativePage: MdPaletteView {
     var kind: String { "" }
     override var isFlipped: Bool { true }
     func update(_ state: [String: Any]) {}
-    func send(_ id: String, _ value: Any? = nil) { shell?.send("page", id, value) }
+    func send(_ id: String, _ value: Any? = nil) {
+        if shell?.sendBootstrapAllDevices(from: self, id, value) != true {
+            shell?.send("page", id, value)
+        }
+    }
 }
 
 /// 安全锁定 cover over the whole window: lock glyph, title, text, 解锁.
@@ -2331,6 +2363,14 @@ private final class MdDevicePage: MdScrollPage {
 
     deinit { clock?.invalidate() }
 
+    override func send(_ id: String, _ value: Any? = nil) {
+        if let revision = state?["bootstrapDeviceRevision"] as? Int {
+            shell?.sendBootstrapDevice(revision, id, value)
+        } else {
+            super.send(id, value)
+        }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {
@@ -2587,12 +2627,17 @@ private final class MdDevicePage: MdScrollPage {
         grid.frame = NSRect(x: width - gridWidth, y: 0, width: gridWidth, height: 43)
         grid.toolTip = state["more"] as? String
         let moreMenu = state["moreMenu"] as? [[String: Any]] ?? []
+        let bootstrap = state["bootstrapDeviceRevision"] as? Int
         grid.onClick = { [weak self, weak grid] in
             guard let self = self else { return }
             // 更多工具 as a native menu; the Flutter dialog only for 调整顺序.
             guard let grid = grid, !moreMenu.isEmpty else { self.send("more"); return }
             if let choice = MdNativeMenu.popUp(moreMenu, below: grid, alignLeft: false) {
-                self.send("moreMenu", choice)
+                if let bootstrap = bootstrap {
+                    self.shell?.sendBootstrapDevice(bootstrap, "moreMenu", choice)
+                } else {
+                    self.send("moreMenu", choice)
+                }
             }
         }
         row.addSubview(grid)

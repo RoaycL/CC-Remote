@@ -6797,8 +6797,17 @@ def patch_native_core_bootstrap(overlay):
     overlay.asset("flutter/lib/session_bootstrap.dart", (sources / "session_bootstrap.dart").read_bytes())
     overlay.asset("flutter/test/native_core_bootstrap_parity_test.dart",
                   (sources / "bootstrap_parity_test.dart").read_bytes())
+    home_shell = "flutter/lib/mydesk/home_shell.dart"
+    anchor = "import 'account.dart';\n"
+    overlay.literal(home_shell, "read the standalone device account scope", anchor,
+                    anchor + "import 'account/native_account_data.dart' show MdNativeAccountData;\n")
+    begin, end = "// MYDESK_NATIVE_BOOTSTRAP_DEVICES_BEGIN", "// MYDESK_NATIVE_BOOTSTRAP_DEVICES_END"
+    overlay.block(home_shell, "standalone Devices routes",
+                  "mixin MdHomeShell<T extends StatefulWidget> on State<T> {",
+                  f"{begin}\n{(sources / 'home_shell_native_bootstrap.dart').read_text()}{end}\n",
+                  begin, end)
     anchor = "/// Basic window and launch properties.\n"
-    overlay.literal(main, "session bootstrap imports", anchor, """import 'package:flutter/foundation.dart' show ValueListenable;
+    bootstrap_imports = """import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:uni_links/uni_links.dart' show getInitialLink, linkStream;
 
 import 'desktop/pages/desktop_home_page.dart' show mdDispatchDesktopWindowCall;
@@ -6826,7 +6835,19 @@ import 'mydesk/widgets/setup_cards.dart' show MdSetupState;
 
 part 'session_bootstrap.dart';
 
-""" + anchor, previous="""import 'package:uni_links/uni_links.dart' show getInitialLink, linkStream;
+"""
+    devices_import = "import 'mydesk/devices.dart' show MdDevices;\n"
+    standalone_imports = """import 'mydesk/devices/device_actions.dart' show MdDeviceActions;
+import 'mydesk/devices/device_groups.dart' show MdDevicePrefs;
+import 'mydesk/home.dart' show MdNav, MdNavState;
+import 'mydesk/home_shell.dart' show MdBootstrapDevices;
+import 'mydesk/pages/device_page_native.dart' show MdDeviceNative;
+import 'mydesk/remote_sessions/remote_sessions.dart' show MdRemoteSessions;
+import 'mydesk/wallpaper/wallpaper_service.dart' show MdWallpapers;
+"""
+    overlay.literal(main, "session bootstrap imports", anchor,
+                    bootstrap_imports.replace(devices_import, devices_import + standalone_imports) + anchor,
+                    previous=(bootstrap_imports + anchor, """import 'package:uni_links/uni_links.dart' show getInitialLink, linkStream;
 
 import 'desktop/pages/desktop_home_page.dart' show mdDispatchDesktopWindowCall;
 import 'mydesk/connect.dart' show mdConnect;
@@ -6839,7 +6860,7 @@ import 'mydesk/widgets/relay_guide.dart' show kMdOpenLogin, kMdOpenRelaySettings
 
 part 'session_bootstrap.dart';
 
-""" + anchor)
+""" + anchor))
     overlay.literal(main, "omit launch credentials from logs and session globals",
                     '  debugPrint("launch args: $args");\n  kBootArgs = List.from(args);\n',
                     "  kBootArgs = args.isNotEmpty && args.first == 'multi_window'\n"

@@ -9,6 +9,7 @@ typedef _MdNativeFavoritePeer = ({
 typedef _MdNativeFavoritesInputs = ({
   List<_MdNativeFavoritePeer> favorites,
   bool swiftUI,
+  bool showPresence,
   Map<String, String> labels,
 });
 
@@ -37,6 +38,7 @@ class _MdNativeCoreFavorites {
     final current = _inputs;
     return current != null &&
         current.swiftUI == next.swiftUI &&
+        current.showPresence == next.showPresence &&
         listEquals(current.favorites, next.favorites) &&
         mapEquals(current.labels, next.labels);
   }
@@ -72,6 +74,7 @@ class _MdNativeCoreFavorites {
               },
           ],
           'swiftUI': next.swiftUI,
+          if (!next.showPresence) 'showPresence': false,
           'labels': next.labels,
         },
       },
@@ -83,10 +86,8 @@ class _MdNativeCoreFavorites {
       : {
           'nativeCoreFavorites': {'revision': _revision},
         };
-}
 
-extension<T extends StatefulWidget> on MdHomeShell<T> {
-  _MdNativeFavoritesInputs _nativeFavoritesInputs() => (
+  static _MdNativeFavoritesInputs inputs({bool showPresence = true}) => (
     favorites: [
       for (final p in MdDevices.instance.favorites)
         (
@@ -94,10 +95,11 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
           alias: p.alias,
           hostname: p.hostname,
           platform: p.platform,
-          online: mdPeerOnline(p),
+          online: showPresence && mdPeerOnline(p),
         ),
     ],
     swiftUI: MdShell.swiftUIPages,
+    showPresence: showPresence,
     labels: {
       'unnamed': tr('远程设备'),
       'add': tr('添加收藏设备'),
@@ -110,13 +112,15 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
       'offline': tr('离线'),
     },
   );
+}
 
+extension<T extends StatefulWidget> on MdHomeShell<T> {
   Map<String, Object> _nativeFavoritesReport(MdNav page) {
     if (gFFI.userModel.isLogin) return const {};
     return switch (page) {
       MdNav.favorites =>
         (_nativeCoreFavorites ??= _MdNativeCoreFavorites()).report(
-          _nativeFavoritesInputs(),
+          _MdNativeCoreFavorites.inputs(),
         ),
       MdNav.device => _nativeCoreFavorites?.followReport() ?? const {},
       _ => const {},
@@ -148,7 +152,7 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
             : onPage) ||
         !tracker.accepts(
           value['revision'],
-          _nativeFavoritesInputs(),
+          _MdNativeCoreFavorites.inputs(),
           onPage: onPage,
         )) {
       return;

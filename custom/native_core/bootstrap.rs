@@ -1,6 +1,6 @@
 use super::{
-    account, assist_page, incoming, locale::Locale, lock_cover, service_notice, Context, Selection,
-    Status,
+    account, assist_page, device_detail, incoming, locale::Locale, lock_cover, service_notice,
+    Context, Selection, Status,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -28,6 +28,10 @@ pub(super) struct Request {
     #[serde(default)]
     account_open: bool,
     #[serde(default)]
+    devices: Option<DevicesRoute>,
+    detail: Option<device_detail::Context>,
+    detail_action: Option<device_detail::Action>,
+    #[serde(default)]
     settings_available: bool,
     #[serde(default)]
     lock_available: bool,
@@ -35,9 +39,29 @@ pub(super) struct Request {
     update_pending: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DevicesRoute {
+    page: Page,
+    assist_open: bool,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum Page {
+    Assist,
+    AllDevices,
+    Favorites,
+    Device,
+}
+
 impl Request {
     pub(super) fn project(self) -> Result<Value, Status> {
-        let tool = if self.locked || self.incoming_only || self.assist_action.is_some() {
+        let tool = if self.locked
+            || self.incoming_only
+            || self.assist_action.is_some()
+            || self.detail_action.is_some()
+        {
             Value::Null
         } else {
             account::Context::bootstrap_tool(self.locale)?
@@ -47,9 +71,25 @@ impl Request {
 
     fn with_account(self, tool: Value) -> Result<Value, Status> {
         let tr = |source| self.locale.translate(source, &[]);
+        if let Some(action) = self.detail_action {
+            let accepted = !self.locked
+                && !self.incoming_only
+                && !self.account_open
+                && self.devices.is_some_and(|route| route.page == Page::Device)
+                && !self
+                    .incoming
+                    .as_ref()
+                    .is_some_and(incoming::Context::is_covering)
+                && self.detail.is_some_and(|detail| detail.accepts(&action));
+            return Ok(json!(accepted));
+        }
         if let Some(action) = self.assist_action {
             let accepted = !self.locked
                 && !self.account_open
+                && self
+                    .devices
+                    .as_ref()
+                    .map_or(true, |route| route.page == Page::Assist)
                 && self.assist_revision > 0
                 && !self
                     .incoming
@@ -91,18 +131,64 @@ impl Request {
             return Err(Status::Invalid);
         }
         let menu = self.menu();
-        let (_, mut page) = self.assist.ok_or(Status::Invalid)?.project();
-        page["nativeCoreAssistRevision"] = json!(self.assist_revision);
-        page["bootstrapAssist"] = json!(true);
-        if self.incoming_only {
-            if let Some(fields) = page.as_object_mut() {
-                fields.remove("partner");
+        let mut page = Value::Null;
+        if let Some(assist) = self.assist {
+            page = assist.project().1;
+            page["nativeCoreAssistRevision"] = json!(self.assist_revision);
+            page["bootstrapAssist"] = json!(true);
+            if self.incoming_only {
+                if let Some(fields) = page.as_object_mut() {
+                    fields.remove("partner");
+                }
             }
         }
         let mut report = shell(self.locale);
         report["bar"]["minimize"] = json!(tr("最小化"));
         report["bar"]["close"] = json!(tr("关闭"));
-        if self.account_open && tool["id"] == "account" {
+        let account_open = self.account_open && tool["id"] == "account";
+        if let Some(route) = self.devices.filter(|_| !self.incoming_only) {
+            let selected = if account_open {
+                Selection::Other
+            } else {
+                match route.page {
+                    Page::Assist => Selection::Assist,
+                    Page::Favorites => Selection::Favorites,
+                    _ => Selection::Other,
+                }
+            };
+            report["sections"][0] = Context {
+                locale: self.locale,
+                selected,
+                open: route.assist_open,
+            }
+            .section();
+            if !account_open {
+                match route.page {
+                    Page::AllDevices => {
+                        report["bar"]["title"] = json!(tr("全部设备"));
+                        page = json!({"kind": "allDevices"});
+                    }
+                    Page::Favorites => {
+                        report["bar"]["title"] = json!(tr("收藏设备"));
+                        page = json!({"kind": "favorites"});
+                    }
+                    Page::Device => {
+                        page = self.detail.map_or_else(
+                            || json!({"kind": "device"}),
+                            |detail| detail.project(self.locale),
+                        );
+                    }
+                    Page::Assist => {}
+                }
+            }
+            if let Some(tools) = report["tools"].as_array_mut() {
+                tools.insert(0, json!({"id": "refresh", "symbol": "arrow.clockwise", "tooltip": tr("刷新设备")}));
+            }
+            if self.windows && self.settings_available {
+                report["settings"] = json!({"label": tr("设置"), "selected": false});
+            }
+        }
+        if account_open {
             report["bar"]["title"] = json!(tr("我的"));
             report["sections"][0]["items"][0]["selected"] = json!(false);
             page = json!({"kind": "account"});
@@ -112,6 +198,9 @@ impl Request {
                 tools.push(tool);
             }
             tools.push(menu);
+        }
+        if page.is_null() {
+            return Err(Status::Invalid);
         }
         report["page"] = page;
         if let Some(notice) = self.service_notice.filter(|_| !self.windows) {
@@ -222,6 +311,8 @@ mod tests {
         menu: Value,
         #[serde(rename = "profileTitle")]
         profile_title: String,
+        #[serde(rename = "deviceRoutes")]
+        device_routes: Value,
     }
 
     impl Case {
@@ -318,6 +409,91 @@ mod tests {
                 assert_eq!(locked["sections"], json!([]));
                 assert_eq!(locked["tools"], json!([]));
             }
+        }
+    }
+
+    #[test]
+    fn standalone_devices_match_dart_routes_and_controls() {
+        for case in fixtures() {
+            for windows in [true, false] {
+                let mut input = case.request(windows);
+                input["assist"] = Value::Null;
+                for (route, label, favorites) in [
+                    ("allDevices", "all", false),
+                    ("favorites", "favorites", true),
+                ] {
+                    input["devices"] = json!({"page": route, "assistOpen": false});
+                    let report = project(input.clone(), Value::Null);
+                    assert_eq!(report["page"], json!({"kind": route}));
+                    assert_eq!(report["bar"]["title"], case.device_routes[label]);
+                    let assist = &report["sections"][0];
+                    assert_eq!(assist["open"], false);
+                    assert_eq!(assist["items"][1]["selected"], favorites);
+                    assert_eq!(assist["items"][1]["label"], case.device_routes["favorites"]);
+                    assert_eq!(report["tools"][0]["tooltip"], case.device_routes["refresh"]);
+                    assert_eq!(report["settings"].is_object(), windows);
+                    let mut click = input.clone();
+                    click["assistAction"] = json!({"id": "connect", "value": "fixture-only"});
+                    assert_eq!(project(click, Value::Null), false);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_detail_matches_dart_and_validates_live_controls() {
+        for case in fixtures() {
+            let mut input = case.request(false);
+            input["assist"] = Value::Null;
+            input["devices"] = json!({"page": "device", "assistOpen": true});
+            let detail = json!({
+                "id": "fixture-device", "swiftUI": true,
+                "hero": {"platform": "mac", "wallpaper": "fixture-image", "online": true,
+                    "self": false, "connected": true, "canWake": false, "waking": false,
+                    "caption": case.device_routes["powerTip"], "captionError": false},
+                "tools": [{"id": "terminal", "symbol": "terminal", "label": "fixture", "enabled": false}],
+                "moreMenu": [{"t": "sep"}, {"t": "item", "id": 1000, "label": "fixture"}],
+                "sessions": {"allBusy": false, "groups": [{"rows": [
+                    {"id": "active", "busy": false}, {"id": "pending", "busy": true}
+                ]}]},
+            });
+            input["detail"] = detail.clone();
+            let mut dart = detail;
+            dart["kind"] = json!("device");
+            dart["more"] = case.device_routes["more"].clone();
+            for key in [
+                "enter",
+                "connectedText",
+                "showWindow",
+                "selfText",
+                "powerTip",
+            ] {
+                dart["hero"][key] = case.device_routes[key].clone();
+            }
+            assert_eq!(project(input.clone(), Value::Null)["page"], dart);
+            for (action, enabled) in [
+                (json!({"id": "enter"}), false),
+                (json!({"id": "showWindow"}), true),
+                (json!({"id": "wake"}), false),
+                (json!({"id": "tool", "value": "terminal"}), false),
+                (json!({"id": "moreMenu", "value": 1000}), true),
+                (json!({"id": "disconnect", "value": "active"}), true),
+                (json!({"id": "disconnect", "value": "pending"}), false),
+                (json!({"id": "disconnect", "value": "missing"}), false),
+                (json!({"id": "disconnectAll"}), true),
+            ] {
+                input["detailAction"] = action;
+                assert_eq!(project(input.clone(), Value::Null), enabled);
+            }
+            input["locked"] = json!(true);
+            assert_eq!(project(input.clone(), Value::Null), false);
+            input["locked"] = json!(false);
+            input["detailAction"] = Value::Null;
+            input["detail"]["hero"]["waking"] = json!(true);
+            assert_eq!(
+                project(input, Value::Null)["page"]["hero"]["powerTip"],
+                case.device_routes["wakingTip"]
+            );
         }
     }
 

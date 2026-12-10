@@ -15,6 +15,7 @@ pub(super) struct Context {
     labels: Labels,
     locale: Option<Locale>,
     copy_peer_id: Option<String>,
+    bootstrap_tools: Option<Vec<Value>>,
 }
 
 #[derive(Deserialize)]
@@ -136,12 +137,19 @@ fn peer_menu(peer: &Peer, labels: &Labels) -> Vec<Value> {
 
 impl Context {
     pub(super) fn load(self) -> Result<TopBar, Status> {
+        if self.bootstrap_tools.is_some() {
+            // Bootstrap supplied the tool cluster, including the recovery action.
+            return Ok(self.with_account(Value::Null));
+        }
         let mut account = self.account.snapshot()?;
         Ok(self.with_account(account["tool"].take()))
     }
 
     fn with_account(self, account: Value) -> TopBar {
-        let snapshot = self.project(account);
+        let mut snapshot = self.project(account);
+        if let Some(tools) = self.bootstrap_tools {
+            snapshot["tools"] = json!(tools);
+        }
         let copy = self
             .locale
             .zip(self.copy_peer_id)
@@ -306,6 +314,22 @@ mod tests {
             assert_eq!(
                 activate(input.clone(), choice),
                 json!({"id": "peerMenu", "value": choice, "copyPeerId": case["dart"]})
+            );
+            let mut bootstrap = input.clone();
+            let tools = json!([{"id": "bootstrapHome", "tooltip": "Show main window"}]);
+            bootstrap["bootstrapTools"] = tools.clone();
+            let bar = serde_json::from_value::<Context>(bootstrap)
+                .unwrap()
+                .load()
+                .unwrap();
+            assert_eq!(bar.snapshot["windowTitle"], input["windowTitle"]);
+            assert_eq!(bar.snapshot["tools"], tools);
+            assert_eq!(
+                bar.activate(Action {
+                    id: "peerMenu".into(),
+                    value: Some(choice)
+                })["copyPeerId"],
+                case["dart"]
             );
             assert_eq!(
                 activate(input.clone(), 0),

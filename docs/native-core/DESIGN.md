@@ -4,8 +4,8 @@ Move the CC远程 main-window state and its action handlers from Dart to Rust on
 
 ## Integration status
 
-Independent startup uses the native Assist or lock surface on macOS and
-Windows. The main Flutter engine retains the session dispatcher and can mount
+Independent startup uses the native main window on macOS and Windows.
+The main Flutter engine retains the session dispatcher and can mount
 the full legacy home on demand. In legacy home the flag selects Rust producers
 within the shell. An unset flag or `N` keeps the Dart producers, including on
 Windows. WinUI startup recovery and SDK resource staging apply independently
@@ -19,12 +19,11 @@ of the flag.
 | 5 | Rust produces General, Keyboard, Security and Network form groups for the native Settings windows on both hosts. Existing Dart handlers still own language, setup, prompts and server-config orchestration. Flutter Settings remains available. |
 | 6a | Rust projects the top bar and validates the global, account and peer menus on both hosts. Dart still executes the corresponding effects and supplies the complete fallback. |
 | 6b | Rust runs the opted-in update lifecycle. AppKit and WinUI present updates and About using the existing native sheet channels, with Flutter presentation available if the native shell declines. |
-| 6c (partial) | Both hosts start the Rust UI status task before attachment. Rust validates the Device Detail clipboard action and persists All Devices preferences. The standalone shell opens Profile, login, Settings, update and About through the existing models and platform presenters. |
-| 6d | Both hosts start signed-in, signed-out, locked and incoming-only profiles without mounting Flutter home. Local Assist, incoming sessions and unlock share the existing actions. The session dispatcher survives the handoff to the full home. |
+| 6c (partial) | Both hosts start the Rust UI status task before attachment. Rust validates the Device Detail clipboard action and persists All Devices preferences. Standalone refresh, Profile, login, Settings, update and About use the existing models and platform presenters. |
+| 6d | Both hosts start signed-in, signed-out, locked and incoming-only profiles without mounting Flutter home. The standalone window covers Assist, the Devices sidebar, All Devices, Favorites and Device Detail. The session dispatcher survives the handoff to the full home. |
 
-Standalone All Devices, Favorites and Device Detail routes and live desktop
-acceptance remain open. Session windows continue to use their existing
-Flutter engines.
+Live desktop acceptance remains open. Session windows continue to use their
+existing Flutter engines.
 
 ## Dart fallback baseline
 
@@ -583,11 +582,14 @@ waits until the main window is visible and unlocked, then claims the existing
 once-per-version prompt. On macOS the standalone sidebar also renders the
 existing service reload notice and keeps its run-scoped dismissal.
 
-Remaining M6c work includes the standalone Devices sidebar, All Devices,
-Favorites, Device Detail and conversion of the remaining form and dialog
-effects. Incoming-only profiles can reach their policy-specific Settings
-through the legacy home. Live desktop acceptance remains for the preference
-and clipboard paths and for the M6b updater and About flows.
+Standalone device actions use the existing Dart sheets and models for device
+information, renaming, deleting, adding Favorites, saved passwords and tool
+order. Wake, power, wallpaper and disconnect keep the scoped Milestone 3
+service paths. The standalone shell subscribes to the existing session watch
+for sidebar badges and Device Detail. Its subscription ends on recovery.
+Incoming-only profiles can reach their policy-specific Settings through the
+legacy home. Additional form and dialog migrations and live desktop acceptance
+remain for M6c. The M6b updater and About flows still need live acceptance.
 
 ### M6d implementation
 
@@ -620,3 +622,22 @@ Shared Dart and Rust fixtures cover the startup labels in all three locales.
 Live desktop acceptance remains for locked startup and unlock, incoming-only
 policy, cold and warm links, reopen, active-session update warnings, and
 recovery from a failed native attachment on both hosts.
+
+Unlocked outgoing profiles can open All Devices, Favorites and Device Detail
+from the standalone sidebar. The existing Devices, All Devices and Favorites
+controllers compare Rust snapshots with the Dart reports on AppKit, SwiftUI and
+WinUI. Signed-in lists retain address-book, favorite, recent and owned-device
+precedence. If the scoped account directory is still loading, the sidebar and
+All Devices can use their Dart reports. Favorites keep saved codes in the
+existing connection handler. List actions preserve the double-click handoff
+to the detail row's connection and All Devices preference readback.
+
+Device Detail uses the handle-zero startup projection with the current Dart
+device capabilities, wallpaper keys, tools and session rows. The hosts stamp
+device actions with the rendered revision. Dart rechecks the route, scope and
+live report before dispatching. Rust checks the available hero, tool and
+disconnect controls and supplies the peer-menu clipboard effect through the
+existing title-bar controller. A rejected projection keeps the Dart report.
+The startup request carries no saved connection credentials. The legacy
+bootstrap remains available from the native toolbar and on attachment failure.
+[Startup fixtures](../../custom/native_core/bootstrap_fixtures.json) · [Device Detail](../../custom/native_core/device_detail.rs)

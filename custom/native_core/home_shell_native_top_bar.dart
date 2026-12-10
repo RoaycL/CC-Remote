@@ -1,5 +1,5 @@
-extension<T extends StatefulWidget> on MdHomeShell<T> {
-  Map<String, Object?> _nativeTopBarInputs(
+extension _MdHomeTopBar<T extends StatefulWidget> on MdHomeShell<T> {
+  static Map<String, Object?> inputs(
       String title, Peer? peer, {String? toolAvatar}) {
     return {
       'locale': MdI18n.current.name,
@@ -70,7 +70,7 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
     _nativeTopBarAvatar = toolAvatar;
     (_nativeCoreTopBar ??= _MdNativePresentation()).report(
       report, 'nativeCoreTopBar',
-      _nativeTopBarInputs(title, peer, toolAvatar: toolAvatar),
+      inputs(title, peer, toolAvatar: toolAvatar),
       instance: _topBarInstance(peer, hasToken),
     );
   }
@@ -95,7 +95,7 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
       final title = isWindows && !native && page.page == MdNav.device
           ? '' : page.title;
       return _nativeCoreTopBar?.accepts(
-        revision, _nativeTopBarInputs(title, peer, toolAvatar: _nativeTopBarAvatar),
+        revision, inputs(title, peer, toolAvatar: _nativeTopBarAvatar),
         instance: _topBarInstance(peer, hasToken),
       ) == true;
     }

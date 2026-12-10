@@ -85,14 +85,9 @@ class _MdNativeCoreDevices {
       },
     };
   }
-}
 
-extension<T extends StatefulWidget> on MdHomeShell<T> {
-  bool get _nativePeerPresence =>
-      MdHomeShell._nativeCoreOptIn == true && !gFFI.userModel.isLogin;
-
-  _MdNativeDevicesContext? _liveNativeDevices(_MdNativeCoreContext? assist) {
-    if (assist == null) return null;
+  static _MdNativeDevicesContext? inputs(
+      MdLang locale, MdNavState nav, bool open) {
     final devices = MdDevices.instance;
     final scope = devices.nativeSignedInScope;
     if (gFFI.userModel.isLogin && scope == null) return null;
@@ -108,17 +103,16 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
       online: scope == null ? mdPeerOnline(p) : p.online,
       badge: badges.putIfAbsent(p.id, () => sessions.countOf(p.id)),
     );
-    final nav = shellNav;
     final deviceId = nav.deviceId;
     return (
-      locale: assist.locale,
+      locale: locale,
       selfId: selfId,
       selected: switch (nav.nav) {
         MdNav.allDevices => 'all',
         MdNav.device when deviceId != null => 'device:$deviceId',
         _ => null,
       },
-      open: _open['devices']!,
+      open: open,
       accountScope: scope,
       addressBook: scope == null
           ? const []
@@ -138,6 +132,14 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
           : devices.nativeOwnedDevices.map(peer).toList(),
     );
   }
+}
+
+extension<T extends StatefulWidget> on MdHomeShell<T> {
+  bool get _nativePeerPresence =>
+      MdHomeShell._nativeCoreOptIn == true && !gFFI.userModel.isLogin;
+
+  _MdNativeDevicesContext? _liveNativeDevices(_MdNativeCoreContext? assist) =>
+      assist == null ? null : _MdNativeCoreDevices.inputs(assist.locale, shellNav, _open['devices']!);
 
   bool _acceptNativeCoreDevicesEvent(
     Object? revision, {

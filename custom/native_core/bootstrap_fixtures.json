@@ -81,6 +81,19 @@
       "copyId": "复制 ID",
       "temporaryCaption": "每次远控结束后自动刷新",
       "permanentCaption": "使用你设置的自定义验证码连接本机"
+    },
+    "deviceRoutes": {
+      "sidebar": "我的设备",
+      "all": "全部设备",
+      "favorites": "收藏设备",
+      "refresh": "刷新设备",
+      "enter": "进入桌面",
+      "connectedText": "已建立远程连接",
+      "showWindow": "显示远控窗口",
+      "selfText": "这是本机，不能远程控制自己",
+      "powerTip": "远程开机",
+      "wakingTip": "正在开机…",
+      "more": "更多工具"
     }
   },
   {
@@ -165,6 +178,19 @@
       "copyId": "複製 ID",
       "temporaryCaption": "每次遠控結束後自動重新整理",
       "permanentCaption": "使用你設定的自定義驗證碼連線本機"
+    },
+    "deviceRoutes": {
+      "sidebar": "我的裝置",
+      "all": "全部裝置",
+      "favorites": "收藏裝置",
+      "refresh": "重新整理裝置",
+      "enter": "進入桌面",
+      "connectedText": "已建立遠端連線",
+      "showWindow": "顯示遠控視窗",
+      "selfText": "這是本機，不能遠端控制自己",
+      "powerTip": "遠端開機",
+      "wakingTip": "正在開機…",
+      "more": "更多工具"
     }
   },
   {
@@ -249,6 +275,19 @@
       "copyId": "Copy ID",
       "temporaryCaption": "Refreshes automatically after each remote session",
       "permanentCaption": "Peers connect with the custom code you set"
+    },
+    "deviceRoutes": {
+      "sidebar": "My devices",
+      "all": "All devices",
+      "favorites": "Favorites",
+      "refresh": "Refresh devices",
+      "enter": "Open desktop",
+      "connectedText": "Remote connection established",
+      "showWindow": "Show remote window",
+      "selfText": "This is this device. It can't control itself.",
+      "powerTip": "Remote power-on",
+      "wakingTip": "Powering on…",
+      "more": "More tools"
     }
   }
 ]

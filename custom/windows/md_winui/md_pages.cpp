@@ -98,6 +98,38 @@ void EmitPageEventString(std::string_view id, std::string_view value) {
   EmitShellEventString("page", id, value);
 }
 
+struct DevicePageActions {
+  int64_t revision;
+  uint64_t generation = g_pages.generation;
+
+  void Send(std::string_view id, std::optional<std::string_view> text = {},
+            const int64_t* choice = nullptr) const {
+    if (!revision) {
+      if (text) EmitPageEventString(id, *text);
+      else if (choice) EmitPageEventInt(id, *choice);
+      else EmitPageEvent(id);
+      return;
+    }
+    if (generation != g_pages.generation || g_pages.incoming_expanded ||
+        IsShellBlocked() || !IsWindowVisible(GetHostHwnd())) return;
+    MdJsonValue event;
+    event.type = MdJsonValue::Type::kObject;
+    auto& stamp = event.object_val["revision"];
+    stamp.type = MdJsonValue::Type::kInt;
+    stamp.int_val = revision;
+    if (text) {
+      auto& value = event.object_val["value"];
+      value.type = MdJsonValue::Type::kString;
+      value.string_val = *text;
+    } else if (choice) {
+      auto& value = event.object_val["value"];
+      value.type = MdJsonValue::Type::kInt;
+      value.int_val = *choice;
+    }
+    EmitShellEventRawValue("bootstrapDevice", id, MdJsonStringify(event));
+  }
+};
+
 struct ListPageActions {
   NativeCoreSurface surface;
   int64_t revision;
@@ -1071,7 +1103,8 @@ MUXC::PathIcon MakeVerticalMoreGlyph() {
 }
 
 void ShowDevicePeerMenu(MUX::FrameworkElement const& anchor,
-                        const MdJsonValue& nodes, int64_t revision) {
+                        const MdJsonValue& nodes, int64_t revision,
+                        const DevicePageActions& actions) {
   if (!anchor || !nodes.IsArray() || nodes.array_val.empty() ||
       IsShellBlocked()) {
     return;
@@ -1110,8 +1143,12 @@ void ShowDevicePeerMenu(MUX::FrameworkElement const& anchor,
     } catch (...) {
     }
 
-    PopulateMenuItems(flyout.Items(), nodes, [revision](int64_t choice) {
-      DispatchTopBarAction(revision, "peerMenu", &choice);
+    PopulateMenuItems(flyout.Items(), nodes, [revision, actions](int64_t choice) {
+      if (revision || !actions.revision) {
+        DispatchTopBarAction(revision, "peerMenu", &choice);
+      } else {
+        actions.Send("peerMenu", {}, &choice);
+      }
     });
 
     // UU Windows 4.50 QMenu::item QSS: 14px Microsoft YaHei UI, #E6000000 fg,
@@ -1145,7 +1182,8 @@ void ShowDevicePeerMenu(MUX::FrameworkElement const& anchor,
   }
 }
 
-MUX::UIElement BuildDevicePeerHeader(const MdJsonValue& bar) {
+MUX::UIElement BuildDevicePeerHeader(const MdJsonValue& bar,
+                                     const DevicePageActions& actions) {
   // UU Windows 4.50 DeviceInfoTitle: 24px status pill, 26px bold name (36px
   // row), 4px gap, 32x32 ⋮ button (rx=4 hover #14000000, dots #E6000000).
   MUXC::Grid row;
@@ -1221,11 +1259,11 @@ MUX::UIElement BuildDevicePeerHeader(const MdJsonValue& bar) {
     SetTooltipIfNonEmpty(more_btn, bar.GetString("peerMenuTooltip"));
     more_btn.Content(MakeVerticalMoreGlyph());
 
-    more_btn.Click([menu_copy, revision = bar.GetInt("nativeCoreRevision")](
+    more_btn.Click([menu_copy, actions, revision = bar.GetInt("nativeCoreRevision")](
                        winrt::Windows::Foundation::IInspectable const& sender,
                        MUX::RoutedEventArgs const&) {
       if (auto anchor = sender.try_as<MUX::FrameworkElement>()) {
-        ShowDevicePeerMenu(anchor, menu_copy, revision);
+        ShowDevicePeerMenu(anchor, menu_copy, revision, actions);
       }
     });
     MUXC::Grid::SetColumn(more_btn, 2);
@@ -1252,7 +1290,8 @@ MUXC::Border MakeSmallTag(std::string_view text, bool filled) {
   return box;
 }
 
-MUX::UIElement BuildSessionsPanel(const MdJsonValue& sessions) {
+MUX::UIElement BuildSessionsPanel(const MdJsonValue& sessions,
+                                  const DevicePageActions& actions) {
   // UU Windows: #DEF0FF bar (56px high), #D6EDFF border, radius 4.
   MUXC::Border panel;
   panel.Background(Brush(kColorWhite));
@@ -1326,9 +1365,9 @@ MUX::UIElement BuildSessionsPanel(const MdJsonValue& sessions) {
   auto all_btn = MakeOutlineButton(sessions.GetString("all"), 24.0, 0.0, !all_busy);
   SuppressCardTapOnButton(all_btn);
   if (!all_busy) {
-    all_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+    all_btn.Click([actions](winrt::Windows::Foundation::IInspectable const&,
                      MUX::RoutedEventArgs const&) {
-      EmitPageEvent("disconnectAll");
+      actions.Send("disconnectAll");
     });
   }
   MUXC::Grid::SetColumn(all_btn, 2);
@@ -1434,9 +1473,9 @@ MUX::UIElement BuildSessionsPanel(const MdJsonValue& sessions) {
                 MakeOutlineButton(r.GetString("disconnect"), 28.0, 80.0, !busy);
             if (!busy) {
               disc_btn.Click(
-                  [session_id](winrt::Windows::Foundation::IInspectable const&,
+                  [session_id, actions](winrt::Windows::Foundation::IInspectable const&,
                                MUX::RoutedEventArgs const&) {
-                    EmitPageEventString("disconnect", session_id);
+                    actions.Send("disconnect", session_id);
                   });
             }
             MUXC::Grid::SetColumn(disc_btn, 2);
@@ -1456,7 +1495,8 @@ MUX::UIElement BuildSessionsPanel(const MdJsonValue& sessions) {
   return panel;
 }
 
-MUX::UIElement BuildHeroView(const MdJsonValue& hero) {
+MUX::UIElement BuildHeroView(const MdJsonValue& hero,
+                            const DevicePageActions& actions) {
   bool online = hero.GetBool("online", false);
   bool is_self = hero.GetBool("self", false);
   bool connected = hero.GetBool("connected", false);
@@ -1557,10 +1597,10 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero) {
     stack.PointerEntered([set_hover](auto const&, auto const&) { set_hover(true); });
     stack.PointerExited([set_hover](auto const&, auto const&) { set_hover(false); });
     stack.PointerCanceled([set_hover](auto const&, auto const&) { set_hover(false); });
-    stack.Tapped([](winrt::Windows::Foundation::IInspectable const&,
+    stack.Tapped([actions](winrt::Windows::Foundation::IInspectable const&,
                     MUXI::TappedRoutedEventArgs const& e) {
       if (e.Handled()) return;
-      EmitPageEvent("enter");
+      actions.Send("enter");
     });
   }
 
@@ -1597,9 +1637,9 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero) {
                                          124.0, 14.0, kWeightNormal, 16.0, 4.0);
     show_btn.HorizontalAlignment(MUX::HorizontalAlignment::Center);
     SuppressCardTapOnButton(show_btn);
-    show_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
+    show_btn.Click([actions](winrt::Windows::Foundation::IInspectable const&,
                       MUX::RoutedEventArgs const&) {
-      EmitPageEvent("showWindow");
+      actions.Send("showWindow");
     });
 
     col.Children().Append(icon_box);
@@ -1643,8 +1683,8 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero) {
     power_btn.Content(p_inner);
     SuppressCardTapOnButton(power_btn);
     if (!waking) {
-      power_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
-                         MUX::RoutedEventArgs const&) { EmitPageEvent("wake"); });
+      power_btn.Click([actions](winrt::Windows::Foundation::IInspectable const&,
+                                MUX::RoutedEventArgs const&) { actions.Send("wake"); });
     }
     stack.Children().Append(power_btn);
 
@@ -1672,7 +1712,8 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero) {
   return clip_box;
 }
 
-MUX::UIElement BuildDeviceToolRow(const MdJsonValue& page) {
+MUX::UIElement BuildDeviceToolRow(const MdJsonValue& page,
+                                 const DevicePageActions& actions) {
   // UU Windows: 50px high tool strip, gradient #F5F4F4 -> #FFFFFF.
   MUXMedia::LinearGradientBrush bg_grad;
   bg_grad.StartPoint(winrt::Windows::Foundation::Point{0.5f, 0.0f});
@@ -1762,9 +1803,9 @@ MUX::UIElement BuildDeviceToolRow(const MdJsonValue& page) {
           if (auto ic = weak_icon.get()) ic.Foreground(Brush(kColorTextSecondary));
           if (auto lb = weak_lbl.get()) lb.Foreground(Brush(kColorTextSecondary));
         });
-        btn.Click([tool_id](winrt::Windows::Foundation::IInspectable const&,
+        btn.Click([tool_id, actions](winrt::Windows::Foundation::IInspectable const&,
                             MUX::RoutedEventArgs const&) {
-          EmitPageEventString("tool", tool_id);
+          actions.Send("tool", tool_id);
         });
       }
       MUXC::Grid::SetColumn(btn, col_idx);
@@ -1797,7 +1838,7 @@ MUX::UIElement BuildDeviceToolRow(const MdJsonValue& page) {
   const MdJsonValue* more_menu = page.Find("moreMenu");
   MdJsonValue more_menu_copy =
       (more_menu && more_menu->IsArray()) ? *more_menu : MdJsonValue{};
-  more_btn.Click([more_menu_copy](
+  more_btn.Click([more_menu_copy, actions](
                      winrt::Windows::Foundation::IInspectable const& sender,
                      MUX::RoutedEventArgs const&) {
     if (more_menu_copy.IsArray() && !more_menu_copy.array_val.empty()) {
@@ -1805,11 +1846,11 @@ MUX::UIElement BuildDeviceToolRow(const MdJsonValue& page) {
         ShowMenuFlyoutAt(
             anchor, more_menu_copy,
             MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight,
-            [](int64_t choice) { EmitPageEventInt("moreMenu", choice); });
+            [actions](int64_t choice) { actions.Send("moreMenu", {}, &choice); });
         return;
       }
     }
-    EmitPageEvent("more");
+    actions.Send("more");
   });
   MUXC::Grid::SetColumn(more_btn, col_idx);
   grid.Children().Append(more_btn);
@@ -1820,6 +1861,7 @@ MUX::UIElement BuildDeviceToolRow(const MdJsonValue& page) {
 
 MUX::UIElement BuildDevicePage(const MdJsonValue& page,
                                const MdJsonValue* bar) {
+  const DevicePageActions actions{page.GetInt("bootstrapDeviceRevision")};
   std::string id = page.GetString("id");
   if (id != g_pages.device_id) {
     g_pages.device_id = id;
@@ -1834,12 +1876,12 @@ MUX::UIElement BuildDevicePage(const MdJsonValue& page,
   col.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
 
   if (bar && bar->IsObject() && !bar->GetString("title").empty()) {
-    col.Children().Append(BuildDevicePeerHeader(*bar));
+    col.Children().Append(BuildDevicePeerHeader(*bar, actions));
   }
 
   if (const MdJsonValue* sessions = page.Find("sessions");
       sessions && sessions->IsObject()) {
-    col.Children().Append(BuildSessionsPanel(*sessions));
+    col.Children().Append(BuildSessionsPanel(*sessions, actions));
   } else {
     g_pages.device_sessions_open = false;
   }
@@ -1853,10 +1895,10 @@ MUX::UIElement BuildDevicePage(const MdJsonValue& page,
 
   MUXC::StackPanel card_col;
   if (const MdJsonValue* hero = page.Find("hero"); hero && hero->IsObject()) {
-    card_col.Children().Append(BuildHeroView(*hero));
+    card_col.Children().Append(BuildHeroView(*hero, actions));
   }
   card_col.Children().Append(MakeDivider(0.0, 0.0, kColorCardBorder));
-  card_col.Children().Append(BuildDeviceToolRow(page));
+  card_col.Children().Append(BuildDeviceToolRow(page, actions));
 
   g_pages.device_card = card_col;
   card.Child(card_col);
@@ -3834,7 +3876,8 @@ void OnPageImageUpdated(std::string_view name, std::string_view key) {
       name.rfind("wp-", 0) == 0) {
     const auto* hero = g_pages.last_page.Find("hero");
     if (hero && hero->GetString("wallpaper") == key) {
-      g_pages.device_card.Children().SetAt(0, BuildHeroView(*hero));
+      const DevicePageActions actions{g_pages.last_page.GetInt("bootstrapDeviceRevision")};
+      g_pages.device_card.Children().SetAt(0, BuildHeroView(*hero, actions));
     } else if (hero && hero->GetString("wallpaperPreview") == key) {
       if (auto image = g_pages.device_blur_image.get()) {
         image.Source(FindCachedImage(key));

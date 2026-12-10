@@ -116,10 +116,8 @@ class _MdNativeCoreAllDevices {
       : {
           'nativeCoreAllDevices': {'revision': _revision},
         };
-}
 
-extension<T extends StatefulWidget> on MdHomeShell<T> {
-  _MdNativeAllDevicesInputs _nativeAllDevicesInputs() {
+  static _MdNativeAllDevicesInputs inputs() {
     final devices = MdDevices.instance;
     final prefs = MdDevicePrefs.instance;
     prefs.enableNativeReadback();
@@ -190,7 +188,9 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
       },
     );
   }
+}
 
+extension<T extends StatefulWidget> on MdHomeShell<T> {
   Map<String, Object> _nativeAllDevicesReport(MdNav page) {
     if (gFFI.userModel.isLogin &&
         MdDevices.instance.nativeSignedInScope == null)
@@ -198,7 +198,7 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
     return switch (page) {
       MdNav.allDevices =>
         (_nativeCoreAllDevices ??= _MdNativeCoreAllDevices()).report(
-          _nativeAllDevicesInputs(),
+          _MdNativeCoreAllDevices.inputs(),
         ),
       MdNav.device => _nativeCoreAllDevices?.followReport() ?? const {},
       _ => const {},
@@ -239,7 +239,7 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
             : onPage) ||
         !tracker.accepts(
           value['revision'],
-          _nativeAllDevicesInputs(),
+          _MdNativeCoreAllDevices.inputs(),
           onPage: onPage,
         )) {
       return;

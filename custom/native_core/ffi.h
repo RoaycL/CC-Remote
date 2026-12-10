@@ -28,14 +28,15 @@ int32_t md_native_core_prepare_main(void);
 
 /* Optional immutable startup shell, outside the revisioned controller.
  * Locale is 0 (zh-CN), 1 (zh-TW), or 2 (en). On success the callback receives
- * one shell report with handle zero. The host uses the regular controller
- * when the legacy producer takes over. */
+ * one shell report with handle zero. The regular controller can supply
+ * revisioned surfaces once the host attaches. */
 int32_t md_native_core_bootstrap_main(int32_t locale,
                                      md_native_core_callback callback,
                                      void *ctx);
 /* Optional startup projection for the main window. The UTF-8 JSON request
- * and synchronous handle-zero reply are each capped at 16 KiB. With an
- * assistAction the reply is a JSON boolean for the supplied live inputs. */
+ * is capped at 256 KiB and the synchronous handle-zero reply at 1 MiB.
+ * With an assistAction or detailAction the reply is a JSON boolean for
+ * the supplied live inputs. */
 int32_t md_native_core_bootstrap_report(const uint8_t *request, size_t len,
                                        md_native_core_callback callback,
                                        void *ctx);

@@ -126,14 +126,14 @@ pub unsafe extern "C" fn md_native_core_bootstrap_report(
             return Err(Status::Unavailable);
         }
         let callback = callback.ok_or(Status::Invalid)?;
-        if request.is_null() || len == 0 || len > MAX_INPUT {
+        if request.is_null() || len == 0 || len > MAX_PAGE_INPUT {
             return Err(Status::Invalid);
         }
         let request: super::bootstrap::Request =
             serde_json::from_slice(unsafe { slice::from_raw_parts(request, len) })
                 .map_err(|_| Status::Invalid)?;
         let report = request.project()?.to_string();
-        if report.len() > MAX_INPUT {
+        if report.len() > super::all_devices::MAX_REPLY {
             return Err(Status::Invalid);
         }
         unsafe { callback(0, report.as_ptr(), report.len(), ctx) };
