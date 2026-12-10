@@ -1,6 +1,9 @@
   bool get nativeNetworkAllowed =>
       !bind.isDisableSettings() && !_hidden(kOptionHideNetworkSetting) && !_pinLocked;
 
+  Future<void> runNativeServerAction(Future<void> Function() run) =>
+      _serialize(run);
+
   Future<String> _nativeNetworkRequest(int window, String id, Object? value) =>
       bind.mainGetCommon(
           key: 'md-native-network-command:${jsonEncode({
@@ -13,7 +16,7 @@
       bool Function() active) async {
     var reply = 'failed';
     await _serialize(() async {
-      if (!active() || await mdRemoteBlocked() || !active() ||
+      if (!active() || await nativeSettingsRemoteBlocked() || !active() ||
           !nativeNetworkAllowed) {
         return;
       }
@@ -28,6 +31,7 @@
 
   Future<void> editNativeProxy(
       BuildContext context, int window, bool Function() active) async {
+    if (!active() || await nativeSettingsRemoteBlocked() || !active()) return;
     _requireUnlocked(proxyKey);
     Map<String, dynamic>? stored;
     try {
@@ -53,7 +57,13 @@
 
     await _runDialog(
       context,
-      () => changeSocks5Proxy(saveProxy: save),
+      () {
+        if (active()) {
+          changeSocks5Proxy(saveProxy: save, initialSocks: [
+            for (final id in ids) stored?[id] as String? ?? '',
+          ]);
+        }
+      },
       () async {
         var busy = false;
         var submitted = false;

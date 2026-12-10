@@ -1,4 +1,4 @@
-use crate::ui_interface;
+use crate::{ipc, ui_interface};
 use base::config::keys::{
     OPTION_DISABLE_UNLOCK_PIN, OPTION_HIDE_NETWORK_SETTINGS, OPTION_HIDE_PROXY_SETTINGS,
     OPTION_MD_NATIVE_CORE, OPTION_MD_TOUCH_ID,
@@ -30,6 +30,8 @@ static GRANT: Mutex<Grant> = Mutex::new(Grant {
     code: None,
 });
 
+pub(super) static WRITE: Mutex<()> = Mutex::new(());
+
 impl Grant {
     fn open(&mut self) -> u64 {
         *self = Self {
@@ -53,10 +55,11 @@ impl Grant {
         self.open && self.window == window
     }
 
-    fn status(&mut self, window: u64, pin: Option<PinStamp>) -> &'static str {
+    fn status(&mut self, window: u64, current: Option<&str>) -> &'static str {
         if !self.matches(window) {
             return "closed";
         }
+        let pin = current.and_then(|pin| stamp(window, pin));
         if self.unlocked != pin {
             self.unlocked = None;
         }
@@ -65,6 +68,9 @@ impl Grant {
         }
         if self.code != pin {
             self.code = None;
+        }
+        if current.is_none() {
+            return "unavailable";
         }
         match pin {
             None => "none",
@@ -78,13 +84,13 @@ fn enabled() -> bool {
     LocalConfig::get_option(OPTION_MD_NATIVE_CORE) == "Y"
 }
 
-fn current_pin() -> String {
+fn current_pin() -> Option<String> {
     if ui_interface::is_installed()
         && ui_interface::get_builtin_option(OPTION_DISABLE_UNLOCK_PIN) != "Y"
     {
-        ui_interface::get_unlock_pin()
+        ipc::get_config("unlock-pin").ok().flatten()
     } else {
-        String::new()
+        Some(String::new())
     }
 }
 
@@ -102,8 +108,8 @@ pub(super) fn status(window: u64) -> &'static str {
     if !enabled() || !GRANT.lock().unwrap().matches(window) {
         return "closed";
     }
-    let current = stamp(window, &current_pin());
-    GRANT.lock().unwrap().status(window, current)
+    let pin = current_pin();
+    GRANT.lock().unwrap().status(window, pin.as_deref())
 }
 
 pub(super) fn authorized(window: u64) -> bool {
@@ -114,22 +120,20 @@ pub(super) fn authorize_code(window: u64) -> bool {
     if !enabled() {
         return false;
     }
-    let pin = stamp(window, &current_pin());
+    let pin = current_pin();
     let mut grant = GRANT.lock().unwrap();
-    let state = grant.status(window, pin);
-    matches!(state, "none" | "unlocked") || (state == "locked" && grant.code == pin)
+    let state = grant.status(window, pin.as_deref());
+    matches!(state, "none" | "unlocked")
+        || (state == "locked" && grant.code == pin.and_then(|pin| stamp(window, &pin)))
 }
 
-pub(super) fn pin_updated(window: u64, pin: &str) -> bool {
-    let actual = current_pin();
-    let confirmed = actual == pin;
+pub(super) fn pin_updated(window: u64, pin: Option<&str>) {
     let mut grant = GRANT.lock().unwrap();
     if grant.matches(window) {
-        grant.unlocked = confirmed.then(|| stamp(window, pin)).flatten();
+        grant.unlocked = pin.and_then(|pin| stamp(window, pin));
         grant.touch = None;
         grant.code = None;
     }
-    confirmed
 }
 
 fn unlock_allowed(network: bool) -> bool {
@@ -172,7 +176,7 @@ enum Command {
     },
 }
 
-pub(crate) fn command(input: &str) -> String {
+pub(crate) fn command(input: &str, synchronous: bool) -> String {
     let Ok(command) = serde_json::from_str::<Command>(input) else {
         return String::new();
     };
@@ -191,8 +195,11 @@ pub(crate) fn command(input: &str) -> String {
             network,
             purpose,
             entered,
-        } if unlock_allowed(network) => {
-            let pin = current_pin();
+        } if !synchronous && unlock_allowed(network) => {
+            let _write = WRITE.lock().unwrap();
+            let Some(pin) = current_pin() else {
+                return String::new();
+            };
             if pin.is_empty() || !memcmp(pin.as_bytes(), entered.trim().as_bytes()) {
                 return String::new();
             }
@@ -208,27 +215,31 @@ pub(crate) fn command(input: &str) -> String {
             "ok"
         }
         Command::TouchStart { window, network }
-            if unlock_allowed(network)
+            if !synchronous
+                && unlock_allowed(network)
                 && cfg!(target_os = "macos")
                 && LocalConfig::get_option(OPTION_MD_TOUCH_ID) == "Y" =>
         {
-            let pin = stamp(window, &current_pin());
+            let _write = WRITE.lock().unwrap();
+            let pin = current_pin();
             let mut grant = GRANT.lock().unwrap();
-            if pin.is_none() || grant.status(window, pin) != "locked" {
+            if grant.status(window, pin.as_deref()) != "locked" {
                 return String::new();
             }
-            grant.touch = pin;
+            grant.touch = pin.and_then(|pin| stamp(window, &pin));
             "ok"
         }
         Command::TouchFinish {
             window,
             network,
             accepted,
-        } if unlock_allowed(network)
+        } if !synchronous
+            && unlock_allowed(network)
             && cfg!(target_os = "macos")
             && LocalConfig::get_option(OPTION_MD_TOUCH_ID) == "Y" =>
         {
-            let pin = stamp(window, &current_pin());
+            let _write = WRITE.lock().unwrap();
+            let pin = current_pin().and_then(|pin| stamp(window, &pin));
             let mut grant = GRANT.lock().unwrap();
             if !grant.matches(window) {
                 return String::new();
@@ -261,10 +272,10 @@ mod tests {
     fn pin_grant_ends_when_settings_close_or_the_pin_changes() {
         let mut grant = Grant::default();
         let window = grant.open();
-        let first = Some([1; 32]);
-        let second = Some([2; 32]);
+        let first = Some("fixture PIN A");
+        let second = Some("fixture PIN B");
         assert_eq!(grant.status(window, first), "locked");
-        grant.unlocked = first;
+        grant.unlocked = first.and_then(|pin| stamp(window, pin));
         assert_eq!(grant.status(window, first), "unlocked");
         assert_eq!(grant.status(window, second), "locked");
         assert_eq!(grant.status(window, first), "locked");
@@ -272,6 +283,17 @@ mod tests {
         let reopened = grant.open();
         assert_eq!(grant.status(window, first), "closed");
         assert_eq!(grant.status(reopened, first), "locked");
-        assert_eq!(grant.status(reopened, None), "none");
+        assert_eq!(grant.status(reopened, Some("")), "none");
+    }
+
+    #[test]
+    fn unreadable_host_pin_revokes_settings_authorization() {
+        let mut grant = Grant::default();
+        let window = grant.open();
+        let pin = "fixture PIN";
+        grant.unlocked = stamp(window, pin);
+        assert_eq!(grant.status(window, Some(pin)), "unlocked");
+        assert_eq!(grant.status(window, None), "unavailable");
+        assert_eq!(grant.status(window, Some(pin)), "locked");
     }
 }

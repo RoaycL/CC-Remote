@@ -4287,6 +4287,7 @@ final class MdForm: NSObject, NSTextFieldDelegate {
         }
         let field = entry!.field
         fields[id] = entry
+        field.isEnabled = row["enabled"] as? Bool != false
         field.placeholderString = row["placeholder"] as? String
         field.setAccessibilityLabel(text.isEmpty ? field.placeholderString : text)
         field.delegate = self

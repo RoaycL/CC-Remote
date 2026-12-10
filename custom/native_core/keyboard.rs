@@ -434,6 +434,7 @@ pub(crate) fn snapshot(input: &str) -> String {
 }
 
 pub(crate) fn write(input: &str) -> &'static str {
+    let _write = super::settings_grant::WRITE.lock().unwrap();
     if LocalConfig::get_option(OPTION_MD_NATIVE_CORE) != "Y" || config::is_incoming_only() {
         return "denied";
     }

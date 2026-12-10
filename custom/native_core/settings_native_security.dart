@@ -25,10 +25,13 @@
         if (await s.checkNativeSettingsPin(context, window,
             network: tab == MdSettingsTab.network,
             purpose: 'settings',
-            active: () async => active() && !await mdRemoteBlocked() && active())) {
+            active: () async => active() &&
+                !await MdSettings.nativeSettingsRemoteBlocked() && active())) {
           if (active()) await _send('settingsUpdate');
         }
       });
+    } catch (_) {
+      if (_open) showToast(tr('设置保存失败，请重试。'));
     } finally {
       _nativeSecurityUnlocking = false;
     }
@@ -119,10 +122,12 @@
         _open && _tab == MdSettingsTab.security && context.mounted &&
         identical(_context, context) && s.nativeSettingsWindow == window;
     Future<bool> allowed() async =>
-        active() && !await mdRemoteBlocked() && active();
+        active() && !await MdSettings.nativeSettingsRemoteBlocked() && active() &&
+        s.nativeSecurityAllowed;
     Future<bool> unlocked() async => await allowed() && !s.securityLocked;
+    bool rendered() => active() && _handlers.containsKey(action);
     Future<bool> write(Object? input) async =>
-        s.writeNativeSecurity(window, id, input, active);
+        s.writeNativeSecurity(window, id, input, rendered);
     try {
       if (!await allowed() || !_handlers.containsKey(action)) return;
       if (id != 'permanent' && s.securityLocked) return;
@@ -130,10 +135,10 @@
       switch (id) {
         case 'permanent':
           await _dialog((c) async {
-            await s.editNativePermanentCode(c, window, active);
+            await s.editNativePermanentCode(c, window, rendered);
           });
         case 'pin':
-          await _dialog((c) => s.editNativeSettingsPin(c, window, active));
+          await _dialog((c) => s.editNativeSettingsPin(c, window, rendered));
         case 'whitelist':
           await _dialog((c) => s.editWhitelist(c, nativeSave: (entries) async {
             if (!await write(entries) && active()) {
@@ -151,7 +156,8 @@
         case 'vaultCreate':
           await _dialog((c) => v.create(c, mayCommit: unlocked));
         case 'vaultJoin':
-          await _dialog((c) => v.join(c, mayCommit: unlocked, active: active));
+          await _dialog((c) => v.join(c, mayCommit: unlocked,
+              active: () => active() && !s.securityLocked));
         case 'vaultUnlock':
           await _dialog((c) => v.unlock(c, mayCommit: unlocked));
         case 'vaultReset':
@@ -171,7 +177,7 @@
             var saved = false;
             await _dialog((c) async {
               if (await unlocked() && c.mounted) {
-                saved = await s.editNativePermanentCode(c, window, active);
+                saved = await s.editNativePermanentCode(c, window, rendered);
               }
             });
             if (!saved) return;

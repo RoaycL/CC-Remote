@@ -13,7 +13,6 @@
     try {
       final srv = MdServerSettings.instance;
       final local = srv.local;
-      final revision = '${identityHashCode(local)}';
       final tailnet = MdTailnet.instance;
       final summary = [
         if (tailnet.tailnet.isNotEmpty) tailnet.tailnet,
@@ -44,10 +43,6 @@
       if (raw.isEmpty) throw const FormatException('Empty Network settings');
       final groups = (jsonDecode(raw) as List).cast<Map<String, Object?>>();
       if (groups.isEmpty) throw const FormatException('Empty Network settings');
-      final key = '$revision:$raw';
-      if (_nativeNetworkSnapshot != key) _nativeNetworkRevision++;
-      final actionRevision = _nativeNetworkRevision;
-      final handlers = <String, _Handler>{};
       final fields = {
         'relay': local?.relayServer ?? '',
         'relayKey': local?.relayKey ?? '',
@@ -55,6 +50,12 @@
         'key': local?.key ?? '',
         'api': mdApiServerFieldText(local?.apiServer ?? ''),
       };
+      final locked = groups.first['locked'] == true;
+      final revision = 'native:$window:${Object.hashAll(fields.values)}:$locked';
+      final key = '$revision:$raw';
+      if (_nativeNetworkSnapshot != key) _nativeNetworkRevision++;
+      final actionRevision = _nativeNetworkRevision;
+      final handlers = <String, _Handler>{};
 
       void bindAction(Map<String, Object?> row) {
         final id = row['id'] as String;
@@ -81,6 +82,7 @@
             row['placeholder'] = tr(row['placeholder'] as String);
             row['value'] = fields[row['id']] ?? '';
             row['rev'] = revision;
+            if (locked) row['enabled'] = false;
             continue;
           }
           row['title'] = tr(row['title'] as String);
@@ -115,9 +117,15 @@
         _open && _tab == MdSettingsTab.network && context.mounted &&
         identical(_context, context) && s.nativeSettingsWindow == window;
     Future<bool> allowed() async =>
-        active() && !await mdRemoteBlocked() && active() && s.nativeNetworkAllowed;
+        active() && !await MdSettings.nativeSettingsRemoteBlocked() &&
+        active() && s.nativeNetworkAllowed;
+    bool rendered() => active() && _handlers.containsKey(action);
     Future<bool> write(Object? input) async =>
-        await s.writeNativeNetwork(window, id, input, active) == 'ok';
+        await s.writeNativeNetwork(window, id, input, rendered) == 'ok';
+    Future<void> runServer(Future<void> Function() run) =>
+        s.runNativeServerAction(() async {
+          if (rendered() && await allowed() && rendered()) await run();
+        });
 
     try {
       if (!await allowed() || !_handlers.containsKey(action)) return;
@@ -143,14 +151,14 @@
             apiServer: mdApiServerFromField(text('api')),
           );
           if (id == 'test') {
-            await srv.test(draft, mayCommit: allowed);
+            await runServer(() => srv.test(draft, mayCommit: allowed));
           } else {
-            await srv.save(draft, mayCommit: allowed);
+            await runServer(() => srv.save(draft, mayCommit: allowed));
           }
         case 'sync':
-          await srv.sync(mayCommit: allowed);
+          await runServer(() => srv.sync(mayCommit: allowed));
         case 'proxy':
-          await _dialog((c) => s.editNativeProxy(c, window, active));
+          await _dialog((c) => s.editNativeProxy(c, window, rendered));
         case 'copyFingerprint':
           await mdCopyIpDirectFingerprint();
         case 'tailnetOn':

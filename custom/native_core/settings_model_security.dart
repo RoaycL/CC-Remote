@@ -1,5 +1,16 @@
   int? nativeSettingsWindow;
 
+  bool get nativeSecurityAllowed =>
+      !bind.isOutgoingOnly() && !_securitySettingsDisabled;
+
+  static Future<bool> nativeSettingsRemoteBlocked() async {
+    if (!await canBeBlocked()) return false;
+    final started = DateTime.now().millisecondsSinceEpoch;
+    await bind.mainCheckMouseTime();
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    return started - await bind.mainGetMouseTime() < 120;
+  }
+
   String _nativeGrant(Map<String, Object?> input) =>
       bind.mainGetCommonSync(key: 'md-native-settings-grant:${jsonEncode(input)}');
 
@@ -26,12 +37,17 @@
       required Future<bool> Function() active}) async {
     var accepted = false;
     final proof = <String, Object?>{'window': window, 'network': network};
+    Future<String> verifyGrant(Map<String, Object?> command) =>
+        bind.mainGetCommon(key: 'md-native-settings-grant:${jsonEncode({
+          ...proof,
+          ...command,
+        })}');
     if (purpose == 'settings' &&
         await active() &&
-        _nativeGrant({...proof, 'op': 'touchStart'}) == 'ok') {
+        await verifyGrant({'op': 'touchStart'}) == 'ok') {
       final touch = await mdTouchIdVerify(tr('解锁客户端锁定')) == 'ok';
       final verified = touch && await active();
-      if (_nativeGrant({...proof, 'op': 'touchFinish', 'accepted': verified}) ==
+      if (await verifyGrant({'op': 'touchFinish', 'accepted': verified}) ==
           'ok') {
         return true;
       }
@@ -39,14 +55,11 @@
     if (!context.mounted || !await active() || !context.mounted) return false;
     Future<bool> verify(String pin) async {
       if (!await active()) return false;
-      final input = jsonEncode({
-        ...proof,
+      return await verifyGrant({
         'op': 'pin',
         'purpose': purpose,
         'entered': pin,
-      });
-      return await bind.mainGetCommon(key: 'md-native-settings-grant:$input') ==
-          'ok';
+      }) == 'ok';
     }
 
     final native = await _runDialog(
@@ -61,7 +74,7 @@
       bool Function() active) async {
     var confirmed = false;
     await _serialize(() async {
-      if (!active() || await mdRemoteBlocked() || !active()) return;
+      if (!active() || await nativeSettingsRemoteBlocked() || !active()) return;
       final input = jsonEncode({'window': window, 'id': id, 'value': value});
       try {
         confirmed = await bind.mainGetCommon(
@@ -86,7 +99,7 @@
               purpose: 'code',
               network: false,
               active: () async =>
-                  active() && !await mdRemoteBlocked() && active())) {
+                  active() && !await nativeSettingsRemoteBlocked() && active())) {
         return false;
       }
       if (!active() || !context.mounted) return false;
@@ -104,15 +117,17 @@
 
   Future<void> editNativeSettingsPin(BuildContext context, int window,
       bool Function() active) async {
-    if (!canUseUnlockPin) return;
+    if (!active() || !canUseUnlockPin) return;
+    final status = _nativePinStatus(window);
+    if (status != 'none' && status != 'unlocked') return;
     Future<String> save(String newPin) async =>
         await writeNativeSecurity(window, 'pin', newPin, active)
             ? ''
             : tr('设置保存失败，请重试。');
     await _runDialog(
       context,
-      () => changeUnlockPinDialog(bind.mainGetUnlockPin(), () {}, savePin: save),
-      () => mdNativeUnlockPin(savePin: save),
+      () => changeUnlockPinDialog('', () {}, savePin: save),
+      () => mdNativeUnlockPin(savePin: save, hasPin: status == 'unlocked'),
     );
   }
 

@@ -6,7 +6,7 @@
   Future<void> writeNativeKeyboard(
       String id, Map<String, Object?> update, bool Function() active) =>
       _serialize(() async {
-        if (!active() || await mdRemoteBlocked() || !active()) return;
+        if (!active() || await nativeSettingsRemoteBlocked() || !active()) return;
         _requireUnlocked(id == 'keyboardMode'
             ? kOptionKeyboardMode
             : kShortcutLocalConfigKey);

@@ -215,7 +215,13 @@ pub(crate) fn snapshot(input: &str) -> String {
             &ui_interface::get_option(OPTION_DIRECT_SERVER),
         );
     }
-    json!(project(&live, state == "locked", ip_direct, direct)).to_string()
+    json!(project(
+        &live,
+        !matches!(state, "none" | "unlocked"),
+        ip_direct,
+        direct
+    ))
+    .to_string()
 }
 
 pub(crate) fn is_server_option(key: &str) -> bool {
@@ -254,7 +260,10 @@ pub(crate) fn server_change(key: &str, value: Option<String>) -> ipc::Data {
         {
             return ipc::Data::SecurityConfigError("Network setting is unavailable".into());
         }
-        Config::set_option(key.to_owned(), value);
+        Config::set_option(key.to_owned(), value.clone());
+        if Config::get_option(key) != value {
+            return ipc::Data::SecurityConfigError("Network setting was not confirmed".into());
+        }
     }
     ipc::Data::Config((reply_key, Some(Config::get_option(key))))
 }
@@ -280,6 +289,7 @@ pub(crate) fn command(input: &str) -> String {
     let Ok(Request { window, id, value }) = serde_json::from_str::<Request>(input) else {
         return "failed".into();
     };
+    let _write = grant::WRITE.lock().unwrap();
     if !allowed() || !grant::authorized(window) {
         return "failed".into();
     }
@@ -317,7 +327,7 @@ pub(crate) fn command(input: &str) -> String {
                 return json!({"error": error}).to_string();
             }
         }
-        if !grant::authorized(window) {
+        if !can_proxy() || !grant::authorized(window) {
             return "failed".into();
         }
         let Ok(encoded) = serde_json::to_string(&proxy) else {

@@ -10,13 +10,17 @@ use base::config::keys::{
     OPTION_MD_SAME_ACCOUNT, OPTION_MD_TOUCH_ID, OPTION_MD_VIRTUAL_DISPLAY,
     OPTION_TEMPORARY_PASSWORD_LENGTH, OPTION_VERIFICATION_METHOD, OPTION_WHITELIST,
 };
-use hbb_common::config::{self, Config, LocalConfig};
+use hbb_common::{
+    config::{self, Config, LocalConfig},
+    password_security,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::IpAddr;
 
 const PERMANENT: &str = "permanent-password";
 const PIN: &str = "unlock-pin";
+const PIN_IPC: &str = "md-native-settings-option:unlock-pin";
 const APPROVAL: [&str; 3] = ["password-click", "password", "click"];
 const VERIFICATION: [&str; 3] = [
     "use-both-passwords",
@@ -328,10 +332,10 @@ pub(crate) fn snapshot(input: &str) -> String {
     }
     let caps = Capabilities {
         macos: cfg!(target_os = "macos"),
-        locked: status == "locked",
+        locked: !matches!(status, "none" | "unlocked"),
         can_edit_password: can_edit_password(),
         can_use_pin: can_use_pin(),
-        has_pin: status != "none",
+        has_pin: matches!(status, "locked" | "unlocked"),
     };
     json!({
         "locked": caps.locked,
@@ -424,6 +428,24 @@ fn server_option(id: &str, value: &Value, custom: bool) -> Option<(&'static str,
 }
 
 pub(crate) fn server_change(name: &str, value: Option<String>) -> ipc::Data {
+    let reply_key = format!("md-native-settings-option:{name}");
+    if name == PIN {
+        let Some(pin) = value.filter(|pin| {
+            pin == pin.trim()
+                && (pin.is_empty() || (4..=ui_interface::max_encrypt_len()).contains(&pin.chars().count()))
+        }) else {
+            return ipc::Data::SecurityConfigError("Invalid Settings PIN".into());
+        };
+        if !can_use_pin() || ui_interface::is_option_fixed(PIN) {
+            return ipc::Data::SecurityConfigError("Settings PIN is unavailable".into());
+        }
+        Config::set_unlock_pin(&pin);
+        return if Config::get_unlock_pin() == pin {
+            ipc::Data::Config((reply_key, Some("ok".into())))
+        } else {
+            ipc::Data::SecurityConfigError("Settings PIN was not confirmed".into())
+        };
+    }
     if let Some(value) = value {
         let permission = PERMISSIONS.iter().any(|(_, key, _)| *key == name);
         let valid = match name {
@@ -459,19 +481,22 @@ pub(crate) fn server_change(name: &str, value: Option<String>) -> ipc::Data {
             return ipc::Data::SecurityConfigError("Fixed verification code is unset".into());
         }
         if Config::get_option(name) != value {
-            Config::set_option(name.to_owned(), value);
+            Config::set_option(name.to_owned(), value.clone());
+            if Config::get_option(name) != value {
+                return ipc::Data::SecurityConfigError("Security setting was not confirmed".into());
+            }
+            if name == OPTION_TEMPORARY_PASSWORD_LENGTH {
+                password_security::update_temporary_password();
+            }
         }
     }
-    ipc::Data::Config((
-        format!("md-native-settings-option:{name}"),
-        Some(Config::get_option(name)),
-    ))
+    ipc::Data::Config((reply_key, Some(Config::get_option(name))))
 }
 
 pub(crate) fn is_server_option(name: &str) -> bool {
     matches!(
         name,
-        OPTION_MD_SAME_ACCOUNT
+        PIN | OPTION_MD_SAME_ACCOUNT
             | OPTION_MD_REMOTE_POWER
             | OPTION_APPROVE_MODE
             | OPTION_VERIFICATION_METHOD
@@ -484,6 +509,7 @@ pub(crate) fn write(input: &str) -> &'static str {
     let Ok(Request { window, id, value }) = serde_json::from_str::<Request>(input) else {
         return "invalid";
     };
+    let _write = grant::WRITE.lock().unwrap();
     if id == "permanent" {
         let Some(code) = value.as_str().filter(|s| {
             (8..=16).contains(&s.len())
@@ -502,25 +528,19 @@ pub(crate) fn write(input: &str) -> &'static str {
             "failed"
         };
     }
-    if !grant::authorized(window) {
+    if !can_write_security() || !grant::authorized(window) {
         return "denied";
     }
     if id == "pin" {
         if !can_use_pin() || ui_interface::is_option_fixed(PIN) {
             return "denied";
         }
-        let Some(pin) = value.as_str() else {
+        let Some(pin) = value.as_str().map(str::trim) else {
             return "invalid";
         };
-        if ipc::set_unlock_pin(pin.to_owned(), true).is_err() {
-            grant::pin_updated(window, "");
-            return "failed";
-        }
-        return if grant::pin_updated(window, pin.trim()) {
-            "ok"
-        } else {
-            "failed"
-        };
+        let confirmed = ipc::set_config(PIN_IPC, pin.to_owned()).is_ok();
+        grant::pin_updated(window, confirmed.then_some(pin));
+        return if confirmed { "ok" } else { "failed" };
     }
     if let Some(key) = match id.as_str() {
         "autoUnlock" => Some(OPTION_MD_AUTO_UNLOCK),
@@ -546,18 +566,13 @@ pub(crate) fn write(input: &str) -> &'static str {
     let Some((key, value)) = server_option(&id, &value, common::is_custom_client()) else {
         return "invalid";
     };
-    if !can_write_security()
-        || (key == OPTION_ENABLE_BLOCK_INPUT && !cfg!(target_os = "windows"))
+    if (key == OPTION_ENABLE_BLOCK_INPUT && !cfg!(target_os = "windows"))
         || ui_interface::is_option_fixed(key)
     {
         return "denied";
     }
-    let changed = ui_interface::get_option(key) != value;
     if ui_interface::set_native_settings_option(key, value).is_err() {
         return "failed";
-    }
-    if changed && key == OPTION_TEMPORARY_PASSWORD_LENGTH {
-        ui_interface::update_temporary_password();
     }
     "ok"
 }

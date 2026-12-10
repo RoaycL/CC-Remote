@@ -107,7 +107,7 @@
           id.startsWith('localKey:') ||
           id == 'addLocalShortcut' ||
           id == 'addLocalShortcutRow') {
-        if (!active() || await mdRemoteBlocked() || !active()) return;
+        if (!active() || await MdSettings.nativeSettingsRemoteBlocked() || !active()) return;
         await _dialog((c) async {
           if (!active()) return;
           final index = id.startsWith('localKey:')

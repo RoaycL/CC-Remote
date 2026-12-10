@@ -5660,8 +5660,17 @@ def patch_native_core_general(overlay):
         }}
     }}
 """
+    confirmed_with_readiness = settings_confirm.replace("            c.send(data).await?;", """            #[cfg(target_os = "macos")]
+            if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {
+                c.send_after_main_listener_ready(data, TIMEOUT_MS).await?;
+            } else {
+                c.send(data).await?;
+            }
+            #[cfg(not(target_os = "macos"))]
+            c.send(data).await?;""")
     overlay.literal(ipc, "require host confirmation of native Settings writes", anchor,
-                    settings_confirm + general_confirm + anchor, previous=general_confirm + anchor)
+                    confirmed_with_readiness + general_confirm + anchor,
+                    previous=(general_confirm + anchor, settings_confirm + general_confirm + anchor))
 
     anchor = "#[inline]\npub fn install_path() -> String {"
     general_readback = f"""#[cfg({desktop_flutter})]
@@ -5863,11 +5872,17 @@ def patch_native_core_security(overlay):
                     "      if (nativeSave != null) return nativeSave(ips);\n" + anchor)
     anchor = "Future<bool?> mdNativeUnlockPin() async {"
     overlay.literal(sheets, "retain the native PIN editor with a Rust commit", anchor,
-                    "Future<bool?> mdNativeUnlockPin({Future<String> Function(String)? savePin}) async {")
+                    "Future<bool?> mdNativeUnlockPin({Future<String> Function(String)? savePin, bool? hasPin}) async {",
+                    previous="Future<bool?> mdNativeUnlockPin({Future<String> Function(String)? savePin}) async {")
     anchor = "  final form = MdUnlockPinForm();"
     overlay.literal(sheets, "select the PIN commit for this form", anchor,
-                    "  final form = MdUnlockPinForm(\n"
-                    "      savePin: savePin, getMaxLength: () => bind.mainMaxEncryptLen());")
+                    "  final form = hasPin == null ? MdUnlockPinForm() : MdUnlockPinForm(\n"
+                    "      initialPin: '', savePin: savePin, getMaxLength: () => bind.mainMaxEncryptLen());",
+                    previous="  final form = MdUnlockPinForm(\n"
+                             "      savePin: savePin, getMaxLength: () => bind.mainMaxEncryptLen());")
+    anchor = "'title': form.hasExistingPin ? tr('修改 PIN') : tr('设置 PIN'),"
+    overlay.literal(sheets, "display PIN presence without pre-filling the native PIN editor", anchor,
+                    "'title': (hasPin ?? form.hasExistingPin) ? tr('修改 PIN') : tr('设置 PIN'),")
     anchor = "import 'package:flutter_hbb/common.dart' show translate;\n"
     overlay.literal(sheets, "keep the existing native PIN length limit", anchor,
                     anchor + "import 'package:flutter_hbb/models/platform_model.dart' show bind;\n")
@@ -5916,18 +5931,20 @@ def patch_native_core_security(overlay):
     desktop = 'any(target_os = "macos", target_os = "windows")'
     ffi = "src/flutter_ffi.rs"
     anchor = '    } else if let Some(_input) = key.strip_prefix("md-native-keyboard-write:") {'
-    overlay.literal(ffi, "write native Security settings and verify PIN through the async bridge", anchor,
-                    f"""    }} else if let Some(_input) = key.strip_prefix("md-native-security-write:") {{
+    security_write = f"""    }} else if let Some(_input) = key.strip_prefix("md-native-security-write:") {{
         #[cfg({desktop})]
         return crate::native_core::security::write(_input).to_owned();
         #[cfg(not({desktop}))]
         return String::new();
     }} else if let Some(_input) = key.strip_prefix("md-native-settings-grant:") {{
         #[cfg({desktop})]
-        return crate::native_core::settings_grant::command(_input);
+        return crate::native_core::settings_grant::command(_input, false);
         #[cfg(not({desktop}))]
         return String::new();
-""" + anchor)
+"""
+    overlay.literal(ffi, "write native Security settings and verify PIN through the async bridge", anchor,
+                    security_write + anchor,
+                    previous=security_write.replace("command(_input, false)", "command(_input)") + anchor)
     anchor = 'pub const OPTION_MD_LOCAL_SHORTCUTS: &str = "md-local-shortcuts";'
     overlay.literal("libs/base/src/config/keys.rs", "name the existing Security option keys", anchor,
                     anchor + """
@@ -6021,7 +6038,13 @@ def patch_native_core_network(overlay):
         overlay.block(path, name, target, f"{begin}\n{helpers}{end}\n", begin, end)
     anchor = "void changeSocks5Proxy() async {"
     overlay.literal(socks, "keep the Flutter SOCKS editor available with the active writer", anchor,
-                    "void changeSocks5Proxy({Future<String> Function(String, String, String)? saveProxy}) async {")
+                    "void changeSocks5Proxy({Future<String> Function(String, String, String)? saveProxy,\n"
+                    "    List<String>? initialSocks}) async {",
+                    previous="void changeSocks5Proxy({Future<String> Function(String, String, String)? saveProxy}) async {")
+    anchor = "void changeSocks5Proxy({Future<String> Function(String, String, String)? saveProxy,\n"
+    anchor += "    List<String>? initialSocks}) async {\n  var socks = "
+    overlay.literal(socks, "use the authorized proxy read for the Flutter fallback", anchor + "await bind.mainGetSocks();",
+                    anchor + "initialSocks ?? await bind.mainGetSocks();")
     anchor = "      if (proxy.isNotEmpty) {\n        String domainPort = proxy;"
     overlay.literal(socks, "validate and save SOCKS through the selected producer", anchor,
                     """      if (saveProxy != null) {
@@ -6044,6 +6067,11 @@ def patch_native_core_network(overlay):
          "        if (mayCommit != null && !await mayCommit()) return;"),
         ("  Future<void> save(MdServerConfig config) => _run(() async {",
          "  Future<void> save(MdServerConfig config, {Future<bool> Function()? mayCommit}) => _run(() async {"),
+        ("  Future<void> setRelay({String? address, String? key}) =>",
+         "  Future<void> setRelay({String? address, String? key, Future<bool> Function()? mayCommit}) =>"),
+        ("        await _applyRelay(fields);\n        await _storePending(scope, _pending(scope)..addAll(fields.keys));",
+         "        if (mayCommit != null && !await mayCommit()) return;\n"
+         "        await _applyRelay(fields);\n        await _storePending(scope, _pending(scope)..addAll(fields.keys));"),
         ("      await _pollRelay();\n      final snapshot = await api.fetch",
          "      if (mayCommit != null && !await mayCommit()) return;\n"
          "      await _pollRelay();\n      final snapshot = await api.fetch"),
@@ -6051,13 +6079,20 @@ def patch_native_core_network(overlay):
          "            await _offerUpload(api) &&\n"
          "            (mayCommit == null || await mayCommit())) {"),
         ("      if (!await api.isActive()) return;\n      await config.apply(current, changeApi: changeApi);",
-         "      if (mayCommit != null && !await mayCommit()) return;\n"
-         "      if (!await api.isActive()) return;\n      await config.apply(current, changeApi: changeApi);"),
+         "      if (!await api.isActive() || (mayCommit != null && !await mayCommit())) return;\n"
+         "      await config.apply(current, changeApi: changeApi);"),
         ("        if ((apiChanged && !changeApi) || !await api.isActive()) return;",
          "        if ((apiChanged && !changeApi) || (mayCommit != null && !await mayCommit()) ||\n"
          "            !await api.isActive()) {\n"
          "          return;\n"
          "        }"),
+        ("        await setRelay(address: config.relayServer, key: config.relayKey);\n"
+         "        if (!await api.isActive()) return;",
+         "        await setRelay(address: config.relayServer, key: config.relayKey, mayCommit: mayCommit);\n"
+         "        if (!await api.isActive() || (mayCommit != null && !await mayCommit())) return;"),
+        ("        await config.apply(current, changeApi: changeApi);\n        await _readLocal();",
+         "        if (mayCommit != null && !await mayCommit()) return;\n"
+         "        await config.apply(current, changeApi: changeApi);\n        await _readLocal();"),
     ):
         overlay.literal(server, "recheck native Network authorization around existing server actions", anchor, replacement)
 
@@ -6066,8 +6101,9 @@ def patch_native_core_network(overlay):
         overlay.literal(tailnet, "gate configured Tailscale actions through native Settings", anchor,
                         f"  Future<void> {method}(BuildContext context, {{Future<bool> Function()? mayCommit}}) async {{"
                         + ("\n    if (mayCommit != null && !await mayCommit()) return;"
-                           if method in ("loginWeb", "loginVault") else ""))
+                           if method == "loginVault" else ""))
     for anchor in (
+        "        _apply(await _call('login', {'key': ''}));",
         "      await launchUrl(uri, mode: LaunchMode.externalApplication);",
         "    final status =\n        await _busy(context, () => _call('login', ",
         "    final status = await _busy(context, () => _call('logout'));",
@@ -6797,13 +6833,20 @@ def patch_native_core_sync_commands(overlay):
     }}
     #[cfg({desktop})]
     if let Some(input) = key.strip_prefix("md-native-settings-grant:") {{
-        return SyncReturn(crate::native_core::settings_grant::command(input));
+        return SyncReturn(crate::native_core::settings_grant::command(input, true));
     }}
 """
     network = f"""    #[cfg({desktop})]
     if let Some(input) = key.strip_prefix("md-native-network:") {{
         return SyncReturn(crate::native_core::network::snapshot(input));
     }}
+"""
+    async_only = """    if key.starts_with("md-native-keyboard-write:")
+        || key.starts_with("md-native-security-write:")
+        || key.starts_with("md-native-network-command:")
+    {
+        return SyncReturn(String::new());
+    }
 """
     profile = f"""    #[cfg({desktop})]
     if key == "md-native-profile-available" {{
@@ -6815,10 +6858,12 @@ def patch_native_core_sync_commands(overlay):
     }}
 """
     overlay.literal("src/flutter_ffi.rs", "read native Settings and profile scope",
-                    anchor, general + keyboard + security + network + profile + anchor,
+                    anchor, general + keyboard + security + network + async_only + profile + anchor,
                     previous=(general + anchor, profile + anchor, general + profile + anchor,
                               general + keyboard + profile + anchor,
-                              general + keyboard + security + profile + anchor))
+                              general + keyboard + security + profile + anchor,
+                              general + keyboard + security.replace("command(input, true)", "command(input)")
+                              + network + profile + anchor))
 
 
 def patch_wallpaper(overlay):
