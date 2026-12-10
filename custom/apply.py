@@ -6485,6 +6485,20 @@ def patch_native_device_metadata(overlay):
         _started &&
         (scope == null || scope == MdNativeDeviceServices.scope) &&
 """)
+    anchor = "          apiServer: server, username: username, headers: headers);"
+    overlay.literal(devices, "Bind account device specs to the same publication scope", anchor,
+                    """          apiServer: server,
+          username: username,
+          headers: headers,
+          isCurrent: scope == null ? null : isCurrentSession);""")
+    account_devices = f"{directory}/account_devices.dart"
+    anchor = "  required Map<String, String> headers,\n"
+    overlay.literal(account_devices, "Accept a guard for account device specs publication", anchor,
+                    anchor + "  bool Function()? isCurrent,\n")
+    for anchor in ("    final response = await http.get(", "      mdAccountDeviceSpecs = Map.unmodifiable(specs);"):
+        indent = anchor[:len(anchor) - len(anchor.lstrip())]
+        overlay.literal(account_devices, "Discard obsolete account device specs", anchor,
+                        indent + "if (isCurrent?.call() == false) return const {};\n" + anchor)
     anchor = "  Future<void> _applyRename(String id, String newName) async {\n    if (id.isEmpty) return;\n"
     overlay.literal(actions, "Capture API scope before the asynchronous alias write", anchor,
                     anchor + """    final scope = MdNativeDeviceServices.enabled
@@ -6575,6 +6589,25 @@ def patch_native_device_wallpaper(overlay):
     overlay.literal(file, "Guard wallpaper render and disk writes against scope changes", anchor,
                     "      identical(_session, session) && _token() == session.token && session.scopeCurrent;")
 
+    card = "flutter/lib/mydesk/remote/connecting_card.dart"
+    anchor = "import '../i18n/i18n.dart';\n"
+    overlay.literal(card, "Import the session wallpaper scope", anchor,
+                    anchor + "import '../sync/native_device_services.dart';\n")
+    anchor = """    if (_shared.containsKey(id)) {
+      final bytes = _shared[id];"""
+    overlay.literal(card, "Scope the connecting card's wallpaper cache", anchor,
+                    """    final origin = MdNativeDeviceServices.enabled
+        ? MdNativeDeviceServices.scope
+        : null;
+    if (origin == '') return;
+    final cacheKey = origin == null ? id : '$origin:$id';
+    if (_shared.containsKey(cacheKey)) {
+      final bytes = _shared[cacheKey];""")
+    anchor = "      _shared[id] = bytes;"
+    overlay.literal(card, "Recheck wallpaper scope before showing the image", anchor,
+                    """      if (origin != null && origin != MdNativeDeviceServices.scope) return;
+      _shared[cacheKey] = bytes;""")
+
 
 def patch_native_remote_sessions(overlay):
     file = "flutter/lib/mydesk/remote_sessions/remote_sessions.dart"
@@ -6654,6 +6687,22 @@ def patch_native_power_wake(overlay):
     return _requestNativePower(deviceId, action);
   }
 """)
+    sheets = f"{directory}/widgets/device_sheets.dart"
+    anchor = "import '../devices/device_info_sync.dart';\n"
+    overlay.literal(sheets, "Import the scope for power confirmation", anchor,
+                    anchor + "import '../sync/native_device_services.dart';\n")
+    anchor = "  final restart = action == MdPowerAction.restart;\n"
+    overlay.literal(sheets, "Capture the account before power confirmation", anchor,
+                    """  final origin = MdNativeDeviceServices.enabled
+      ? MdNativeDeviceServices.scope
+      : null;
+""" + anchor)
+    anchor = "  if (!ok) return;\n  _powerPending.add(p.id);"
+    overlay.literal(sheets, "Discard a power confirmation for an obsolete account", anchor,
+                    """  if (!ok || (origin != null && origin != MdNativeDeviceServices.scope)) {
+    return;
+  }
+  _powerPending.add(p.id);""")
     anchor = "  _WakeSession(this.user, this.token, this.server, this.deviceId);"
     overlay.literal(wake, "Record the API and account for native wake work", anchor,
                     """  _WakeSession(this.user, this.token, this.server, this.deviceId,
@@ -6695,6 +6744,26 @@ def patch_native_power_wake(overlay):
                     """    final scope = nativeScope;
     if (scope != null) return _requestNative(scope, path, query, body, unregister, timeout);
 """ + anchor)
+    anchor = "    final attempt = _WakeAttempt();\n"
+    overlay.literal(wake, "Capture the account before trying local wake", anchor,
+                    """    final origin = MdNativeDeviceServices.enabled
+        ? MdNativeDeviceServices.scope
+        : null;
+    bool scopeCurrent() => origin == null || origin == MdNativeDeviceServices.scope;
+""" + anchor)
+    anchor = "        session = await _WakeSession.load();\n        if (session?.authenticated != true) session = null;"
+    overlay.literal(wake, "Keep local wake from submitting a job to a different account", anchor,
+                    """        if (scopeCurrent()) {
+          session = await _WakeSession.load();
+          if (session?.authenticated != true) session = null;
+        }
+        if (!scopeCurrent()) {
+          if (!local) {
+            publish(MdWakeState.failed, MdWakeFailure.notLoggedIn);
+            return;
+          }
+          session = null;
+        }""")
 
 
 def patch_native_device_commands(overlay):

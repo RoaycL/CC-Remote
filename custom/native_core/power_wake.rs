@@ -1,12 +1,11 @@
 use super::device_http::{self, Scope};
-use crate::md_wake::RequestError;
 use base::config::keys::OPTION_MD_WAKE_ACCOUNT;
 use hbb_common::{
     config::LocalConfig,
     sha2::{Digest, Sha256},
     tokio::{self, sync::oneshot, time},
 };
-use reqwest::{redirect::Policy, Client, Method};
+use reqwest::{header::RETRY_AFTER, redirect::Policy, Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -259,7 +258,7 @@ async fn wake(scope: &Scope, client: &Client, op: &Operation, timeout: Duration)
         Operation::SubmitWake { .. } | Operation::AgentResult { .. } => Method::POST,
         _ => Method::GET,
     };
-    let mut request = match op {
+    let request = match op {
         Operation::NetworkIndex => client.request(method, scope.url(&["devices", "network"])?),
         Operation::Availability => client.request(method, scope.url(&["wake", "availability"])?),
         Operation::NetworkReport { id, body }
@@ -291,38 +290,52 @@ async fn wake(scope: &Scope, client: &Client, op: &Operation, timeout: Duration)
         }
         _ => return None,
     };
-    request = request.bearer_auth(&scope.token).timeout(timeout);
-    let response = crate::md_wake::send_request(request).await;
+    let response = request
+        .bearer_auth(&scope.token)
+        .timeout(timeout)
+        .send()
+        .await
+        .ok()?;
     if !unregister && !wake_binding_current(scope) {
         return Some(wake_status(401, None, None, None));
     }
-    match response {
-        Ok(response) => {
-            let response = device_http::read_response(response, MAX_REPLY).await?;
-            if !unregister && !wake_binding_current(scope) {
-                return Some(wake_status(401, None, None, None));
-            }
+    match response.status().as_u16() {
+        200 => {
             let body = if unregister {
                 json!({})
             } else {
+                let response = device_http::read_response(response, MAX_REPLY).await?;
+                if !wake_binding_current(scope) {
+                    return Some(wake_status(401, None, None, None));
+                }
                 response.json()?
             };
             body.is_object()
                 .then(|| wake_status(200, Some(body), None, None))
         }
-        Err(RequestError::Status(status)) => Some(wake_status(
-            status.as_u16(),
+        429 => {
+            let retry_after = response.headers().get(RETRY_AFTER).cloned();
+            let body = device_http::read_response(response, MAX_REPLY)
+                .await
+                .and_then(|response| response.json());
+            if !unregister && !wake_binding_current(scope) {
+                return Some(wake_status(401, None, None, None));
+            }
+            let (code, retry_after) =
+                crate::md_wake::rate_limit(retry_after.as_ref(), body.as_ref());
+            Some(wake_status(
+                429,
+                None,
+                Some(retry_after.as_secs()),
+                Some(code),
+            ))
+        }
+        status => Some(wake_status(
+            status,
             None,
             None,
-            (status.as_u16() == 409).then_some("limit_exceeded"),
+            (status == 409).then_some("limit_exceeded"),
         )),
-        Err(RequestError::Limited { code, retry_after }) => Some(wake_status(
-            429,
-            None,
-            Some(retry_after.as_secs()),
-            Some(code),
-        )),
-        Err(_) => None,
     }
 }
 
@@ -347,12 +360,18 @@ mod tests {
             assert_eq!(json!(power_status(&case["body"])), case["dart"]);
         }
         for case in fixtures["wake"].as_array().unwrap() {
-            let result = wake_status(
-                case["status"].as_u64().unwrap() as u16,
-                case.get("body").cloned(),
-                case["retry"].as_u64(),
-                case["code"].as_str(),
-            );
+            let status = case["status"].as_u64().unwrap() as u16;
+            let (retry_after, code) = if status == 429 {
+                let header = case["retryHeader"]
+                    .as_str()
+                    .map(|value| reqwest::header::HeaderValue::from_str(value).unwrap());
+                let (code, retry) =
+                    crate::md_wake::rate_limit(header.as_ref(), case.get("limitBody"));
+                (Some(retry.as_secs()), Some(code))
+            } else {
+                (None, case["code"].as_str())
+            };
+            let result = wake_status(status, case.get("body").cloned(), retry_after, code);
             assert_eq!(result, case["dart"]);
         }
     }

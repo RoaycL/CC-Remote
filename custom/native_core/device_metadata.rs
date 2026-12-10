@@ -124,7 +124,7 @@ impl Metadata {
                 self.name_readback = true;
                 let response =
                     request(scope, Method::PUT, &["device-names", &id], Some(body)).await?;
-                if (400..500).contains(&response.status) {
+                if (400..500).contains(&response.status) && response.status != 408 {
                     self.name_readback = false;
                 }
                 let body = ok_object(&response)?;
@@ -202,6 +202,7 @@ impl Metadata {
                     details = Some(rows);
                 }
                 if self.info_publication.as_ref() != Some(&publication) {
+                    self.info_readback = true;
                     let response = request(
                         scope,
                         Method::PUT,
@@ -212,10 +213,15 @@ impl Metadata {
                     match response {
                         Some(response) if ok_object(&response).is_some() => {
                             self.info_publication = Some(publication);
+                            self.info_readback = false;
                             details = None;
                         }
-                        Some(response) if (400..500).contains(&response.status) => {}
-                        _ => self.info_readback = true,
+                        Some(response)
+                            if (400..500).contains(&response.status) && response.status != 408 =>
+                        {
+                            self.info_readback = false;
+                        }
+                        _ => {}
                     }
                 }
             }

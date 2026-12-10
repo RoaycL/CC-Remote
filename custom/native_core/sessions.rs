@@ -8,7 +8,7 @@ use hbb_common::{
     },
 };
 use reqwest::header::{ETAG, IF_NONE_MATCH};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -21,6 +21,7 @@ const STATUS_EVENT: &str = "md-native-remote-sessions-watch";
 const INTERVAL: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(8);
 const WATCH_TIMEOUT: Duration = Duration::from_secs(15);
+const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(17);
 const WATCH_FLOOR: Duration = Duration::from_millis(250);
 const MAX_REPLY: usize = 4 * 1024 * 1024;
 static WRITER: Semaphore = Semaphore::const_new(1);
@@ -153,8 +154,7 @@ impl Index {
     }
 }
 
-#[derive(Deserialize)]
-#[allow(dead_code)] // Check exactly the fields the Dart session producer reads.
+#[derive(Deserialize, Serialize)]
 struct SessionRow {
     id: String,
     controller_id: String,
@@ -167,9 +167,13 @@ struct SessionRow {
 }
 
 fn validated_index(response: &Response) -> Option<Value> {
-    let value = response.json()?;
-    serde_json::from_value::<BTreeMap<String, Vec<SessionRow>>>(value.clone()).ok()?;
-    Some(value)
+    let rows: BTreeMap<String, Vec<SessionRow>> = serde_json::from_slice(&response.body).ok()?;
+    // Dart's DateTime accepts timestamps within 100 million days of the epoch.
+    let valid = rows
+        .values()
+        .flatten()
+        .all(|row| (-8_640_000_000_000..=8_640_000_000_000).contains(&row.started_at));
+    valid.then(|| json!(rows))
 }
 
 #[derive(Deserialize)]
@@ -197,13 +201,16 @@ pub(crate) fn submit(id: u64, raw: &str) {
         return;
     };
     runtime.spawn(async move {
-        let ok = disconnect(&action).await;
+        let ok = time::timeout(DISCONNECT_TIMEOUT, disconnect(&action))
+            .await
+            .ok()
+            .flatten();
         device_http::publish(EVENT, id, &action.scope, ok.map(Value::Bool));
     });
 }
 
 async fn disconnect(action: &Action) -> Option<bool> {
-    let _writer = WRITER.try_acquire().ok()?;
+    let _writer = WRITER.acquire().await.ok()?;
     let scope = Scope::read().filter(|scope| scope.stamp() == action.scope)?;
     let client = device_http::no_redirects()?;
     let url = scope.url(&["devices", &action.id, "disconnect"])?;
@@ -214,6 +221,7 @@ async fn disconnect(action: &Action) -> Option<bool> {
             return None;
         }
     }
+    *NEEDS_READBACK.lock().unwrap() = Some(action.scope.clone());
     let result = device_http::exchange(
         &scope,
         client
@@ -223,10 +231,12 @@ async fn disconnect(action: &Action) -> Option<bool> {
         MAX_REPLY,
     )
     .await;
-    let uncertain = result
+    if result
         .as_ref()
-        .map_or(true, |response| response.status >= 500);
-    *NEEDS_READBACK.lock().unwrap() = uncertain.then(|| action.scope.clone());
+        .is_some_and(|response| response.status < 500 && response.status != 408)
+    {
+        *NEEDS_READBACK.lock().unwrap() = None;
+    }
     result.map(|response| response.status == 202)
 }
 

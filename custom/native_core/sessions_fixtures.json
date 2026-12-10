@@ -2,6 +2,7 @@
   "watch": [
     {"status":200,"body":{"fixture":[{"id":"session","controller_id":"controller","controller_name":"Fixture Mac","platform":"Mac OS","type":"remote","started_at":1730000000,"same_account":true}]},"etag":"\"a\"","watch":true,"elapsed":50,"dart":[{"fixture":[{"id":"session","controller_id":"controller","controller_name":"Fixture Mac","platform":"Mac OS","type":"remote","started_at":1730000000,"same_account":true}]},"\"a\"",200]},
     {"status":304,"etag":"\"a\"","watch":true,"elapsed":9000,"dart":[null,"\"a\"",0]},
+    {"status":200,"body":{"fixture":[{"id":"session","controller_id":"controller","controller_name":"Fixture Mac","platform":"Mac OS","type":"remote","started_at":8640000000001,"same_account":true}]},"etag":"\"bad\"","watch":true,"dart":[null,"\"a\"",5000]},
     {"status":503,"dart":[null,"\"a\"",5000]},
     {"status":401,"dart":[{},null,5000]},
     {"status":200,"body":{},"dart":[{},null,5000]}

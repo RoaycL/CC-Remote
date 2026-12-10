@@ -5,7 +5,7 @@ use hbb_common::{
     tokio::{self, sync::watch, time},
     toml,
 };
-use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
+use reqwest::{header, Client, RequestBuilder, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -901,7 +901,7 @@ async fn host() {
 }
 
 #[derive(Debug)]
-pub(crate) enum RequestError {
+enum RequestError {
     Status(StatusCode),
     Limited {
         code: &'static str,
@@ -926,37 +926,39 @@ async fn blocking<T: Send + 'static>(
 }
 
 async fn request(config: &AgentConfig, builder: RequestBuilder) -> Result<Response, RequestError> {
-    send_request(builder.bearer_auth(&config.token)).await
-}
-
-pub(crate) async fn send_request(builder: RequestBuilder) -> Result<Response, RequestError> {
-    let response = builder.send().await.map_err(|_| RequestError::Transport)?;
+    let response = builder
+        .bearer_auth(&config.token)
+        .send()
+        .await
+        .map_err(|_| RequestError::Transport)?;
     let status = response.status();
     if status == StatusCode::TOO_MANY_REQUESTS {
-        let retry_after = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<u32>().ok())
-            .map(|seconds| Duration::from_secs(seconds.into()))
-            .unwrap_or_default();
+        let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
         let body = response.json::<Value>().await.ok();
-        let code = if body
-            .as_ref()
-            .and_then(|body| body.get("error"))
-            .and_then(Value::as_str)
-            == Some("too_many_polls")
-        {
-            "too_many_polls"
-        } else {
-            "rate_limited"
-        };
+        let (code, retry_after) = rate_limit(retry_after.as_ref(), body.as_ref());
         return Err(RequestError::Limited { code, retry_after });
     }
     if status != StatusCode::OK {
         return Err(RequestError::Status(status));
     }
     Ok(response)
+}
+
+pub(crate) fn rate_limit(
+    retry_after: Option<&header::HeaderValue>,
+    body: Option<&Value>,
+) -> (&'static str, Duration) {
+    let retry_after = retry_after
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .map(|seconds| Duration::from_secs(seconds.into()))
+        .unwrap_or_default();
+    let code = if body.and_then(|body| body["error"].as_str()) == Some("too_many_polls") {
+        "too_many_polls"
+    } else {
+        "rate_limited"
+    };
+    (code, retry_after)
 }
 
 fn next_backoff(delay: Duration) -> Duration {

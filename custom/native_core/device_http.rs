@@ -130,7 +130,10 @@ fn server(api: &str) -> Option<Url> {
     };
     let authority = api.split_once("://")?.1.split('/').next()?;
     (url.host_str() != Some("admin.rustdesk.com")
+        && !authority.is_empty()
         && !authority.contains('@')
+        && url.username().is_empty()
+        && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none()
         && (url.scheme() == "https" || (url.scheme() == "http" && local)))
@@ -241,6 +244,7 @@ mod tests {
         for api in [
             "http://example.test",
             "https://@example.test",
+            "https:///example.test",
             "https://admin.rustdesk.com",
             "https://example.test/?argument=1",
             "https://example.test/#fragment",
