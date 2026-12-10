@@ -1,0 +1,39 @@
+{
+  "legacy": [
+    {
+      "body": "null",
+      "expected": {"clear": true, "initialized": false}
+    },
+    {
+      "body": "",
+      "expected": {"initialized": false}
+    },
+    {
+      "body": "{\"licensed_devices\":2,\"data\":\"{\\\"tags\\\":[\\\"first\\\"],\\\"peers\\\":[{\\\"id\\\":\\\"fixture-a\\\",\\\"alias\\\":\\\"Desk\\\"}],\\\"tag_colors\\\":\\\"{\\\\\\\"first\\\\\\\":12}\\\"}\"}",
+      "expected": {
+        "initialized": true,
+        "limit": 2,
+        "book": {"tags": ["first"], "peers": [{"id": "fixture-a", "alias": "Desk"}], "tag_colors": "{\"first\":12}"}
+      }
+    }
+  ],
+  "partial": {
+    "pages": [
+      {"status": 200, "body": {"total": 201, "data": [{"id": "fixture-a", "alias": "Old"}, {"id": "fixture-b"}]}},
+      {"status": 200, "body": {"total": 201, "data": [{"id": "fixture-a", "alias": "Desk"}, {"id": "fixture-c"}]}},
+      {"status": 403, "body": {"error": "Unavailable"}}
+    ],
+    "expected": [{"id": "fixture-a", "alias": "Desk"}, {"id": "fixture-b"}, {"id": "fixture-c"}]
+  },
+  "writes": [
+    {"action": "legacy", "book": "legacy", "method": "POST", "path": "ab", "body": {"tags": ["first"], "peers": [{"id": "fixture-a", "alias": "Desk"}], "tag_colors": "{\"first\":12}"}, "expected": {"data": "{\"tags\":[\"first\"],\"peers\":[{\"id\":\"fixture-a\",\"alias\":\"Desk\"}],\"tag_colors\":\"{\\\"first\\\":12}\"}"}},
+    {"action": "addPeer", "book": "personal", "method": "POST", "path": "ab/peer/add", "body": {"id": "fixture-a", "hash": "fixture-hash", "password": "fixture-code", "alias": "Desk"}, "expected": {"id": "fixture-a", "hash": "fixture-hash", "alias": "Desk"}},
+    {"action": "addPeer", "book": "shared", "method": "POST", "path": "ab/peer/add", "body": {"id": "fixture-a", "hash": "fixture-hash", "password": "fixture-code"}, "expected": {"id": "fixture-a", "password": "fixture-code"}},
+    {"action": "updatePeer", "book": "personal", "method": "PUT", "path": "ab/peer/update", "body": {"id": "fixture-a", "alias": ""}, "expected": {"id": "fixture-a", "alias": ""}},
+    {"action": "deletePeers", "book": "shared", "method": "DELETE", "path": "ab/peer", "body": ["fixture-a", "fixture-b"], "expected": ["fixture-a", "fixture-b"]},
+    {"action": "addTag", "book": "shared", "method": "POST", "path": "ab/tag/add", "body": {"name": "first", "color": 12}, "expected": {"name": "first", "color": 12}},
+    {"action": "renameTag", "book": "shared", "method": "PUT", "path": "ab/tag/rename", "body": {"old": "first", "new": "second"}, "expected": {"old": "first", "new": "second"}},
+    {"action": "updateTag", "book": "shared", "method": "PUT", "path": "ab/tag/update", "body": {"name": "second", "color": 33}, "expected": {"name": "second", "color": 33}},
+    {"action": "deleteTags", "book": "shared", "method": "DELETE", "path": "ab/tag", "body": ["second"], "expected": ["second"]}
+  ]
+}

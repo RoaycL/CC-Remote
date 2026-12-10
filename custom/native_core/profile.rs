@@ -79,37 +79,57 @@ impl Reply {
     }
 }
 
-struct Scope {
-    api: String,
-    token: String,
+pub(super) struct Scope {
+    pub(super) api: String,
+    pub(super) token: String,
     cache: String,
-    name: String,
+    pub(super) name: String,
 }
 
 impl Scope {
-    fn read() -> Option<Self> {
+    pub(super) fn read() -> Option<Self> {
         if config::is_disable_account() {
             return None;
         }
         crate::ui_interface::with_profile_api(|api| {
-            let [enabled, token, cache] = LocalConfig::option_values(CACHE_KEYS);
-            if enabled != "Y" || token.is_empty() {
-                return None;
+            Self::from_options(api, LocalConfig::option_values(CACHE_KEYS))
+        })
+    }
+
+    fn from_options(api: String, [enabled, token, cache]: [String; 3]) -> Option<Self> {
+        if enabled != "Y" || token.is_empty() {
+            return None;
+        }
+        let name = serde_json::from_str::<CachedName>(&cache)
+            .ok()
+            .and_then(|cached| cached.name)
+            .unwrap_or_default();
+        Some(Self {
+            api,
+            token,
+            cache,
+            name,
+        })
+    }
+
+    pub(super) fn store_cache(
+        stamp: &str,
+        store: impl FnOnce(&Self) -> hbb_common::ResultType<()>,
+    ) -> hbb_common::ResultType<()> {
+        crate::ui_interface::with_profile_api(|api| {
+            if config::is_disable_account() {
+                return Ok(());
             }
-            let name = serde_json::from_str::<CachedName>(&cache)
-                .ok()
-                .and_then(|cached| cached.name)
-                .unwrap_or_default();
-            Some(Self {
-                api,
-                token,
-                cache,
-                name,
+            LocalConfig::with_option_values(CACHE_KEYS, |options| {
+                match Self::from_options(api, options).filter(|scope| scope.stamp() == stamp) {
+                    Some(scope) => store(&scope),
+                    None => Ok(()),
+                }
             })
         })
     }
 
-    fn stamp(&self) -> String {
+    pub(super) fn stamp(&self) -> String {
         let mut digest = Sha256::new();
         for part in [&self.api, &self.token, &self.name] {
             digest.update(part.len().to_le_bytes());
@@ -118,13 +138,17 @@ impl Scope {
         format!("{:x}", digest.finalize())
     }
 
-    fn is_current(&self, match_cache: bool) -> bool {
+    pub(super) fn is_current(&self, match_cache: bool) -> bool {
         Self::read().is_some_and(|current| {
             current.api == self.api
                 && current.token == self.token
                 && current.name == self.name
                 && (!match_cache || current.cache == self.cache)
         })
+    }
+
+    pub(super) async fn expire(&mut self) -> bool {
+        self.store(None).await.is_ok()
     }
 
     async fn store(&mut self, profile: Option<Profile>) -> Result<(), Outcome> {

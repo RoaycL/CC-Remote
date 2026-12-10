@@ -91,7 +91,7 @@ struct Request {
   const char* op;
   const char* expected_op;
   MdJsonValue payload;
-  bool page_context = false;
+  bool large_context = false;
 };
 
 using ReceiveReply = std::function<void(MdJsonValue)>;
@@ -200,10 +200,10 @@ class Connection {
     input += ",\"payload\":";
     MdJsonStringifyInto(request.payload, &input);
     input.push_back('}');
-    if (input.size() > (request.page_context ? kPageInputLimit : kJsonLimit)) {
+    if (input.size() > (request.large_context ? kPageInputLimit : kJsonLimit)) {
       return {};
     }
-    reply_->limit = request.page_context ? kPageReplyLimit : kJsonLimit;
+    reply_->limit = request.large_context ? kPageReplyLimit : kJsonLimit;
     reply_->invalid = false;
     reply_->bytes.clear();
     const int32_t status = event_(reply_->handle,
@@ -553,8 +553,10 @@ class NativeCore {
     if (surface.revision == revision) return;
     surface.revision = revision;
     surface.snapshot.Clear();
+    const bool large_context = (spec.page && index != kAssistPage) ||
+                               (index == kDevices && payload->GetBool("signedIn"));
     Request request{revision, spec.context_op, "snapshot", *payload,
-                    spec.page && index != kAssistPage};
+                    large_context};
     if (index == kAssist) request.payload.object_val.erase("revision");
     const bool sent = Send(
         std::move(request), [this, index, revision](MdJsonValue snapshot) {

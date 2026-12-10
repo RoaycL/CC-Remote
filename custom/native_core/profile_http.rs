@@ -18,7 +18,11 @@ use url::Url;
 
 const MAX_REPLY: usize = 512 * 1024;
 
-fn client(tls: TlsType, allow_invalid_cert: bool, proxy: Option<&Socks5Server>) -> Option<Client> {
+pub(super) fn client(
+    tls: TlsType,
+    allow_invalid_cert: bool,
+    proxy: Option<&Socks5Server>,
+) -> Option<Client> {
     let mut builder = Client::builder().no_proxy().redirect(Policy::none());
     builder = match tls {
         TlsType::Plain => builder,

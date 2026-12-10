@@ -13,8 +13,14 @@ pub(super) const MAX_REPLY: usize = 1024 * 1024;
 pub(super) struct Context {
     self_id: String,
     self_peer: Option<Peer>,
+    #[serde(default)]
+    signed_in: bool,
+    #[serde(default)]
+    address_book: Vec<Peer>,
     favorites: Vec<Peer>,
     recent: Vec<Peer>,
+    #[serde(default)]
+    account: Vec<Peer>,
     #[serde(rename = "swiftUI")]
     swift_ui: bool,
     tip_dismissed: bool,
@@ -81,15 +87,25 @@ pub(super) enum Action {
 pub(super) struct Page(pub(super) Value);
 
 impl Context {
+    fn is_self(&self, id: &str) -> bool {
+        if self.signed_in {
+            id == self.self_id
+        } else {
+            is_this_device(id, &self.self_id)
+        }
+    }
+
     pub(super) fn project(&self) -> Result<Page, Status> {
         let mut seen = HashSet::new();
+        let favorite_ids: HashSet<_> = self.favorites.iter().map(|p| &p.id).collect();
         let mut peers: Vec<_> = self
-            .favorites
+            .address_book
             .iter()
-            .map(|peer| (peer, true))
-            .chain(self.recent.iter().map(|peer| (peer, false)))
-            .filter(|(peer, _)| {
-                let id = if is_this_device(&peer.id, &self.self_id) {
+            .chain(&self.favorites)
+            .chain(&self.recent)
+            .chain(&self.account)
+            .filter(|peer| {
+                let id = if self.is_self(&peer.id) {
                     &self.self_id
                 } else {
                     &peer.id
@@ -98,21 +114,20 @@ impl Context {
             })
             .collect();
         if !self.self_id.is_empty() {
-            if let Some(i) = peers
-                .iter()
-                .position(|(peer, _)| is_this_device(&peer.id, &self.self_id))
-            {
+            if let Some(i) = peers.iter().position(|peer| self.is_self(&peer.id)) {
                 peers[..=i].rotate_right(1);
             } else if let Some(peer) = self.self_peer.as_ref().filter(|p| p.id == self.self_id) {
-                peers.insert(0, (peer, false));
+                peers.insert(0, peer);
             }
         }
-        peers.sort_by_key(|(peer, _)| !peer.online);
+        if !self.signed_in {
+            peers.sort_by_key(|peer| !peer.online);
+        }
 
         let (mut computers, mut mobiles) = (Vec::new(), Vec::new());
         let mut remaining = MAX_REPLY;
-        for (peer, favorite) in peers {
-            let row = self.row(peer, favorite);
+        for peer in peers {
+            let row = self.row(peer, favorite_ids.contains(&peer.id));
             // Shared labels are copied into every row, so the input cap alone cannot bound this.
             remaining = remaining
                 .checked_sub(row.to_string().len())
@@ -145,7 +160,9 @@ impl Context {
                 json!({"title": labels.tip_title, "body": labels.tip_body, "close": labels.close});
         }
         if self.swift_ui {
-            page["useReportedPresence"] = json!(true);
+            if !self.signed_in {
+                page["useReportedPresence"] = json!(true);
+            }
             page["swiftUI"] = json!({"connect": labels.connect, "online": labels.online, "offline": labels.offline});
         }
         Ok(Page(page))
@@ -153,7 +170,7 @@ impl Context {
 
     fn row(&self, peer: &Peer, favorite: bool) -> Value {
         let labels = &self.labels;
-        let is_self = is_this_device(&peer.id, &self.self_id);
+        let is_self = self.is_self(&peer.id);
         let name = if !peer.alias.is_empty() {
             &peer.alias
         } else if !peer.hostname.is_empty() {
@@ -163,12 +180,15 @@ impl Context {
         };
         let mut row = json!({
             "id": peer.id, "name": name, "symbol": platform_symbol(&peer.platform), "self": is_self,
-            "online": peer.online, "canConnect": !is_self && peer.online, "tooltip": labels.info,
+            "online": self.signed_in || peer.online, "canConnect": !is_self && peer.online, "tooltip": labels.info,
         });
         if is_self {
             row["tag"] = json!(labels.self_tag);
         }
         if self.swift_ui {
+            if self.signed_in {
+                row["useLocalName"] = json!(false);
+            }
             let mut menu = json!({
                 "refresh": labels.refresh, "rename": labels.rename, "info": labels.info,
                 "fav": if favorite { &labels.unfavorite } else { &labels.favorite }, "copy": labels.copy,
@@ -234,7 +254,54 @@ fn is_mobile(platform: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::{Controller, Event, Status};
+    use super::Context;
     use serde_json::{json, Value};
+
+    #[test]
+    fn signed_in_sidebar_and_all_devices_match_the_dart_merge() {
+        let data: Value = serde_json::from_str(include_str!("directory_fixtures.json")).unwrap();
+        let signed_in = &data["signedIn"];
+        let mut inputs = fixture(true);
+        inputs["signedIn"] = json!(true);
+        inputs["selfId"] = json!("self");
+        for key in ["addressBook", "favorites", "recent", "account"] {
+            inputs[key] = signed_in[key].clone();
+        }
+        let context: Context = serde_json::from_value(inputs.clone()).unwrap();
+        let page = context.project().ok().unwrap().0;
+        let computer = &page["groups"][0]["rows"];
+        let ids = |rows: &Value| {
+            json!(rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| &row["id"])
+                .collect::<Vec<_>>())
+        };
+        assert_eq!(ids(computer), signed_in["expectedComputerRows"]);
+        assert_eq!(
+            ids(&page["groups"][1]["rows"]),
+            signed_in["expectedMobileRows"]
+        );
+        assert_eq!(computer[1]["name"], "Book alias");
+        assert_eq!(computer[1]["online"], true);
+        assert_eq!(computer[1]["canConnect"], false);
+        assert_eq!(computer[1]["menu"]["fav"], inputs["labels"]["unfavorite"]);
+        assert_eq!(computer[1]["useLocalName"], false);
+        assert_eq!(computer[0]["self"], true);
+        for (key, value) in [
+            ("locale", json!("en")),
+            ("open", json!(true)),
+            ("selected", json!("all")),
+        ] {
+            inputs[key] = value;
+        }
+        let sidebar: crate::native_core::devices::Context = serde_json::from_value(inputs).unwrap();
+        assert_eq!(
+            ids(&sidebar.project().1["items"]),
+            signed_in["expectedSidebar"]
+        );
+    }
 
     const TIP_BODY: &str = "Install CC Remote on your other devices and sign in with the same account, or add devices to Favorites, for quick remote control and file transfer.";
     const EMPTY_HINT: &str = "No devices yet. Devices you've connected to, favorites and address book devices appear here.";

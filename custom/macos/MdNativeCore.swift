@@ -851,13 +851,16 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
 
     func sendDevicesContext(_ payload: [String: Any], revision: Int,
                             receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
+        let signedIn = payload["signedIn"] as? Bool == true
+        let inputLimit = signedIn ? Self.maxPageInputLength : Self.maxJSONLength
+        let replyLimit = signedIn ? Self.maxPageReplyLength : Self.maxJSONLength
         let payload = Payload(values: payload)
-        send(revision: revision, expecting: "snapshot", makeInput: {
+        send(revision: revision, expecting: "snapshot", replyLimit: replyLimit, makeInput: {
             let request: [String: Any] = ["op": "devices_context", "revision": revision,
                                           "payload": payload.values]
             guard JSONSerialization.isValidJSONObject(request),
                   let input = try? JSONSerialization.data(withJSONObject: request),
-                  input.count <= Self.maxJSONLength else { return nil }
+                  input.count <= inputLimit else { return nil }
             return input
         }, receive: receive)
     }
@@ -925,10 +928,11 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         }
     }
 
-    private func send(revision: Int, expecting: String, makeInput: @escaping @Sendable () -> Data?,
+    private func send(revision: Int, expecting: String, replyLimit: Int = maxJSONLength,
+                      makeInput: @escaping @Sendable () -> Data?,
                       receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
         Self.queue.async {
-            let reply = self.request(makeInput)
+            let reply = self.request(makeInput, replyLimit: replyLimit)
             DispatchQueue.main.async {
                 guard let data = reply,
                       let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
