@@ -7080,6 +7080,243 @@ pub fn main_md_tailnet(method: String, args: String) -> String {{
 """ + anchor)
 
 
+def patch_fallback_settings(overlay):
+    page = "flutter/lib/mydesk/settings/settings_page.dart"
+    anchor = "import 'dart:io' show Platform;\n"
+    overlay.literal(page, "async settings refresh", anchor,
+                    "import 'dart:async' show unawaited;\n" + anchor)
+    anchor = "import '../brand.dart';\n"
+    overlay.literal(page, "vault and Tailscale settings imports", anchor,
+                    anchor + "import '../lan/tailnet.dart';\n"
+                    "import '../security/vault.dart';\n")
+    anchor = "  MdServerSettings.instance.reload();\n"
+    overlay.literal(page, "load vault in the fallback settings sheet", anchor + "  await showGeneralDialog(",
+                    anchor + "  unawaited(MdVault.instance.refresh());\n  await showGeneralDialog(")
+    anchor = "    MdServerSettings.instance.reload();\n"
+    overlay.literal(page, "load vault in the fallback settings page", anchor,
+                    anchor + "    unawaited(MdVault.instance.refresh());\n")
+    anchor = "      animation: Listenable.merge(\n          [s, MdServerSettings.instance, MdWakeAgent.instance]),"
+    overlay.literal(page, "refresh vault settings rows on status changes", anchor, """\
+      animation: Listenable.merge([
+        s,
+        MdServerSettings.instance,
+        MdWakeAgent.instance,
+        if (tab == MdSettingsTab.security) MdVault.instance,
+      ]),""")
+    anchor = "    Widget lockedGroup(List<Widget> rows) => guarded(_Group(children: rows));\n"
+    overlay.literal(page, "fallback vault state", anchor,
+                    anchor + "    final vault = MdVault.instance;\n")
+    anchor = "      guarded(_Group(header: tr('被远程协助时允许对方'), children: ["
+    overlay.literal(page, "fallback security vault group", anchor, """\
+      if (vault.state != MdVaultState.unknown &&
+          vault.state != MdVaultState.signedOut)
+        guarded(_vaultSettings(context, vault)),
+""" + anchor)
+    anchor = "    super.initState();\n    _fill();\n"
+    overlay.literal(page, "load Tailscale in the fallback network tab", anchor,
+                    anchor + "    unawaited(MdTailnet.instance.refresh());\n")
+    anchor = "      animation: Listenable.merge([MdSettings.instance, _srv]),"
+    overlay.literal(page, "refresh Tailscale settings rows on status changes", anchor,
+                    "      animation: Listenable.merge(\n"
+                    "          [MdSettings.instance, _srv, MdTailnet.instance, MdVault.instance]),")
+    anchor = "    final builtIn = _srv.usePublicServer;\n"
+    overlay.literal(page, "fallback Tailscale state", anchor,
+                    anchor + "    final tailnet = MdTailnet.instance;\n")
+    blocks = "// --------------------------------------------------------------- building blocks"
+    anchor = "      ),\n    ]);\n  }\n}\n\n" + blocks
+    overlay.literal(page, "fallback network Tailscale group", anchor, """\
+      ),
+      if (tailnet.state != 'unknown' && tailnet.state != 'unavailable')
+        _tailnetSettings(context, tailnet, locked: s.networkLocked),
+    ]);
+  }
+}
+
+Widget _vaultSettings(BuildContext context, MdVault vault) {
+  VoidCallback? run(Future<void> Function(BuildContext) action) =>
+      vault.busy ? null : () => action(context);
+  return _Group(
+    header: tr('端对端加密保险箱'),
+    footer: tr('保存在这里的内容先在本机加密再同步，服务器和其他人都无法读取。新设备需要输入保险箱口令，或由已解锁的设备核对校验码后允许。'),
+    children: switch (vault.state) {
+      MdVaultState.none => [
+          _Row(
+            icon: Icons.lock_outline_rounded,
+            title: tr('保险箱'),
+            desc: tr('这个账号还没有保险箱。'),
+            trailing: _Button(
+                label: tr('创建'), onTap: run(vault.create), primary: true),
+          ),
+        ],
+      MdVaultState.locked || MdVaultState.joining => [
+          _Row(
+            icon: Icons.lock_outline_rounded,
+            title: tr('保险箱'),
+            desc: tr('本机尚未解锁。'),
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              _Button(label: tr('从其他设备取得'), onTap: run(vault.join)),
+              const SizedBox(width: 8),
+              _Button(
+                  label: tr('输入口令解锁'),
+                  onTap: run(vault.unlock),
+                  primary: true),
+            ]),
+          ),
+          _Row(
+            icon: Icons.key_off_rounded,
+            title: tr('忘记口令'),
+            desc: tr('清空后保险箱里的内容无法恢复。'),
+            muted: true,
+            trailing: _Button(label: tr('清空保险箱'), onTap: run(vault.reset)),
+          ),
+        ],
+      MdVaultState.unlocked => [
+          _Row(
+            icon: Icons.lock_open_rounded,
+            title: tr('保险箱'),
+            desc: tr('本机已解锁。'),
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              _Button(label: tr('修改口令'), onTap: run(vault.changePassphrase)),
+              const SizedBox(width: 8),
+              _Button(
+                  label: tr('在本机锁定'), onTap: vault.busy ? null : vault.lock),
+            ]),
+          ),
+          for (final request in vault.requests)
+            _Row(
+              icon: Icons.devices_outlined,
+              title: tr('「{0}」请求使用保险箱', [request.deviceName]),
+              desc: tr('核对对方屏幕上的校验码后再允许。'),
+              trailing: _Button(
+                  label: tr('核对并处理'),
+                  onTap: run((context) => vault.review(context, request)),
+                  primary: true),
+            ),
+        ],
+      MdVaultState.unknown || MdVaultState.signedOut => const [],
+    },
+  );
+}
+
+Widget _tailnetSettings(BuildContext context, MdTailnet tailnet,
+    {required bool locked}) {
+  VoidCallback? run(Future<void> Function(BuildContext) action) =>
+      locked || tailnet.busy ? null : () => action(context);
+  return _Group(
+    header: tr('内置 Tailscale'),
+    footer: tr('没有安装 Tailscale 应用的设备可以用它加入你的 tailnet。两台设备都在同一个 tailnet 时，按 ID 连接会自动经 tailnet 直连，不需要中继。无需管理员权限，不会添加虚拟网卡。'),
+    children: [
+      _Row(
+        icon: Icons.lan_outlined,
+        title: tr('使用内置 Tailscale'),
+        trailing: _Toggle(
+            value: tailnet.enabled,
+            onChanged: locked ? null : tailnet.setEnabled),
+      ),
+      if (tailnet.enabled)
+        switch (tailnet.state) {
+          'running' => _Row(
+              title: tr('已连接'),
+              desc: [
+                if (tailnet.tailnet.isNotEmpty) tailnet.tailnet,
+                if (tailnet.ips.isNotEmpty) tr('本机 {0}', [tailnet.ips.first]),
+                tr('{0} 台设备在线', [tailnet.peersOnline]),
+              ].join(' · '),
+              trailing: _Button(label: tr('退出登录'), onTap: run(tailnet.logout)),
+            ),
+          'needs_login' => _Row(
+              title: tr('尚未登录'),
+              desc: tr('登录你的 Tailscale 账号，把本机加入 tailnet。'),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                if (tailnet.canUseVaultKey) ...[
+                  _Button(
+                      label: tr('使用保险箱里的密钥'), onTap: run(tailnet.loginVault)),
+                  const SizedBox(width: 8),
+                ],
+                _Button(label: tr('使用授权密钥'), onTap: run(tailnet.loginKey)),
+                const SizedBox(width: 8),
+                _Button(
+                    label: tr('网页登录'),
+                    onTap: run(tailnet.loginWeb),
+                    primary: true),
+              ]),
+            ),
+          'error' => _Row(
+              title: tr('启动失败'),
+              desc: tailnet.error,
+              trailing: _Button(label: tr('重试'), onTap: run(tailnet.loginWeb)),
+            ),
+          _ => _Row(title: tr('正在启动…'), muted: true),
+        },
+    ],
+  );
+}
+
+""" + blocks)
+
+    test = "flutter/test/mydesk_settings_model_test.dart"
+    anchor = "import 'package:flutter_hbb/common.dart' show gFFI, initGlobalFFI, isTest;\n"
+    overlay.literal(test, "fallback settings test imports", anchor, """\
+import 'package:flutter/material.dart' show MaterialApp;
+""" + anchor + """\
+import 'package:flutter_hbb/mydesk/lan/tailnet.dart';
+import 'package:flutter_hbb/mydesk/security/vault.dart';
+import 'package:flutter_hbb/mydesk/settings/settings_page.dart';
+""")
+    anchor = "  bool installed = false;\n"
+    overlay.literal(test, "fallback settings test responses", anchor, anchor + """\
+  String vaultStatus = '{"error":"signed_out"}';
+  String tailnetStatus = '{"ok":{"state":"unavailable"}}';
+
+  @override
+  Future<String> mainMdVault(
+          {required String method, required String args, dynamic hint}) async =>
+      vaultStatus;
+
+  @override
+  Future<String> mainMdTailnet(
+          {required String method, required String args, dynamic hint}) async =>
+      tailnetStatus;
+
+  @override
+  Future<bool> mainSupportRemoveWallpaper({dynamic hint}) async => false;
+
+  @override
+  String mainSupportedPrivacyModeImpls({dynamic hint}) => '[]';
+
+""")
+    anchor = "  test('enum choices read and write the upstream option values', () async {"
+    overlay.literal(test, "fallback settings visibility regression", anchor, """\
+  testWidgets('fallback settings show available vault and Tailscale groups',
+      (tester) async {
+    binding.vaultStatus = '{"ok":{"state":"none"}}';
+    binding.tailnetStatus = '{"ok":{"state":"off"}}';
+    await tester.pumpWidget(const MaterialApp(
+        home: MdSettingsPage(initial: MdSettingsTab.security)));
+    await tester.pumpAndSettle();
+    expect(find.text('端对端加密保险箱'), findsOneWidget);
+    expect(find.text('创建'), findsOneWidget);
+
+    await tester.tap(find.text('网络'));
+    await tester.pumpAndSettle();
+    expect(find.text('内置 Tailscale'), findsOneWidget);
+    expect(find.text('使用内置 Tailscale'), findsOneWidget);
+
+    binding.tailnetStatus = '{"ok":{"state":"unavailable"}}';
+    await MdTailnet.instance.refresh();
+    await tester.pump();
+    expect(find.text('内置 Tailscale'), findsNothing);
+
+    binding.vaultStatus = '{"error":"signed_out"}';
+    await MdVault.instance.refresh();
+    await tester.tap(find.text('安全'));
+    await tester.pumpAndSettle();
+    expect(find.text('端对端加密保险箱'), findsNothing);
+  });
+
+""" + anchor)
+
+
 def patch_webrtc_close_drain(overlay):
     """The host ends a session with a CloseReason (「断开所有远控」: 已在同账号的其他
     设备上断开, no retry) and then closes. Over WebRTC the close could beat the
@@ -12469,6 +12706,7 @@ def main():
             patch_macos_swift_bridge(overlay)
             patch_windows_ui_font(overlay)
             patch_windows_native(overlay, brand)
+            patch_fallback_settings(overlay)
             patch_macos_file_transfer_bridge(overlay)
             patch_macos_file_transfer_window(overlay)
             patch_macos_remote_chrome(overlay)

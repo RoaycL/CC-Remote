@@ -147,6 +147,12 @@
     <Import Project="packages\Microsoft.WindowsAppSDK.1.6.250205002\build\native\Microsoft.WindowsAppSDK.targets" Condition="Exists('packages\Microsoft.WindowsAppSDK.1.6.250205002\build\native\Microsoft.WindowsAppSDK.targets')" />
   </ImportGroup>
 
+  <!-- The Flutter executable needs the framework's app-local PRI even though
+       this project builds a DLL. The release job stages this output verbatim. -->
+  <Target Name="StageWinUIResources" AfterTargets="Build">
+    <Exec Command="python &quot;$(MSBuildProjectDirectory)\stage_resources.py&quot; &quot;$(MSBuildProjectDirectory)\packages\Microsoft.WindowsAppSDK.1.6.250205002&quot; &quot;$(TargetPath)&quot; $(Platform)" />
+  </Target>
+
   <Target Name="EnsureNuGetPackageBuildImports" BeforeTargets="PrepareForBuild">
     <PropertyGroup>
       <ErrorText>This project references NuGet package(s) that are missing on this computer. Run nuget restore packages.config -PackagesDirectory packages. Missing file: {0}.</ErrorText>

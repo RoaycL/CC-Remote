@@ -3,6 +3,7 @@
 #include <cwchar>
 #include <delayimp.h>
 #include <iterator>
+#include <winrt/Microsoft.Windows.ApplicationModel.Resources.h>
 
 #define MD_WINUI_EXPORTS
 #include "md_json.h"
@@ -319,6 +320,21 @@ void DeactivateDllManifest() {
   if (g_state.act_ctx != INVALID_HANDLE_VALUE) {
     ReleaseActCtx(g_state.act_ctx);
     g_state.act_ctx = INVALID_HANDLE_VALUE;
+  }
+}
+
+void LogWinuiPriPath() {
+  namespace MRT = winrt::Microsoft::Windows::ApplicationModel::Resources;
+  try {
+    const auto path = MRT::ResourceLoader::GetDefaultResourceFilePath();
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    const bool present = attributes != INVALID_FILE_ATTRIBUTES &&
+                         !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+    const auto message = "MRT default PRI: " + winrt::to_string(path) +
+                         (present ? " (present)" : " (missing)");
+    LogDebug(message.c_str());
+  } catch (winrt::hresult_error const& e) {
+    LogHresult("Could not resolve MRT default PRI", e.code());
   }
 }
 
@@ -2707,6 +2723,7 @@ MD_WINUI_API int md_winui_init(void) {
       LogDebug(buf);
     }
     step = "XamlControlsResources";
+    LogWinuiPriPath();
     app.Resources().MergedDictionaries().Append(MUXC::XamlControlsResources());
     step = "resources";
     app.Resources().Insert(winrt::box_value(L"ContentControlThemeFontFamily"),
