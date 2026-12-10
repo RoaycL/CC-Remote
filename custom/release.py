@@ -265,9 +265,10 @@ def preview_notes(branch, sha):
         return notes
     sections = re.split(r"(?m)(?=^## )", changelog, maxsplit=2)
     if len(sections) > 1:
-        top = "\n".join(line for line in sections[1].splitlines() if "uu" not in line.casefold()).strip()
-        if top:
-            notes += f"\n\n{top}"
+        _, _, body = sections[1].partition("\n")
+        changes = "\n".join(line for line in body.splitlines() if "uu" not in line.casefold()).strip()
+        if changes:
+            notes += f"\n\n## 更新内容\n\n{changes}"
     return notes
 
 
