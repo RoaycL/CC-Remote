@@ -1,4 +1,7 @@
-use super::{devices::platform_symbol, Status};
+use super::{
+    devices::{is_this_device, platform_symbol},
+    Status,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -88,12 +91,16 @@ impl Context {
             .filter(|(peer, _)| !peer.id.is_empty() && seen.insert(peer.id.as_str()))
             .collect();
         if !self.self_id.is_empty() {
-            if let Some(i) = peers.iter().position(|(peer, _)| peer.id == self.self_id) {
+            if let Some(i) = peers
+                .iter()
+                .position(|(peer, _)| is_this_device(&peer.id, &self.self_id))
+            {
                 peers[..=i].rotate_right(1);
             } else if let Some(peer) = self.self_peer.as_ref().filter(|p| p.id == self.self_id) {
                 peers.insert(0, (peer, false));
             }
         }
+        peers.sort_by_key(|(peer, _)| !peer.online);
 
         let (mut computers, mut mobiles) = (Vec::new(), Vec::new());
         let mut remaining = MAX_REPLY;
@@ -131,6 +138,7 @@ impl Context {
                 json!({"title": labels.tip_title, "body": labels.tip_body, "close": labels.close});
         }
         if self.swift_ui {
+            page["useReportedPresence"] = json!(true);
             page["swiftUI"] = json!({"connect": labels.connect, "online": labels.online, "offline": labels.offline});
         }
         Ok(Page(page))
@@ -138,7 +146,7 @@ impl Context {
 
     fn row(&self, peer: &Peer, favorite: bool) -> Value {
         let labels = &self.labels;
-        let is_self = peer.id == self.self_id;
+        let is_self = is_this_device(&peer.id, &self.self_id);
         let name = if !peer.alias.is_empty() {
             &peer.alias
         } else if !peer.hostname.is_empty() {
@@ -148,13 +156,12 @@ impl Context {
         };
         let mut row = json!({
             "id": peer.id, "name": name, "symbol": platform_symbol(&peer.platform), "self": is_self,
-            "online": true, "canConnect": !is_self && peer.online, "tooltip": labels.info,
+            "online": peer.online, "canConnect": !is_self && peer.online, "tooltip": labels.info,
         });
         if is_self {
             row["tag"] = json!(labels.self_tag);
         }
         if self.swift_ui {
-            row["useLocalName"] = json!(!is_self);
             let mut menu = json!({
                 "refresh": labels.refresh, "rename": labels.rename, "info": labels.info,
                 "fav": if favorite { &labels.unfavorite } else { &labels.favorite }, "copy": labels.copy,
@@ -279,6 +286,7 @@ mod tests {
         assert_eq!(result["op"], "snapshot");
         assert_eq!(result["revision"], 7);
         assert_eq!(page["kind"], "allDevices");
+        assert_eq!(page["useReportedPresence"], true);
         assert_eq!(
             page["tip"],
             json!({
@@ -310,43 +318,65 @@ mod tests {
                 "self",
                 "Stored self",
                 "apple.logo",
+                true,
                 false,
                 false,
                 false,
                 None,
-            ),
-            (
-                "favorite",
-                " Lab PC ",
-                "square.grid.2x2.fill",
-                false,
-                true,
-                true,
-                Some("Lock-screen password (saved)"),
             ),
             (
                 "mac",
                 "MacBook",
                 "apple.logo",
                 true,
+                true,
                 false,
                 false,
                 Some("Lock-screen password…"),
             ),
-            ("bios", "Remote device", "iphone", false, false, true, None),
-            ("phone", "Pixel", "candybarphone", false, true, true, None),
-            ("ios", "iPhone", "iphone", true, false, true, None),
+            (
+                "favorite",
+                " Lab PC ",
+                "square.grid.2x2.fill",
+                false,
+                false,
+                true,
+                true,
+                Some("Lock-screen password (saved)"),
+            ),
+            (
+                "bios",
+                "Remote device",
+                "iphone",
+                false,
+                false,
+                false,
+                true,
+                None,
+            ),
+            ("ios", "iPhone", "iphone", true, true, false, true, None),
             (
                 "ipad",
                 "Tablet",
                 "square.grid.2x2.fill",
                 true,
+                true,
                 false,
                 true,
                 None,
             ),
+            (
+                "phone",
+                "Pixel",
+                "candybarphone",
+                false,
+                false,
+                true,
+                true,
+                None,
+            ),
         ];
-        for (row, (id, name, symbol, can_connect, favorite, file_transfer, password)) in
+        for (row, (id, name, symbol, online, can_connect, favorite, file_transfer, password)) in
             rows(0).iter().chain(rows(1)).zip(expected)
         {
             let is_self = id == "self";
@@ -364,8 +394,8 @@ mod tests {
                 menu["os-password"] = json!(password);
             }
             let mut expected = json!({
-                "id": id, "name": name, "symbol": symbol, "self": is_self, "online": true,
-                "canConnect": can_connect, "useLocalName": !is_self, "tooltip": "Device info", "menu": menu,
+                "id": id, "name": name, "symbol": symbol, "self": is_self, "online": online,
+                "canConnect": can_connect, "tooltip": "Device info", "menu": menu,
             });
             if is_self {
                 expected["tag"] = json!("This device");
@@ -392,16 +422,47 @@ mod tests {
 
         inputs["selfId"] = json!("self");
         inputs["selfPeer"] = self_peer;
-        let reply = controller
-            .event(event("all_devices_context", 2, inputs))
-            .unwrap();
         let mut expected_self = expected_empty;
         expected_self["groups"] = json!([{
             "id": "computer", "label": "Computers", "count": 1, "open": true,
             "rows": [{"id": "self", "name": "Synthetic self", "symbol": "apple.logo", "self": true,
                       "tag": "This device", "online": true, "canConnect": false, "tooltip": "Device info"}],
         }]);
-        assert_eq!(reply["payload"], expected_self);
+        for (revision, online) in [(2, true), (3, false)] {
+            inputs["selfPeer"]["online"] = json!(online);
+            expected_self["groups"][0]["rows"][0]["online"] = json!(online);
+            let reply = controller
+                .event(event("all_devices_context", revision, inputs.clone()))
+                .unwrap();
+            assert_eq!(reply["payload"], expected_self);
+        }
+    }
+
+    #[test]
+    fn offline_self_moves_after_online_peers_on_the_next_report() {
+        let mut controller = Controller::default();
+        for (revision, online, ids, self_index) in [
+            (1, true, ["s elf", "mac", "favorite", "bios"], 0),
+            (2, false, ["mac", "s elf", "favorite", "bios"], 1),
+        ] {
+            let mut inputs = fixture(false);
+            inputs["selfPeer"]["online"] = json!(online);
+            inputs["recent"][2]["id"] = json!("s elf");
+            inputs["recent"][2]["online"] = json!(online);
+            let reply = controller
+                .event(event("all_devices_context", revision, inputs))
+                .unwrap();
+            let rows = reply["payload"]["groups"][0]["rows"].as_array().unwrap();
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row["id"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ids,
+            );
+            assert_eq!(rows[self_index]["self"], true);
+            assert_eq!(rows[self_index]["online"], online);
+            assert_eq!(rows[self_index]["canConnect"], false);
+        }
     }
 
     #[test]

@@ -93,20 +93,6 @@ private final class MdSwiftBridgeStore: ObservableObject {
 
     private init() {}
 
-    func allowsAllDevicesAction(_ action: String, value: Any?) -> Bool {
-        let peer: String?
-        if action == "connect" {
-            peer = value as? String
-        } else if action == "menu", let menu = value as? [String], menu.count == 2,
-                  menu[1] == "fileTransfer" {
-            peer = menu[0]
-        } else {
-            return true
-        }
-        guard let peer = peer else { return false }
-        return statuses[peer] ?? peers[peer]?.online ?? true
-    }
-
     func attach(_ page: MdSwiftPage) {
         guard !pages.contains(page) else { return }
         pages.add(page)
@@ -304,7 +290,10 @@ private struct MdSwiftDevicesView: View {
             name = dartName
         }
         let canConnect = row.data["canConnect"] as? Bool == true
-        let online = row.isSelf ? store.rendezvousOnline : (store.statuses[row.id] ?? peer?.online ?? canConnect)
+        // SwiftUI's peer query results also update the Flutter peer models.
+        let online = page.values["useReportedPresence"] as? Bool == true
+            ? row.data["online"] as? Bool == true
+            : (row.isSelf ? store.rendezvousOnline : (store.statuses[row.id] ?? peer?.online ?? canConnect))
         let labels = page.values["swiftUI"] as? [String: String] ?? [:]
         return MdSwiftDeviceCard(
             row: row, name: name, online: online, canConnect: canConnect && online,

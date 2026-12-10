@@ -331,7 +331,7 @@ final class MdShellController: NSViewController {
             guard !failed, view.window != nil, flutter.view.superview === view,
                   view.bounds.width > MdShellStyle.sidebarWidth,
                   view.bounds.height > MdShellStyle.barHeight else {
-                stopNativeCore()
+                stopNativeCore(fallingBack: "native shell layout unavailable")
                 apply([:])
                 return false
             }
@@ -367,7 +367,7 @@ final class MdShellController: NSViewController {
         if !update(state, channel: channel) { channel.invokeMethod("shellFailed", arguments: nil) }
     }
 
-    func stopNativeCore() { nativeCore?.close() }
+    func stopNativeCore(fallingBack reason: String? = nil) { nativeCore?.close(fallingBack: reason) }
 
     private var canNavigateNativeCore: Bool {
         guard on, !blocked, !full, !incomingExpanded, let window = view.window,
@@ -379,7 +379,7 @@ final class MdShellController: NSViewController {
         guard !failed else { return }
         NSLog("MyDesk native page failed: %@", String(describing: error))
         failed = true
-        stopNativeCore()
+        stopNativeCore(fallingBack: "SwiftUI peer bridge failed")
         apply([:])
         channel?.invokeMethod("shellFailed", arguments: nil)
     }
@@ -621,7 +621,7 @@ final class MdShellController: NSViewController {
             pageHost.addSubview(page)
         }
         if nativeCore != nil, kind == "allDevices", #available(macOS 11, *) {
-            (page as? MdSwiftPage)?.state.allDevicesActions = allDevicesActions(state, swiftUI: true)
+            (page as? MdSwiftPage)?.state.allDevicesActions = allDevicesActions(state)
         }
         if nativeCore != nil, kind == "favorites", #available(macOS 11, *) {
             (page as? MdSwiftPage)?.state.favoritesActions = (state["nativeCoreRevision"] as? Int).map {
@@ -642,15 +642,13 @@ final class MdShellController: NSViewController {
         return nil
     }
 
-    fileprivate func allDevicesActions(_ state: [String: Any], swiftUI: Bool = false)
+    fileprivate func allDevicesActions(_ state: [String: Any])
         -> (revision: Int, send: (String, Any?) -> Void)? {
         guard nativeCore != nil, let revision = state["nativeCoreRevision"] as? Int else { return nil }
         return (revision, { [weak self] id, value in
             guard let self = self, self.canNavigateNativeCore else { return }
             self.nativeCore?.activateAllDevices(id, value: value, revision: revision) { [weak self] action, event in
                 guard let self = self, self.canNavigateNativeCore else { return }
-                if swiftUI, #available(macOS 11, *),
-                   !MdSwiftBridgeStore.shared.allowsAllDevicesAction(action, value: event["value"]) { return }
                 self.send("nativeCoreAllDevicesAction", action, event)
             }
         })
@@ -2897,7 +2895,7 @@ private final class MdFavoritesPage: MdScrollPage {
         let tile = MdPaletteView(frame: NSRect(x: 15, y: 12, width: 32, height: 32))
         tile.wantsLayer = true
         tile.layer?.cornerRadius = 6
-        tile.paletteBackground = MdShellStyle.accent
+        tile.paletteBackground = row["online"] as? Bool == false ? MdShellStyle.offlineTile : MdShellStyle.accent
         let glyph = NSImageView(frame: NSRect(x: 5, y: 5, width: 22, height: 22))
         glyph.image = MdShellStyle.symbol(row["symbol"] as? String ?? "desktopcomputer", 15, weight: .semibold,
                                           fallback: "desktopcomputer")

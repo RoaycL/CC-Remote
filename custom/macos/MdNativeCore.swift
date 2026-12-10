@@ -44,6 +44,7 @@ final class MdNativeCore {
     private var snapshot: [String: Any]?
     private var displayedRevision: Int?
     private var failed = false
+    private var adopted: Set<String> = []
     private var devicesRevision: Int?
     private var devicesSnapshot: [String: Any]?
     private var displayedDevicesRevision: Int?
@@ -84,7 +85,7 @@ final class MdNativeCore {
             return
         }
         guard let next = Context(value) else {
-            disable()
+            disable("invalid Dart context")
             return
         }
         defer {
@@ -96,7 +97,7 @@ final class MdNativeCore {
         }
         if next == context { return }
         if let requestedRevision = requestedRevision, next.revision <= requestedRevision {
-            disable()
+            disable("Dart context revision is stale")
             return
         }
 
@@ -112,7 +113,7 @@ final class MdNativeCore {
             if let payload = payload, next.accepts(payload) {
                 self.snapshot = payload
             } else {
-                self.disable()
+                self.disable("Rust snapshot missing or invalid")
             }
             self.refresh()
         }
@@ -120,13 +121,16 @@ final class MdNativeCore {
 
     private func receiveDevices(_ value: Any?, through connection: MdNativeCoreConnection) {
         guard !devicesFailed, let value = value else {
+            if devicesRevision != nil, displayedDevicesRevision != nil {
+                logFallback("devices", "native core context unavailable")
+            }
             clearDevices()
             return
         }
         guard let args = value as? [String: Any],
               let revision = args["revision"] as? Int, revision >= 0,
               let payload = args["payload"] as? [String: Any] else {
-            disableDevices()
+            disableDevices("invalid Dart context")
             return
         }
         guard revision != devicesRevision else { return }
@@ -138,7 +142,7 @@ final class MdNativeCore {
             if let payload = payload, payload["id"] as? String == "devices" {
                 self.devicesSnapshot = payload
             } else {
-                self.disableDevices()
+                self.disableDevices("Rust snapshot missing or invalid")
             }
             self.refresh()
         }
@@ -153,7 +157,7 @@ final class MdNativeCore {
                 state = merged
                 revision = context.revision
             } else {
-                disable()
+                disable("Dart sidebar section missing or ambiguous")
             }
         }
         let devicesRevision = mergeDevices(into: &state)
@@ -161,17 +165,17 @@ final class MdNativeCore {
         var favoritesRevision = mergeFavorites(into: &state)
         if !apply(state) {
             if pageRevision != nil || favoritesRevision != nil {
-                if pageRevision != nil { disableAllDevices() }
-                if favoritesRevision != nil { disableFavorites() }
+                if pageRevision != nil { disableAllDevices("native renderer rejected the snapshot") }
+                if favoritesRevision != nil { disableFavorites("native renderer rejected the snapshot") }
                 pageRevision = nil
                 favoritesRevision = nil
                 state["page"] = raw["page"]
                 guard apply(state) else {
-                    close()
+                    close(fallingBack: "native shell could not render")
                     return false
                 }
             } else {
-                close()
+                close(fallingBack: "native shell could not render")
                 return false
             }
         }
@@ -181,6 +185,10 @@ final class MdNativeCore {
             displayedDevicesRevision = devicesRevision
             displayedAllDevicesRevision = pageRevision
             displayedFavoritesRevision = favoritesRevision
+            logAdoption("assist", revision)
+            logAdoption("devices", devicesRevision)
+            logAdoption("allDevices", pageRevision)
+            logAdoption("favorites", favoritesRevision)
         }
         return true
     }
@@ -198,13 +206,13 @@ final class MdNativeCore {
     private func mergeDevices(into state: inout [String: Any]) -> Int? {
         guard let revision = devicesRevision, let snapshot = devicesSnapshot else { return nil }
         guard var sections = state["sections"] as? [[String: Any]] else {
-            disableDevices()
+            disableDevices("Dart sidebar sections missing")
             return nil
         }
         let matches = sections.indices.filter { sections[$0]["id"] as? String == "devices" }
         guard matches.count == 1, let index = matches.first,
               NSDictionary(dictionary: snapshot).isEqual(to: sections[index]) else {
-            disableDevices()
+            disableDevices("Rust snapshot differs from Dart")
             return nil
         }
         sections[index] = snapshot
@@ -221,7 +229,7 @@ final class MdNativeCore {
             guard let self = self, let connection = connection, self.connection === connection,
                   self.context == context, self.displayedRevision == revision else { return }
             guard payload?["id"] as? String == id else {
-                self.disable()
+                self.disable("Rust action reply missing or invalid")
                 self.refresh()
                 return
             }
@@ -246,7 +254,7 @@ final class MdNativeCore {
             guard let self = self, let connection = connection, self.connection === connection,
                   self.devicesRevision == revision, self.displayedDevicesRevision == revision else { return }
             guard payload?["id"] as? String == id else {
-                self.disableDevices()
+                self.disableDevices("Rust action reply missing or invalid")
                 self.refresh()
                 return
             }
@@ -255,18 +263,46 @@ final class MdNativeCore {
         return true
     }
 
-    func close() {
-        failed = true
+    func close(fallingBack reason: String? = nil) {
+        if let reason = reason, raw?["nativeCore"] != nil || requestedRevision != nil {
+            disable(reason)
+        } else {
+            failed = true
+            retire()
+        }
         raw = nil
-        retire()
     }
 
-    private func disable() {
+    private func logAdoption(_ surface: String, _ revision: Int?) {
+        if revision != nil, adopted.insert(surface).inserted {
+            NSLog("MyDesk native core adopted %@", surface)
+        }
+    }
+
+    private func logFallback(_ surface: String, _ reason: String) {
+        NSLog("MyDesk native core falling back to Dart for %@: %@", surface, reason)
+    }
+
+    private func disable(_ reason: String) {
+        guard !failed else { return }
         failed = true
+        logFallback("assist", reason)
+        if !devicesFailed, raw?["nativeCoreDevices"] != nil {
+            logFallback("devices", reason)
+        }
+        if !allDevicesFailed, (raw?["page"] as? [String: Any])?["kind"] as? String == "allDevices",
+           raw?["nativeCoreAllDevices"] != nil {
+            logFallback("allDevices", reason)
+        }
+        if !favoritesFailed, (raw?["page"] as? [String: Any])?["kind"] as? String == "favorites",
+           raw?["nativeCoreFavorites"] != nil {
+            logFallback("favorites", reason)
+        }
         retire()
     }
 
-    private func disableDevices() {
+    private func disableDevices(_ reason: String) {
+        logFallback("devices", reason)
         devicesFailed = true
         clearDevices()
     }
@@ -291,12 +327,16 @@ final class MdNativeCore {
 private extension MdNativeCore {
     func receiveAllDevices(_ value: Any?, through connection: MdNativeCoreConnection) {
         guard !allDevicesFailed, let value = value else {
+            if allDevicesRevision != nil, displayedAllDevicesRevision != nil,
+               (raw?["page"] as? [String: Any])?["kind"] as? String == "allDevices" {
+                logFallback("allDevices", "native core context unavailable")
+            }
             clearAllDevices()
             return
         }
         guard let args = value as? [String: Any], let revision = args["revision"] as? Int,
               revision > 0, let page = raw?["page"] as? [String: Any] else {
-            disableAllDevices()
+            disableAllDevices("invalid Dart context")
             return
         }
         if page["kind"] as? String == "device", args["payload"] == nil {
@@ -305,7 +345,7 @@ private extension MdNativeCore {
             return
         }
         guard page["kind"] as? String == "allDevices", let payload = args["payload"] as? [String: Any] else {
-            disableAllDevices()
+            disableAllDevices("invalid Dart context")
             return
         }
         guard revision != allDevicesRevision else { return }
@@ -318,7 +358,7 @@ private extension MdNativeCore {
             if let payload = payload, payload["kind"] as? String == "allDevices" {
                 self.allDevicesSnapshot = payload
             } else {
-                self.disableAllDevices()
+                self.disableAllDevices("Rust snapshot missing or invalid")
             }
             self.refresh()
         }
@@ -330,7 +370,7 @@ private extension MdNativeCore {
             return nil
         }
         guard NSDictionary(dictionary: snapshot).isEqual(to: page) else {
-            disableAllDevices()
+            disableAllDevices("Rust snapshot differs from Dart")
             return nil
         }
         snapshot["nativeCoreRevision"] = revision
@@ -346,7 +386,8 @@ private extension MdNativeCore {
         return page["kind"] as? String == "device" && page["id"] as? String == followPeer
     }
 
-    func disableAllDevices() {
+    func disableAllDevices(_ reason: String) {
+        logFallback("allDevices", reason)
         allDevicesFailed = true
         clearAllDevices()
     }
@@ -382,7 +423,7 @@ extension MdNativeCore {
             guard let self = self, let connection = connection, self.connection === connection,
                   self.canActivateAllDevices(revision, followPeer: followPeer) else { return }
             guard let payload = payload, NSDictionary(dictionary: action).isEqual(to: payload) else {
-                self.disableAllDevices()
+                self.disableAllDevices("Rust action reply missing or invalid")
                 self.refresh()
                 return
             }
@@ -397,12 +438,16 @@ extension MdNativeCore {
 private extension MdNativeCore {
     func receiveFavorites(_ value: Any?, through connection: MdNativeCoreConnection) {
         guard !favoritesFailed, let value = value else {
+            if favoritesRevision != nil, displayedFavoritesRevision != nil,
+               (raw?["page"] as? [String: Any])?["kind"] as? String == "favorites" {
+                logFallback("favorites", "native core context unavailable")
+            }
             clearFavorites()
             return
         }
         guard let args = value as? [String: Any], let revision = args["revision"] as? Int,
               revision > 0, let page = raw?["page"] as? [String: Any] else {
-            disableFavorites()
+            disableFavorites("invalid Dart context")
             return
         }
         if page["kind"] as? String == "device", args["payload"] == nil {
@@ -411,7 +456,7 @@ private extension MdNativeCore {
             return
         }
         guard page["kind"] as? String == "favorites", let payload = args["payload"] as? [String: Any] else {
-            disableFavorites()
+            disableFavorites("invalid Dart context")
             return
         }
         guard revision != favoritesRevision else { return }
@@ -424,7 +469,7 @@ private extension MdNativeCore {
             if let payload = payload, payload["kind"] as? String == "favorites" {
                 self.favoritesSnapshot = payload
             } else {
-                self.disableFavorites()
+                self.disableFavorites("Rust snapshot missing or invalid")
             }
             self.refresh()
         }
@@ -436,7 +481,7 @@ private extension MdNativeCore {
             return nil
         }
         guard NSDictionary(dictionary: snapshot).isEqual(to: page) else {
-            disableFavorites()
+            disableFavorites("Rust snapshot differs from Dart")
             return nil
         }
         snapshot["nativeCoreRevision"] = revision
@@ -452,7 +497,8 @@ private extension MdNativeCore {
         return page["kind"] as? String == "device" && page["id"] as? String == followPeer
     }
 
-    func disableFavorites() {
+    func disableFavorites(_ reason: String) {
+        logFallback("favorites", reason)
         favoritesFailed = true
         clearFavorites()
     }
@@ -496,7 +542,7 @@ extension MdNativeCore {
             guard let self = self, let connection = connection, self.connection === connection,
                   self.canActivateFavorites(revision, followPeer: followPeer) else { return }
             guard let payload = payload, NSDictionary(dictionary: action).isEqual(to: payload) else {
-                self.disableFavorites()
+                self.disableFavorites("Rust action reply missing or invalid")
                 self.refresh()
                 return
             }
@@ -518,6 +564,7 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
     private typealias Stop = @convention(c) (UInt64) -> Int32
 
     private struct Symbols: Sendable {
+        let abi: UInt32
         let start: Start
         let event: Event
         let stop: Stop
@@ -532,9 +579,16 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         guard let version = dlsym(process, "md_native_core_abi_version"),
               let start = dlsym(process, "md_native_core_start"),
               let event = dlsym(process, "md_native_core_event"),
-              let stop = dlsym(process, "md_native_core_stop"),
-              unsafeBitCast(version, to: Version.self)() == 1 else { return nil }
-        return Symbols(start: unsafeBitCast(start, to: Start.self),
+              let stop = dlsym(process, "md_native_core_stop") else {
+            NSLog("MyDesk native core unavailable: missing ABI symbols")
+            return nil
+        }
+        let abi = unsafeBitCast(version, to: Version.self)()
+        guard abi == 1 else {
+            NSLog("MyDesk native core unavailable: unsupported ABI %u", abi)
+            return nil
+        }
+        return Symbols(abi: abi, start: unsafeBitCast(start, to: Start.self),
                        event: unsafeBitCast(event, to: Event.self),
                        stop: unsafeBitCast(stop, to: Stop.self))
     }()
@@ -567,9 +621,12 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
             guard let symbols = Self.symbols else { return }
             let context = Unmanaged.passRetained(self)
             var handle: UInt64 = 0
-            if symbols.start(Self.callback, context.toOpaque(), &handle) == 0, handle != 0 {
+            let status = symbols.start(Self.callback, context.toOpaque(), &handle)
+            if status == 0, handle != 0 {
                 self.handle = handle
+                NSLog("MyDesk native core started (ABI %u)", symbols.abi)
             } else {
+                NSLog("MyDesk native core start failed (status %d)", status)
                 context.release()
             }
         }
@@ -681,6 +738,7 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
                 return
             }
             self.handle = 0
+            NSLog("MyDesk native core stopped")
             Unmanaged.passUnretained(self).release()
         }
     }

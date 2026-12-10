@@ -1,6 +1,6 @@
 use super::{Controller, Status};
 use base::config::keys::OPTION_MD_NATIVE_CORE;
-use hbb_common::config::LocalConfig;
+use hbb_common::{config::LocalConfig, log};
 use serde::Deserialize;
 use std::{
     borrow::Cow,
@@ -122,6 +122,11 @@ pub(super) unsafe fn start_with_option(
             in_callback: false,
         });
         out_handle.write(handle);
+        drop(registry);
+        log::info!(
+            "MyDesk native core started (ABI {})",
+            md_native_core_abi_version()
+        );
         Ok(())
     })
 }
@@ -179,6 +184,8 @@ pub extern "C" fn md_native_core_stop(handle: u64) -> i32 {
             return Err(Status::Unavailable);
         }
         registry.active = None;
+        drop(registry);
+        log::info!("MyDesk native core stopped");
         Ok(())
     })
 }

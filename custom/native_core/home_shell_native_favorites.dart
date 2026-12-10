@@ -3,6 +3,7 @@ typedef _MdNativeFavoritePeer = ({
   String alias,
   String hostname,
   String platform,
+  bool online,
 });
 
 typedef _MdNativeFavoritesInputs = ({
@@ -67,6 +68,7 @@ class _MdNativeCoreFavorites {
                 'alias': p.alias,
                 'hostname': p.hostname,
                 'platform': p.platform,
+                'online': p.online,
               },
           ],
           'swiftUI': next.swiftUI,
@@ -87,7 +89,13 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
   _MdNativeFavoritesInputs _nativeFavoritesInputs() => (
     favorites: [
       for (final p in MdDevices.instance.favorites)
-        (id: p.id, alias: p.alias, hostname: p.hostname, platform: p.platform),
+        (
+          id: p.id,
+          alias: p.alias,
+          hostname: p.hostname,
+          platform: p.platform,
+          online: mdPeerOnline(p),
+        ),
     ],
     swiftUI: MdShell.swiftUIPages,
     labels: {

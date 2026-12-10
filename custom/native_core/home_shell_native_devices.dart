@@ -77,8 +77,12 @@ class _MdNativeCoreDevices {
 }
 
 extension<T extends StatefulWidget> on MdHomeShell<T> {
+  bool get _nativePeerPresence =>
+      MdHomeShell._nativeCoreOptIn == true && !gFFI.userModel.isLogin;
+
   _MdNativeDevicesContext? _liveNativeDevices(_MdNativeCoreContext? assist) {
     if (assist == null || gFFI.userModel.isLogin) return null;
+    final devices = MdDevices.instance;
     final sessions = MdRemoteSessions.instance;
     final badges = <String, int>{};
     _MdNativeCorePeer peer(Peer p) => (
@@ -86,22 +90,22 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
       alias: p.alias,
       hostname: p.hostname,
       platform: p.platform,
-      online: p.online,
+      online: mdPeerOnline(p),
       badge: badges.putIfAbsent(p.id, () => sessions.countOf(p.id)),
     );
     final nav = shellNav;
     final deviceId = nav.deviceId;
     return (
       locale: assist.locale,
-      selfId: MdDevices.instance.selfId,
+      selfId: devices.selfId,
       selected: switch (nav.nav) {
         MdNav.allDevices => 'all',
         MdNav.device when deviceId != null => 'device:$deviceId',
         _ => null,
       },
       open: _open['devices']!,
-      favorites: gFFI.favoritePeersModel.peers.map(peer).toList(),
-      recent: gFFI.recentPeersModel.peers.map(peer).toList(),
+      favorites: devices.favorites.map(peer).toList(),
+      recent: devices.recent.map(peer).toList(),
     );
   }
 

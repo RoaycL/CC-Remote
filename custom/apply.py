@@ -5503,6 +5503,19 @@ def patch_native_core_shell(overlay):
 
 def patch_macos_native_devices(overlay):
     home = "flutter/lib/mydesk/home_shell.dart"
+    anchor = "  bool isFavorite(String id) =>\n"
+    overlay.literal("flutter/lib/mydesk/devices.dart", "resolve aliases for native recent devices",
+                    anchor, "  Iterable<Peer> get recent =>\n"
+                    "      gFFI.recentPeersModel.peers.map(_withAlias);\n\n" + anchor)
+    anchor = "    final s = shellNav;\n    final sessions = MdRemoteSessions.instance;\n"
+    overlay.literal(home, "exclude the local device from the native Devices sidebar", anchor,
+                    anchor + "    final sidebar = MdDevices.instance.sidebar;\n"
+                    "    final peers = _nativePeerPresence\n"
+                    "        ? sidebar.where((p) => !isThisDevice(p))\n"
+                    "        : sidebar;\n")
+    anchor = "          for (final p in MdDevices.instance.sidebar.take(_maxSidebarDevices))\n"
+    overlay.literal(home, "use eligible native Devices sidebar peers", anchor,
+                    "          for (final p in peers.take(_maxSidebarDevices))\n")
     begin, end = "// MYDESK_NATIVE_DEVICES_BEGIN", "// MYDESK_NATIVE_DEVICES_END"
     helpers = (ROOT / "custom/native_core/home_shell_native_devices.dart").read_text()
     overlay.block(home, "native Devices context helpers",
@@ -5546,6 +5559,72 @@ def patch_macos_native_devices(overlay):
 
 def patch_macos_native_all_devices(overlay):
     home = "flutter/lib/mydesk/home_shell.dart"
+    page = "flutter/lib/mydesk/pages/all_devices_page.dart"
+    anchor = "import '../devices/device_actions.dart' show MdTool;\n"
+    overlay.literal(page, "use effective device presence in the All Devices fallback", anchor,
+                    "import '../devices/device_actions.dart' show MdTool, mdPeerOnline;\n")
+    anchor = "    show MdDeviceKind, MdDevicePrefs, mdKindOf;\n"
+    overlay.literal(page, "use the same local device check as effective presence", anchor,
+                    "    show MdDeviceKind, MdDevicePrefs, isThisDevice, mdKindOf;\n")
+    anchor = "List<Peer> mdPeersWithSelf(List<Peer> peers) {\n"
+    overlay.literal(page, "match formatted local IDs in opted-in All Devices", anchor,
+                    "List<Peer> mdPeersWithSelf(List<Peer> peers, {bool matchFormattedId = false}) {\n")
+    anchor = "  final existingIdx = peers.indexWhere((p) => p.id == selfId);\n"
+    overlay.literal(page, "find the local All Devices row", anchor,
+                    "  final existingIdx = peers.indexWhere((p) =>\n"
+                    "      matchFormattedId ? isThisDevice(p, selfId: selfId) : p.id == selfId);\n")
+    anchor = ("Map<String, Object> mdAllDevicesNative(List<Peer> all) {\n"
+              "  final prefs = MdDevicePrefs.instance;\n"
+              "  final peers = mdPeersWithSelf(all);\n"
+              "  final selfId = MdDevices.instance.selfId;\n")
+    overlay.literal(page, "order opted-in All Devices by effective presence", anchor,
+                    "Map<String, Object> mdAllDevicesNative(List<Peer> all,\n"
+                    "    {bool showPresence = false}) {\n"
+                    "  final prefs = MdDevicePrefs.instance;\n"
+                    "  final withSelf = mdPeersWithSelf(all, matchFormattedId: showPresence);\n"
+                    "  final peers = showPresence\n"
+                    "      ? [\n"
+                    "          ...withSelf.where(mdPeerOnline),\n"
+                    "          ...withSelf.where((p) => !mdPeerOnline(p)),\n"
+                    "        ]\n"
+                    "      : withSelf;\n"
+                    "  final selfId = MdDevices.instance.selfId;\n"
+                    "  bool isSelf(Peer p) =>\n"
+                    "      showPresence ? isThisDevice(p, selfId: selfId) : p.id == selfId;\n")
+    anchor = "    'kind': 'allDevices',\n"
+    overlay.literal(page, "mark the effective presence supplied to SwiftUI", anchor,
+                    anchor + "    if (swiftUI && showPresence) 'useReportedPresence': true,\n")
+    anchor = ("                  'self': p.id == selfId,\n"
+              "                  'online': true, // UU 全部设备 shows no online state\n"
+              "                  if (p.id == selfId) 'tag': tr('本机'),\n"
+              "                  'canConnect': p.id != selfId && p.online,\n"
+              "                  if (swiftUI) ...{\n"
+              "                    'useLocalName': useLocalNames && p.id != selfId,\n"
+              "                    'menu': {\n"
+              "                      if (p.id != selfId && mdToolVisible(p, MdTool.fileTransfer))\n"
+              "                        'fileTransfer': mdToolLabel(MdTool.fileTransfer),\n"
+              "                      for (final item in mdPeerMenuItems(p))\n"
+              "                        if (item.value != null &&\n"
+              "                            (p.id != selfId || item.value != 'delete'))\n")
+    overlay.literal(page, "match Dart and Rust All Devices card state", anchor,
+                    "                  'self': isSelf(p),\n"
+                    "                  'online': showPresence ? mdPeerOnline(p) : true,\n"
+                    "                  if (isSelf(p)) 'tag': tr('本机'),\n"
+                    "                  'canConnect': !isSelf(p) &&\n"
+                    "                      (showPresence ? mdPeerOnline(p) : p.online),\n"
+                    "                  if (swiftUI) ...{\n"
+                    "                    if (!showPresence)\n"
+                    "                      'useLocalName': useLocalNames && !isSelf(p),\n"
+                    "                    'menu': {\n"
+                    "                      if (!isSelf(p) && mdToolVisible(p, MdTool.fileTransfer))\n"
+                    "                        'fileTransfer': mdToolLabel(MdTool.fileTransfer),\n"
+                    "                      for (final item in mdPeerMenuItems(p))\n"
+                    "                        if (item.value != null &&\n"
+                    "                            (!isSelf(p) || item.value != 'delete'))\n")
+    anchor = "        return mdAllDevicesNative(MdDevices.instance.all);\n"
+    overlay.literal(home, "report effective presence in opted-in All Devices", anchor,
+                    "        return mdAllDevicesNative(MdDevices.instance.all,\n"
+                    "            showPresence: _nativePeerPresence);\n")
     begin, end = "// MYDESK_NATIVE_ALL_DEVICES_BEGIN", "// MYDESK_NATIVE_ALL_DEVICES_END"
     helpers = (ROOT / "custom/native_core/home_shell_native_all_devices.dart").read_text()
     overlay.block(home, "native All Devices context helpers",
@@ -5588,6 +5667,21 @@ def patch_macos_native_all_devices(overlay):
 
 def patch_macos_native_favorites(overlay):
     home = "flutter/lib/mydesk/home_shell.dart"
+    page = "flutter/lib/mydesk/pages/favorites_page.dart"
+    anchor = "Map<String, Object?> mdFavoritesNative() {\n"
+    overlay.literal(page, "opt in to Favorites presence", anchor,
+                    "Map<String, Object?> mdFavoritesNative({bool showPresence = false}) {\n")
+    anchor = "        {'id': p.id, 'name': mdDisplayName(p), 'symbol': mdPlatformSymbol(p)},\n"
+    overlay.literal(page, "match Dart and Rust Favorites row presence", anchor,
+                    "        {\n"
+                    "          'id': p.id,\n"
+                    "          'name': mdDisplayName(p),\n"
+                    "          'symbol': mdPlatformSymbol(p),\n"
+                    "          if (showPresence) 'online': mdPeerOnline(p),\n"
+                    "        },\n")
+    anchor = "          ...mdFavoritesNative(),\n"
+    overlay.literal(home, "report effective presence in opted-in Favorites", anchor,
+                    "          ...mdFavoritesNative(showPresence: _nativePeerPresence),\n")
     begin, end = "// MYDESK_NATIVE_FAVORITES_BEGIN", "// MYDESK_NATIVE_FAVORITES_END"
     helpers = (ROOT / "custom/native_core/home_shell_native_favorites.dart").read_text()
     overlay.block(home, "native Favorites context helpers",

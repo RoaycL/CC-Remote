@@ -16,6 +16,7 @@ struct Peer {
     alias: String,
     hostname: String,
     platform: String,
+    online: bool,
 }
 
 #[derive(Deserialize)]
@@ -63,6 +64,7 @@ impl Context {
             };
             let row = json!({
                 "id": peer.id, "name": name, "symbol": platform_symbol(&peer.platform),
+                "online": peer.online,
             });
             remaining = remaining
                 .checked_sub(row.to_string().len())
@@ -158,18 +160,25 @@ mod tests {
 
     #[test]
     fn projection_matches_dart_order_names_and_renderer_payloads() {
-        let favorites = json!([
-            {"id": "987654", "alias": "", "hostname": "", "platform": ""},
-            {"id": "654321", "alias": " Studio Mac ", "hostname": "ignored", "platform": "Mac OS"},
-            {"id": "123456", "alias": "", "hostname": "Pixel", "platform": "ANDROID"},
+        let mut favorites = json!([
+            {"id": "987654", "alias": "", "hostname": "", "platform": "", "online": false},
+            {"id": "self", "alias": " Studio Mac ", "hostname": "ignored", "platform": "Mac OS", "online": true},
+            {"id": "123456", "alias": "", "hostname": "Pixel", "platform": "ANDROID", "online": true},
         ]);
-        let rows = json!([
-            {"id": "987654", "name": "Remote device", "symbol": "square.grid.2x2.fill"},
-            {"id": "654321", "name": " Studio Mac ", "symbol": "apple.logo"},
-            {"id": "123456", "name": "Pixel", "symbol": "candybarphone"},
+        let mut rows = json!([
+            {"id": "987654", "name": "Remote device", "symbol": "square.grid.2x2.fill", "online": false},
+            {"id": "self", "name": " Studio Mac ", "symbol": "apple.logo", "online": true},
+            {"id": "123456", "name": "Pixel", "symbol": "candybarphone", "online": true},
         ]);
         let mut controller = Controller::default();
-        for (revision, swift_ui) in [(1, false), (2, true)] {
+        for (revision, (swift_ui, self_online)) in
+            [(false, true), (false, false), (true, true), (true, false)]
+                .into_iter()
+                .enumerate()
+        {
+            let revision = revision as u64 + 1;
+            favorites[1]["online"] = json!(self_online);
+            rows[1]["online"] = json!(self_online);
             assert_eq!(
                 controller
                     .event(context(revision, swift_ui, favorites.clone()))
@@ -194,7 +203,7 @@ mod tests {
             .event(context(
                 7,
                 false,
-                json!([{"id": "987654", "alias": "", "hostname": "", "platform": ""}]),
+                json!([{"id": "987654", "alias": "", "hostname": "", "platform": "", "online": false}]),
             ))
             .unwrap();
         let activate = |revision, payload: &Value| {

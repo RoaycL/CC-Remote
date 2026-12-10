@@ -118,7 +118,8 @@ private struct MdSwiftFavoritesView: View {
                         let connect = page.values["connect"] as? String ?? ""
                         LazyVStack(spacing: 0) {
                             ForEach(rows) { row in
-                                let online = store.statuses[row.id] ?? store.peers[row.id]?.online ?? false
+                                let online = row.data["online"] as? Bool ??
+                                    store.statuses[row.id] ?? store.peers[row.id]?.online ?? false
                                 MdSwiftFavoriteRow(row: row, online: online, menu: menu,
                                                    labels: labels, connect: connect, send: send,
                                                    nativeCoreRevision: native?.revision)

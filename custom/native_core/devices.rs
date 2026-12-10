@@ -42,7 +42,11 @@ impl Context {
             .favorites
             .iter()
             .chain(&self.recent)
-            .filter(|p| !p.id.is_empty() && p.id != self.self_id && seen.insert(p.id.as_str()))
+            .filter(|p| {
+                !p.id.is_empty()
+                    && !is_this_device(&p.id, &self.self_id)
+                    && seen.insert(p.id.as_str())
+            })
             .partition(|p| p.online);
         let mut peer_ids = Vec::new();
         let mut items = Vec::new();
@@ -102,6 +106,10 @@ impl Section {
     }
 }
 
+pub(super) fn is_this_device(id: &str, self_id: &str) -> bool {
+    !self_id.is_empty() && id.bytes().filter(|&b| b != b' ').eq(self_id.bytes())
+}
+
 pub(super) fn platform_symbol(platform: &str) -> &'static str {
     // Dart uses simple lowercase, so dotted capital I becomes a single `i`.
     let platform: String = platform
@@ -143,7 +151,7 @@ mod tests {
             "locale": "en", "selfId": "self", "open": open, "selected": "device:duplicate",
             "favorites": [
                 peer("", "No ID", "", "Mac", true, 0),
-                peer("self", "This Mac", "", "Mac", true, 0),
+                peer("s elf", "This Mac", "", "Mac", true, 0),
                 peer("duplicate", "Favorite alias", "Unused", "Mac OS", false, 0),
                 peer("duplicate", "Later favorite", "", "Android", true, 0),
                 peer("phone", "", "iPhone", "\u{0130}OS", true, 2),
@@ -199,6 +207,13 @@ mod tests {
         assert_eq!(
             items[8],
             json!({"id": "all", "kind": "grid", "label": "All devices", "selected": false})
+        );
+        let mut offline_self = fixture(2, true);
+        offline_self["payload"]["favorites"][1]["online"] = json!(false);
+        offline_self["payload"]["recent"][2]["online"] = json!(false);
+        assert_eq!(
+            controller.event(event(offline_self)).unwrap()["payload"],
+            *section
         );
     }
 
@@ -259,7 +274,13 @@ mod tests {
                 json!({"op": "navigate", "revision": 7, "payload": {"id": id}})
             );
         }
-        for id in ["device:self", "device:", "device:truncated", "favorites"] {
+        for id in [
+            "device:self",
+            "device:s elf",
+            "device:",
+            "device:truncated",
+            "favorites",
+        ] {
             assert_eq!(controller.event(activate(7, id)), Err(Status::Invalid));
         }
         controller.event(event(fixture(8, false))).unwrap();

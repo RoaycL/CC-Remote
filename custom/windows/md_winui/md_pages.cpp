@@ -934,7 +934,8 @@ MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
     grid.ColumnDefinitions().Append(gc3);
 
     auto tile = MakePlatformTile(
-        row_val.GetString("symbol", "desktopcomputer"), 32.0, 6.0, 16.0);
+        row_val.GetString("symbol", "desktopcomputer"), 32.0, 6.0, 16.0,
+        row_val.GetBool("online", true) ? kColorAccent : kColorOfflineTile);
     MUXC::Grid::SetColumn(tile, 0);
 
     auto name = MakeText(row_val.GetString("name"), 14.0, kWeightNormal,

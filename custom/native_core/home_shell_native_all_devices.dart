@@ -119,9 +119,11 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
       alias: p.alias,
       hostname: p.hostname,
       platform: p.platform,
-      online: p.online,
+      online: mdPeerOnline(p),
       fileTransfer:
-          swiftUI && p.id != selfId && mdToolVisible(p, MdTool.fileTransfer),
+          swiftUI &&
+          !isThisDevice(p, selfId: selfId) &&
+          mdToolVisible(p, MdTool.fileTransfer),
       osPasswordSaved:
           swiftUI &&
               p.id.isNotEmpty &&
@@ -133,8 +135,8 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
     return (
       selfId: selfId,
       selfPeer: self == null ? null : peer(self),
-      favorites: gFFI.favoritePeersModel.peers.map(peer).toList(),
-      recent: gFFI.recentPeersModel.peers.map(peer).toList(),
+      favorites: devices.favorites.map(peer).toList(),
+      recent: devices.recent.map(peer).toList(),
       swiftUI: swiftUI,
       tipDismissed: prefs.addDeviceBannerDismissed,
       computerOpen: !prefs.isGroupCollapsed(MdDeviceKind.computer),
