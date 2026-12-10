@@ -1,7 +1,4 @@
-#[path = "native_core/peer_rows.rs"]
-mod peer_rows;
-
-use self::peer_rows::{build_peers_page_url, map_platform, parse_owned_page, OWNED_PAGE_LIMIT};
+use crate::md_peer_rows::{build_peers_page_url, map_platform, parse_owned_page, OWNED_PAGE_LIMIT};
 use serde::Serialize;
 use serde_json::Value;
 use std::{

@@ -1,10 +1,12 @@
 use super::{
     account_data::{send, Data, Failure},
     address_book::{pages, strings},
-    peer_rows::{build_peers_page_url, map_platform, parse_owned_page, OWNED_PAGE_LIMIT},
     profile::Scope,
 };
-use crate::common::md_account_data_http::endpoint;
+use crate::{
+    common::md_account_data_http::endpoint,
+    md_peer_rows::{build_peers_page_url, map_platform, parse_owned_page, OWNED_PAGE_LIMIT},
+};
 use hbb_common::{config::Group, tokio};
 use reqwest::Method;
 use serde_json::{json, Value};

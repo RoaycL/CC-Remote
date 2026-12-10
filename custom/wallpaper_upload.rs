@@ -100,6 +100,10 @@ impl Uploader {
         };
         #[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
         let _write_lock = if preferences.option(OPTION_MD_NATIVE_CORE) == "Y" {
+            let sharing = match &synced {
+                Synced::Uploaded { sharing, .. } => sharing.as_str(),
+                Synced::Deleted => "N",
+            };
             let Ok(Ok(Some(lock))) =
                 blocking(|| super::try_lock(super::WALLPAPER_WRITE_LOCK)).await
             else {

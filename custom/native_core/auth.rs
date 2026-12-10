@@ -642,21 +642,20 @@ async fn poll_oidc(scope: &Scope, revision: u64) -> Reply {
     Ok(reply)
 }
 
-fn logout_target(api: &str, previous_api: Option<&str>) -> Option<(url::Url, http::Route)> {
+fn logout_target(api: &str, expected_api: Option<&str>) -> Result<Option<url::Url>, Failure> {
     let current = http::endpoint(api, "logout");
-    let url = http::endpoint(previous_api.unwrap_or(api), "logout")?;
-    let route = if current.as_ref() == Some(&url) {
-        http::Route::Configured
-    } else {
-        http::Route::PreviousApi
-    };
-    Some((url, route))
+    if let Some(expected) = expected_api {
+        if expected != api && (current.is_none() || http::endpoint(expected, "logout") != current) {
+            return Err(Failure::Stale);
+        }
+    }
+    Ok(current)
 }
 
 async fn logout(scope: Scope, server: Option<String>) -> Reply {
     if !scope.token.is_empty() {
-        if let (Some((url, route)), Ok(mut bearer)) = (
-            logout_target(&scope.api, server.as_deref()),
+        if let (Some(url), Ok(mut bearer)) = (
+            logout_target(&scope.api, server.as_deref())?,
             HeaderValue::from_str(&format!("Bearer {}", scope.token)),
         ) {
             bearer.set_sensitive(true);
@@ -666,7 +665,9 @@ async fn logout(scope: Scope, server: Option<String>) -> Reply {
                 let body = json!({"id": identity.id, "uuid": identity.uuid}).to_string();
                 let _ = tokio::time::timeout(
                     Duration::from_secs(2),
-                    http::request(url, headers, Some(body), route, || scope.current()),
+                    http::request(url, headers, Some(body), http::Route::Configured, || {
+                        scope.current()
+                    }),
                 )
                 .await;
             }
@@ -781,16 +782,18 @@ mod tests {
     }
 
     #[test]
-    fn logout_uses_the_selected_api_without_proxying_through_a_different_server() {
+    fn logout_only_sends_the_token_to_the_scoped_api() {
         let current = "https://fixture.invalid:8443";
-        let previous = "https://fixture.invalid/old";
-        let (url, route) = logout_target(current, Some(previous)).unwrap();
-        assert_eq!(url.as_str(), "https://fixture.invalid/old/api/logout");
-        assert!(route == http::Route::PreviousApi);
+        for expected in [None, Some(current)] {
+            assert!(matches!(
+                logout_target(current, expected),
+                Ok(Some(url)) if url.as_str() == "https://fixture.invalid:8443/api/logout"
+            ));
+        }
         assert!(matches!(
-            logout_target(current, None),
-            Some((_, http::Route::Configured))
+            logout_target(current, Some("https://fixture.invalid/old")),
+            Err(Failure::Stale)
         ));
-        assert!(logout_target("https://", None).is_none());
+        assert!(matches!(logout_target("https://", None), Ok(None)));
     }
 }

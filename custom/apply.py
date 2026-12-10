@@ -5632,7 +5632,7 @@ def patch_native_core_general(overlay):
     ipc = "src/ipc.rs"
     anchor = "        Data::Config((name, value)) => match value {\n"
     settings_prefix = "md-native-settings-option:"
-    general_service = f"""            #[cfg({desktop_flutter})]
+    previous_general_service = f"""            #[cfg({desktop_flutter})]
             value if crate::native_core::general::is_server_option(&name) => {{
                 let reply = tokio::task::spawn_blocking(move || {{
                     crate::native_core::general::server_option(name, value)
@@ -5644,6 +5644,8 @@ def patch_native_core_general(overlay):
                 }}
             }}
 """
+    general_service = previous_general_service.replace(
+        "general::is_server_option(&name)", "general::server_option_key(&name).is_some()")
     settings_service = f"""            #[cfg({desktop_flutter})]
             value if name.strip_prefix("{settings_prefix}")
                 .is_some_and(crate::native_core::is_settings_option) => {{
@@ -5664,13 +5666,14 @@ def patch_native_core_general(overlay):
         "                    crate::native_core::change_settings_option(key, value)\n")
     overlay.literal(ipc, "read and write native Settings service options", anchor,
                     anchor + settings_service + general_service,
-                    previous=(anchor + general_service,
-                              anchor + previous_settings_service + general_service))
+                    previous=(anchor + previous_general_service,
+                              anchor + previous_settings_service + previous_general_service,
+                              anchor + settings_service + previous_general_service))
     anchor = ('    #[cfg(target_os = "macos")]\n'
               '    if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {\n'
               '        return c.send_after_main_listener_ready(data, TIMEOUT_MS).await;\n'
               '    }')
-    general_confirm = f"""    #[cfg({desktop_flutter})]
+    previous_general_confirm = f"""    #[cfg({desktop_flutter})]
     if let Data::Config((key, Some(value))) = data {{
         if crate::native_core::general::is_server_option(key) {{
             c.send(data).await?;
@@ -5681,6 +5684,8 @@ def patch_native_core_general(overlay):
         }}
     }}
 """
+    general_confirm = previous_general_confirm.replace(
+        "general::is_server_option(key)", "general::server_option_key(key).is_some()")
     settings_confirm = f"""    #[cfg({desktop_flutter})]
     if let Data::Config((key, Some(_))) = data {{
         if key.strip_prefix("{settings_prefix}").is_some_and(crate::native_core::is_settings_option) {{
@@ -5702,10 +5707,12 @@ def patch_native_core_general(overlay):
             c.send(data).await?;""")
     overlay.literal(ipc, "require host confirmation of native Settings writes", anchor,
                     confirmed_with_readiness + general_confirm + anchor,
-                    previous=(general_confirm + anchor, settings_confirm + general_confirm + anchor))
+                    previous=(previous_general_confirm + anchor,
+                              settings_confirm + previous_general_confirm + anchor,
+                              confirmed_with_readiness + previous_general_confirm + anchor))
 
     anchor = "#[inline]\npub fn install_path() -> String {"
-    general_readback = f"""#[cfg({desktop_flutter})]
+    previous_general_readback = f"""#[cfg({desktop_flutter})]
 pub(crate) fn set_native_general_option(key: &str, value: String) -> hbb_common::ResultType<()> {{
     let result = ipc::set_config(key, value.clone());
     let actual = if result.is_ok() {{
@@ -5720,6 +5727,11 @@ pub(crate) fn set_native_general_option(key: &str, value: String) -> hbb_common:
 }}
 
 """
+    general_readback = previous_general_readback.replace(
+        '    let result = ipc::set_config(key, value.clone());',
+        '    let service_key = format!("{}{key}", crate::native_core::general::SERVER_OPTION_PREFIX);\n'
+        '    let result = ipc::set_config(&service_key, value.clone());').replace(
+        'ipc::get_config(key).ok().flatten()', 'ipc::get_config(&service_key).ok().flatten()')
     settings_readback = f"""#[cfg({desktop_flutter})]
 pub(crate) fn set_native_settings_option(key: &str, value: String) -> hbb_common::ResultType<()> {{
     let service_key = format!("{settings_prefix}{{key}}");
@@ -5739,8 +5751,9 @@ pub(crate) fn set_native_settings_option(key: &str, value: String) -> hbb_common
         '    OPTIONS.lock().unwrap().insert(key.to_owned(), actual);')
     overlay.literal("src/ui_interface.rs", "publish native Settings readback to the UI cache",
                     anchor, general_readback + settings_readback + anchor,
-                    previous=(general_readback + anchor,
-                              general_readback + previous_settings_readback + anchor))
+                    previous=(previous_general_readback + anchor,
+                              previous_general_readback + previous_settings_readback + anchor,
+                              previous_general_readback + settings_readback + anchor))
 
     anchor = 'pub const OPTION_MD_NATIVE_CORE: &str = "md-native-core";'
     overlay.literal("libs/base/src/config/keys.rs", "name the existing General option keys",
@@ -7165,6 +7178,52 @@ import 'native_auth.dart';
 {end}
 """, begin, end)
 
+    common = "flutter/lib/common.dart"
+    server_config = "flutter/lib/mydesk/server_config.dart"
+    for path, model in ((common, "models/platform_model.dart"),
+                        (server_config, "package:flutter_hbb/models/platform_model.dart")):
+        anchor = f"import '{model}';\n"
+        overlay.literal(path, "import the scoped native sign-out service", anchor,
+                        "import 'package:flutter_hbb/mydesk/account/native_auth.dart';\n" + anchor)
+    anchor = "Future<bool> setServerConfig(\n"
+    overlay.literal(common, "resolve the destination before committing server options", anchor,
+                    """String mdResolveNativeApiServer(String api, String idServer) {
+  final response = jsonDecode(bind.mainGetCommonSync(
+      key: 'resolve-api-server:${jsonEncode([api, idServer])}'));
+  return response['url'] as String;
+}
+
+""" + anchor)
+    anchor = "  final oldApiServer = await bind.mainGetApiServer();\n\n  // should set one by one"
+    overlay.literal(common, "sign out before exposing a new API to native account workers", anchor,
+                    """  final oldApiServer = await bind.mainGetApiServer();
+  final nativeAuth = MdNativeAuth.enabled;
+  if (nativeAuth && bind.mainGetLocalOption(key: 'access_token').isNotEmpty &&
+      oldApiServer != mdResolveNativeApiServer(config.apiServer, config.idServer)) {
+    await gFFI.userModel.logOut(apiServer: oldApiServer);
+  }
+
+  // should set one by one""")
+    anchor = "  if (oldApiServer.isNotEmpty &&\n      oldApiServer != newApiServer &&"
+    overlay.literal(common, "preserve the legacy post-change sign-out path", anchor,
+                    "  if (!nativeAuth && oldApiServer.isNotEmpty &&\n"
+                    "      oldApiServer != newApiServer &&")
+    anchor = "  Future<void> apply(MdServerConfig local, {required bool changeApi}) async {\n"
+    overlay.literal(server_config, "sign out before changing the API or its rendezvous fallback",
+                    anchor, anchor + """    final nativeAuth = MdNativeAuth.enabled;
+    if (nativeAuth && _accessToken().isNotEmpty) {
+      final api = changeApi && apiServer.isNotEmpty && apiServer != local.apiServer
+          ? apiServer
+          : bind.mainGetOptionSync(key: 'api-server');
+      if (local.apiServer != mdResolveNativeApiServer(api, idServer)) {
+        await gFFI.userModel.logOut(apiServer: local.apiServer);
+      }
+    }
+""")
+    anchor = "      if (_accessToken().isNotEmpty) {\n        await gFFI.userModel.logOut(apiServer: local.apiServer);"
+    overlay.literal(server_config, "keep the legacy explicit API change sign-out", anchor,
+                    anchor.replace("if (_accessToken()", "if (!nativeAuth && _accessToken()"))
+
     desktop = 'any(target_os = "macos", target_os = "windows")'
     oidc = "src/hbbs_http/account.rs"
     anchor = 'const QUERY_INTERVAL_SECS: f32 = 1.0;'
@@ -7234,8 +7293,7 @@ pub(crate) use native_oidc::NativeOidc;
         log::info!("Request oidc auth result: {:?}", &auth_request_res);
         if !Self::auth_attempt_is_current(auth_attempt) {
 '''
-    overlay.literal(oidc, "scope OIDC startup and keep auth data out of its opted-in logs", anchor,
-                    f'''        auth_attempt: u64,
+    scoped_oidc = f'''        auth_attempt: u64,
         #[cfg({desktop})] native: Option<NativeOidc>,
     ) {{
         let lock: &RwLock<Self> = &OIDC_SESSION;
@@ -7255,7 +7313,14 @@ pub(crate) use native_oidc::NativeOidc;
         );
         let auth_request_res = request_auth();
         if !current() {{
-''')
+'''
+    overlay.literal(oidc, "scope OIDC startup without logging authorization data", anchor,
+                    scoped_oidc.replace(
+                        '            let result = Self::auth(&api_server, &op, &id, &uuid);\n'
+                        '            log::info!("Request oidc auth result: {:?}", &result);\n'
+                        '            result\n',
+                        '            Self::auth(&api_server, &op, &id, &uuid)\n'),
+                    previous=scoped_oidc)
     anchor = '''        while Self::auth_attempt_is_current(auth_attempt) && begin.elapsed() < query_timeout {
             let query_result = Self::query(&api_server, &code_url.code, &id, &uuid);
             if !Self::auth_attempt_is_current(auth_attempt) {
@@ -7270,14 +7335,17 @@ pub(crate) use native_oidc::NativeOidc;
             let query_result = query();
             if !current() {{
 ''')
-    anchor = '                    log::trace!("Failed query oidc {}", err);'
-    overlay.literal(oidc, "keep scoped OIDC query errors out of logs", anchor,
-                    f'''                    #[cfg({desktop})]
+    arm = '                Err(err) => {\n'
+    anchor = arm + '                    log::trace!("Failed query oidc {}", err);'
+    previous_trace = arm + f'''                    #[cfg({desktop})]
                     if native.is_some() {{
                         Self::sleep(QUERY_INTERVAL_SECS);
                         continue;
                     }}
-''' + anchor)
+''' + '                    log::trace!("Failed query oidc {}", err);'
+    overlay.literal(oidc, "keep OIDC query data out of logs", anchor,
+                    arm.replace("Err(err)", "Err(_)") + '                    log::trace!("OIDC query failed");',
+                    previous=previous_trace)
     anchor = '        if begin.elapsed() >= query_timeout && Self::auth_attempt_is_current(auth_attempt) {'
     overlay.literal(oidc, "discard an obsolete OIDC timeout", anchor,
                     "        if begin.elapsed() >= query_timeout && current() {")
@@ -13539,15 +13607,18 @@ def patch_macos_swift_bridge(overlay):
     )
     previous = older + '\n#[cfg(target_os = "macos")]\n#[path = "../custom/md_bridge_account.rs"]\nmod md_bridge_account;'
     native_core_module = '#[path = "../custom/native_core/mod.rs"]\nmod native_core;'
+    desktop_native_core = (previous
+                           + '\n#[cfg(all(any(target_os = "macos", target_os = "windows"), feature = "flutter"))]\n'
+                           + native_core_module)
     overlay.literal(
         "src/lib.rs",
         "Include the macOS Swift C-ABI bridge and event hooks",
         anchor,
-        previous
-        + '\n#[cfg(all(any(target_os = "macos", target_os = "windows"), feature = "flutter"))]\n'
-        + native_core_module,
+        desktop_native_core
+        + '\n#[cfg(any(target_os = "macos", all(target_os = "windows", feature = "flutter")))]\n'
+        + '#[path = "../custom/native_core/peer_rows.rs"]\nmod md_peer_rows;',
         previous=(previous + '\n#[cfg(all(target_os = "macos", feature = "flutter"))]\n'
-                  + native_core_module, previous, older),
+                  + native_core_module, previous, older, desktop_native_core),
     )
     path = "src/flutter.rs"
     anchor = """pub(super) mod async_tasks {

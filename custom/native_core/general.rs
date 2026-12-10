@@ -228,8 +228,11 @@ impl Action {
     }
 }
 
-pub(crate) fn is_server_option(key: &str) -> bool {
-    matches!(key, OPTION_MD_DRAG_OVERLAY | OPTION_ALLOW_REMOVE_WALLPAPER)
+pub(crate) const SERVER_OPTION_PREFIX: &str = "md-native-general-option:";
+
+pub(crate) fn server_option_key(name: &str) -> Option<&str> {
+    let key = name.strip_prefix(SERVER_OPTION_PREFIX)?;
+    matches!(key, OPTION_MD_DRAG_OVERLAY | OPTION_ALLOW_REMOVE_WALLPAPER).then_some(key)
 }
 
 fn server_options_allowed() -> bool {
@@ -238,20 +241,23 @@ fn server_options_allowed() -> bool {
         && ui_interface::get_builtin_option(OPTION_HIDE_SECURITY_SETTINGS) != "Y"
 }
 
-pub(crate) fn server_option(key: String, value: Option<String>) -> ipc::Data {
+pub(crate) fn server_option(name: String, value: Option<String>) -> ipc::Data {
+    let Some(key) = server_option_key(&name) else {
+        return ipc::Data::SecurityConfigError("General setting is unavailable".into());
+    };
     if let Some(value) = value {
         if !matches!(value.as_str(), "Y" | "N")
-            || ui_interface::is_option_fixed(&key)
+            || ui_interface::is_option_fixed(key)
             || !server_options_allowed()
         {
             return ipc::Data::SecurityConfigError("General setting is unavailable".into());
         }
-        if Config::get_option(&key) != value {
-            Config::set_option(key.clone(), value);
+        if Config::get_option(key) != value {
+            Config::set_option(key.to_owned(), value);
         }
     }
-    let actual = Config::get_option(&key);
-    ipc::Data::Config((key, Some(actual)))
+    let actual = Config::get_option(key);
+    ipc::Data::Config((name, Some(actual)))
 }
 
 pub(crate) fn write(input: &str) -> &'static str {

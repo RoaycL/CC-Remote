@@ -2,7 +2,25 @@
 
 Move the CC远程 main-window state and its action handlers from Dart to Rust one surface at a time. Keep the existing AppKit, SwiftUI and WinUI renderers and their payloads. On macOS and Windows, the controller opts in at launch with the local option `md-native-core=Y`. With the option unset or off, the existing Dart producer and its native and Flutter fallbacks run as before. Session windows still start their own Flutter engines, including sessions with native chrome. Linux keeps Flutter.
 
-## What runs today
+## Integration status
+
+The native main window still uses the Flutter engine for bootstrap, navigation,
+host effects and fallback. The flag selects Rust producers within that shell.
+An unset flag or `N` keeps the Dart producers, including on Windows. WinUI
+startup recovery and SDK resource staging apply independently of the flag.
+
+| Milestone | Integrated scope |
+| --- | --- |
+| 1–2 | Both hosts consume the Assist and Devices sidebar sections, All Devices and Favorites. Flutter owns navigation, dialogs, connection launches and the Device Detail presentation. |
+| 3 | Both hosts consume the account header and tool projection. They share the Dart bridge for the Rust auth, registration, profile, address book, directory and device service workers. Dart still renders most account and Device Detail rows and handles platform dialogs. |
+| 4 | Both hosts consume Assist and incoming-session projections. The service reload notice and native lock cover are macOS-specific. Windows uses the Flutter lock cover. |
+| 5 | Rust produces General, Keyboard, Security and Network form groups for the native Settings windows on both hosts. Existing Dart handlers still own language, setup, prompts and server-config orchestration. Flutter Settings remains available. |
+
+Live desktop acceptance, full Device Detail presentation, top bar and menu
+ownership, and independent native main-window bootstrap remain open. Session
+windows continue to use their existing Flutter engines.
+
+## Dart fallback baseline
 
 - In a MyDesk overlay build, `patch_macos_native` appends the Swift sources to Runner's `MainFlutterWindow.swift` and wraps the main `FlutterViewController`. `MdNative.register` installs `mydesk/native` on each engine's messenger. Edit `custom/macos/` and the tracked MyDesk Dart files. Change upstream integration through `custom/apply.py`. [MainFlutterWindow.swift:58](../../flutter/macos/Runner/MainFlutterWindow.swift#L58) · [apply.py:5340](../../custom/apply.py#L5340) · [apply.py:5369](../../custom/apply.py#L5369) · [apply.py:5418](../../custom/apply.py#L5418) · [apply.py:12467](../../custom/apply.py#L12467)
 - `MdHomeShell._report` passes a map to `MdShell.update`, which JSON-encodes for deduplication and sends the map over `shellUpdate`. Swift applies it and emits `shellEvent {type,id?,value?}`. Dart supplies `blocked` and `dim` from the route observer and asks Swift to hide Flutter with `hideFlutter`. Swift owns actual visibility, focus, click-through and `shellInsets {left,top,width,height}` for Flutter modals. A rejected shell or `shellFailed` can move the whole UI to Flutter. [home_shell.dart:209](../../flutter/lib/mydesk/home_shell.dart#L209) · [home_shell.dart:243](../../flutter/lib/mydesk/home_shell.dart#L243) · [md_shell.dart:154](../../flutter/lib/mydesk/native/md_shell.dart#L154) · [md_native.swift:140](../../custom/macos/md_native.swift#L140) · [md_shell.swift:309](../../custom/macos/md_shell.swift#L309) · [md_shell.swift:351](../../custom/macos/md_shell.swift#L351) · [md_shell.swift:600](../../custom/macos/md_shell.swift#L600)
@@ -114,7 +132,7 @@ to the owner of the main-window presentation. [main.dart:188](../../flutter/lib/
 
 ### Producer, transport and threads
 
-- Keep reducers, state and validated actions in portable Rust. Host adapters own window presentation and OS effects. Swift resolves a separate versioned C ABI from the already loaded dylib via `dlsym`, copies each length-delimited JSON callback and posts it to the AppKit main queue. Swift applies the current renderer's dictionaries directly. The Flutter channel stays available for legacy state, legacy events/host effects and session traffic. Keep the existing `MdBridge` registrations for their current callers. WinUI already consumes comparable shell/settings/sheet envelopes. Its later adapter can use the same Rust types and schedule work on its UI dispatcher. [MdBridge.swift:248](../../custom/macos/MdBridge.swift#L248) · [MdBridge.swift:570](../../custom/macos/MdBridge.swift#L570) · [md_winui.cpp:3171](../../custom/windows/md_winui/md_winui.cpp#L3171) · [md_winui.cpp:3282](../../custom/windows/md_winui/md_winui.cpp#L3282) · [md_winui.cpp:3849](../../custom/windows/md_winui/md_winui.cpp#L3849) · [md_winui_host.cpp:3582](../../custom/windows/md_winui_host.cpp#L3582)
+- Keep reducers, state and validated actions in portable Rust. Host adapters own window presentation and OS effects. Swift resolves a separate versioned C ABI from the already loaded dylib via `dlsym`, copies each length-delimited JSON callback and posts it to the AppKit main queue. Swift applies the current renderer's dictionaries directly. The Flutter channel stays available for legacy state, legacy events/host effects and session traffic. Keep the existing `MdBridge` registrations for their current callers. WinUI consumes the same Rust ABI for its shell surfaces and delivers replies on the UI dispatcher. Both hosts receive Settings and sheet envelopes through the Flutter channel. [MdBridge.swift:248](../../custom/macos/MdBridge.swift#L248) · [MdBridge.swift:570](../../custom/macos/MdBridge.swift#L570) · [md_winui.cpp:3171](../../custom/windows/md_winui/md_winui.cpp#L3171) · [md_winui.cpp:3282](../../custom/windows/md_winui/md_winui.cpp#L3282) · [md_winui.cpp:3849](../../custom/windows/md_winui/md_winui.cpp#L3849) · [md_winui_host.cpp:3582](../../custom/windows/md_winui_host.cpp#L3582)
 - Swift calls C on a serial bridge queue. AppKit, Flutter channel sends, focus and modal lifecycles stay on the main thread. M1 runs a synchronous, in-memory Rust reducer on the calling bridge queue. For later async surfaces, serialize results through a bounded controller queue and give it a handle supplied by a long-lived Rust app task whose lifetime covers the GUI. The FFI caller is an OS thread with no Tokio context to inherit. Use async service APIs on their owning runtime. Run blocking filesystem/crypto work through `spawn_blocking` or dedicated workers. Keep existing synchronous IPC wrappers that create a runtime via `#[tokio::main]` on dedicated non-Tokio threads until their callers can use async equivalents. Release locks before awaiting or calling Swift. Coalesce superseded state and retain ordered action results and presentation lifecycle. [ui_interface.rs:1340](../../src/ui_interface.rs#L1340) · [ipc.rs:1832](../../src/ipc.rs#L1832) · [md_swift_bridge.rs:240](../../custom/md_swift_bridge.rs#L240)
 - A handle belongs to one main window. Version state/actions with renderer revisions and identify async requests and modals with IDs once introduced. Match IDs and revisions to the displayed peer, tab, menu and presentation. For image-bearing pages, use separate size-bounded byte messages keyed by the renderer image key, with the same generation checks. Teardown or fallback invalidates the active handle on the main thread before stop on the bridge queue. Stop detaches subscriptions and drains in-flight callbacks before releasing the retained Swift context. Queued main-thread deliveries validate the handle again. Hiding the window for reopen keeps the handle. [md_native.swift:188](../../custom/macos/md_native.swift#L188) · [md_native.swift:776](../../custom/macos/md_native.swift#L776)
 
@@ -302,7 +320,10 @@ emails and names out of logs.
   invalidates pending results. Rust writes the token and profile cache
   together and publishes through the 3b cache path. Logout clears local
   credentials after the two-second HTTP deadline and resets address book
-  and group state. [auth.rs](../../custom/native_core/auth.rs) · [auth_oidc.rs](../../custom/native_core/auth_oidc.rs)
+  and group state. For server changes, Settings signs out against the current
+  API before installing options that would change the effective destination.
+  The Rust worker checks that destination against the request's account scope.
+  [auth.rs](../../custom/native_core/auth.rs) · [auth_oidc.rs](../../custom/native_core/auth_oidc.rs)
 - **3d.** The registration form uses Rust for both the CAPTCHA GET and
   registration POST. Rust checks the requested endpoint against the
   effective API and applies the public-server exclusion. The Dart form
@@ -366,8 +387,9 @@ wallpaper sharing toggles, session disconnect timeout, and wake rate limits.
 3. **NC-M4c · Incoming banner and expanded view.** Move the count and detailed sessions, elapsed display and collapse state together. Preserve count-only display without disconnect controls, the Windows page-area overlay and the macOS cover. Recheck remote-config permission and the server instance for disconnect-one and disconnect-all, including after a service restart.
 4. **NC-M4d · Lock cover.** Move the lock state and unlock form while retaining the existing PIN and system authorization paths. Keep the Windows Flutter lock screen until its native host supports the cover. Verify locked startup, lock precedence over incoming sessions and restoration of the previous page after unlock.
 
-### NC-M4b–d implementation
+### NC-M4a–d implementation
 
+- **NC-M4a.** AppKit and WinUI consume the same revisioned Assist page. Dart supplies setup, service and verification inputs, and the hosts bind the live temporary code when rendering. Rust validates actions against the displayed revision. Dart rechecks live state before executing service, settings and connection effects.
 - **NC-M4b.** AppKit and SwiftUI adopt the Rust notice after comparing it with the Dart card. The existing service check supplies availability. The run-scoped dismissal and reload lifecycle are reflected in each revision. The validated Reload and Later actions use the same model as the Flutter fallback, including the authorization prompt, service readback and result toast.
 - **NC-M4c.** Rust projects the compact banner and the detailed or count-only view. macOS retains its full-window overlay and WinUI retains its page-area overlay and sidebar. Timer samples use the displayed revision and update the labels in place. Dart rechecks the live route, remote-config permission and server instance before requesting either disconnect. The existing local IPC still checks the target instance at the server.
 - **NC-M4d.** macOS can start the ABI with a lock-cover context alone. The lock takes precedence over incoming sessions and the current route is used again after unlock. The validated Unlock action retains the existing window-parented PIN sheet and system authorization. PINs are outside the revisioned context and action messages. WinUI continues to show the Flutter lock screen.
@@ -414,7 +436,7 @@ changes. Keep the existing Settings channel and Dart fallback during rollout.
    then migrate the legacy SOCKS editor. Verify server and proxy readback,
    field revisions and focus, and Tailscale login and logout.
 
-### M5b–M5d implementation
+### M5a–M5d implementation
 
 Keyboard, Security and Network use the Settings channel through the same
 Dart-to-Rust bridge as General. AppKit and WinUI receive the existing form
@@ -425,6 +447,9 @@ form. The shared Settings grant ends when its window closes or the producer
 falls back. A PIN change invalidates existing authorization. PIN entry,
 Touch ID, field focus and presentation use the existing host channels.
 
+- **General.** Rust projects the groups and confirms drag overlay and wallpaper
+  writes through native-only IPC requests. Idle pause uses the local store.
+  The Dart handlers retain the service, wake, close behavior and locale flows.
 - **Keyboard.** Rust reads the two existing chord stores and the user-default
   keyboard mode. A write checks the configuration that produced the displayed
   revision. Local-only chord replacement can update both chord lists in one

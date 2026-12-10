@@ -19,7 +19,6 @@ mod ffi;
 pub(crate) mod general;
 mod incoming;
 mod lock_cover;
-mod peer_rows;
 pub(crate) mod power_wake;
 pub(crate) mod profile;
 mod service_notice;
@@ -222,6 +221,7 @@ struct Controller {
     all_devices: Option<(u64, all_devices::Page)>,
     favorites: Option<(u64, favorites::Page)>,
     assist_page: Option<(u64, assist_page::Actions)>,
+    account_revision: Option<u64>,
     service_notice: Option<(u64, service_notice::Context)>,
     incoming: Option<(u64, incoming::Context)>,
     lock_cover: Option<(u64, lock_cover::Context)>,
@@ -354,7 +354,14 @@ impl Controller {
                 Ok(json!({"op": "page_action", "revision": revision, "payload": reply}))
             }
             Event::AccountContext { revision, payload } => {
+                if self
+                    .account_revision
+                    .is_some_and(|current| revision <= current)
+                {
+                    return Err(Status::Stale);
+                }
                 let snapshot = payload.snapshot()?;
+                self.account_revision = Some(revision);
                 Ok(json!({"op": "snapshot", "revision": revision, "payload": snapshot}))
             }
             Event::ServiceNoticeContext { revision, payload } => {
@@ -459,6 +466,20 @@ mod tests {
         json!({"op": "context", "revision": revision, "payload": {
             "locale": locale, "selected": selected, "open": open,
         }})
+    }
+
+    #[test]
+    fn account_snapshot_rejects_a_replayed_revision() {
+        let mut controller = Controller::default();
+        let snapshot = |revision| {
+            serde_json::from_value(json!({"op": "account_context", "revision": revision,
+                "payload": {"login": "Sign in", "profile": "Profile", "signOut": "Sign out"}}))
+            .unwrap()
+        };
+        assert_eq!(controller.event(snapshot(2)).unwrap()["revision"], 2);
+        assert_eq!(controller.event(snapshot(2)), Err(Status::Stale));
+        assert_eq!(controller.event(snapshot(1)), Err(Status::Stale));
+        assert_eq!(controller.event(snapshot(3)).unwrap()["revision"], 3);
     }
 
     #[test]

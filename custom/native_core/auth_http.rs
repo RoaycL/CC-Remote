@@ -19,7 +19,6 @@ const MAX_REPLY: usize = 512 * 1024;
 pub(crate) enum Route {
     Configured,
     Oidc,
-    PreviousApi,
 }
 
 pub(crate) struct Response {
@@ -138,7 +137,7 @@ pub(crate) async fn request(
             &LocalConfig::get_option(OPTION_ENABLE_FLUTTER_HTTP_ON_RUST),
         );
     // The rendezvous proxy sends a path and always forwards to its configured API.
-    let allow_tcp = rust_transport && route != Route::PreviousApi;
+    let allow_tcp = rust_transport;
     let use_tcp = || tcp(&url, &method, &headers, body.as_deref(), &current);
     if allow_tcp && should_use_raw_tcp_for_api(url.as_str()) {
         return use_tcp().await;
