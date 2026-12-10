@@ -6,7 +6,7 @@ use crate::common::md_account_data_http::{endpoint, Response};
 use hbb_common::{config::Ab, tokio};
 use reqwest::Method;
 use serde_json::{json, Map, Value};
-use std::{collections::HashMap, future::Future};
+use std::{collections::HashMap, future::Future, time::Duration};
 use url::Url;
 
 const PAGE_SIZE: u64 = 100;
@@ -31,17 +31,17 @@ pub(super) async fn load_cache(scope: &Scope) -> Data {
 pub(super) async fn save_cache(scope: &Scope, entries: Vec<Value>) -> Data {
     let stamp = scope.stamp();
     let saved = tokio::task::spawn_blocking(move || {
-        if let Some(scope) = Scope::read().filter(|scope| scope.stamp() == stamp) {
-            Ab::store(
+        Scope::store_cache(&stamp, |scope| {
+            Ab::store_native(
                 json!({
                     "access_token": scope.token, "ab_entries": entries, "md_native_scope": stamp
                 })
                 .to_string(),
-            );
-        }
+            )
+        })
     })
     .await;
-    Data::new(if saved.is_ok() {
+    Data::new(if matches!(saved, Ok(Ok(()))) {
         Value::Null
     } else {
         json!({"error": "Failed to save address book cache"})
@@ -161,6 +161,12 @@ pub(super) async fn legacy(scope: &Scope, reset_on_unauthorized: bool) -> Data {
 }
 
 fn decode_legacy(response: Response) -> Result<Value, Failure> {
+    if response.status != 200 {
+        return match decode_map(&response) {
+            Ok(_) => Err(Failure::status(response.status)),
+            Err(error) => Err(error),
+        };
+    }
     if response.body.eq_ignore_ascii_case("null") {
         return Ok(json!({"clear": true, "initialized": false}));
     }
@@ -174,13 +180,23 @@ fn decode_legacy(response: Response) -> Result<Value, Failure> {
     let nested: Value =
         serde_json::from_str(data.as_str().ok_or_else(|| Failure::decode(&response))?)
             .map_err(|_| Failure::decode(&response))?;
-    if !nested.is_null() && !nested.is_object() {
+    if !nested.is_null() && !valid_legacy_book(&nested) {
         return Err(Failure::decode(&response));
     }
     Ok(json!({
         "initialized": true, "book": nested,
         "limit": map.get("licensed_devices").and_then(Value::as_i64),
     }))
+}
+
+fn valid_legacy_book(book: &Value) -> bool {
+    book.is_object()
+        && book["peers"].as_array().map_or(true, |peers| {
+            peers.iter().all(|peer| peer_key(peer).is_some())
+        })
+        && book["tag_colors"].as_str().map_or(true, |colors| {
+            serde_json::from_str::<HashMap<String, i64>>(colors).is_ok()
+        })
 }
 
 pub(super) async fn book(scope: &Scope, guid: &str, reset_on_unauthorized: bool) -> Data {
@@ -251,7 +267,7 @@ pub(super) async fn pages<Fut: Future<Output = Result<Response, Failure>>>(
 ) -> (Vec<Value>, Option<Failure>, Option<u16>) {
     let mut rows = Rows::default();
     let mut status = None;
-    let result = async {
+    let result = tokio::time::timeout(Duration::from_secs(35), async {
         let url = url.ok_or_else(Failure::unavailable)?;
         let mut total = 0;
         for page in 1u64.. {
@@ -265,22 +281,28 @@ pub(super) async fn pages<Fut: Future<Output = Result<Response, Failure>>>(
                 return Ok(());
             }
             let mut body = success_map(&resp)?;
-            if let Some(value) = body.remove("total") {
-                if total == 0 {
-                    total = value.as_i64().ok_or_else(|| Failure::decode(&resp))?;
-                }
-                if let Some(Value::Array(values)) = body.remove("data") {
-                    rows.extend(values, key)
-                        .map_err(|_| Failure::decode(&resp))?;
-                }
+            let page_total = body
+                .remove("total")
+                .and_then(|value| value.as_i64())
+                .ok_or_else(|| Failure::decode(&resp))?;
+            if total == 0 {
+                total = page_total;
+            }
+            match body.remove("data") {
+                Some(Value::Array(values)) => rows
+                    .extend(values, key)
+                    .map_err(|_| Failure::decode(&resp))?,
+                None | Some(Value::Null) if total == 0 => (),
+                _ => return Err(Failure::decode(&resp)),
             }
             if page * PAGE_SIZE >= total.max(0) as u64 {
                 break;
             }
         }
         Ok(())
-    }
-    .await;
+    })
+    .await
+    .unwrap_or_else(|_| Err(Failure::unavailable()));
     (rows.values, result.err(), status)
 }
 
@@ -341,6 +363,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn legacy_read_cannot_confirm_a_failed_write_with_an_error_response() {
+        for body in ["", "null", r#"{"data":"{\"peers\":[]}"}"#] {
+            let error = decode_legacy(Response {
+                status: 401,
+                body: body.into(),
+            })
+            .err()
+            .unwrap();
+            assert_eq!(error.status, Some(401));
+        }
+        let invalid_book = Response {
+            status: 200,
+            body: json!({"data": json!({"peers": [42]}).to_string()}).to_string(),
+        };
+        assert!(decode_legacy(invalid_book).is_err());
+    }
+
     #[tokio::test]
     async fn personal_or_shared_read_keeps_earlier_pages_after_a_failure() {
         let fixtures: Value =
@@ -372,5 +412,24 @@ mod tests {
                 "ab=fixture%26book&current=3&pageSize=100",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn malformed_success_cannot_confirm_a_newer_book_read() {
+        for body in ["{}", r#"{"total":1,"data":null}"#] {
+            let (_, failure, _) = pages(
+                Url::parse("https://fixture.invalid/api/ab/peers").ok(),
+                false,
+                peer_key,
+                |_| {
+                    ready(Ok(Response {
+                        status: 200,
+                        body: body.into(),
+                    }))
+                },
+            )
+            .await;
+            assert!(failure.is_some());
+        }
     }
 }

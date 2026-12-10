@@ -8,7 +8,7 @@ use crate::common::md_account_data_http::endpoint;
 use hbb_common::{config::Group, tokio};
 use reqwest::Method;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 use url::Url;
 
 pub(super) async fn load_cache(scope: &Scope) -> Data {
@@ -30,17 +30,17 @@ pub(super) async fn load_cache(scope: &Scope) -> Data {
 pub(super) async fn save_cache(scope: &Scope, mut data: Value) -> Data {
     let stamp = scope.stamp();
     let saved = tokio::task::spawn_blocking(move || {
-        if let (Some(scope), Some(cache)) = (
-            Scope::read().filter(|scope| scope.stamp() == stamp),
-            data.as_object_mut(),
-        ) {
+        Scope::store_cache(&stamp, |scope| {
+            let Some(cache) = data.as_object_mut() else {
+                return Ok(());
+            };
             cache.insert("access_token".into(), json!(scope.token));
             cache.insert("md_native_scope".into(), json!(stamp));
-            Group::store(data.to_string());
-        }
+            Group::store_native(data.to_string())
+        })
     })
     .await;
-    Data::new(if saved.is_ok() {
+    Data::new(if matches!(saved, Ok(Ok(()))) {
         Value::Null
     } else {
         json!({"error": "Failed to save group cache"})
@@ -167,10 +167,14 @@ fn group_error(status: u16, message: String) -> Data {
 }
 
 pub(super) async fn owned(scope: &Scope) -> Data {
-    let result = owned_with(&scope.api, &scope.name, |url| {
-        send(scope, url, Method::GET, None, false)
-    })
-    .await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(115),
+        owned_with(&scope.api, &scope.name, |url| {
+            send(scope, url, Method::GET, None, false)
+        }),
+    )
+    .await
+    .unwrap_or_else(|_| Err(Failure::unavailable()));
     match result {
         Ok(peers) => Data::new(Value::Array(peers)),
         Err(error) => Data::new(json!({"status": error.status})),

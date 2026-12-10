@@ -29,6 +29,15 @@ class MdNativeAccountData {
 
   static bool isCurrent(String origin) => origin.isNotEmpty && scope == origin;
 
+  static bool hasAccount(String username) {
+    try {
+      final cache = jsonDecode(bind.mainGetLocalOption(key: 'user_info'));
+      return cache is Map && cache['name'] == username;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static void _listen() {
     platformFFI.registerEventHandler(_event, _event, (event) async {
       final reply = event['reply'];

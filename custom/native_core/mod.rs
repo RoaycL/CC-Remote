@@ -190,8 +190,12 @@ impl Controller {
                     return Err(Status::Stale);
                 }
                 let (section, snapshot) = payload.project();
+                let reply = json!({"op": "snapshot", "revision": revision, "payload": snapshot});
+                if payload.signed_in && reply.to_string().len() > all_devices::MAX_REPLY {
+                    return Err(Status::Invalid);
+                }
                 self.devices = Some((revision, section));
-                Ok(json!({"op": "snapshot", "revision": revision, "payload": snapshot}))
+                Ok(reply)
             }
             Event::DevicesActivate { revision, payload } => {
                 let (_, section) = self
@@ -443,12 +447,32 @@ mod tests {
             let reply: Value = serde_json::from_slice(&calls.entries[0].1).unwrap();
             assert_eq!(reply["op"], "snapshot");
             assert_eq!(reply["revision"], 7);
+            let mut devices = json!({"op": "devices_context", "revision": 1, "payload": {
+                "locale": "en", "open": true, "selfId": "self", "selected": "all",
+                "favorites": [], "recent": [],
+                "account": [{"id": "peer", "alias": "x".repeat(17 * 1024),
+                             "hostname": "", "platform": "Linux", "online": true, "badge": 0}],
+            }});
+            let large_request = devices.to_string();
+            assert_eq!(
+                ffi::md_native_core_event(handle, large_request.as_ptr(), large_request.len()),
+                2
+            );
+            devices["payload"]["signedIn"] = json!(true);
+            let large_request = devices.to_string();
+            assert_eq!(
+                ffi::md_native_core_event(handle, large_request.as_ptr(), large_request.len()),
+                0
+            );
+            assert_eq!(calls.entries.len(), 2);
+            let reply: Value = serde_json::from_slice(&calls.entries[1].1).unwrap();
+            assert_eq!(reply["payload"]["items"][0]["id"], "device:peer");
             assert_eq!(ffi::md_native_core_stop(handle), 0);
             assert_eq!(
                 ffi::md_native_core_event(handle, request.as_ptr(), request.len()),
                 3
             );
-            assert_eq!(calls.entries.len(), 1);
+            assert_eq!(calls.entries.len(), 2);
         }
     }
 }

@@ -1,5 +1,7 @@
 part of 'account_devices.dart';
 
+String _nativeSpecsScope = '';
+
 Future<Map<String, Peer>> _fetchNativeAccountDevices(
   String scope,
   String username,
@@ -24,6 +26,7 @@ Future<Map<String, Peer>> _fetchNativeAccountDevices(
     peers[peer.id] = peer;
     specs[peer.id] = MdDeviceSpecs.fromInfo(row['info'] ?? {});
   }
-  mdAccountDeviceSpecs = Map.unmodifiable(specs);
+  _accountDeviceSpecs = Map.unmodifiable(specs);
+  _nativeSpecsScope = scope;
   return peers;
 }

@@ -11,7 +11,7 @@ pub(super) struct Context {
     open: bool,
     self_id: String,
     #[serde(default)]
-    signed_in: bool,
+    pub(super) signed_in: bool,
     #[serde(default)]
     address_book: Vec<Peer>,
     favorites: Vec<Peer>,

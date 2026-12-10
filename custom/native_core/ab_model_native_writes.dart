@@ -14,6 +14,12 @@ extension _NativeLegacyAbWrite on LegacyAb {
         return edit(draft);
       }, stale);
 
+  Future<bool> _deleteNativeLegacyTag(String tag) => _editNativeLegacy((draft) async {
+    final result = await draft.deleteTag(tag);
+    if (_nativeBookCurrent && !tags.contains(tag)) selectedTags.remove(tag);
+    return result;
+  }, false);
+
   Future<bool> _pushNativeLegacy(bool toastIfFail, bool toastIfSucc) async {
     final live = _nativeDraftOf;
     if (live == null || !live._nativeBookCurrent) return false;
@@ -38,7 +44,7 @@ extension _NativeLegacyAbWrite on LegacyAb {
       live.pushError.value =
           '${translate('push_ab_failed_tip')}: ${translate(error)}';
       if (toastIfFail) {
-        BotToast.showText(contentColor: Colors.red, text: live.pushError.value);
+        mdBotToast(contentColor: Colors.red, text: live.pushError.value);
       }
       return false;
     }
@@ -90,7 +96,7 @@ extension _NativeSharedAbWrite on Ab {
     final error = await _editNativeShared(action, build, bump: bump);
     if (error == null) return true;
     if (toast && _nativeBookCurrent) {
-      BotToast.showText(contentColor: Colors.red, text: error);
+      mdBotToast(contentColor: Colors.red, text: error);
     }
     return false;
   }

@@ -5,7 +5,7 @@ use super::{
     profile::Scope,
 };
 use crate::common::md_account_data_http::{self as http, Response};
-use base::config::keys::{OPTION_DISABLE_GROUP_PANEL, OPTION_MD_NATIVE_CORE};
+use base::config::keys::{OPTION_ACCESS_TOKEN, OPTION_DISABLE_GROUP_PANEL, OPTION_MD_NATIVE_CORE};
 use hbb_common::{
     config::{self, LocalConfig},
     tokio::{self, sync::mpsc},
@@ -232,6 +232,27 @@ pub(crate) fn start() {
         AB.start();
         DIRECTORY.start();
     }
+}
+
+pub(crate) fn clear_cache_on_sign_out(clear: impl FnOnce()) -> bool {
+    LocalConfig::with_option_values(
+        [OPTION_MD_NATIVE_CORE, OPTION_ACCESS_TOKEN],
+        |[enabled, token]| {
+            if enabled != "Y" {
+                return false;
+            }
+            if token.is_empty() {
+                clear();
+            }
+            true
+        },
+    )
+}
+
+pub(crate) fn cache_matches_scope(stamp: &str) -> bool {
+    stamp.is_empty()
+        || LocalConfig::get_option(OPTION_MD_NATIVE_CORE) != "Y"
+        || Scope::read().is_some_and(|scope| scope.stamp() == stamp)
 }
 
 pub(crate) fn submit(id: u64, raw: &str) {

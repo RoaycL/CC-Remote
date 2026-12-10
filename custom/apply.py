@@ -6443,11 +6443,76 @@ def patch_native_account_data(overlay):
     anchor = ' "flutter_rust_bridge",\n "fon",\n'
     overlay.literal("Cargo.lock", "Record the existing gzip dependency for RustDesk", anchor,
                     ' "flate2",\n' + anchor)
+    anchor = "impl LocalConfig {\n"
+    overlay.literal(CONFIG, "Hold the local account scope while committing its cache", anchor,
+                    anchor + '''    pub fn with_option_values<const N: usize, T>(
+        keys: [&str; N],
+        f: impl FnOnce([String; N]) -> T,
+    ) -> T {
+        let config = LOCAL_CONFIG.read().unwrap();
+        f(keys.map(|key| get_or(&OVERWRITE_LOCAL_SETTINGS, &config.options, &DEFAULT_LOCAL_SETTINGS, key)
+            .unwrap_or_default()))
+    }
+
+''')
     for record, field in (("Ab", "ab_entries"), ("Group", "users")):
         anchor = f"pub struct {record} {{\n"
         overlay.literal(CONFIG, f"Read the optional API scope on native {field} caches", anchor,
                         anchor + '    #[serde(default, skip_serializing)]\n'
                         '    pub md_native_scope: String,\n')
+        anchor = f"impl {record} {{\n    fn path() -> PathBuf {{\n"
+        overlay.literal(CONFIG, f"Save the native {field} cache atomically", anchor,
+                        f'''impl {record} {{
+    #[cfg({desktop})]
+    pub fn store_native(json: String) -> crate::ResultType<()> {{
+        store_native_account_cache(Self::path(), json)
+    }}
+
+    fn path() -> PathBuf {{
+''')
+        anchor = f"pub fn main_clear_{record.lower()}() {{\n"
+        overlay.literal(ffi, f"Keep a native {field} reset scoped to sign-out", anchor,
+                        anchor + f'''    #[cfg({desktop})]
+    if crate::native_core::account_data::clear_cache_on_sign_out(config::{record}::remove) {{
+        return;
+    }}
+''')
+    anchor = '#[derive(Debug, Default, Serialize, Deserialize, Clone)]\npub struct Ab {'
+    overlay.literal(CONFIG, "Preserve the previous encrypted cache if a native save fails",
+                    anchor, f'''#[cfg({desktop})]
+fn store_native_account_cache(path: PathBuf, json: String) -> crate::ResultType<()> {{
+    let data = compress(json.as_bytes());
+    if data.len() > 64 * 1024 * 1024 {{
+        return Err(anyhow!("Account cache is too large"));
+    }}
+    let data = symmetric_crypt(&data, true)
+        .map_err(|_| anyhow!("Failed to encrypt account cache"))?;
+    let temp = path.with_extension(format!("{{}}.tmp", uuid::Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {{
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }}
+    let mut file = options.open(&temp)?;
+    let written = file.write_all(&data).and_then(|_| file.sync_all());
+    drop(file);
+    let saved = written.and_then(|_| fs::rename(&temp, path));
+    if saved.is_err() {{
+        let _ = fs::remove_file(&temp);
+    }}
+    Ok(saved?)
+}}
+
+''' + anchor)
+    anchor = "    if !access_token.is_empty() && access_token == ab.access_token {\n"
+    overlay.literal("src/client.rs", "Check the native cache scope before using a saved hash",
+                    anchor, anchor + f'''        #[cfg({native})]
+        if !crate::native_core::account_data::cache_matches_scope(&ab.md_native_scope) {{
+            return;
+        }}
+''')
 
 
 def patch_native_ab_writes(overlay):
@@ -6485,7 +6550,6 @@ def patch_native_ab_writes(overlay):
          "draft.renameTag(oldTag, newTag)", "false"),
         ("if (tags.contains(tag)) {\n      tagColors[tag] = color.value;",
          "draft.setTagColor(tag, color)", "false"),
-        ("gFFI.abModel.selectedTags.remove(tag);", "draft.deleteTag(tag)", "false"),
     ]
     for body, edit, stale in legacy_edits:
         if stale == "null":
@@ -6495,6 +6559,16 @@ def patch_native_ab_writes(overlay):
         before("    " + body,
                "    if (MdNativeAccountData.enabled && _nativeDraftOf == null) {\n"
                + branch + "    }\n")
+    anchor = "    gFFI.abModel.selectedTags.remove(tag);"
+    overlay.literal(ab, "Keep a draft tag deletion out of the live selection", anchor,
+                    '''    if (MdNativeAccountData.enabled && _nativeDraftOf == null) {
+      return _deleteNativeLegacyTag(tag);
+    }
+    if (_nativeDraftOf == null) gFFI.abModel.selectedTags.remove(tag);''',
+                    previous='''    if (MdNativeAccountData.enabled && _nativeDraftOf == null) {
+      return _editNativeLegacy((draft) => draft.deleteTag(tag), false);
+    }
+''' + anchor)
 
     shared_edits = [
         ("Future<String?> addPeers(List<Map<String, dynamic>> ps) async {",
@@ -6572,6 +6646,11 @@ def patch_native_ab_writes(overlay):
                         f"    {operation}\n    if (nativeBook != null &&\n"
                         "        (!identical(nativeBook, current) || !nativeBook._nativeBookCurrent))"
                         f" return {stale};")
+    anchor = "    selectedTags.value = selectedTags.map((e) {\n"
+    overlay.literal(ab, "Update the selection after the native tag rename is read back", anchor,
+                    """    if (nativeBook != null &&
+        (!nativeBook.tags.contains(newTag) || nativeBook.tags.contains(oldTag))) return ret;
+""" + anchor)
 
 
 def patch_native_directory(overlay):
@@ -6646,6 +6725,11 @@ def patch_native_directory(overlay):
     anchor = "  Map<String, Peer> _accountPeers = {};\n"
     overlay.literal(devices, "Scope the live owned-device list", anchor,
                     anchor + "  String _nativeAccountScope = '';\n")
+    anchor = "      if (bind.mainGetLocalOption(key: 'access_token').isEmpty) {\n"
+    overlay.literal(devices, "Wait for the native profile cache to finish the sign-in", anchor,
+                    """      if (bind.mainGetLocalOption(key: 'access_token').isEmpty ||
+          (MdNativeAccountData.enabled && !MdNativeAccountData.hasAccount(username))) {
+""")
     anchor = "    final headers = getHttpHeaders();\n    bool isCurrentSession() =>\n"
     overlay.literal(devices, "Bind the device request before resolving its API", anchor,
                     '''    final nativeScope = MdNativeAccountData.enabled
@@ -6669,6 +6753,23 @@ def patch_native_directory(overlay):
     anchor = "      if (peers.length == _accountPeers.length &&\n"
     overlay.literal(devices, "Publish readiness for an empty signed-in directory", anchor,
                     "      if (!scopeChanged && peers.length == _accountPeers.length &&\n")
+    anchor = "      unawaited(_adoptLocalNames(peers));"
+    overlay.literal(devices, "Keep name adoption on the device request's account", anchor,
+                    "      unawaited(_adoptLocalNames(peers, nativeScope: nativeScope));")
+    anchor = "  Future<void> _adoptLocalNames(Map<String, Peer> peers) async {\n"
+    overlay.literal(devices, "Recheck the account during asynchronous name adoption", anchor,
+                    """  Future<void> _adoptLocalNames(Map<String, Peer> peers, {String? nativeScope}) async {
+    bool active() => nativeScope == null || MdNativeAccountData.isCurrent(nativeScope);
+""")
+    anchor = "    if (!await MdDeviceNames.instance.pull()) return;"
+    overlay.literal(devices, "Stop adopting names after the device account changes", anchor,
+                    "    if (!await MdDeviceNames.instance.pull() || !active()) return;")
+    anchor = "      alias = alias.trim();"
+    overlay.literal(devices, "Recheck the account after looking up a local alias", anchor,
+                    "      if (!active()) return;\n" + anchor)
+    anchor = "    if (changed) {\n      adopted.remove('');"
+    overlay.literal(devices, "Persist alias adoption only on the original scope", anchor,
+                    "    if (changed && active()) {\n      adopted.remove('');")
     anchor = "  Peer? accountPeer(String id) => _accountPeers[id];\n"
     overlay.literal(devices, "Hide owned peers outside their API and account", anchor,
                     '''  Peer? accountPeer(String id) => _liveAccountPeers[id];
@@ -6695,6 +6796,17 @@ def patch_native_directory(overlay):
     overlay.literal(account, "Load the native owned-device producer", anchor,
                     anchor + "import 'account/native_account_data.dart';\n\n"
                     "part 'account_devices_native.dart';\n")
+    anchor = "Map<String, MdDeviceSpecs> mdAccountDeviceSpecs = const {};\n"
+    overlay.literal(account, "Only expose hardware specs from the active account scope", anchor,
+                    """Map<String, MdDeviceSpecs> _accountDeviceSpecs = const {};
+
+Map<String, MdDeviceSpecs> get mdAccountDeviceSpecs =>
+    !MdNativeAccountData.enabled || MdNativeAccountData.isCurrent(_nativeSpecsScope)
+        ? _accountDeviceSpecs : const {};
+""")
+    anchor = "      mdAccountDeviceSpecs = Map.unmodifiable(specs);"
+    overlay.literal(account, "Keep the Dart device specs on their existing storage path", anchor,
+                    "      _accountDeviceSpecs = Map.unmodifiable(specs);")
     anchor = "  required Map<String, String> headers,\n}) async {\n"
     overlay.literal(account, "Fetch owned devices through Rust on both native hosts", anchor,
                     '''  required Map<String, String> headers,

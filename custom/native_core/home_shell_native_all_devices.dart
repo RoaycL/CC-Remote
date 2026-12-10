@@ -139,7 +139,7 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
       osPasswordSaved:
           swiftUI &&
               p.id.isNotEmpty &&
-              !isSelf(p) &&
+              !isThisDevice(p, selfId: selfId) &&
               mdOsPasswordSupported(p.platform)
           ? savedPasswords.putIfAbsent(p.id, () => mdHasSavedOsPassword(p.id))
           : null,
