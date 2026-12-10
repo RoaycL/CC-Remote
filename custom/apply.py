@@ -5499,19 +5499,30 @@ def patch_macos_native_devices(overlay):
     anchor = "  void _trackNativeCoreContext(_MdNativeCoreContext? context) {\n"
     overlay.literal(home, "track signed-out Devices inputs", anchor,
                     anchor + "    _nativeCoreDevices.track(_liveNativeDevices(context));\n")
-    anchor = "          'open': nativeCore.open,\n        },\n"
+    assist = ("        'nativeCore': {\n"
+              "          'revision': _nativeCoreRevision,\n"
+              "          'locale': nativeCore.locale.name,\n"
+              "          'selected': nativeCore.selected,\n"
+              "          'open': nativeCore.open,\n"
+              "        },\n")
+    anchor = "      if (nativeCore != null)\n" + assist
     overlay.literal(home, "report signed-out Devices inputs", anchor,
-                    anchor + "      if (nativeCore != null) ..._nativeCoreDevices.report(),\n")
+                    "      if (nativeCore != null) ...{\n" + assist +
+                    "        ..._nativeCoreDevices.report(),\n"
+                    "      },\n",
+                    previous=anchor + "      if (nativeCore != null) ..._nativeCoreDevices.report(),\n")
     anchor = "      case 'nav':\n"
+    devices_nav = ("      case 'nativeCoreDevicesNavigate'\n"
+                   "          when (id == 'all' || id?.startsWith('device:') == true) &&\n"
+                   "              _acceptNativeCoreDevicesEvent(value, requiresOpen: true):\n")
     overlay.literal(home, "dispatch validated Devices navigation", anchor,
-                    "      case 'nativeCoreDevicesNavigate'\n"
-                    "          when (id == 'all' || id?.startsWith('device:') == true) &&\n"
-                    "              _acceptNativeCoreDevicesEvent(value, requiresOpen: true):\n" + anchor)
+                    anchor + devices_nav, previous=devices_nav + anchor)
     anchor = "      case 'toggle':\n"
+    devices_toggle = ("      case 'nativeCoreDevicesToggle'\n"
+                      "          when id == 'devices' &&\n"
+                      "              _acceptNativeCoreDevicesEvent(value, requiresOpen: false):\n")
     overlay.literal(home, "dispatch validated Devices toggle", anchor,
-                    "      case 'nativeCoreDevicesToggle'\n"
-                    "          when id == 'devices' &&\n"
-                    "              _acceptNativeCoreDevicesEvent(value, requiresOpen: false):\n" + anchor)
+                    anchor + devices_toggle, previous=devices_toggle + anchor)
 
 
 def patch_wallpaper(overlay):

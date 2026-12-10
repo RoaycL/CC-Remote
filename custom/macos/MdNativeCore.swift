@@ -202,8 +202,15 @@ final class MdNativeCore {
 
     func activateDevices(_ id: String, allowed: Bool) -> Bool {
         guard let revision = displayedDevicesRevision else { return false }
-        guard allowed, devicesRevision == revision, let connection = connection else { return true }
+        guard allowed, devicesRevision == revision, let snapshot = devicesSnapshot,
+              let connection = connection else { return true }
         let toggle = id == "devices"
+        // SwiftUI may still deliver an action from a row removed by a root view update.
+        if !toggle {
+            guard snapshot["open"] as? Bool == true,
+                  let items = snapshot["items"] as? [[String: Any]],
+                  items.contains(where: { $0["id"] as? String == id }) else { return true }
+        }
         connection.send("devices_activate", revision: revision, payload: ["id": id],
                         expecting: toggle ? "toggle" : "navigate") { [weak self, weak connection] payload in
             guard let self = self, let connection = connection, self.connection === connection,
@@ -265,6 +272,7 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
     }
 
     private static let queue = DispatchQueue(label: "mydesk.native-core", qos: .userInitiated)
+    private static let maxJSONLength = 16 * 1024
     private static let symbols: Symbols? = {
         let process = UnsafeMutableRawPointer(bitPattern: -2) // Darwin RTLD_DEFAULT
         guard let version = dlsym(process, "md_native_core_abi_version"),
@@ -287,7 +295,7 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         guard let ctx = ctx else { return }
         let connection = Unmanaged<MdNativeCoreConnection>.fromOpaque(ctx).takeUnretainedValue()
         guard case .empty = connection.reply, handle != 0, handle == connection.handle,
-              let json = json, len > 0, len <= 16 * 1024 else {
+              let json = json, len > 0, len <= maxJSONLength else {
             connection.reply = .invalid
             return
         }
@@ -316,10 +324,19 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
 
     func sendDevicesContext(_ payload: [String: Any], revision: Int,
                             receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
-        let input = try? JSONSerialization.data(withJSONObject: [
-            "op": "devices_context", "revision": revision, "payload": payload,
-        ])
-        send(revision: revision, expecting: "snapshot", makeInput: { input }, receive: receive)
+        // The standard codec creates a fresh object graph, and the shell only reads it.
+        struct Payload: @unchecked Sendable {
+            let values: [String: Any]
+        }
+        let payload = Payload(values: payload)
+        send(revision: revision, expecting: "snapshot", makeInput: {
+            let request: [String: Any] = ["op": "devices_context", "revision": revision,
+                                          "payload": payload.values]
+            guard JSONSerialization.isValidJSONObject(request),
+                  let input = try? JSONSerialization.data(withJSONObject: request),
+                  input.count <= Self.maxJSONLength else { return nil }
+            return input
+        }, receive: receive)
     }
 
     private func send(revision: Int, expecting: String, makeInput: @escaping @Sendable () -> Data?,

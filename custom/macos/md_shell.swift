@@ -636,11 +636,12 @@ final class MdShellController: NSViewController {
 
     fileprivate func send(_ type: String, _ id: String? = nil, _ value: Any? = nil) {
         guard !blocked else { return }
-        if let nativeCore = nativeCore, type == "nav", let id = id, id == "assist" || id == "favorites",
-           nativeCore.activate(id, allowed: canNavigateNativeCore) { return }
-        if let nativeCore = nativeCore, let id = id,
-           (type == "toggle" && id == "devices" || type == "nav" && (id == "all" || id.hasPrefix("device:"))),
-           nativeCore.activateDevices(id, allowed: canNavigateNativeCore) { return }
+        if let nativeCore = nativeCore, let id = id {
+            if type == "nav", id == "assist" || id == "favorites",
+               nativeCore.activate(id, allowed: canNavigateNativeCore) { return }
+            if (type == "toggle" && id == "devices") || (type == "nav" && (id == "all" || id.hasPrefix("device:"))),
+               nativeCore.activateDevices(id, allowed: canNavigateNativeCore) { return }
+        }
         var args: [String: Any] = ["type": type]
         if let id = id { args["id"] = id }
         if let value = value { args["value"] = value }

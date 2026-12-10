@@ -103,7 +103,11 @@ impl Section {
 }
 
 fn platform_symbol(platform: &str) -> &'static str {
-    let platform = platform.to_lowercase();
+    // Dart uses simple lowercase, so dotted capital I becomes a single `i`.
+    let platform: String = platform
+        .chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect();
     if platform.contains("mac") {
         "apple.logo"
     } else if platform.contains("ios") {
@@ -142,7 +146,7 @@ mod tests {
                 peer("self", "This Mac", "", "Mac", true, 0),
                 peer("duplicate", "Favorite alias", "Unused", "Mac OS", false, 0),
                 peer("duplicate", "Later favorite", "", "Android", true, 0),
-                peer("phone", "", "iPhone", "iOS", true, 2),
+                peer("phone", "", "iPhone", "\u{0130}OS", true, 2),
                 peer("unnamed", "", "", "Unknown", false, 0),
             ],
             "recent": [
