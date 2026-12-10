@@ -17,7 +17,16 @@ class MdNativeProfile {
       !isTest &&
       (isMacOS || isWindows) &&
       desktopType == DesktopType.main &&
-      (_optIn ??= bind.mainGetLocalOption(key: 'md-native-core') == 'Y');
+      (_optIn ??= _readOptIn());
+
+  static bool _readOptIn() {
+    try {
+      return bind.mainGetLocalOption(key: 'md-native-core') == 'Y' &&
+          bind.mainGetCommonSync(key: '$_event-available') == 'Y';
+    } catch (_) {
+      return false;
+    }
+  }
 
   static String get scope => bind.mainGetCommonSync(key: '$_event-scope');
 
@@ -26,11 +35,14 @@ class MdNativeProfile {
       final reply = event['reply'];
       if (reply is! Map<String, dynamic>) return;
       final pending = _pending[event['requestId']];
+      Map<String, dynamic> result;
       try {
-        final result = await gFFI.userModel.publishNativeProfile(reply);
-        pending?.complete(result ? reply : _stale);
+        result = await gFFI.userModel.publishNativeProfile(reply) ? reply : _stale;
       } catch (_) {
-        pending?.complete({'result': 'network', 'scope': reply['scope']});
+        result = {'result': 'network', 'scope': reply['scope']};
+      }
+      if (pending != null && !pending.isCompleted) {
+        pending.complete(result);
       }
     });
   }

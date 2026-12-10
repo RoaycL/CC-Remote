@@ -6008,6 +6008,10 @@ def patch_live_native_profile(overlay):
     anchor = "    // Metadata verification performs blocking network requests."
     overlay.literal(ffi, "Read the native profile scope through the existing bridge", anchor,
                     f"    #[cfg({desktop})]\n"
+                    '    if key == "md-native-profile-available" {\n'
+                    '        return SyncReturn("Y".to_owned());\n'
+                    '    }\n'
+                    f"    #[cfg({desktop})]\n"
                     '    if key == "md-native-profile-scope" {\n'
                     '        return SyncReturn(crate::native_core::profile::current_scope());\n'
                     '    }\n' + anchor)
@@ -6046,36 +6050,10 @@ pub(crate) fn with_profile_api<T>(f: impl FnOnce(String) -> T) -> T {{
                     f'#[cfg({native})]\n'
                     '#[path = "../custom/native_core/profile_http.rs"]\n'
                     'pub(crate) mod md_profile_http;\n\n' + anchor)
-    anchor = "    let overall_timeout = CONNECT_TIMEOUT + READ_TIMEOUT;\n    timeout(overall_timeout, async {"
-    overlay.literal("src/common.rs", "Send profile traffic without logging the configured URL path", anchor,
-                    '''    tcp_proxy_exchange(method, tcp_addr, path, body, headers).await
-}
-
-async fn tcp_proxy_exchange(
-    method: &str,
-    tcp_addr: String,
-    path: String,
-    body: &[u8],
-    headers: Vec<HeaderEntry>,
-) -> ResultType<HttpProxyResponse> {
-''' + anchor)
-    anchor = "pub fn get_url_for_tls<'a>"
-    overlay.literal("src/hbbs_http/http_client.rs", "Keep profile requests on the scoped API", anchor,
-                    f'''#[cfg({native})]
-pub(crate) fn create_profile_http_client(tls: TlsType, allow_invalid_cert: bool) -> AsyncClient {{
-    let builder = AsyncClient::builder().redirect(reqwest::redirect::Policy::none());
-    configure_http_client!(builder, tls, allow_invalid_cert, AsyncClient)
-}}
-
-''' + anchor)
-    anchor = "#[derive(Debug)]\npub enum HbbHttpResponse<T> {"
-    overlay.literal("src/hbbs_http.rs", "Expose the scoped profile HTTP client", anchor,
-                    f"#[cfg({native})]\npub(crate) use http_client::create_profile_http_client;\n\n" + anchor)
-
     anchor = 'async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<String>> {'
     overlay.literal("src/ipc.rs", "Read the current ID without creating an IPC runtime", anchor,
                     "pub(crate) " + anchor)
-    anchor = '    pub fn get_flutter_option(k: &str) -> String {'
+    anchor = "    pub fn get_option_if_set(k: &str, required: &str) -> Option<String> {"
     overlay.literal(CONFIG, "Conditionally persist the current profile cache and token together", anchor,
                     '''    pub fn option_values<const N: usize>(keys: [&str; N]) -> [String; N] {
         let config = LOCAL_CONFIG.read().unwrap();

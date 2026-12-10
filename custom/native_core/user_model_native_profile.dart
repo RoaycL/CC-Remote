@@ -12,12 +12,14 @@
     try {
       _updateLocalUserInfo();
       final api = await bind.mainGetApiServer();
-      if (scope != MdNativeProfile.scope) return;
+      if (scope != MdNativeProfile.scope ||
+          token != bind.mainGetLocalOption(key: 'access_token')) return;
       unawaited(MdWallpapers.instance.start(token, userName.value, apiServer: api));
       final reply = await MdNativeProfile.request('refresh', scope: scope);
       switch (reply['result']) {
         case 'ok':
           final current = reply['scope'];
+          if (current != MdNativeProfile.scope) return;
           await MdWakeAgent.instance.rememberAccount(api, token, userName.value);
           if (current == MdNativeProfile.scope) {
             unawaited(MdWallpapers.instance.start(token, userName.value, apiServer: api));
@@ -57,13 +59,13 @@
     }
     final scope = MdNativeProfile.scope;
     if (scope.isEmpty || reply['scope'] != scope) return false;
+    final admin = reply['admin'];
+    if (admin is bool) isAdmin.value = admin;
     final cache = reply['cache'];
     if (cache is String && cache == bind.mainGetLocalOption(key: 'user_info')) {
       final profile = UserPayload.fromJson(jsonDecode(cache) as Map<String, dynamic>);
       displayName.value = profile.displayName;
       avatar.value = profile.avatar;
-      final admin = reply['admin'];
-      if (admin is bool) isAdmin.value = admin;
       userName.value = profile.name;
     }
     return true;

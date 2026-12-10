@@ -16,6 +16,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) const EVENT: &str = "md-native-profile";
 const MAX_AVATAR: usize = 128 * 1024;
+const MAX_QUEUE_WAIT: Duration = Duration::from_secs(60);
 const JPEG_PREFIX: &str = "data:image/jpeg;base64,";
 const CACHE_KEYS: [&str; 3] = [OPTION_MD_NATIVE_CORE, OPTION_ACCESS_TOKEN, OPTION_USER_INFO];
 
@@ -117,9 +118,12 @@ impl Scope {
         format!("{:x}", digest.finalize())
     }
 
-    fn is_current(&self) -> bool {
+    fn is_current(&self, match_cache: bool) -> bool {
         Self::read().is_some_and(|current| {
-            current.api == self.api && current.token == self.token && current.cache == self.cache
+            current.api == self.api
+                && current.token == self.token
+                && current.name == self.name
+                && (!match_cache || current.cache == self.cache)
         })
     }
 
@@ -174,6 +178,15 @@ struct Profile {
 }
 
 impl Profile {
+    fn same_presentation(&self, cache: &str) -> bool {
+        serde_json::from_str::<Value>(cache).is_ok_and(|cache| {
+            cache["display_name"].as_str().unwrap_or_default()
+                == self.display_name.as_deref().unwrap_or_default()
+                && cache["avatar"].as_str().unwrap_or_default()
+                    == self.avatar.as_deref().unwrap_or_default()
+        })
+    }
+
     fn cache(&self) -> String {
         let status = match self.status.as_ref().and_then(Value::as_f64) {
             Some(0.0) => 0,
@@ -262,7 +275,8 @@ async fn request(
     body: Option<Value>,
     write: bool,
 ) -> Result<Response, Outcome> {
-    if !scope.is_current() {
+    let current = || scope.is_current(path != "user/info");
+    if !current() {
         return Err(Outcome::Stale);
     }
     let (status, body) = crate::common::md_profile_http::request(
@@ -271,7 +285,7 @@ async fn request(
         path,
         body,
         write,
-        || scope.is_current(),
+        current,
     )
     .await
     .ok_or(Outcome::Network)?;
@@ -283,7 +297,22 @@ enum Refresh {
     Reset(bool),
 }
 
-async fn refresh(scope: &Scope) -> Result<Refresh, Outcome> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadBack {
+    Refresh,
+    Sync,
+    BeforeWrite,
+}
+
+fn refresh_reply(response: Response, name: &str, read: ReadBack) -> Result<Refresh, Outcome> {
+    match (response.status, read) {
+        (400 | 401, ReadBack::Refresh) => Ok(Refresh::Reset(response.status == 401)),
+        (400 | 401, ReadBack::BeforeWrite) => Err(Outcome::Unauthorized),
+        _ => parse_profile(response, name, false).map(Refresh::Profile),
+    }
+}
+
+async fn refresh(scope: &Scope, read: ReadBack) -> Result<Refresh, Outcome> {
     let id = match crate::ipc::get_config_async("id", 1_000).await {
         Ok(Some(id)) if !id.is_empty() => Some(id),
         _ => None,
@@ -294,11 +323,7 @@ async fn refresh(scope: &Scope) -> Result<Refresh, Outcome> {
     .await
     .map_err(|_| Outcome::Network)?;
     let response = request(scope, "currentUser", Some(body), false).await?;
-    match response.status {
-        400 => Ok(Refresh::Reset(false)),
-        401 => Ok(Refresh::Reset(true)),
-        _ => parse_profile(response, &scope.name, false).map(Refresh::Profile),
-    }
+    refresh_reply(response, &scope.name, read)
 }
 
 #[derive(Default)]
@@ -312,23 +337,27 @@ impl Service {
         &mut self,
         scope: &mut Scope,
         reply: &mut Reply,
-        admin: bool,
-    ) -> Result<bool, Outcome> {
+        read: ReadBack,
+    ) -> Result<Outcome, Outcome> {
         let stamp = scope.stamp();
-        match refresh(scope).await? {
+        match refresh(scope, read).await? {
             Refresh::Reset(reset_other) => {
                 scope.store(None).await?;
                 self.uncertain.remove(&stamp);
                 reply.reset_other = Some(reset_other);
-                Ok(false)
+                Ok(Outcome::Reset)
             }
             Refresh::Profile(profile) => {
                 let is_admin = profile.is_admin == Some(json!(true));
+                if read == ReadBack::Sync && profile.same_presentation(&scope.cache) {
+                    self.uncertain.remove(&stamp);
+                    return Ok(Outcome::Ok);
+                }
                 scope.store(Some(profile)).await?;
                 self.uncertain.remove(&stamp);
                 reply.cache = Some(scope.cache.clone());
-                reply.admin = admin.then_some(is_admin);
-                Ok(true)
+                reply.admin = (read == ReadBack::Refresh).then_some(is_admin);
+                Ok(Outcome::Ok)
             }
         }
     }
@@ -344,8 +373,8 @@ impl Service {
             return Err(Outcome::Unauthorized);
         }
         let stamp = scope.stamp();
-        if self.uncertain.contains(&stamp) && !self.read_back(scope, reply, false).await? {
-            return Ok(Outcome::Reset);
+        if self.uncertain.contains(&stamp) {
+            self.read_back(scope, reply, ReadBack::BeforeWrite).await?;
         }
         let response = request(scope, path, Some(body), true).await;
         if matches!(response, Err(Outcome::Stale)) {
@@ -377,31 +406,25 @@ impl Service {
         let mut reply = Reply::new(Outcome::Ok, request.scope);
         let result = match request.operation {
             Operation::Refresh | Operation::Sync(_) => {
-                let throttled = matches!(request.operation, Operation::Sync(false))
-                    && self.last_sync.as_ref().is_some_and(|(stamp, at)| {
-                        stamp == &reply.scope && at.elapsed() < Duration::from_secs(60)
-                    });
-                if throttled {
-                    return Reply::new(Outcome::Skipped, reply.scope);
-                }
-                self.last_sync = Some((reply.scope.clone(), Instant::now()));
-                self.read_back(
-                    &mut scope,
-                    &mut reply,
-                    matches!(request.operation, Operation::Refresh),
-                )
-                .await
-                .map(|signed_in| {
-                    if signed_in {
-                        Outcome::Ok
-                    } else {
-                        Outcome::Reset
+                let read = if let Operation::Sync(force) = request.operation {
+                    if scope.name.is_empty()
+                        || (!force
+                            && self.last_sync.as_ref().is_some_and(|(stamp, at)| {
+                                stamp == &reply.scope && at.elapsed() < Duration::from_secs(60)
+                            }))
+                    {
+                        return Reply::new(Outcome::Skipped, reply.scope);
                     }
-                })
+                    ReadBack::Sync
+                } else {
+                    ReadBack::Refresh
+                };
+                self.last_sync = Some((reply.scope.clone(), Instant::now()));
+                self.read_back(&mut scope, &mut reply, read).await
             }
             Operation::Email(name) => {
                 let result = fetch_email(&scope, &name).await;
-                return if current_scope() != reply.scope {
+                return if !scope.is_current(false) {
                     Reply::new(Outcome::Stale, reply.scope)
                 } else {
                     match result {
@@ -427,7 +450,7 @@ impl Service {
         };
         reply.result = result.unwrap_or_else(|error| error);
         if reply.result != Outcome::Reset {
-            if !scope.is_current() {
+            if !scope.is_current(true) {
                 return Reply::new(Outcome::Stale, reply.scope);
             }
             reply.scope = scope.stamp();
@@ -455,7 +478,7 @@ async fn fetch_email(scope: &Scope, name: &str) -> Result<String, Outcome> {
     }
 }
 
-type Job = (u64, Request);
+type Job = (u64, Request, Instant);
 
 struct Queue {
     sender: mpsc::Sender<Job>,
@@ -475,8 +498,13 @@ impl Queue {
         if let Some(mut receiver) = self.receiver.lock().unwrap().take() {
             tokio::spawn(async move {
                 let mut service = Service::default();
-                while let Some((id, request)) = receiver.recv().await {
-                    publish(id, service.run(request).await);
+                while let Some((id, request, queued_at)) = receiver.recv().await {
+                    let reply = if queued_at.elapsed() >= MAX_QUEUE_WAIT {
+                        Reply::new(Outcome::Network, request.scope)
+                    } else {
+                        service.run(request).await
+                    };
+                    publish(id, reply);
                 }
             });
         }
@@ -501,6 +529,7 @@ pub(crate) fn current_scope() -> String {
 
 pub(crate) fn submit(id: u64, raw: &str) {
     if LocalConfig::get_option(OPTION_MD_NATIVE_CORE) != "Y" {
+        publish(id, Reply::new(Outcome::Stale, String::new()));
         return;
     }
     if raw.len() > MAX_AVATAR.div_ceil(3) * 4 + 256 {
@@ -516,15 +545,19 @@ pub(crate) fn submit(id: u64, raw: &str) {
     } else {
         &PROFILE
     };
-    if let Err(error) = queue.sender.try_send((id, request)) {
-        let (_, request) = error.into_inner();
+    if let Err(error) = queue.sender.try_send((id, request, Instant::now())) {
+        let (_, request, _) = error.into_inner();
         publish(id, Reply::new(Outcome::Network, request.scope));
     }
 }
 
 fn publish(id: u64, reply: Reply) {
+    let cache_changed = reply.cache.is_some() || reply.result == Outcome::Reset;
     let event = json!({"name": EVENT, "requestId": id, "reply": reply});
     crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, event.to_string());
+    if cache_changed {
+        crate::flutter_ffi::notify_native_core_account_changed();
+    }
 }
 
 #[cfg(test)]
@@ -551,6 +584,28 @@ mod tests {
             parse_profile(response(), "fixture", true).err(),
             Some(Outcome::Network)
         );
+    }
+
+    #[test]
+    fn current_user_rejection_resets_only_an_explicit_refresh() {
+        for status in [400, 401] {
+            let response = || Response {
+                status,
+                body: "{}".to_owned(),
+            };
+            assert!(matches!(
+                refresh_reply(response(), "fixture", ReadBack::Refresh),
+                Ok(Refresh::Reset(reset_other)) if reset_other == (status == 401)
+            ));
+            assert!(matches!(
+                refresh_reply(response(), "fixture", ReadBack::Sync),
+                Err(Outcome::Network)
+            ));
+            assert!(matches!(
+                refresh_reply(response(), "fixture", ReadBack::BeforeWrite),
+                Err(Outcome::Unauthorized)
+            ));
+        }
     }
 
     #[test]
