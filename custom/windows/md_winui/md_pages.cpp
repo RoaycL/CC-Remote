@@ -2332,7 +2332,7 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
   bool busy = page.GetBool("busy", false);
   std::string avatar_key = page.GetString("avatar");
   auto avatar_bmp = FindCachedImage(avatar_key);
-  if (!avatar_bmp && !avatar_key.empty()) {
+  if (!avatar_bmp && !avatar_key.empty() && !page.GetBool("nativeCoreAccount")) {
     avatar_bmp = FindCachedImage("avatar");
   }
 

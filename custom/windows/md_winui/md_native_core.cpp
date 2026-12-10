@@ -29,7 +29,7 @@ struct SurfaceSpec {
   bool page;
 };
 
-constexpr std::array<SurfaceSpec, 4> kSurfaces{{
+constexpr std::array<SurfaceSpec, 5> kSurfaces{{
     {"nativeCore", "assist", "context", "activate", "nativeCoreNavigate", false},
     {"nativeCoreDevices", "devices", "devices_context", "devices_activate",
      "nativeCoreDevicesNavigate", false},
@@ -37,7 +37,9 @@ constexpr std::array<SurfaceSpec, 4> kSurfaces{{
      "all_devices_activate", "nativeCoreAllDevicesAction", true},
     {"nativeCoreFavorites", "favorites", "favorites_context",
      "favorites_activate", "nativeCoreFavoritesAction", true},
+    {"nativeCoreAccount", "account", "account_context", nullptr, nullptr, false},
 }};
+constexpr size_t kAccount = kSurfaces.size() - 1;
 
 void LogCore(const char* message) noexcept {
   try {
@@ -318,6 +320,50 @@ void MarkSection(MdJsonValue& section, bool toggle, int64_t revision) {
   }
 }
 
+bool MergeAccount(MdJsonValue& state, const MdJsonValue& snapshot) {
+  auto tools = state.object_val.find("tools");
+  const auto* tool = snapshot.Find("tool");
+  const auto* header = snapshot.Find("header");
+  const auto* avatar = snapshot.Find("avatar");
+  if (tools == state.object_val.end() || !tools->second.IsArray() ||
+      !tool || !header || !avatar || (!avatar->IsNull() && !avatar->IsString())) {
+    return false;
+  }
+  MdJsonValue* target = nullptr;
+  for (auto& item : tools->second.array_val) {
+    auto id = item.GetString("id");
+    if (id != "account" && id != "login") continue;
+    if (target) return false;
+    target = &item;
+  }
+  if (target ? !(*target == *tool) : !tool->IsNull()) return false;
+
+  auto page = state.object_val.find("page");
+  if (page != state.object_val.end() &&
+      page->second.GetString("kind") == "account") {
+    auto& fields = page->second;
+    const auto* dart_avatar = fields.Find("avatar");
+    if (dart_avatar ? !(*dart_avatar == *avatar) : !avatar->IsNull()) {
+      return false;
+    }
+    for (const char* key : {"name", "handle", "initial"}) {
+      const auto* value = header->Find(key);
+      const auto* dart_value = fields.Find(key);
+      if (!value || !value->IsString() || !dart_value || !(*value == *dart_value)) {
+        return false;
+      }
+    }
+    for (const char* key : {"name", "handle", "initial"}) {
+      fields.object_val[key] = *header->Find(key);
+    }
+    if (avatar->IsString()) fields.object_val["avatar"] = *avatar;
+  } else if (!header->IsNull()) {
+    return false;
+  }
+  if (target) *target = *tool;
+  return true;
+}
+
 class NativeCore {
  public:
   void Update(const MdJsonValue& state, const NativeCoreRender& render) {
@@ -509,6 +555,8 @@ class NativeCore {
           }
           if (snapshot.GetString(spec.page ? "kind" : "id") == spec.kind) {
             surface.snapshot = std::move(snapshot);
+          } else if (index == kAccount) {
+            return;
           } else {
             Fail(index, "Rust snapshot missing or invalid");
           }
@@ -540,6 +588,14 @@ class NativeCore {
       const auto& spec = kSurfaces[i];
       if (!surface.snapshot.IsObject()) continue;
       if (merged.IsNull()) merged = raw_;
+      if (i == kAccount) {
+        if (MergeAccount(merged, surface.snapshot)) {
+          displayed[i] = surface.revision;
+        } else {
+          surface.snapshot.Clear();
+        }
+        continue;
+      }
       MdJsonValue* target;
       if (spec.page) {
         auto page = merged.object_val.find("page");

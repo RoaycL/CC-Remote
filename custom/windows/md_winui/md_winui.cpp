@@ -1548,7 +1548,7 @@ void RebuildTopBarTools(const MdJsonValue& tools) {
     }
     if (!img_key.empty()) {
       avatar_bmp = FindCachedImage(img_key);
-    } else if (tool_id == "account") {
+    } else if (tool_id == "account" && !tool.Find("avatar")) {
       avatar_bmp = FindCachedImage("avatar");
     }
 
@@ -2206,6 +2206,7 @@ void RenderNativeCoreSidebar(const MdJsonValue& state) {
 
 void RenderNativeCoreContent(const MdJsonValue& state) {
   UpdateSidebar(state);
+  if (state.Find("nativeCoreAccount")) UpdateTopBar(state);
   UpdateNativePage(state);
 }
 
@@ -3271,6 +3272,10 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
           }
           if (!has_incoming || content.Find("bar") != nullptr) {
             UpdateTopBar(content);
+          } else if (const auto* tools = content.Find("tools");
+                     tools && tools->IsArray() && !(*tools == g_state.last_tools)) {
+            RebuildTopBarTools(*tools);
+            g_state.last_tools = *tools;
           }
           UpdateNativePage(content);
         };

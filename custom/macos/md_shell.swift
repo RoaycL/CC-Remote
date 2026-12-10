@@ -190,6 +190,7 @@ final class MdShellController: NSViewController {
                 guard let cg = cg else { return }
                 if let old = self.images[name] { self.blurred[old.key] = nil }
                 self.images[name] = (key, NSImage(cgImage: cg, size: .zero))
+                if name == "avatar" { self.bar.avatarDidLoad(key) }
                 (self.page as? MdScrollPage)?.imageDidLoad(key)
                 if #available(macOS 11, *) { (self.page as? MdSwiftPage)?.imageDidLoad(key) }
             }
@@ -1140,6 +1141,8 @@ private final class MdShellBar: MdDimmable {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    func avatarDidLoad(_ key: String) { cluster.avatarDidLoad(key) }
+
     func update(_ bar: [String: Any], tools: [[String: Any]]) {
         let status = bar["status"] as? String
         let statusText = bar["statusText"] as? String ?? ""
@@ -1312,11 +1315,33 @@ private final class MdToolCluster: NSView {
             let button = buttons[index]
             button.image = MdShellStyle.symbol(item["symbol"] as? String ?? "circle", 15,
                                                fallback: item["fallback"] as? String)
+            if let image = shell?.image(item["avatar"] as? String) {
+                button.image = Self.avatarIcon(image)
+            }
             button.contentTintColor = MdShellStyle.textSecondary
             button.toolTip = item["tooltip"] as? String
             setBadge(on: button, item["badge"] as? Bool == true)
         }
         needsLayout = true
+    }
+
+    func avatarDidLoad(_ key: String) {
+        for (index, item) in items.enumerated() where item["avatar"] as? String == key {
+            guard let image = shell?.image(key) else { return }
+            buttons[index].image = Self.avatarIcon(image)
+        }
+    }
+
+    private static func avatarIcon(_ image: NSImage) -> NSImage {
+        NSImage(size: NSSize(width: 22, height: 22), flipped: false) { rect in
+            let scale = max(rect.width / image.size.width, rect.height / image.size.height)
+            let width = image.size.width * scale
+            let height = image.size.height * scale
+            NSBezierPath(ovalIn: rect).addClip()
+            image.draw(in: NSRect(x: rect.midX - width / 2, y: rect.midY - height / 2,
+                                  width: width, height: height))
+            return true
+        }
     }
 
     override func layout() {
