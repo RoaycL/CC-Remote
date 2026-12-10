@@ -59,6 +59,11 @@ final class MdNativeCore {
     private var displayedFavoritesRevision: Int?
     private var favoritesFailed = false
     var ownsFavorites: Bool { displayedFavoritesRevision != nil }
+    private var assistPageRevision: Int?
+    private var assistPageSnapshot: [String: Any]?
+    private var displayedAssistPageRevision: Int?
+    private var assistPageFailed = false
+    var ownsAssistPage: Bool { displayedAssistPageRevision != nil }
     private var accountRevision: Int?
     private var accountSnapshot: [String: Any]?
     private(set) var raw: [String: Any]?
@@ -84,6 +89,7 @@ final class MdNativeCore {
             clearDevices()
             clearAllDevices()
             clearFavorites()
+            clearAssistPage()
             clearAccount()
             return
         }
@@ -96,6 +102,7 @@ final class MdNativeCore {
                 receiveDevices(state["nativeCoreDevices"], through: connection)
                 receiveAllDevices(state["nativeCoreAllDevices"], through: connection)
                 receiveFavorites(state["nativeCoreFavorites"], through: connection)
+                receiveAssistPage(state["nativeCoreAssistPage"], through: connection)
                 receiveAccount(state["nativeCoreAccount"], through: connection)
             }
         }
@@ -167,13 +174,17 @@ final class MdNativeCore {
         let devicesRevision = mergeDevices(into: &state)
         var pageRevision = mergeAllDevices(into: &state)
         var favoritesRevision = mergeFavorites(into: &state)
+        var assistPageRevision = mergeAssistPage(into: &state)
         var accountRevision = mergeAccount(into: &state)
         if !apply(state) {
-            if pageRevision != nil || favoritesRevision != nil || accountRevision != nil {
+            if pageRevision != nil || favoritesRevision != nil ||
+                assistPageRevision != nil || accountRevision != nil {
                 if pageRevision != nil { disableAllDevices("native renderer rejected the snapshot") }
                 if favoritesRevision != nil { disableFavorites("native renderer rejected the snapshot") }
+                if assistPageRevision != nil { disableAssistPage("native renderer rejected the snapshot") }
                 pageRevision = nil
                 favoritesRevision = nil
+                assistPageRevision = nil
                 state["page"] = raw["page"]
                 if accountRevision != nil {
                     logFallback("account", "native renderer rejected the snapshot")
@@ -196,10 +207,12 @@ final class MdNativeCore {
             displayedDevicesRevision = devicesRevision
             displayedAllDevicesRevision = pageRevision
             displayedFavoritesRevision = favoritesRevision
+            displayedAssistPageRevision = assistPageRevision
             logAdoption("assist", revision)
             logAdoption("devices", devicesRevision)
             logAdoption("allDevices", pageRevision)
             logAdoption("favorites", favoritesRevision)
+            logAdoption("assist page", assistPageRevision)
             logAdoption("account", accountRevision)
         }
         return true
@@ -310,6 +323,9 @@ final class MdNativeCore {
            raw?["nativeCoreFavorites"] != nil {
             logFallback("favorites", reason)
         }
+        if !assistPageFailed, raw?["nativeCoreAssistPage"] != nil {
+            logFallback("assist page", reason)
+        }
         retire()
     }
 
@@ -333,7 +349,118 @@ final class MdNativeCore {
         clearDevices()
         clearAllDevices()
         clearFavorites()
+        clearAssistPage()
         clearAccount()
+    }
+}
+
+private extension MdNativeCore {
+    func receiveAssistPage(_ value: Any?, through connection: MdNativeCoreConnection) {
+        guard !assistPageFailed, let value = value else {
+            clearAssistPage()
+            return
+        }
+        guard let args = value as? [String: Any], let revision = args["revision"] as? Int,
+              revision > 0, assistPageRevision.map({ revision >= $0 }) ?? true,
+              let payload = args["payload"] as? [String: Any],
+              (raw?["page"] as? [String: Any])?["kind"] as? String == "assist" else {
+            disableAssistPage("invalid Dart context")
+            return
+        }
+        guard revision != assistPageRevision else { return }
+        assistPageRevision = revision
+        assistPageSnapshot = nil
+        connection.sendAssistPageContext(payload, revision: revision) { [weak self, weak connection] snapshot in
+            guard let self = self, let connection = connection, self.connection === connection,
+                  self.assistPageRevision == revision else { return }
+            if let snapshot = snapshot, snapshot["kind"] as? String == "assist",
+               let device = snapshot["device"] as? [String: Any], device["code"] == nil {
+                self.assistPageSnapshot = snapshot
+            } else {
+                self.disableAssistPage("Rust snapshot missing or invalid")
+            }
+            self.refresh()
+        }
+    }
+
+    func mergeAssistPage(into state: inout [String: Any]) -> Int? {
+        guard let revision = assistPageRevision, var snapshot = assistPageSnapshot,
+              let page = state["page"] as? [String: Any], page["kind"] as? String == "assist" else { return nil }
+        guard var device = snapshot["device"] as? [String: Any],
+              let code = (page["device"] as? [String: Any])?["code"] as? String,
+              page["nativeCoreAssistRevision"] as? Int == revision else {
+            disableAssistPage("Dart device display missing")
+            return nil
+        }
+        device["code"] = device["temp"] as? Bool == true ? code : ""
+        snapshot["device"] = device
+        snapshot["nativeCoreAssistRevision"] = revision
+        guard NSDictionary(dictionary: snapshot).isEqual(to: page) else {
+            disableAssistPage("Rust snapshot differs from Dart")
+            return nil
+        }
+        snapshot["nativeCoreRevision"] = revision
+        state["page"] = snapshot
+        return revision
+    }
+
+    func canActivateAssistPage(_ revision: Int) -> Bool {
+        assistPageRevision == revision && displayedAssistPageRevision == revision && assistPageSnapshot != nil
+    }
+
+    func clearAssistPage() {
+        assistPageRevision = nil
+        assistPageSnapshot = nil
+    }
+
+    func disableAssistPage(_ reason: String) {
+        logFallback("assist page", reason)
+        assistPageFailed = true
+        clearAssistPage()
+    }
+}
+
+extension MdNativeCore {
+    func acceptsDartAssistPage(_ revision: Int) -> Bool {
+        guard displayedAssistPageRevision == nil, let raw = raw, raw["on"] as? Bool == true,
+              raw["blocked"] as? Bool == false, raw["full"] == nil,
+              let page = raw["page"] as? [String: Any] else { return false }
+        return page["kind"] as? String == "assist" && page["nativeCoreAssistRevision"] as? Int == revision
+    }
+
+    func activateAssistPage(_ id: String, value: Any?, revision: Int,
+                            dispatch: @escaping @MainActor @Sendable ([String: Any]) -> Void) {
+        guard canActivateAssistPage(revision), let connection = connection else { return }
+        var request: [String: any Sendable] = ["id": id]
+        switch id {
+        case "setup", "method", "codeMenu":
+            guard let index = value as? Int else { return }
+            request["value"] = index
+        case "service":
+            guard let on = value as? Bool else { return }
+            request["value"] = on
+        case "connect":
+            guard let peer = value as? String else { return }
+            request["value"] = peer
+        case "share", "change", "copyId", "toggleCode":
+            guard value == nil else { return }
+        default: return
+        }
+        let action = request
+        connection.send("assist_page_activate", revision: revision, payload: action,
+                        expecting: "page_action") { [weak self, weak connection] payload in
+            guard let self = self, let connection = connection, self.connection === connection,
+                  self.canActivateAssistPage(revision) else { return }
+            if payload?.count == 1, payload?["rejected"] as? Bool == true { return }
+            guard let payload = payload, NSDictionary(dictionary: action).isEqual(to: payload) else {
+                self.disableAssistPage("Rust action reply missing or invalid")
+                self.refresh()
+                return
+            }
+            var event = payload
+            event["revision"] = revision
+            dispatch(event)
+        }
     }
 }
 
@@ -727,6 +854,19 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         let payload = Payload(values: payload)
         send(revision: revision, expecting: "snapshot", makeInput: {
             let request: [String: Any] = ["op": "devices_context", "revision": revision,
+                                          "payload": payload.values]
+            guard JSONSerialization.isValidJSONObject(request),
+                  let input = try? JSONSerialization.data(withJSONObject: request),
+                  input.count <= Self.maxJSONLength else { return nil }
+            return input
+        }, receive: receive)
+    }
+
+    func sendAssistPageContext(_ payload: [String: Any], revision: Int,
+                               receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
+        let payload = Payload(values: payload)
+        send(revision: revision, expecting: "snapshot", makeInput: {
+            let request: [String: Any] = ["op": "assist_page_context", "revision": revision,
                                           "payload": payload.values]
             guard JSONSerialization.isValidJSONObject(request),
                   let input = try? JSONSerialization.data(withJSONObject: request),

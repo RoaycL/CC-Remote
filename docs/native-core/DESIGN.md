@@ -293,6 +293,13 @@ Read back uncertain mutations before accepting another write. Keep tokens,
 emails and names out of logs.
 [user_model.dart](../../flutter/lib/models/user_model.dart) · [profile.dart](../../flutter/lib/mydesk/account/profile.dart) · [account.dart](../../flutter/lib/mydesk/account.dart) · [register_model.dart](../../flutter/lib/mydesk/account/register_model.dart) · [ab_model.dart](../../flutter/lib/models/ab_model.dart) · [group_model.dart](../../flutter/lib/models/group_model.dart) · [account_devices.dart](../../flutter/lib/mydesk/account_devices.dart) · [account_events.dart](../../flutter/lib/mydesk/sync/account_events.dart)
 
+## Milestone 4 plan
+
+1. **NC-M4a · Assist page.** Project the local device, verification mode, allow-remote switch, setup rows and partner connection form on macOS and Windows. Use the live `ServerModel`, verification and service options, `MdSetupState` and the Dart locale catalog. Preserve the order of the sign-in, macOS permission and service-install rows. Bind the live temporary code at render time and release it when a cover takes over. Keep it out of the revisioned context, action messages and logs. Validate Rust-owned actions against the displayed revision and recheck both Rust and Dart fallback actions against live inputs before dispatching to the existing handlers. Keep the complete Dart page for startup and fallback. Compare all three verification modes and locales, service confirmation, setup changes and a cover arriving during an action on both hosts.
+2. **NC-M4b · Service reload notice.** Move availability, run-scoped dismissal and busy state for the macOS notice. Reuse the existing service check and reload operation, including OS authorization, readback and the result toast.
+3. **NC-M4c · Incoming banner and expanded view.** Move the count and detailed sessions, elapsed display and collapse state together. Preserve count-only display without disconnect controls, the Windows page-area overlay and the macOS cover. Recheck remote-config permission and the server instance for disconnect-one and disconnect-all, including after a service restart.
+4. **NC-M4d · Lock cover.** Move the lock state and unlock form while retaining the existing PIN and system authorization paths. Keep the Windows Flutter lock screen until its native host supports the cover. Verify locked startup, lock precedence over incoming sessions and restoration of the previous page after unlock.
+
 ## Later milestones
 
 Each cutover is a buildable flag-on slice with an off-path smoke test. Use
@@ -300,9 +307,9 @@ both macOS renderers where applicable and compare with the legacy producer
 against the same data.
 
 2. **Local peers.** Transfer the Devices sidebar, All Devices and Favorites in separate cuts. Preserve self and duplicate precedence, tips/group preferences, peer-menu/info/rename/delete, never-connected favorites and saved codes. Move local Device Detail and tool order after the lists. Test disabled tools and session launch/focus through the original dispatcher.
-3. **Account and signed-in devices.** See [Milestone 3 plan](#milestone-3-plan).
-4. **Assist, sidebar notices and covers.** Move Assist setup/code/service, the reload notice, incoming banner/expanded state and the lock cover with their forms. Verify OS permission, locked/fallback startup, incoming count-only display and disconnect against a replaced server instance.
-5. **Settings.** Move General and Keyboard before Security and Network, following the cuts below.
+3. **Account and signed-in devices.** See the [Milestone 3 plan](#milestone-3-plan).
+4. **Assist, sidebar notices and covers.** See the [Milestone 4 plan](#milestone-4-plan).
+5. **Settings.** See the [Milestone 5 plan](#milestone-5-plan).
 6. **Main-shell cutover.** Move the top bar, menu dispatch, update lifecycle, About and remaining main-window effects. Start the flag-on Swift/Rust main UI independently of Dart home state. Keep a usable legacy bootstrap for recovery and keep the session dispatcher. Verify launch, reopen, deep links, update warnings with active sessions and session-to-main requests before making this path available.
 
 ## Milestone 5 plan
