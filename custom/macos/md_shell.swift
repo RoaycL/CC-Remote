@@ -323,6 +323,12 @@ final class MdShellController: NSViewController {
 
     func update(_ state: [String: Any]?, channel: FlutterMethodChannel) -> Bool {
         self.channel = channel
+        if state?["bootstrapRelease"] as? Bool == true {
+            // A deferred render must not hide Flutter after recovery.
+            failed = true
+            stopNativeCore()
+            return apply([:])
+        }
         guard let state = state, let enable = state["on"] as? Bool else {
             stopNativeCore()
             apply([:])

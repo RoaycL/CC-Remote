@@ -51,6 +51,7 @@ class _MdSessionBootstrap with WindowListener {
   final _devices = MdBootstrapDevices();
   late final Future<void> _cachesReady = _loadMainCaches().catchError((Object _) {
     debugPrint('Main window could not load its caches');
+    unawaited(_recover());
   });
   Timer? _assistPoll;
   bool _polling = false;
@@ -126,7 +127,9 @@ class _MdSessionBootstrap with WindowListener {
       MdShell.onBootstrapFailure = () => unawaited(bootstrap._recover());
       windowManager.addListener(bootstrap);
       if (!bind.isIncomingOnly()) {
-        unawaited(bootstrap._cachesReady.then((_) => MdDevices.instance.start()));
+        unawaited(bootstrap._cachesReady.then((_) {
+          if (bootstrap._legacy == null) MdDevices.instance.start();
+        }).catchError((Object _) => bootstrap._recover()));
         MdRemoteSessions.instance.watch();
       }
       bootstrap._listen();
@@ -193,6 +196,8 @@ class _MdSessionBootstrap with WindowListener {
     unawaited(
       _cachesReady.then((_) {
         if (!_lock.locked) MdServerSettings.instance.start();
+      }).catchError((Object _) {
+        if (_legacy == null) unawaited(_recover());
       }),
     );
   }
@@ -441,8 +446,8 @@ class _MdSessionBootstrap with WindowListener {
     }
     try {
       final hide =
+          (args.isEmpty ? null : _handleLaunch(args: args, cold: true)) ??
           (initial == null ? null : _handleLaunch(url: initial, cold: true)) ??
-          _handleLaunch(args: args, cold: true) ??
           false;
       if (hide && _legacy == null) {
         await windowManager.hide().timeout(_startupTimeout);
@@ -502,7 +507,7 @@ class _MdSessionBootstrap with WindowListener {
         if (_handleLaunch(url: url) == null && showUnmatched) {
           await windowOnTop(null);
         }
-      }),
+      }).catchError((Object _) => _recover()),
     );
   }
 
@@ -627,9 +632,18 @@ class _MdSessionBootstrap with WindowListener {
     } else if (_canUseMain && _profile == null && !bind.isIncomingOnly()) {
       await _devices.pageEvent(context, type, id, value,
           () => _canUseMain && _profile == null, _changed,
-          (detail, action) => _readReport({
-            ..._request(null), 'detail': detail, 'detailAction': action,
-          }));
+          (detail, action) async {
+            try {
+              final accepted = await _readReport({
+                ..._request(null), 'detail': detail, 'detailAction': action,
+              });
+              if (accepted is bool) return accepted;
+            } catch (_) {
+              debugPrint('Native device action validation failed');
+            }
+            unawaited(_recover());
+            return false;
+          });
     }
   }
 
@@ -681,17 +695,18 @@ class _MdSessionBootstrap with WindowListener {
       {bool Function()? stillCurrent}) async {
     if (!_showsTool(id, value)) return;
     if (id == 'bootstrapHome') return _openLegacy();
-    bool canUseTool() =>
-        _canUseMain || (isWindows && _canAct && !_lock.locked && _incomingExpanded);
-    if (id == 'refresh' && canUseTool() && !bind.isIncomingOnly()) {
+    if (isWindows && _canAct && !_lock.locked && _incomingExpanded) {
+      _incoming.collapse();
+    }
+    if (id == 'refresh' && _canUseMain && !bind.isIncomingOnly()) {
       MdDevices.instance.refresh();
       return;
     }
     final accountScope = id == 'account' ? _devices.scope : null;
-    if (!canUseTool() ||
+    if (!_canUseMain ||
         (accountScope != null && !_devices.renderedScopeIsCurrent) ||
         await mdRemoteBlocked() ||
-        !canUseTool() ||
+        !_canUseMain ||
         !context.mounted ||
         stillCurrent?.call() == false ||
         (accountScope != null && accountScope != _devices.scope) ||

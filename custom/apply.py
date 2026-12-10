@@ -6791,9 +6791,11 @@ def patch_native_core_main_effects(overlay):
     core_main = "src/core_main.rs"
     anchor = "    let mut param_array = vec![];\n"
     overlay.literal(core_main, "escape credentials for opted-in warm desktop launches", anchor,
-                    anchor + '''    let launch_value = |value: String| {
+                    anchor + '''    let native_launch = cfg!(any(target_os = "macos", target_os = "windows"))
+        && config::LocalConfig::get_option(keys::OPTION_MD_NATIVE_CORE) == "Y";
+    let launch_value = |value: String| {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        if config::LocalConfig::get_option(keys::OPTION_MD_NATIVE_CORE) == "Y" {
+        if native_launch {
             return crate::native_core::bootstrap::encode_launch_query(&value);
         }
         value
@@ -6803,15 +6805,18 @@ def patch_native_core_main_effects(overlay):
         anchor = f'                    param_array.push(format!("{key}={{{key}}}"));'
         overlay.literal(core_main, f"keep the forwarded {key} opaque", anchor,
                         f'                    param_array.push(format!("{key}={{}}", launch_value({key})));')
-    anchor = "                authority = Some((&arg.to_string()[2..]).to_owned());\n"
+    anchor = ("                authority = Some((&arg.to_string()[2..]).to_owned());\n"
+              "                id = args.next();\n")
     overlay.literal(core_main, "prevent CLI credentials crossing launch targets", anchor,
-                    '''                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                if authority.is_some()
-                    && config::LocalConfig::get_option(keys::OPTION_MD_NATIVE_CORE) == "Y"
-                {
+                    '''                if native_launch && authority.is_some() {
                     return Some(Vec::new());
                 }
-''' + anchor)
+''' + anchor + '''                if native_launch && id.as_deref().map_or(true, |id| {
+                    id.trim().is_empty() || id.starts_with("--")
+                }) {
+                    return Some(Vec::new());
+                }
+''')
 
 
 def patch_native_core_bootstrap(overlay):
@@ -6937,7 +6942,9 @@ part 'session_bootstrap.dart';
     _fallBack(notifyHost: false);
     available ??= false;
     try {
-      await mdNativeCall<bool>('shellUpdate', const {'on': false})
+      await mdNativeCall<bool>('shellUpdate', const {
+        'on': false, 'bootstrapRelease': true,
+      })
           .timeout(timeout);
     } catch (_) {
       debugPrint('Native shell did not acknowledge recovery');
@@ -7088,7 +7095,8 @@ part 'session_bootstrap.dart';
       }.contains(option);
       if ((target && type != null) ||
           ((target || option == '--password' || option == '--switch_uuid') &&
-              i + 1 == args.length)) return false;
+              i + 1 == args.length) ||
+          (target && args[i + 1].startsWith('--'))) return false;
     }
 """)
     start = "  if (type != null && id != null) {\n"

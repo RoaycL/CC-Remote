@@ -340,7 +340,7 @@ class MdBootstrapDevices {
     Object? event,
     bool Function() current,
     VoidCallback changed,
-    Future<Object?> Function(Map<String, Object?>, Map<String, Object?>)
+    Future<bool> Function(Map<String, Object?>, Map<String, Object?>)
     validateDetail,
   ) async {
     final rendered = _rendered;
@@ -442,7 +442,7 @@ class MdBootstrapDevices {
     required bool projected,
     required bool Function() current,
     required VoidCallback changed,
-    required Future<Object?> Function(
+    required Future<bool> Function(
       Map<String, Object?>,
       Map<String, Object?>,
     )
@@ -484,7 +484,7 @@ class MdBootstrapDevices {
         'id': id,
         if (value != null) 'value': value,
       });
-      if (accepted == false || !stillCurrent()) return;
+      if (!accepted || !stillCurrent()) return;
     }
     await mdDeviceNativeEvent(
       context,
