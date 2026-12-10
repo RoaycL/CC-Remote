@@ -7,6 +7,7 @@ mod assist_page;
 mod devices;
 mod favorites;
 mod ffi;
+pub(crate) mod general;
 pub(crate) mod profile;
 
 #[derive(Debug, PartialEq, Eq)]

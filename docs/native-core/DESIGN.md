@@ -309,8 +309,35 @@ against the same data.
 2. **Local peers.** Transfer the Devices sidebar, All Devices and Favorites in separate cuts. Preserve self and duplicate precedence, tips/group preferences, peer-menu/info/rename/delete, never-connected favorites and saved codes. Move local Device Detail and tool order after the lists. Test disabled tools and session launch/focus through the original dispatcher.
 3. **Account and signed-in devices.** See the [Milestone 3 plan](#milestone-3-plan).
 4. **Assist, sidebar notices and covers.** See the [Milestone 4 plan](#milestone-4-plan).
-5. **Settings.** Move General/Keyboard before Security/Network. Transfer the shared unlock grant with the latter pair and migrate their sheets, alerts and the legacy SOCKS editor. Verify live form revisions/focus, readback, fixed settings, PIN relock, vault join/cancel and Tailscale login/logout.
+5. **Settings.** See the [Milestone 5 plan](#milestone-5-plan).
 6. **Main-shell cutover.** Move the top bar, menu dispatch, update lifecycle, About and remaining main-window effects. Start the flag-on Swift/Rust main UI independently of Dart home state. Keep a usable legacy bootstrap for recovery and keep the session dispatcher. Verify launch, reopen, deep links, update warnings with active sessions and session-to-main requests before making this path available.
+
+## Milestone 5 plan
+
+Run each cut on AppKit and WinUI with `md-native-core` unset, `N` and `Y`.
+Compare against the Dart producer with the same inputs, including live language
+changes. Keep the existing Settings channel and Dart fallback during rollout.
+
+1. **M5a · General.** Produce the existing General groups in Rust. Dart supplies
+   live service and wake status and the selected language with its choices.
+   Autostart, installation, wake locks, window close behavior, wake-agent
+   actions and language changes use the existing Dart handlers. Serialize
+   General writes with the Settings model and check the remote guard and PIN
+   when the queued action runs. Use the existing local store for idle pause
+   and single-option IPC with host readback for drag overlay and wallpaper.
+   Exercise fixed and unsupported options, rejected writes, rapid edits and
+   switching tabs with a pending action.
+2. **M5b · Keyboard.** Move shortcut and keyboard-mode state and validated
+   writes to their existing stores. Keep the existing recording presentation
+   and verify keycaps, normalization, conflicts and reloads in active sessions.
+3. **M5c · Security.** Move the shared Settings unlock grant first. Carry over
+   Security rows, writes, sheets and alerts with the existing authorization
+   rules. Verify fixed and access-mode settings, field revisions and focus,
+   PIN relock on close or fallback, and vault join and cancel. Keep secrets
+   scoped to the operations that need them.
+4. **M5d · Network.** Move Network onto the same grant with its forms and alerts,
+   then migrate the legacy SOCKS editor. Verify server and proxy readback,
+   field revisions and focus, and Tailscale login and logout.
 
 ## Open questions before later cuts
 

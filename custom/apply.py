@@ -5503,6 +5503,144 @@ def patch_native_core_shell(overlay):
                     "    }\n")
 
 
+def patch_native_core_general(overlay):
+    native = "flutter/lib/mydesk/settings/settings_native.dart"
+    anchor = "import 'dart:convert' show jsonEncode;"
+    overlay.literal(native, "decode the Rust General settings form", anchor,
+                    "import 'dart:convert' show jsonDecode, jsonEncode;")
+    anchor = "import 'package:flutter/material.dart';\n"
+    overlay.literal(native, "use the existing desktop Rust bridge for General", anchor,
+                    anchor + "import 'package:flutter_hbb/common.dart' show showToast;\n"
+                    "import 'package:flutter_hbb/models/platform_model.dart' show bind;\n")
+    anchor = "      case MdSettingsTab.general:\n        _general(form);\n"
+    overlay.literal(native, "use Rust General state when available", anchor,
+                    anchor + "        _applyNativeGeneral(form);\n")
+    anchor = "  static void _general(_Form f) {"
+    begin, end = "  // MYDESK_NATIVE_GENERAL_BEGIN", "  // MYDESK_NATIVE_GENERAL_END"
+    helpers = (ROOT / "custom/native_core/settings_native_general.dart").read_text()
+    overlay.block(native, "native General settings adapter", anchor,
+                  f"{begin}\n{helpers}{end}\n", begin, end)
+    anchor = "  static Future<bool?> _send(String method) async {"
+    overlay.literal(native, "allow a forced General settings readback", anchor,
+                    "  static Future<bool?> _send(String method, {bool generalReadback = false}) async {")
+    anchor = ("    if (method == 'settingsUpdate' && encoded == _sent) return null;\n"
+              "    _sent = encoded;\n"
+              "    return mdNativeCall<bool>(method, state);")
+    overlay.literal(native, "deliver the General readback to the native control", anchor,
+                    "    if (!generalReadback && method == 'settingsUpdate' && encoded == _sent) return null;\n"
+                    "    _sent = encoded;\n"
+                    "    return mdNativeCall<bool>(method,\n"
+                    "        generalReadback ? {...state, 'nativeCoreGeneralReadback': true} : state);")
+    anchor = "    if (await mdRemoteBlocked()) return;"
+    overlay.literal(native, "dispatch native General actions in arrival order", anchor,
+                    "    if (_isNativeGeneralAction(id)) {\n"
+                    "      await run(value);\n"
+                    "      return;\n"
+                    "    }\n" + anchor)
+
+    model = "flutter/lib/mydesk/settings/settings_model.dart"
+    anchor = "import '../native/md_shell.dart' show MdShellRouteObserver;"
+    overlay.literal(model, "use the existing remote guard for native General writes", anchor,
+                    "import '../native/md_shell.dart' show MdShellRouteObserver, mdRemoteBlocked;")
+    anchor = "  Future<void> setIdlePause(int minutes) async {"
+    overlay.literal(model, "serialize General writes with the existing settings guards",
+                    anchor, """  Future<void> writeNativeGeneralOption(
+      String id, Object? value, bool Function() active) =>
+      _serialize(() async {
+        if (!active() || await mdRemoteBlocked() || !active()) return;
+        final key = switch (id) {
+          'dragOverlay' => mdDragOverlayKey,
+          'wallpaper' => kOptionAllowRemoveWallpaper,
+          'idlePause' => null,
+          _ => throw ArgumentError('Unknown General setting'),
+        };
+        if (key != null) _requireUnlocked(key);
+        try {
+          final input = jsonEncode({'id': id, 'value': value});
+          final reply = await bind.mainGetCommon(key: 'md-native-general-write:$input');
+          if (reply != 'ok') throw StateError('General setting was not confirmed');
+        } finally {
+          if (key == null) {
+            notifyListeners();
+          } else {
+            await _reload();
+          }
+        }
+      });
+
+""" + anchor)
+
+    ffi = "src/flutter_ffi.rs"
+    desktop = 'any(target_os = "macos", target_os = "windows")'
+    anchor = '    } else if key == "transfer-job-id" {'
+    overlay.literal(ffi, "apply a Rust General settings action on the async bridge", anchor,
+                    f"""    }} else if let Some(_input) = key.strip_prefix("md-native-general-write:") {{
+        #[cfg({desktop})]
+        return crate::native_core::general::write(_input).to_owned();
+        #[cfg(not({desktop}))]
+        return String::new();
+""" + anchor)
+
+    desktop_flutter = f'all(feature = "flutter", {desktop})'
+    ipc = "src/ipc.rs"
+    anchor = "        Data::Config((name, value)) => match value {\n"
+    overlay.literal(ipc, "read and write only the opt-in General service options", anchor,
+                    anchor + f"""            #[cfg({desktop_flutter})]
+            value if crate::native_core::general::is_server_option(&name) => {{
+                let reply = tokio::task::spawn_blocking(move || {{
+                    crate::native_core::general::server_option(name, value)
+                }})
+                .await;
+                match reply {{
+                    Ok(reply) => allow_err!(stream.send(&reply).await),
+                    Err(_) => log::trace!("Native General service operation failed"),
+                }}
+            }}
+""")
+    anchor = ('    #[cfg(target_os = "macos")]\n'
+              '    if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {\n'
+              '        return c.send_after_main_listener_ready(data, TIMEOUT_MS).await;\n'
+              '    }')
+    overlay.literal(ipc, "require host confirmation of native General writes", anchor,
+                    f"""    #[cfg({desktop_flutter})]
+    if let Data::Config((key, Some(value))) = data {{
+        if crate::native_core::general::is_server_option(key) {{
+            c.send(data).await?;
+            return match c.next_timeout(TIMEOUT_MS).await? {{
+                Some(Data::Config((name, Some(saved)))) if &name == key && &saved == value => Ok(()),
+                _ => bail!("The host did not confirm the General setting"),
+            }};
+        }}
+    }}
+""" + anchor)
+
+    anchor = "#[inline]\npub fn install_path() -> String {"
+    overlay.literal("src/ui_interface.rs", "publish the General service readback to the UI cache",
+                    anchor, f"""#[cfg({desktop_flutter})]
+pub(crate) fn set_native_general_option(key: &str, value: String) -> hbb_common::ResultType<()> {{
+    let result = ipc::set_config(key, value.clone());
+    let actual = if result.is_ok() {{
+        Some(value)
+    }} else {{
+        ipc::get_config(key).ok().flatten()
+    }};
+    if let Some(actual) = actual {{
+        OPTIONS.lock().unwrap().insert(key.to_owned(), actual);
+    }}
+    result
+}}
+
+""" + anchor)
+
+    anchor = 'pub const OPTION_MD_NATIVE_CORE: &str = "md-native-core";'
+    overlay.literal("libs/base/src/config/keys.rs", "name the existing General option keys",
+                    anchor, anchor + """
+pub const OPTION_MD_AUTO_LAUNCH: &str = "mydesk-auto-launch";
+pub const OPTION_MD_CLOSE_WINDOW: &str = "mydesk-close-window";
+pub const OPTION_MD_DRAG_OVERLAY: &str = "md-drag-overlay";
+pub const OPTION_MD_IDLE_PAUSE: &str = "md-idle-pause";""")
+
+
 def patch_macos_native_devices(overlay):
     home = "flutter/lib/mydesk/home_shell.dart"
     anchor = "  bool isFavorite(String id) =>\n"
@@ -6092,16 +6230,6 @@ def patch_live_native_profile(overlay):
     desktop = 'any(target_os = "macos", target_os = "windows")'
     native = f'all(feature = "flutter", {desktop})'
     ffi = "src/flutter_ffi.rs"
-    anchor = "    // Metadata verification performs blocking network requests."
-    overlay.literal(ffi, "Read the native profile scope through the existing bridge", anchor,
-                    f"    #[cfg({desktop})]\n"
-                    '    if key == "md-native-profile-available" {\n'
-                    '        return SyncReturn("Y".to_owned());\n'
-                    '    }\n'
-                    f"    #[cfg({desktop})]\n"
-                    '    if key == "md-native-profile-scope" {\n'
-                    '        return SyncReturn(crate::native_core::profile::current_scope());\n'
-                    '    }\n' + anchor)
     anchor = ('    #[cfg(any(target_os = "windows", target_os = "macos"))]\n'
               '    {\n        use crate::updater::get_update_download_file_from_url;')
     overlay.literal(ffi, "Submit native profile requests through the existing bridge", anchor,
@@ -6186,6 +6314,31 @@ pub(crate) fn with_profile_api<T>(f: impl FnOnce(String) -> T) -> T {{
     anchor = ' "ttf-parser",\n "url",\n "uuid",\n "virtual_display",'
     overlay.literal("Cargo.lock", "Record the existing Unicode dependency for the app", anchor,
                     anchor.replace(' "url",', ' "unicode-segmentation",\n "url",'))
+
+
+def patch_native_core_sync_commands(overlay):
+    desktop = 'any(target_os = "macos", target_os = "windows")'
+    anchor = "    // Metadata verification performs blocking network requests."
+    general = f"""    #[cfg({desktop})]
+    if let Some(input) = key.strip_prefix("md-native-general:") {{
+        return SyncReturn(crate::native_core::general::snapshot(input));
+    }}
+    if key.starts_with("md-native-general-write:") {{
+        return SyncReturn(String::new());
+    }}
+"""
+    profile = f"""    #[cfg({desktop})]
+    if key == "md-native-profile-available" {{
+        return SyncReturn("Y".to_owned());
+    }}
+    #[cfg({desktop})]
+    if key == "md-native-profile-scope" {{
+        return SyncReturn(crate::native_core::profile::current_scope());
+    }}
+"""
+    overlay.literal("src/flutter_ffi.rs", "read native General settings and profile scope",
+                    anchor, general + profile + anchor,
+                    previous=(general + anchor, profile + anchor))
 
 
 def patch_wallpaper(overlay):
@@ -13426,7 +13579,9 @@ def main():
             patch_macos_native(overlay)
             patch_windows_session_dialogs(overlay)
             patch_macos_swift_bridge(overlay)
+            patch_native_core_general(overlay)
             patch_live_native_profile(overlay)
+            patch_native_core_sync_commands(overlay)
             patch_windows_ui_font(overlay)
             patch_windows_native(overlay, brand)
             patch_fallback_settings(overlay)

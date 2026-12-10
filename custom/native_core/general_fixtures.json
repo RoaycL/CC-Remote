@@ -1,0 +1,130 @@
+[
+  {
+    "name": "macOS installed in English",
+    "macos": true,
+    "context": {
+      "canManageService": true,
+      "serviceInstalled": true,
+      "supportsRemoveWallpaper": false,
+      "wakeEnabled": true,
+      "wakeFooter": "Agent running, waiting for wake requests.",
+      "language": "default",
+      "languages": [["default", "System"], ["zh-cn", "简体中文"], ["zh-tw", "繁體中文"], ["en", "English"]]
+    },
+    "local": {"mydesk-auto-launch": "N", "mydesk-close-window": "quit", "md-idle-pause": " 0xA "},
+    "server": {"keep-awake-during-incoming-sessions": "N", "md-drag-overlay": "N"},
+    "groups": [
+      {
+        "rows": [
+          {"t": "toggle", "id": "service", "title": "开机自启动", "value": false}
+        ]
+      },
+      {
+        "rows": [
+          {"t": "toggle", "id": "awakeIn", "title": "被控时保持这台 Mac 唤醒", "desc": "有人远程协助本机时，屏幕不会自动熄灭或进入睡眠。", "value": false},
+          {"t": "toggle", "id": "awakeOut", "title": "远控他人时保持唤醒", "desc": "远程控制其他设备期间，本机不会进入睡眠。", "value": true},
+          {"t": "toggle", "id": "dragOverlay", "title": "被控时拖拽文件显示发送浮窗", "desc": "开启后，可在被控时向主控端发送文件。", "value": false},
+          {"t": "select", "id": "closeWindow", "title": "关闭窗口时", "options": ["隐藏到菜单栏", "退出主程序"], "index": 1},
+          {"t": "select", "id": "idlePause", "title": "空闲时暂停远控画面", "desc": "远控他人时长时间没有操作，自动暂停画面以节省流量，点击即可恢复。", "options": [0, 10, 30, 60], "index": 1}
+        ]
+      },
+      {
+        "header": "远程开机",
+        "footer": "Agent running, waiting for wake requests.",
+        "rows": [
+          {"t": "toggle", "id": "wakeAgent", "title": "作为唤醒代理", "desc": "需要保持 {0} 运行并登录账号。", "value": true},
+          {"t": "button", "title": "远程开机准备", "desc": "检查这台电脑能否被远程开机，或能否为其他电脑开机，并一键修复。", "buttons": [{"id": "wakeSetup", "label": "检查", "enabled": true}]}
+        ]
+      },
+      {
+        "rows": [
+          {"t": "select", "id": "lang", "title": "语言", "options": ["System", "简体中文", "繁體中文", "English"], "index": 0}
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Windows install in Traditional Chinese during a language change",
+    "macos": false,
+    "context": {
+      "canManageService": true,
+      "serviceInstalled": false,
+      "supportsRemoveWallpaper": true,
+      "wakeEnabled": false,
+      "wakeFooter": "開啟後，同一區域網內、登入同一帳號的其他裝置關機或睡眠時，可以透過這臺裝置傳送開機指令。適合一直開機的電腦，如 Mac mini。",
+      "language": "fr",
+      "languages": [["default", "跟隨系統"], ["zh-cn", "简体中文"], ["zh-tw", "繁體中文"], ["en", "English"], ["fr", "Français (fr)"]]
+    },
+    "local": {"lang": "en", "md-idle-pause": "15", "keep-awake-during-outgoing-sessions": "N"},
+    "server": {"allow-remove-wallpaper": "Y"},
+    "groups": [
+      {
+        "rows": [
+          {"t": "button", "title": "安装后台服务", "desc": "安装后可开机自启，并在锁屏或未登录时接受远程协助。", "buttons": [{"id": "install", "label": "安装", "enabled": true}]}
+        ]
+      },
+      {
+        "rows": [
+          {"t": "toggle", "id": "awakeIn", "title": "被控时防止电脑休眠", "desc": "有人远程协助本机时，屏幕不会自动熄灭或进入睡眠。", "value": true},
+          {"t": "toggle", "id": "awakeOut", "title": "远控他人时保持唤醒", "desc": "远程控制其他设备期间，本机不会进入睡眠。", "value": false},
+          {"t": "toggle", "id": "dragOverlay", "title": "被控时拖拽文件显示发送浮窗", "desc": "开启后，可在被控时向主控端发送文件。", "value": true},
+          {"t": "toggle", "id": "wallpaper", "title": "被控时隐藏桌面壁纸", "desc": "有人远程协助本机时，暂时换成纯色背景，画面更流畅；结束后自动恢复。", "value": true},
+          {"t": "select", "id": "closeWindow", "title": "关闭窗口时", "options": ["隐藏至菜单栏", "退出主程序"], "index": 0},
+          {"t": "select", "id": "idlePause", "title": "空闲时暂停远控画面", "desc": "远控他人时长时间没有操作，自动暂停画面以节省流量，点击即可恢复。", "options": [0, 10, 30, 60], "index": -1}
+        ]
+      },
+      {
+        "header": "远程开机",
+        "footer": "開啟後，同一區域網內、登入同一帳號的其他裝置關機或睡眠時，可以透過這臺裝置傳送開機指令。適合一直開機的電腦，如 Mac mini。",
+        "rows": [
+          {"t": "toggle", "id": "wakeAgent", "title": "作为唤醒代理", "desc": "需要保持 {0} 运行并登录账号。", "value": false},
+          {"t": "button", "title": "远程开机准备", "desc": "检查这台电脑能否被远程开机，或能否为其他电脑开机，并一键修复。", "buttons": [{"id": "wakeSetup", "label": "检查", "enabled": true}]}
+        ]
+      },
+      {
+        "rows": [
+          {"t": "select", "id": "lang", "title": "语言", "options": ["跟隨系統", "简体中文", "繁體中文", "English", "Français (fr)"], "index": 4}
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Windows no service in Simplified Chinese",
+    "macos": false,
+    "context": {
+      "canManageService": false,
+      "serviceInstalled": false,
+      "supportsRemoveWallpaper": false,
+      "wakeEnabled": false,
+      "wakeFooter": "开启后，同一局域网内、登录同一账号的其他设备关机或睡眠时，可以通过这台设备发送开机指令。适合一直开机的电脑，如 Mac mini。",
+      "language": "unknown",
+      "languages": [["default", "跟随系统"], ["zh-cn", "简体中文"], ["zh-tw", "繁體中文"], ["en", "English"]]
+    },
+    "local": {"lang": "unknown", "md-idle-pause": "0x+A"},
+    "server": {},
+    "groups": [
+      {
+        "rows": [
+          {"t": "toggle", "id": "awakeIn", "title": "被控时防止电脑休眠", "desc": "有人远程协助本机时，屏幕不会自动熄灭或进入睡眠。", "value": true},
+          {"t": "toggle", "id": "awakeOut", "title": "远控他人时保持唤醒", "desc": "远程控制其他设备期间，本机不会进入睡眠。", "value": true},
+          {"t": "toggle", "id": "dragOverlay", "title": "被控时拖拽文件显示发送浮窗", "desc": "开启后，可在被控时向主控端发送文件。", "value": true},
+          {"t": "select", "id": "closeWindow", "title": "关闭窗口时", "options": ["隐藏至菜单栏", "退出主程序"], "index": 0},
+          {"t": "select", "id": "idlePause", "title": "空闲时暂停远控画面", "desc": "远控他人时长时间没有操作，自动暂停画面以节省流量，点击即可恢复。", "options": [0, 10, 30, 60], "index": 2}
+        ]
+      },
+      {
+        "header": "远程开机",
+        "footer": "开启后，同一局域网内、登录同一账号的其他设备关机或睡眠时，可以通过这台设备发送开机指令。适合一直开机的电脑，如 Mac mini。",
+        "rows": [
+          {"t": "toggle", "id": "wakeAgent", "title": "作为唤醒代理", "desc": "需要保持 {0} 运行并登录账号。", "value": false},
+          {"t": "button", "title": "远程开机准备", "desc": "检查这台电脑能否被远程开机，或能否为其他电脑开机，并一键修复。", "buttons": [{"id": "wakeSetup", "label": "检查", "enabled": true}]}
+        ]
+      },
+      {
+        "rows": [
+          {"t": "select", "id": "lang", "title": "语言", "options": ["跟随系统", "简体中文", "繁體中文", "English"], "index": -1}
+        ]
+      }
+    ]
+  }
+]
