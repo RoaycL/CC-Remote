@@ -6316,6 +6316,259 @@ pub(crate) fn with_profile_api<T>(f: impl FnOnce(String) -> T) -> T {{
                     anchor.replace(' "url",', ' "unicode-segmentation",\n "url",'))
 
 
+def patch_native_core_auth(overlay):
+    core = ROOT / "custom/native_core"
+    for asset in ("native_auth.dart", "login_backend_native.dart"):
+        overlay.asset(f"flutter/lib/mydesk/account/{asset}", (core / asset).read_bytes())
+    login = "flutter/lib/mydesk/account/md_login_controller.dart"
+    anchor = "import 'register_model.dart';\n"
+    overlay.literal(login, "select the native auth backend for either desktop presenter", anchor,
+                    """import '../wake/wake_model.dart';
+import '../wallpaper/wallpaper_service.dart';
+import 'native_auth.dart';
+""" + anchor + "\npart 'login_backend_native.dart';\n")
+    # The native backend has already committed the token when it returns a success.
+    anchor = "  Future<List<dynamic>> loginOptions() => UserModel.queryOidcLoginOptions();"
+    overlay.literal(login, "interpret a login result without copying the native token", anchor,
+                    "  bool hasToken(LoginResponse response) => response.access_token != null;\n\n" + anchor)
+    anchor = "    MdLoginBackend backend = const MdLoginBackend(),"
+    overlay.literal(login, "keep explicit backend injection for tests", anchor,
+                    "    MdLoginBackend? backend,")
+    anchor = """  })  : passwordLoginEnabled = passwordLoginEnabled ??
+            (mode == MdLoginMode.login && backend.passwordLoginEnabled),
+        _initialUsername = initialUsername ??
+            (mode == MdLoginMode.login ? backend.initialUsername : ''),
+        _backend = backend,
+"""
+    overlay.literal(login, "choose one login backend per presentation", anchor,
+                    """  })  : _backend = backend ??
+            (mode == MdLoginMode.login
+                ? _NativeLoginBackend.create()
+                : const MdLoginBackend()),
+""")
+    anchor = """    _fields['username'] = _initialUsername;
+    _registration?.addListener(_changed);"""
+    overlay.literal(login, "read the initial fields from the chosen backend", anchor,
+                    """    this.passwordLoginEnabled = passwordLoginEnabled ??
+        (mode == MdLoginMode.login && _backend.passwordLoginEnabled);
+    _initialUsername =
+        initialUsername ?? (mode == MdLoginMode.login ? _backend.initialUsername : '');
+""" + anchor)
+    for field in ("bool passwordLoginEnabled", "String _initialUsername"):
+        anchor = f"  final {field};"
+        overlay.literal(login, "initialize the selected backend's fields", anchor,
+                        f"  late final {field};")
+    anchor = "        if (response.access_token == null) return false;"
+    overlay.literal(login, "accept the committed native password response", anchor,
+                    "        if (!_backend.hasToken(response)) return false;")
+    anchor = "          response.access_token != null;"
+    overlay.literal(login, "accept the committed native OIDC response", anchor,
+                    "          _backend.hasToken(response);")
+    anchor = "    if (_challenge != null) _submitting = false;"
+    overlay.literal(login, "retire canceled native email and 2FA challenges", anchor,
+                    """    if (_challenge != null) {
+      _submitting = false;
+      final backend = _backend;
+      if (backend is _NativeLoginBackend) backend.clearVerification();
+    }""")
+    anchor = "    _disposed = true;\n    unawaited(cancel());"
+    overlay.literal(login, "invalidate the native authentication form on close", anchor,
+                    """    _disposed = true;
+    final backend = _backend;
+    if (backend is _NativeLoginBackend) backend.dispose();
+    unawaited(cancel());""")
+
+    user = "flutter/lib/models/user_model.dart"
+    anchor = "import '../mydesk/account/native_profile.dart';"
+    overlay.literal(user, "import the native sign-out service", anchor,
+                    anchor + "\nimport '../mydesk/account/native_auth.dart';")
+    anchor = "    // MyDesk: macOS shows its own native progress sheet instead."
+    overlay.literal(user, "route desktop sign-out through the native auth service", anchor,
+                    """    if (MdNativeAuth.enabled) {
+      await _nativeLogOut(apiServer, showWaiting);
+      return;
+    }
+""" + anchor)
+    begin = "  // MYDESK_NATIVE_LOGOUT_BEGIN"
+    end = "  // MYDESK_NATIVE_LOGOUT_END"
+    overlay.block(user, "keep the existing wake and waiting lifecycle around native sign-out",
+                  "  /// throw [RequestException]",
+                  f"""{begin}
+  Future<void> _nativeLogOut(String? server, bool showWaiting) async {{
+    final scope = MdNativeAuth.scope;
+    final tag = showWaiting
+        ? gFFI.dialogManager.showLoading(translate('Waiting'))
+        : null;
+    try {{
+      await MdWakeAgent.instance.beforeLogout(apiServer: server);
+      final reply = await MdNativeAuth.request(scope, {{
+        'op': 'logout',
+        if (server != null) 'server': server,
+      }});
+      if (reply['result'] == 'network') showToast(translate('Failed'));
+    }} finally {{
+      MdWakeAgent.instance.afterLogout();
+      if (tag != null) gFFI.dialogManager.dismissByTag(tag);
+    }}
+  }}
+
+{end}
+""", begin, end)
+
+    desktop = 'any(target_os = "macos", target_os = "windows")'
+    ffi = "src/flutter_ffi.rs"
+    anchor = "pub fn main_get_common_sync(key: String) -> SyncReturn<String> {\n"
+    overlay.literal(ffi, "expose native auth availability and form lifetime", anchor,
+                    anchor + f'''    #[cfg({desktop})]
+    if let Some(command) = key.strip_prefix("md-native-auth-") {{
+        use crate::native_core::auth;
+        let reply = match command {{
+            "available" => if auth::available() {{ "Y".to_owned() }} else {{ String::new() }},
+            "scope" => auth::current_scope(),
+            "open" => auth::open_form(),
+            _ => {{
+                if let Some(form) = command.strip_prefix("close:").and_then(|id| id.parse().ok()) {{
+                    auth::close_form(form);
+                }}
+                if let Some(form) = command.strip_prefix("cancel-oidc:").and_then(|id| id.parse().ok()) {{
+                    auth::cancel_form_oidc(form);
+                }}
+                String::new()
+            }}
+        }};
+        return SyncReturn(reply);
+    }}
+''')
+    anchor = f'    #[cfg({desktop})]\n    if let Some(id) = _key.strip_prefix("md-native-profile:")'
+    overlay.literal(ffi, "submit native auth with the existing Flutter bridge", anchor,
+                    f'''    #[cfg({desktop})]
+    if let Some(id) = _key.strip_prefix("md-native-auth:").and_then(|id| id.parse().ok()) {{
+        crate::native_core::auth::submit(id, &_value);
+        return;
+    }}
+''' + anchor)
+
+    oidc = "src/hbbs_http/account.rs"
+    anchor = 'const QUERY_INTERVAL_SECS: f32 = 1.0;'
+    overlay.literal(oidc, "add the scoped adapter to the existing Rust OIDC worker", anchor,
+                    f'''#[cfg({desktop})]
+#[path = "../../custom/native_core/auth_oidc.rs"]
+mod native_oidc;
+#[cfg({desktop})]
+pub(crate) use native_oidc::NativeOidc;
+
+''' + anchor)
+    anchor = '''        Self::ensure_client(api_server);
+        let body = serde_json::json!({
+            "op": op,
+            "id": id,
+            "uuid": uuid,
+            "deviceInfo": crate::ui_interface::get_login_device_info(),
+            "apiDomain": api_server,
+        })
+        .to_string();
+'''
+    overlay.literal(oidc, "share the OIDC request payload", anchor,
+                    '''        Self::ensure_client(api_server);
+        let body = Self::auth_payload(api_server, op, id, uuid);
+''')
+    anchor = '''    fn query(
+        api_server: &str,
+        code: &str,
+        id: &str,
+        uuid: &str,
+    ) -> ResultType<HbbHttpResponse<AuthBody>> {
+        let url = Url::parse_with_params(
+            &format!("{}/api/oidc/auth-query", api_server),
+            &[("code", code), ("id", id), ("uuid", uuid)],
+        )?;
+'''
+    overlay.literal(oidc, "share OIDC URI encoding and device fields", anchor,
+                    '''    fn auth_payload(api_server: &str, op: &str, id: &str, uuid: &str) -> String {
+        serde_json::json!({
+            "op": op,
+            "id": id,
+            "uuid": uuid,
+            "deviceInfo": crate::ui_interface::get_login_device_info(),
+            "apiDomain": api_server,
+        })
+        .to_string()
+    }
+
+    fn query_url(api_server: &str, code: &str, id: &str, uuid: &str) -> Result<Url, url::ParseError> {
+        Url::parse_with_params(
+            &format!("{}/api/oidc/auth-query", api_server),
+            &[("code", code), ("id", id), ("uuid", uuid)],
+        )
+    }
+
+    fn query(
+        api_server: &str,
+        code: &str,
+        id: &str,
+        uuid: &str,
+    ) -> ResultType<HbbHttpResponse<AuthBody>> {
+        let url = Self::query_url(api_server, code, id, uuid)?;
+''')
+    anchor = '''        auth_attempt: u64,
+    ) {
+        let auth_request_res = Self::auth(&api_server, &op, &id, &uuid);
+        log::info!("Request oidc auth result: {:?}", &auth_request_res);
+        if !Self::auth_attempt_is_current(auth_attempt) {
+'''
+    overlay.literal(oidc, "scope OIDC startup and keep auth data out of its opted-in logs", anchor,
+                    f'''        auth_attempt: u64,
+        #[cfg({desktop})] native: Option<NativeOidc>,
+    ) {{
+        let current = || Self::auth_attempt_is_current(auth_attempt);
+        #[cfg({desktop})]
+        let current = || current() && native.as_ref().map_or(true, NativeOidc::is_current);
+        let request_auth = || {{
+            let result = Self::auth(&api_server, &op, &id, &uuid);
+            log::info!("Request oidc auth result: {{:?}}", &result);
+            result
+        }};
+        #[cfg({desktop})]
+        let request_auth = || native.as_ref().map_or_else(
+            request_auth, |native| native.auth(&api_server, &op, &id, &uuid)
+        );
+        let auth_request_res = request_auth();
+        if !current() {{
+''')
+    anchor = '''        while Self::auth_attempt_is_current(auth_attempt) && begin.elapsed() < query_timeout {
+            let query_result = Self::query(&api_server, &code_url.code, &id, &uuid);
+            if !Self::auth_attempt_is_current(auth_attempt) {
+'''
+    overlay.literal(oidc, "reuse Rust OIDC polling for the scoped attempt", anchor,
+                    f'''        while current() && begin.elapsed() < query_timeout {{
+            let query = || Self::query(&api_server, &code_url.code, &id, &uuid);
+            #[cfg({desktop})]
+            let query = || native.as_ref().map_or_else(
+                query, |native| native.query(&api_server, &code_url.code, &id, &uuid)
+            );
+            let query_result = query();
+            if !current() {{
+''')
+    anchor = '                    log::trace!("Failed query oidc {}", err);'
+    overlay.literal(oidc, "keep scoped OIDC query errors out of logs", anchor,
+                    f'''                    #[cfg({desktop})]
+                    if native.is_some() {{
+                        Self::sleep(QUERY_INTERVAL_SECS);
+                        continue;
+                    }}
+''' + anchor)
+    anchor = '        if begin.elapsed() >= query_timeout && Self::auth_attempt_is_current(auth_attempt) {'
+    overlay.literal(oidc, "discard an obsolete OIDC timeout", anchor,
+                    "        if begin.elapsed() >= query_timeout && current() {")
+    anchor = "            Self::auth_task(api_server, op, id, uuid, remember_me, auth_attempt);"
+    overlay.literal(oidc, "retain the legacy OIDC entry point", anchor,
+                    f'''            Self::auth_task(
+                api_server, op, id, uuid, remember_me, auth_attempt,
+                #[cfg({desktop})]
+                None,
+            );''')
+
+
 def patch_native_core_sync_commands(overlay):
     desktop = 'any(target_os = "macos", target_os = "windows")'
     anchor = "    // Metadata verification performs blocking network requests."
@@ -13582,6 +13835,7 @@ def main():
             patch_native_core_general(overlay)
             patch_live_native_profile(overlay)
             patch_native_core_sync_commands(overlay)
+            patch_native_core_auth(overlay)
             patch_windows_ui_font(overlay)
             patch_windows_native(overlay, brand)
             patch_fallback_settings(overlay)

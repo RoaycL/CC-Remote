@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 mod account;
 mod all_devices;
 mod assist_page;
+pub(crate) mod auth;
 mod devices;
 mod favorites;
 mod ffi;
