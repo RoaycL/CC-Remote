@@ -3,17 +3,25 @@ use serde_json::{json, Value};
 
 mod account;
 pub(crate) mod account_data;
+pub(crate) mod account_events;
 mod address_book;
 mod address_book_write;
 mod all_devices;
 mod assist_page;
+pub(crate) mod auth;
+pub(crate) mod device_commands;
+pub(crate) mod device_http;
+pub(crate) mod device_metadata;
 mod devices;
 mod directory;
 mod favorites;
 mod ffi;
 pub(crate) mod general;
 mod peer_rows;
+pub(crate) mod power_wake;
 pub(crate) mod profile;
+pub(crate) mod sessions;
+pub(crate) mod wallpaper;
 
 #[derive(Debug, PartialEq, Eq)]
 #[repr(i32)]

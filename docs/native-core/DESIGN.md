@@ -293,15 +293,71 @@ Read back uncertain mutations before accepting another write. Keep tokens,
 emails and names out of logs.
 [user_model.dart](../../flutter/lib/models/user_model.dart) · [profile.dart](../../flutter/lib/mydesk/account/profile.dart) · [account.dart](../../flutter/lib/mydesk/account.dart) · [register_model.dart](../../flutter/lib/mydesk/account/register_model.dart) · [ab_model.dart](../../flutter/lib/models/ab_model.dart) · [group_model.dart](../../flutter/lib/models/group_model.dart) · [account_devices.dart](../../flutter/lib/mydesk/account_devices.dart) · [account_events.dart](../../flutter/lib/mydesk/sync/account_events.dart)
 
+### Milestone 3c and 3d implementation
+
+- **3c.** With `md-native-core=Y` on macOS and Windows, Rust handles password
+  login, email and 2FA verification, provider discovery and logout. The
+  existing Rust OIDC worker runs scoped attempts with their own session
+  state. Closing a form, canceling an attempt or changing API or account
+  invalidates pending results. Rust writes the token and profile cache
+  together and publishes through the 3b cache path. Logout clears local
+  credentials after the two-second HTTP deadline and resets address book
+  and group state. [auth.rs](../../custom/native_core/auth.rs) · [auth_oidc.rs](../../custom/native_core/auth_oidc.rs)
+- **3d.** The registration form uses Rust for both the CAPTCHA GET and
+  registration POST. Rust checks the requested endpoint against the
+  effective API and applies the public-server exclusion. The Dart form
+  continues to validate the fields, apply server policy and Retry-After
+  responses, and refresh expired CAPTCHA challenges. A server change
+  requires a fresh challenge before the form sends credentials. [registration.rs](../../custom/native_core/registration.rs) · [register_model.dart](../../flutter/lib/mydesk/account/register_model.dart)
+- AppKit, SwiftUI and WinUI use the same Dart sheet controller and fallback
+  presentation. An unset flag, `N` or an unavailable service selects the
+  Dart backend. Scoped HTTP retains the configured proxy and raw TCP route
+  selection. Writes can fall back following a connection failure before
+  transmission. [auth_http.rs](../../custom/native_core/auth_http.rs) · [apply.py](../../custom/apply.py)
+
+Offline verification covers clean overlay reapplication, the Rust harness
+with real workspace crates, shared Dart fixtures, Runner type-checking and
+a WinUI adapter smoke test. Live account-server acceptance on all three
+renderers remains open. [auth fixtures](../../custom/native_core/auth_fixtures.json) · [registration fixtures](../../custom/native_core/registration_fixtures.json)
+
 ### Milestone 3e–3g implementation
 
 - **3e.** On macOS and Windows, the opt-in account service loads the address-book catalog, legacy book, and personal or shared peers and tags. It handles the legacy nested JSON and gzip response, partial newer pulls and endpoint-specific expiry. Dart keeps current-book selection, loading state and model publication. The encrypted cache retains its token check and accepts older files. Native saves also record the API/account scope. [address_book.rs](../../custom/native_core/address_book.rs) · [ab_model_native.dart](../../custom/native_core/ab_model_native.dart)
 - **3f.** Rust serializes the address-book HTTP mutations and reads back the book after each attempted edit. It checks the catalog permissions, preserves the personal hash and shared password rules, and reconciles an uncertain write before it accepts another mutation for that book. Dart keeps the edit forms and builds a private draft for legacy whole-book writes. [address_book_write.rs](../../custom/native_core/address_book_write.rs) · [ab_model_native_writes.dart](../../custom/native_core/ab_model_native_writes.dart)
 - **3g.** Rust loads accessible groups, users and peers and reads MyDesk's owned-device directory. The owned reader shares URL construction, filtering and platform mapping with the macOS bridge. The Devices sidebar and All Devices page adopt the signed-in snapshots on AppKit, SwiftUI and WinUI when the merged order and presence match the complete Dart report. The active account scope contributes to the Dart context revisions. [directory.rs](../../custom/native_core/directory.rs) · [devices.rs](../../custom/native_core/devices.rs) · [all_devices.rs](../../custom/native_core/all_devices.rs)
 
-Live signed-in acceptance on the three renderers remains. Sign-in, sign-out
-and registration (3c–3d) and the event feed and later account services
-(3h–3l) are separate cuts.
+Live signed-in acceptance on the three renderers remains.
+
+### Milestone 3 device services
+
+Implemented 3h through 3l on the existing GUI Tokio runtime for macOS and
+Windows. The overlay uses the existing Flutter bridge for requests, scoped
+replies and invalidations. The Dart models keep producing the same shell
+reports and images for AppKit, SwiftUI, WinUI and the Flutter fallback. The
+unset and `N` settings select the original Dart HTTP paths.
+
+- **3h.** Rust owns one account event poll and sends topic bumps. Dart
+  dispatches invalidations and uses feed health to pace its periodic refreshes.
+- **3i.** Rust serializes name reads and writes and publishes the self device's
+  hardware details. The synced-name local option retains its account hash and
+  name map for older clients. The native path also requires an API hash. On
+  the first native run, older cache entries without that hash use local aliases
+  until a successful sync.
+- **3j.** Rust handles remote image requests and sharing removal. Dart retains
+  disk caching, ETag revalidation and image delivery. Foreground removal and
+  background publication share a per-user write lock when opted in.
+- **3k.** Rust watches the account index while a Dart consumer is subscribed
+  and handles disconnect and session-ended requests. Dart retains offline
+  filtering, the local self-close mark and the 12 s pending indicator.
+- **3l.** Rust submits power commands and reads back queued outcomes. Rust also
+  sends wake metadata, job and foreground agent requests. The foreground path
+  uses the existing Rust agent's owner lock and HTTP status handling. Dart
+  retains availability and wake-attempt presentation, expiry and scheduling.
+
+The fixtures in `custom/native_core` cover the legacy wire and result
+contracts. Live acceptance with an authenticated server and both native hosts
+remains for the rollout, including a server switch during a poll or mutation,
+wallpaper sharing toggles, session disconnect timeout, and wake rate limits.
 
 ## Milestone 4 plan
 
