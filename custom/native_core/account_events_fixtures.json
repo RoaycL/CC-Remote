@@ -1,0 +1,12 @@
+[
+  {"case":"baseline","status":200,"etag":"\"a\"","body":{"epoch":"boot","v":{"ab":1,"names":3}},"dart":[true,"\"a\"",0,[]]},
+  {"case":"no change","status":304,"dart":[true,"\"a\"",0,[]]},
+  {"case":"topic changed","status":200,"etag":"\"b\"","body":{"epoch":"boot","v":{"ab":1,"names":4}},"dart":[true,"\"b\"",0,["names"]]},
+  {"case":"new epoch","status":200,"etag":"\"c\"","body":{"epoch":"restart","v":{"ab":1,"names":4}},"dart":[true,"\"c\"",0,["ab","names"]]},
+  {"case":"rate limited","status":429,"retry":"1000","dart":[false,"\"c\"",600,[]]},
+  {"case":"authorization expired","status":401,"dart":[false,null,600,[]]},
+  {"case":"new baseline","status":200,"etag":"\"d\"","body":{"epoch":"restart","v":{"ab":7}},"dart":[true,"\"d\"",0,[]]},
+  {"case":"unavailable","status":404,"dart":[false,null,600,[]]},
+  {"case":"bad JSON shape","status":200,"body":[],"dart":[false,null,3,[]]},
+  {"case":"transport error","dart":[false,null,6,[]]}
+]

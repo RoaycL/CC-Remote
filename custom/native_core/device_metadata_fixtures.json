@@ -1,0 +1,9 @@
+{
+  "getNames": {"names":{"first":{"name":"工作 Mac"},"second":{"name":"Remote PC"}}},
+  "dartNames": {"first":"工作 Mac","second":"Remote PC"},
+  "putName": {"name":"Office"},
+  "deleteName": {"deleted":true},
+  "dartAfterWrites": {"first":"Office"},
+  "getInfo": {"devices":{"first":{"gpu":"GPU A | GPU B","nic":"AB:CD:EF:01:23:45","board":"","model":"Mac16,1","numeric":4},"second":{},"ignored":null}},
+  "dartInfo": {"first":{"gpu":"GPU A | GPU B","nic":"AB:CD:EF:01:23:45","model":"Mac16,1"},"second":{}}
+}

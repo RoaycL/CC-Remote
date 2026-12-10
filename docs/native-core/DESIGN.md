@@ -293,6 +293,37 @@ Read back uncertain mutations before accepting another write. Keep tokens,
 emails and names out of logs.
 [user_model.dart](../../flutter/lib/models/user_model.dart) · [profile.dart](../../flutter/lib/mydesk/account/profile.dart) · [account.dart](../../flutter/lib/mydesk/account.dart) · [register_model.dart](../../flutter/lib/mydesk/account/register_model.dart) · [ab_model.dart](../../flutter/lib/models/ab_model.dart) · [group_model.dart](../../flutter/lib/models/group_model.dart) · [account_devices.dart](../../flutter/lib/mydesk/account_devices.dart) · [account_events.dart](../../flutter/lib/mydesk/sync/account_events.dart)
 
+### Milestone 3 device services
+
+Implemented 3h through 3l on the existing GUI Tokio runtime for macOS and
+Windows. The overlay uses the existing Flutter bridge for requests, scoped
+replies and invalidations. The Dart models keep producing the same shell
+reports and images for AppKit, SwiftUI, WinUI and the Flutter fallback. The
+unset and `N` settings select the original Dart HTTP paths.
+
+- **3h.** Rust owns one account event poll and sends topic bumps. Dart
+  dispatches invalidations and uses feed health to pace its periodic refreshes.
+- **3i.** Rust serializes name reads and writes and publishes the self device's
+  hardware details. The synced-name local option retains its account hash and
+  name map for older clients. The native path also requires an API hash. On
+  the first native run, older cache entries without that hash use local aliases
+  until a successful sync.
+- **3j.** Rust handles remote image requests and sharing removal. Dart retains
+  disk caching, ETag revalidation and image delivery. Foreground removal and
+  background publication share a per-user write lock when opted in.
+- **3k.** Rust watches the account index while a Dart consumer is subscribed
+  and handles disconnect and session-ended requests. Dart retains offline
+  filtering, the local self-close mark and the 12 s pending indicator.
+- **3l.** Rust submits power commands and reads back queued outcomes. Rust also
+  sends wake metadata, job and foreground agent requests. The foreground path
+  uses the existing Rust agent's owner lock and HTTP status handling. Dart
+  retains availability and wake-attempt presentation, expiry and scheduling.
+
+The fixtures in `custom/native_core` cover the legacy wire and result
+contracts. Live acceptance with an authenticated server and both native hosts
+remains for the rollout, including a server switch during a poll or mutation,
+wallpaper sharing toggles, session disconnect timeout, and wake rate limits.
+
 ## Milestone 4 plan
 
 1. **NC-M4a · Assist page.** Project the local device, verification mode, allow-remote switch, setup rows and partner connection form on macOS and Windows. Use the live `ServerModel`, verification and service options, `MdSetupState` and the Dart locale catalog. Preserve the order of the sign-in, macOS permission and service-install rows. Bind the live temporary code at render time and release it when a cover takes over. Keep it out of the revisioned context, action messages and logs. Validate Rust-owned actions against the displayed revision and recheck both Rust and Dart fallback actions against live inputs before dispatching to the existing handlers. Keep the complete Dart page for startup and fallback. Compare all three verification modes and locales, service confirmation, setup changes and a cover arriving during an action on both hosts.

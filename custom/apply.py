@@ -5141,6 +5141,15 @@ def patch_windows_silent_update(overlay):
 
 
 def patch_wake(overlay, brand):
+    anchor = 'pub const OPTION_THEME: &str = "theme";'
+    opt_in = '\npub const OPTION_MD_NATIVE_CORE: &str = "md-native-core";'
+    overlay.literal(
+        "libs/base/src/config/keys.rs", "Define native device service option keys", anchor,
+        anchor + '\npub const OPTION_MD_SYNCED_DEVICE_NAMES: &str = "mydesk-synced-device-names";'
+        '\npub const OPTION_MD_SHARE_WALLPAPER: &str = "mydesk-share-wallpaper";'
+        '\npub const OPTION_MD_WAKE_ACCOUNT: &str = "mydesk-wake-account";' + opt_in,
+        previous=anchor + opt_in,
+    )
     desktop = 'any(target_os = "windows", target_os = "macos", target_os = "linux")'
     wake_module = (
         f'#[cfg({desktop})]\nmod md_wake {{\n'
@@ -6242,11 +6251,12 @@ def patch_live_native_profile(overlay):
 
     ui_rust = "src/ui_interface.rs"
     anchor = "async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc::Data>) {\n"
-    overlay.literal(ui_rust, "Start native profile work on the existing UI runtime", anchor,
-                    anchor + f"    #[cfg({native})]\n"
-                    "    if reconnect && !crate::common::is_cm() {\n"
-                    "        crate::native_core::profile::start();\n"
-                    "    }\n")
+    profile_start = (anchor + f"    #[cfg({native})]\n"
+                     "    if reconnect && !crate::common::is_cm() {\n"
+                     "        crate::native_core::profile::start();\n")
+    overlay.literal(ui_rust, "Start native account and device work on the existing UI runtime",
+                    anchor, profile_start + "        crate::native_core::device_http::start();\n"
+                    "    }\n", previous=profile_start + "    }\n")
     anchor = "pub enum DeployResult {"
     overlay.literal(ui_rust, "Guard profile commits against effective API changes", anchor,
                     f'''#[cfg({native})]
@@ -6339,6 +6349,389 @@ def patch_native_core_sync_commands(overlay):
     overlay.literal("src/flutter_ffi.rs", "read native General settings and profile scope",
                     anchor, general + profile + anchor,
                     previous=(general + anchor, profile + anchor))
+
+
+def patch_native_device_services(overlay):
+    source = ROOT / "custom/native_core/native_device_services.dart"
+    directory = "flutter/lib/mydesk"
+    overlay.asset(f"{directory}/sync/native_device_services.dart", source.read_bytes())
+    events = f"{directory}/sync/account_events.dart"
+    anchor = "import '../wallpaper/wallpaper_service.dart' show MdWallpapers;\n"
+    overlay.literal(events, "Import the native account feed", anchor,
+                    anchor + "import 'native_device_services.dart';\n")
+    anchor = "    _started = true;\n"
+    overlay.literal(events, "Use one account feed for the main engine", anchor,
+                    anchor + """    if (MdNativeDeviceServices.enabled) {
+      MdNativeDeviceServices.listenToEvents((event) {
+        _scope = event['scope'] as String;
+        _healthy = event['healthy'] == true;
+        for (final topic in (event['topics'] as List).whereType<String>()) {
+          _handle(topic);
+        }
+      });
+      gFFI.userModel.userName.listen((_) => MdNativeDeviceServices.wakeEvents());
+      return;
+    }
+""")
+    anchor = "  bool get healthy => _healthy;"
+    overlay.literal(events, "Ignore health from an obsolete account feed", anchor,
+                    """  bool get healthy =>
+      _healthy && (!MdNativeDeviceServices.enabled ||
+          _scope == MdNativeDeviceServices.scope);""")
+    anchor = "      debugPrint('account event $topic: $error');"
+    overlay.literal(events, "Keep native feed handler errors private", anchor,
+                    """      if (MdNativeDeviceServices.enabled) {
+        debugPrint('Unable to refresh after a MyDesk account event');
+      } else {
+  """ + anchor + """
+      }""")
+    anchor = "  Future<void> _bump(String topic) async {\n"
+    overlay.literal(events, "Send opted-in topic bumps from Rust", anchor,
+                    anchor + """    if (MdNativeDeviceServices.enabled) {
+      await MdNativeDeviceServices.bumpEvent(topic);
+      return;
+    }
+""")
+
+
+def patch_native_device_metadata(overlay):
+    directory = "flutter/lib/mydesk"
+    sources = ROOT / "custom/native_core"
+    names = f"{directory}/devices/device_names.dart"
+    info = f"{directory}/devices/device_info_sync.dart"
+    for file in (names, info):
+        anchor = "import '../wake/wake_model.dart' show mdWakeApiAllowed;\n"
+        overlay.literal(file, "Import native device metadata service", anchor,
+                        anchor + "import '../sync/native_device_services.dart';\n")
+
+    anchor = "    final scope = _scopeOf(username);\n"
+    overlay.literal(names, "Scope durable synced names to the effective API", anchor,
+                    anchor + """    final api = MdNativeDeviceServices.enabled
+        ? MdNativeDeviceServices.apiScope
+        : null;
+    if (api == '') return const {};
+    final cacheScope = api == null ? scope : '$scope:$api';
+""")
+    for anchor in ("raw != _syncedRaw || scope != _syncedScope", "_syncedScope = scope;"):
+        overlay.literal(names, "Key name memoization by API and account", anchor,
+                        anchor.replace("scope", "cacheScope"))
+    anchor = "        if (data['scope'] == scope) {"
+    overlay.literal(names, "Check the synced name cache's API", anchor,
+                    "        if (data['scope'] == scope && (api == null || data['apiScope'] == api)) {")
+    anchor = "    if (_loaded && _cacheSession == session) return _names[id];"
+    overlay.literal(names, "Use only the current live synced names", anchor,
+                    """    if (_loaded && _cacheSession == session &&
+        (!MdNativeDeviceServices.enabled ||
+            _nativeScope == MdNativeDeviceServices.scope)) {
+      return _names[id];
+    }""")
+    anchor = "  Future<bool> _request({String? id, String? name}) {\n"
+    begin, end = "  // MYDESK_NATIVE_NAMES_BEGIN", "  // MYDESK_NATIVE_NAMES_END"
+    overlay.block(names, "Receive names published by Rust", anchor,
+                  f"{begin}\n{(sources / 'device_names_native.dart').read_text()}{end}\n", begin, end)
+    overlay.literal(names, "Use Rust for opted-in name pulls and writes", anchor,
+                    anchor + """    if (MdNativeDeviceServices.enabled) {
+      return _requestNative(id: id, name: name);
+    }
+""")
+
+    anchor = "  Map<String, String> of(String id) => _devices[id] ?? const {};"
+    overlay.literal(info, "Hide hardware details from an obsolete account", anchor,
+                    """  Map<String, String> of(String id) =>
+      MdNativeDeviceServices.enabled && _scope != MdNativeDeviceServices.scope
+          ? const {}
+          : _devices[id] ?? const {};""")
+    anchor = "  Future<void> sync(String selfId, {bool force = false}) async {\n"
+    overlay.literal(info, "Use Rust for opted-in hardware publication and refresh", anchor,
+                    anchor + """    if (MdNativeDeviceServices.enabled) {
+      await _syncNative(selfId, force);
+      return;
+    }
+""")
+    anchor = "  void _reset(String scope) {"
+    begin, end = "  // MYDESK_NATIVE_INFO_BEGIN", "  // MYDESK_NATIVE_INFO_END"
+    overlay.block(info, "Receive hardware details published by Rust", anchor,
+                  f"{begin}\n{(sources / 'device_info_native.dart').read_text()}{end}\n", begin, end)
+
+    devices = f"{directory}/devices.dart"
+    actions = f"{directory}/devices/device_actions.dart"
+    for file, anchor, imp in (
+        (devices, "import 'sync/account_events.dart';\n", "sync/native_device_services.dart"),
+        (actions, "import '../account_devices.dart' show mdAccountDeviceSpecs;\n",
+         "../sync/native_device_services.dart"),
+    ):
+        overlay.literal(file, "Import scope for synced alias publication", anchor,
+                        anchor + f"import '{imp}';\n")
+    anchor = "  Future<void> _adoptLocalNames(Map<String, Peer> peers) async {\n"
+    overlay.literal(devices, "Bind legacy alias adoption to the original account", anchor,
+                    anchor + """    final scope = MdNativeDeviceServices.enabled
+        ? MdNativeDeviceServices.scope
+        : null;
+    bool scopeCurrent() => scope == null ||
+        (scope.isNotEmpty && scope == MdNativeDeviceServices.scope);
+""")
+    for anchor in ("    var changed = false;\n    for (final peer in peers.values) {",
+                   "      await MdDeviceNames.instance.push(peer.id, alias);",
+                   "      adopted.remove('');"):
+        indent = anchor[:len(anchor) - len(anchor.lstrip())]
+        overlay.literal(devices, "Check scope before adopting names", anchor,
+                        indent + "if (!scopeCurrent()) return;\n" + anchor)
+    anchor = "    bool isCurrentSession() =>\n        _started &&\n"
+    overlay.literal(devices, "Bind account peer publication to the original API", anchor,
+                    """    final scope = MdNativeDeviceServices.enabled
+        ? MdNativeDeviceServices.scope
+        : null;
+    bool isCurrentSession() =>
+        _started &&
+        (scope == null || scope == MdNativeDeviceServices.scope) &&
+""")
+    anchor = "  Future<void> _applyRename(String id, String newName) async {\n    if (id.isEmpty) return;\n"
+    overlay.literal(actions, "Capture API scope before the asynchronous alias write", anchor,
+                    anchor + """    final scope = MdNativeDeviceServices.enabled
+        ? MdNativeDeviceServices.scope
+        : null;
+""")
+    anchor = "            token == bind.mainGetLocalOption(key: 'access_token')\n        ? MdDeviceNames.instance.push"
+    overlay.literal(actions, "Avoid migrating an in-flight rename to a new API", anchor,
+                    "            token == bind.mainGetLocalOption(key: 'access_token') &&\n"
+                    "            (scope == null || scope == MdNativeDeviceServices.scope)\n"
+                    "        ? MdDeviceNames.instance.push")
+
+
+def patch_native_device_wallpaper(overlay):
+    file = "flutter/lib/mydesk/wallpaper/wallpaper_service.dart"
+    anchor = "import 'package:flutter_hbb/common.dart' show isDesktop, isTest, isWeb;"
+    overlay.literal(file, "Identify the main and session wallpaper consumers", anchor,
+                    "import 'package:flutter_hbb/common.dart'\n"
+                    "    show DesktopType, desktopType, isDesktop, isTest, isWeb;")
+    anchor = "import '../sync/account_events.dart';\n"
+    overlay.literal(file, "Import the native wallpaper service", anchor,
+                    anchor + "import '../sync/native_device_services.dart';\n")
+    anchor = "  _WallpaperSession(this.server, this.token, this.username, this.deviceId);"
+    overlay.literal(file, "Bind wallpaper work to the account that started it", anchor,
+                    """  _WallpaperSession(this.server, this.token, this.username, this.deviceId,
+      {this.nativeApiScope});
+
+  final String? nativeApiScope;""")
+    anchor = "  Future<http.Response> request("
+    begin, end = "  // MYDESK_NATIVE_WALLPAPER_BEGIN", "  // MYDESK_NATIVE_WALLPAPER_END"
+    source = (ROOT / "custom/native_core/wallpaper_native.dart").read_text()
+    overlay.block(file, "Add scoped Rust wallpaper loads and removal", anchor,
+                  f"{begin}\n{source}{end}\n", begin, end)
+    anchor = "  }) async {\n    final uri = server!;"
+    overlay.literal(file, "Use Rust for opted-in wallpaper GET and DELETE", anchor,
+                    """  }) async {
+    if (nativeApiScope != null) return _requestNative(method, id, etag);
+    final uri = server!;""")
+    anchor = "    final write = _preferenceWrite.then((_) async {\n"
+    overlay.literal(file, "Capture the account before queuing share removal", anchor,
+                    """    final origin = _session;
+""" + anchor)
+    anchor = "          session.server != null &&\n          _isCurrent(session)) {"
+    overlay.literal(file, "Discard removal for an obsolete wallpaper session", anchor,
+                    "          session.server != null &&\n"
+                    "          (session.nativeApiScope == null || identical(session, origin)) &&\n"
+                    "          _isCurrent(session)) {")
+    anchor = "    if (!_desktop || peerId.isEmpty) return null;\n"
+    overlay.literal(file, "Capture scope before reading session wallpaper cache keys",
+                    anchor, anchor + """    final scope = MdNativeDeviceServices.enabled
+        ? MdNativeDeviceServices.scope
+        : null;
+    final apiScope = scope == null ? null : MdNativeDeviceServices.apiScope;
+""")
+    anchor = "    final server = _wallpaperServer(await bind.mainGetApiServer());\n    final session = _WallpaperSession(server, token, username, '');"
+    overlay.literal(file, "Scope session-window cache and cold reads", anchor,
+                    """    final server = _wallpaperServer(await bind.mainGetApiServer());
+    final session = _WallpaperSession(server, token, username, '', nativeApiScope: apiScope);
+    bool current() => scope == null ||
+        (scope.isNotEmpty && scope == MdNativeDeviceServices.scope && session.scopeCurrent);
+    if (!current()) return null;""")
+    anchor = "          if (bytes.length <= _maxBytes && _isJpeg(bytes)) return bytes;"
+    overlay.literal(file, "Discard disk wallpaper from an obsolete scope", anchor,
+                    "          if (!current()) return null;\n" + anchor)
+    anchor = "      final response = await session.request('GET', peerId);\n"
+    overlay.literal(file, "Discard a session wallpaper result after switching accounts",
+                    anchor, anchor + "      if (!current()) return null;\n")
+    anchor = "    final generation = ++_generation;\n    try {"
+    overlay.literal(file, "Capture scope before looking up the wallpaper server", anchor,
+                    """    final apiScope = MdNativeDeviceServices.enabled
+        ? MdNativeDeviceServices.apiScope
+        : null;
+""" + anchor)
+    anchor = "        apiServer ?? await bind.mainGetApiServer(),"
+    overlay.literal(file, "Use the effective API on the native path", anchor,
+                    "        (apiScope == null ? apiServer : null) ?? await bind.mainGetApiServer(),")
+    anchor = "      if (generation != _generation || token != _token() || id.isEmpty) return;"
+    overlay.literal(file, "Check wallpaper scope before opening caches", anchor,
+                    anchor + "\n      if (apiScope != null && apiScope != MdNativeDeviceServices.apiScope) {\n"
+                    "        return;\n      }")
+    anchor = "          old.username == username &&\n"
+    overlay.literal(file, "Include API scope in wallpaper session equality", anchor,
+                    anchor + "          old.nativeApiScope == apiScope &&\n")
+    anchor = "      final session = _WallpaperSession(server, token, username, id);"
+    overlay.literal(file, "Capture wallpaper session scope", anchor,
+                    "      final session = _WallpaperSession(server, token, username, id, nativeApiScope: apiScope);")
+    anchor = "      identical(_session, session) && _token() == session.token;"
+    overlay.literal(file, "Guard wallpaper render and disk writes against scope changes", anchor,
+                    "      identical(_session, session) && _token() == session.token && session.scopeCurrent;")
+
+
+def patch_native_remote_sessions(overlay):
+    file = "flutter/lib/mydesk/remote_sessions/remote_sessions.dart"
+    anchor = "import 'package:flutter_hbb/models/platform_model.dart' show bind;"
+    overlay.literal(file, "Listen for the Rust remote-session index", anchor,
+                    "import 'package:flutter_hbb/models/platform_model.dart' show bind, platformFFI;")
+    anchor = "import '../wake/wake_model.dart' show mdWakeApiAllowed;\n"
+    overlay.literal(file, "Import the native remote sessions service", anchor,
+                    anchor + "import '../sync/native_device_services.dart';\n")
+    anchor = "  if (!rs._available || peerId.isEmpty) return;\n"
+    overlay.literal(file, "Report outgoing session close from Rust", anchor,
+                    anchor + """  if (MdNativeDeviceServices.enabled) {
+    MdNativeDeviceServices.reportSessionEnded(peerId, type);
+    return;
+  }
+""")
+    anchor = "  Future<_Account?> _account() async {"
+    begin, end = "  // MYDESK_NATIVE_SESSIONS_BEGIN", "  // MYDESK_NATIVE_SESSIONS_END"
+    source = (ROOT / "custom/native_core/remote_sessions_native.dart").read_text()
+    overlay.block(file, "Receive scoped watched sessions", anchor,
+                  f"{begin}\n{source}{end}\n", begin, end)
+    anchor = "    if (token == null || token != _token) return const [];"
+    overlay.literal(file, "Read only the current native session index", anchor,
+                    """    if (MdNativeDeviceServices.enabled) {
+      if (_nativeScope.isEmpty || _nativeScope != MdNativeDeviceServices.scope) {
+        return const [];
+      }
+    } else {
+  """ + anchor + """
+    }""")
+    anchor = "    if (!_available || ++_watchers != 1) return;\n"
+    overlay.literal(file, "Subscribe to the Rust watch while the page needs sessions", anchor,
+                    anchor + """    if (MdNativeDeviceServices.enabled) {
+      _watchNative();
+      return;
+    }
+""")
+    anchor = "  void resetAccount() {\n    _generation++;\n"
+    overlay.literal(file, "Invalidate a Rust session watch on account reset or unwatch", anchor,
+                    anchor + """    if (_listening) {
+      _nativeScope = '';
+      _watchNative();
+    }
+""")
+    anchor = "      _markSelfDisconnect(deviceId);\n    }\n    try {\n"
+    overlay.literal(file, "Send the confirmed session disconnect from Rust", anchor,
+                    anchor + """      if (MdNativeDeviceServices.enabled) {
+        return await MdNativeDeviceServices.request(
+          _native,
+          MdNativeDeviceServices.scope,
+          {'id': deviceId, 'sessionId': sessionId},
+          timeout: const Duration(seconds: 18),
+        ) == true;
+      }
+""")
+
+
+def patch_native_power_wake(overlay):
+    directory = "flutter/lib/mydesk"
+    sources = ROOT / "custom/native_core"
+    power = f"{directory}/power/power_model.dart"
+    wake = f"{directory}/wake/wake_model.dart"
+    for file, anchor in (
+        (power, "import '../wake/wake_model.dart' show mdWakeApiAllowed;\n"),
+        (wake, "import '../devices.dart';\n"),
+    ):
+        overlay.literal(file, "Import native power and wake services", anchor,
+                        anchor + "import '../sync/native_device_services.dart';\n")
+
+    anchor = "Future<MdPowerResult> mdRequestPower(\n"
+    begin, end = "// MYDESK_NATIVE_POWER_BEGIN", "// MYDESK_NATIVE_POWER_END"
+    overlay.block(power, "Read back confirmed power outcomes from Rust", anchor,
+                  f"{begin}\n{(sources / 'power_native.dart').read_text()}{end}\n", begin, end)
+    anchor = "Future<MdPowerResult> mdRequestPower(\n  String deviceId,\n  MdPowerAction action,\n) async {\n"
+    overlay.literal(power, "Route opted-in power requests to Rust", anchor,
+                    anchor + """  if (MdNativeDeviceServices.enabled) {
+    return _requestNativePower(deviceId, action);
+  }
+""")
+    anchor = "  _WakeSession(this.user, this.token, this.server, this.deviceId);"
+    overlay.literal(wake, "Record the API and account for native wake work", anchor,
+                    """  _WakeSession(this.user, this.token, this.server, this.deviceId,
+      {this.nativeScope});
+
+  final String? nativeScope;""")
+    anchor = "      user == gFFI.userModel.userName.value && token == _token();"
+    overlay.literal(wake, "Recheck the effective API while processing wake requests", anchor,
+                    """      user == gFFI.userModel.userName.value && token == _token() &&
+      (nativeScope == null || nativeScope == MdNativeDeviceServices.scope);""")
+    anchor = "    final server = _server(apiServer ?? await bind.mainGetApiServer());\n"
+    overlay.literal(wake, "Check the native wake scope before resolving the API", anchor,
+                    """    final scope = MdNativeDeviceServices.enabled
+        ? MdNativeDeviceServices.scope
+        : null;
+    final server = _server(apiServer ?? await bind.mainGetApiServer());
+    if (scope != null && apiServer != null &&
+        server != _server(await bind.mainGetApiServer())) {
+      return null;
+    }
+""")
+    anchor = "    final session = _WakeSession(user, token, server, deviceId);"
+    overlay.literal(wake, "Pin the wake session to its original account", anchor,
+                    "    final session = _WakeSession(user, token, server, deviceId, nativeScope: scope);")
+    anchor = "    final cleanup = _WakeSession(old.user, old.token, old.server, old.deviceId)"
+    overlay.literal(wake, "Use the existing account for wake logout cleanup", anchor,
+                    "    final cleanup = _WakeSession(old.user, old.token, old.server, old.deviceId,\n"
+                    "        nativeScope: old.nativeScope)")
+    anchor = "  void close() {\n    _client?.close(force: true);\n"
+    overlay.literal(wake, "Cancel native wake requests when the existing session closes", anchor,
+                    "  void close() {\n    MdNativeDeviceServices.cancelWake(_nativeRequests);\n"
+                    "    _client?.close(force: true);\n")
+    anchor = "  Future<Map<String, dynamic>> request(\n"
+    begin, end = "  // MYDESK_NATIVE_WAKE_BEGIN", "  // MYDESK_NATIVE_WAKE_END"
+    overlay.block(wake, "Preserve wake scheduling and limit handling while Rust owns HTTP", anchor,
+                  f"{begin}\n{(sources / 'wake_native.dart').read_text()}{end}\n", begin, end)
+    anchor = "    final uri = Uri.parse('$server$path').replace(queryParameters: query);\n"
+    overlay.literal(wake, "Select Rust for all MyDesk wake endpoints", anchor,
+                    """    final scope = nativeScope;
+    if (scope != null) return _requestNative(scope, path, query, body, unregister, timeout);
+""" + anchor)
+
+
+def patch_native_device_commands(overlay):
+    ffi = "src/flutter_ffi.rs"
+    desktop = 'any(target_os = "macos", target_os = "windows")'
+    anchor = (f'    #[cfg({desktop})]\n'
+              '    if let Some(id) = _key.strip_prefix("md-native-profile:")')
+    begin, end = "    // MYDESK_DEVICE_SUBMIT_BEGIN", "    // MYDESK_DEVICE_SUBMIT_END"
+    overlay.block(ffi, "Route native device service commands on the existing bridge",
+                  anchor, f"""{begin}
+    #[cfg({desktop})]
+    if crate::native_core::device_commands::submit(&_key, &_value) {{
+        return;
+    }}
+{end}
+""", begin, end)
+    anchor = "    SyncReturn(main_get_common(key))\n"
+    begin, end = "    // MYDESK_DEVICE_CONTROL_BEGIN", "    // MYDESK_DEVICE_CONTROL_END"
+    overlay.block(ffi, "Route native device scope, watch and cancellation controls",
+                  anchor, f"""{begin}
+    #[cfg({desktop})]
+    if let Some(value) = crate::native_core::device_commands::control(&key) {{
+        return SyncReturn(value);
+    }}
+{end}
+""", begin, end)
+    anchor = ('    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]\n'
+              '    match key.as_str() {\n        "md-wake:background"')
+    begin, end = "    // MYDESK_DEVICE_SESSION_IMAGE_BEGIN", "    // MYDESK_DEVICE_SESSION_IMAGE_END"
+    overlay.block(ffi, "Read uncached wallpaper on the existing session bridge",
+                  anchor, f"""{begin}
+    #[cfg({desktop})]
+    if let Some(input) = key.strip_prefix("md-native-wallpaper:") {{
+        return crate::native_core::wallpaper::session_image(input);
+    }}
+{end}
+""", begin, end)
 
 
 def patch_wallpaper(overlay):
@@ -11534,12 +11927,6 @@ def patch_macos_swift_bridge(overlay):
         previous=(previous + '\n#[cfg(all(target_os = "macos", feature = "flutter"))]\n'
                   + native_core_module, previous, older),
     )
-    anchor = 'pub const OPTION_THEME: &str = "theme";'
-    overlay.literal(
-        "libs/base/src/config/keys.rs", "Define the native core opt-in",
-        anchor, anchor + '\npub const OPTION_MD_NATIVE_CORE: &str = "md-native-core";',
-    )
-
     path = "src/flutter.rs"
     anchor = """pub(super) mod async_tasks {
     use hbb_common::{bail, tokio, ResultType};
@@ -13582,6 +13969,12 @@ def main():
             patch_native_core_general(overlay)
             patch_live_native_profile(overlay)
             patch_native_core_sync_commands(overlay)
+            patch_native_device_services(overlay)
+            patch_native_device_metadata(overlay)
+            patch_native_device_wallpaper(overlay)
+            patch_native_remote_sessions(overlay)
+            patch_native_power_wake(overlay)
+            patch_native_device_commands(overlay)
             patch_windows_ui_font(overlay)
             patch_windows_native(overlay, brand)
             patch_fallback_settings(overlay)

@@ -1,0 +1,23 @@
+{
+  "power": [
+    {"body":{"status":"queued","command_id":"fixture"},"dart":"queued"},
+    {"body":{"status":"delivered"},"dart":"queued"},
+    {"body":{"status":"sent"},"dart":"sent"},
+    {"body":{"error":"unsupported_platform"},"dart":"unsupported_platform"},
+    {"body":{"error":"not_allowed"},"dart":"not_allowed"},
+    {"body":{"error":"device_offline"},"dart":"device_offline"},
+    {"body":{"error":"rate_limited"},"dart":"rate_limited"},
+    {"body":{"error":"expired"},"dart":"expired"},
+    {"body":{"error":"unauthorized"},"dart":"unauthorized"},
+    {"body":{"status":false,"error":"sent"},"dart":"network"}
+  ],
+  "wake": [
+    {"status":200,"body":{"jobs":[]},"dart":{"status":200,"body":{"jobs":[]},"retryAfter":null,"code":null}},
+    {"status":401,"dart":{"status":401,"body":null,"retryAfter":null,"code":null}},
+    {"status":403,"dart":{"status":403,"body":null,"retryAfter":null,"code":null}},
+    {"status":404,"dart":{"status":404,"body":null,"retryAfter":null,"code":null}},
+    {"status":409,"code":"limit_exceeded","dart":{"status":409,"body":null,"retryAfter":null,"code":"limit_exceeded"}},
+    {"status":429,"retry":13,"code":"too_many_polls","dart":{"status":429,"body":null,"retryAfter":13,"code":"too_many_polls"}},
+    {"status":429,"retry":0,"code":"rate_limited","dart":{"status":429,"body":null,"retryAfter":0,"code":"rate_limited"}}
+  ]
+}

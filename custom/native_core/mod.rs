@@ -2,13 +2,20 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 mod account;
+pub(crate) mod account_events;
 mod all_devices;
 mod assist_page;
+pub(crate) mod device_commands;
+pub(crate) mod device_http;
+pub(crate) mod device_metadata;
 mod devices;
 mod favorites;
 mod ffi;
 pub(crate) mod general;
+pub(crate) mod power_wake;
 pub(crate) mod profile;
+pub(crate) mod sessions;
+pub(crate) mod wallpaper;
 
 #[derive(Debug, PartialEq, Eq)]
 #[repr(i32)]

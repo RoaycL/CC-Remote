@@ -336,6 +336,8 @@ pub(super) fn has_lan_mac(id: &str) -> bool {
 // lifetime so the GUI can finish its current poll before yielding the second.
 const HOST_LOCK: &str = "mydesk-wake-host.lock";
 const POLL_LOCK: &str = "mydesk-wake-poll.lock";
+#[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+pub(crate) const WALLPAPER_WRITE_LOCK: &str = "mydesk-wallpaper-write.lock";
 const ACCOUNT: &str = "mydesk-wake-account";
 
 fn account_scope(server: &str, user: &str) -> String {
@@ -555,6 +557,11 @@ pub(super) fn acquire_foreground() -> bool {
 
 pub(super) fn release_foreground() {
     *FOREGROUND.lock().unwrap() = None;
+}
+
+#[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+pub(crate) fn foreground_has_lock() -> bool {
+    FOREGROUND.lock().unwrap().is_some()
 }
 
 /// A quitting host withdraws its reported remote sessions.
@@ -894,7 +901,7 @@ async fn host() {
 }
 
 #[derive(Debug)]
-enum RequestError {
+pub(crate) enum RequestError {
     Status(StatusCode),
     Limited {
         code: &'static str,
@@ -919,11 +926,11 @@ async fn blocking<T: Send + 'static>(
 }
 
 async fn request(config: &AgentConfig, builder: RequestBuilder) -> Result<Response, RequestError> {
-    let response = builder
-        .bearer_auth(&config.token)
-        .send()
-        .await
-        .map_err(|_| RequestError::Transport)?;
+    send_request(builder.bearer_auth(&config.token)).await
+}
+
+pub(crate) async fn send_request(builder: RequestBuilder) -> Result<Response, RequestError> {
+    let response = builder.send().await.map_err(|_| RequestError::Transport)?;
     let status = response.status();
     if status == StatusCode::TOO_MANY_REQUESTS {
         let retry_after = response

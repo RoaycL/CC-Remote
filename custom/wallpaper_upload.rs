@@ -1,4 +1,6 @@
 use super::{blocking, wait_for_lock, AgentConfig, HostConfig};
+#[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+use base::config::keys::OPTION_MD_NATIVE_CORE;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use hbb_common::{
     log,
@@ -95,6 +97,24 @@ impl Uploader {
                     .body(jpeg),
                 Synced::Uploaded { sharing, hash },
             )
+        };
+        #[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+        let _write_lock = if preferences.option(OPTION_MD_NATIVE_CORE) == "Y" {
+            let Ok(Ok(Some(lock))) =
+                blocking(|| super::try_lock(super::WALLPAPER_WRITE_LOCK)).await
+            else {
+                return;
+            };
+            if !config
+                .current_preferences()
+                .await
+                .is_some_and(|current| current.option(SHARE_OPTION) == sharing)
+            {
+                return;
+            }
+            Some(lock)
+        } else {
+            None
         };
         match request.bearer_auth(&config.token).send().await {
             Ok(response) => match response.status() {

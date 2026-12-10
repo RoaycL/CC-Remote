@@ -1,0 +1,9 @@
+[
+  {"status":200,"type":"image/jpeg","body":"/9j//9k=","dart":{"status":200,"jpeg":"/9j//9k="}},
+  {"status":304,"dart":{"status":304}},
+  {"status":404,"dart":{"status":404}},
+  {"status":200,"type":"image/jpeg","body":"aW52YWxpZA==","dart":null},
+  {"status":200,"type":"image/png","body":"/9j//9k=","dart":null},
+  {"status":403,"dart":null},
+  {"status":500,"dart":null}
+]
