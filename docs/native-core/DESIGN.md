@@ -247,6 +247,13 @@ restart to test off. [custom/README.md:10](../../custom/README.md#L10) · [custo
 - WinUI validates actions against the revision of the rendered control and discards stale actions. Dart rechecks the live context and executes navigation, preferences and session actions through its existing handlers. Keep the WinUI single- and double-click timing and the continuation from a list row to its device details.
 - On Windows, verify the DLL exports and compare all four surfaces with the option unset, off and on. Exercise sign-in, dialogs and covers, shell shutdown, rapid clicks across a refresh, and recovery with a missing or mismatched ABI or a rejected snapshot.
 
+## Milestone 4 plan
+
+1. **NC-M4a · Assist page.** Project the local device, verification mode and code display, allow-remote switch, setup rows and partner connection form on macOS and Windows. Use the live `ServerModel`, verification and service options, `MdSetupState` and the Dart locale catalog. Keep the existing sign-in and service-install setup rows in order. Windows has no equivalent OS permission rows in this producer. Bind the live temporary code at render time and release it when a cover takes over. Keep it out of the revisioned context, action messages and logs. Validate actions against the rendered revision in Rust and recheck the live page in Dart before running the existing handlers. Keep the complete Dart page for startup and fallback.
+2. **NC-M4b · Service reload notice.** Move the notice's availability, dismissal and busy state. Reuse the existing service check and reload operation, including its OS authorization and result toast.
+3. **NC-M4c · Incoming banner and expanded view.** Move the count and detailed sessions, elapsed display and collapse state together. Preserve count-only display and check the server instance when disconnecting a session or all sessions.
+4. **NC-M4d · Lock cover.** Move the lock state and unlock form. Keep the existing PIN and system authorization paths. Verify locked startup, lock precedence over incoming sessions and restoration of the previous page after unlock.
+
 ## Later milestones
 
 Each cutover is a buildable flag-on slice with an off-path smoke test. Use
@@ -255,7 +262,7 @@ against the same data.
 
 2. **Local peers.** Transfer the Devices sidebar, All Devices and Favorites in separate cuts. Preserve self and duplicate precedence, tips/group preferences, peer-menu/info/rename/delete, never-connected favorites and saved codes. Move local Device Detail and tool order after the lists. Test disabled tools and session launch/focus through the original dispatcher.
 3. **Account and signed-in devices.** Port login/profile, AB/group and the feed plus account-backed device services in increments. Migrate signed-in pages when permissions, alias/credential precedence, remote session actions, power, wake and wallpaper agree. Test OIDC cancel, CAPTCHA and verification, and account/API changes while pulls or mutations are pending.
-4. **Assist, sidebar notices and covers.** Move Assist setup/code/service, the reload notice, incoming banner/expanded state and the lock cover with their forms. Verify OS permission, locked/fallback startup, incoming count-only display and disconnect against a replaced server instance.
+4. **Assist, sidebar notices and covers.** See the [Milestone 4 plan](#milestone-4-plan).
 5. **Settings.** Move General/Keyboard before Security/Network. Transfer the shared unlock grant with the latter pair and migrate their sheets, alerts and the legacy SOCKS editor. Verify live form revisions/focus, readback, fixed settings, PIN relock, vault join/cancel and Tailscale login/logout.
 6. **Main-shell cutover.** Move the top bar, menu dispatch, update lifecycle, About and remaining main-window effects. Start the flag-on Swift/Rust main UI independently of Dart home state. Keep a usable legacy bootstrap for recovery and keep the session dispatcher. Verify launch, reopen, deep links, update warnings with active sessions and session-to-main requests before making this path available.
 

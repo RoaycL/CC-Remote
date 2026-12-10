@@ -2,6 +2,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 mod all_devices;
+mod assist_page;
 mod devices;
 mod favorites;
 mod ffi;
@@ -56,6 +57,16 @@ enum Event {
     FavoritesActivate {
         revision: u64,
         payload: favorites::Action,
+    },
+    #[serde(rename = "assist_page_context")]
+    AssistPageContext {
+        revision: u64,
+        payload: assist_page::Context,
+    },
+    #[serde(rename = "assist_page_activate")]
+    AssistPageActivate {
+        revision: u64,
+        payload: assist_page::Action,
     },
 }
 
@@ -128,6 +139,7 @@ struct Controller {
     devices: Option<(u64, devices::Section)>,
     all_devices: Option<(u64, all_devices::Page)>,
     favorites: Option<(u64, favorites::Page)>,
+    assist_page: Option<(u64, assist_page::Actions)>,
 }
 
 impl Controller {
@@ -226,6 +238,31 @@ impl Controller {
                     .ok_or(Status::Stale)?;
                 page.validate(&payload)?;
                 Ok(json!({"op": "page_action", "revision": revision, "payload": payload}))
+            }
+            Event::AssistPageContext { revision, payload } => {
+                if self
+                    .assist_page
+                    .as_ref()
+                    .is_some_and(|(current, _)| revision <= *current)
+                {
+                    return Err(Status::Stale);
+                }
+                let (actions, page) = payload.project();
+                self.assist_page = Some((revision, actions));
+                Ok(json!({"op": "snapshot", "revision": revision, "payload": page}))
+            }
+            Event::AssistPageActivate { revision, payload } => {
+                let (_, actions) = self
+                    .assist_page
+                    .as_ref()
+                    .filter(|(current, _)| revision == *current)
+                    .ok_or(Status::Stale)?;
+                let reply = if actions.accepts(&payload) {
+                    json!(payload)
+                } else {
+                    json!({"rejected": true})
+                };
+                Ok(json!({"op": "page_action", "revision": revision, "payload": reply}))
             }
         }
     }

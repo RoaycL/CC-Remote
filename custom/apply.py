@@ -5377,6 +5377,7 @@ def patch_macos_native(overlay):
     patch_macos_native_devices(overlay)
     patch_macos_native_all_devices(overlay)
     patch_macos_native_favorites(overlay)
+    patch_native_core_assist_page(overlay)
     main = "flutter/lib/main.dart"
     # The main window's app (class App), not _runApp's sub-window apps.
     overlay.literal(main, "MyDesk native shell route observer",
@@ -5713,6 +5714,79 @@ def patch_macos_native_favorites(overlay):
                     "          when _nativeCoreOptIn == true &&\n"
                     "              _liveNativeCoreContext() != null &&\n"
                     "              shellNav.nav == MdNav.favorites:\n" + anchor)
+
+
+def patch_native_core_assist_page(overlay):
+    setup = "flutter/lib/mydesk/widgets/setup_cards.dart"
+    anchor = "  final VoidCallback onAction;\n\n  const MdSetupItem({"
+    overlay.literal(setup, "tag native Assist setup rows", anchor,
+                    "  final VoidCallback onAction;\n  final String? nativeSetup;\n\n"
+                    "  const MdSetupItem({\n    this.nativeSetup,")
+    for title, kind in (("屏幕录制权限", "screenRecording"),
+                        ("辅助功能权限", "accessibility"),
+                        ("输入监控权限", "inputMonitoring"),
+                        ("安装后台服务", "installService")):
+        anchor = f"        title: tr('{title}'),\n"
+        overlay.literal(setup, f"identify the {kind} setup row", anchor,
+                        f"        nativeSetup: '{kind}',\n" + anchor)
+
+    page = "flutter/lib/mydesk/pages/assist_page.dart"
+    overlay.literal(page, "share the Assist setup sample with the Dart fallback",
+                    "Map<String, Object?> mdAssistNative() {\n",
+                    "Map<String, Object?> mdAssistNative({List<MdSetupItem>? setupItems}) {\n")
+    overlay.literal(page, "use the same setup rows for the Assist fallback",
+                    "      for (final item in MdSetupState.instance.items())\n",
+                    "      for (final item in setupItems ?? MdSetupState.instance.items())\n")
+    overlay.literal(page, "pass the rechecked Assist setup sample to the Dart handler",
+                    "    VoidCallback changed) async {\n",
+                    "    VoidCallback changed, {List<MdSetupItem>? setupItems}) async {\n")
+    overlay.literal(page, "dispatch the exact setup row checked for the Assist action",
+                    "      final items = MdSetupState.instance.items();\n",
+                    "      final items = setupItems ?? MdSetupState.instance.items();\n")
+    sources = ROOT / "custom/native_core"
+    begin, end = "// MYDESK_NATIVE_ASSIST_INPUTS_BEGIN", "// MYDESK_NATIVE_ASSIST_INPUTS_END"
+    overlay.block(page, "native Assist inputs", "class _MdAssistService {",
+                  f"{begin}\n{(sources / 'assist_page_inputs.dart').read_text()}{end}\n",
+                  begin, end)
+
+    home = "flutter/lib/mydesk/home_shell.dart"
+    anchor = "import 'dart:async';\n"
+    overlay.literal(home, "encode Assist inputs for revision comparison", anchor,
+                    anchor + "import 'dart:convert' show jsonEncode;\n")
+    anchor = "import 'pages/assist_page.dart' show mdAssistNative, mdAssistNativeEvent;\n"
+    overlay.literal(home, "native Assist input producer", anchor,
+                    "import 'pages/assist_page.dart'\n"
+                    "    show mdAssistNative, mdAssistNativeEvent, mdAssistNativeInputs;\n")
+    begin, end = "// MYDESK_NATIVE_ASSIST_PAGE_BEGIN", "// MYDESK_NATIVE_ASSIST_PAGE_END"
+    overlay.block(home, "native Assist page context helpers",
+                  "mixin MdHomeShell<T extends StatefulWidget> on State<T> {",
+                  f"{begin}\n{(sources / 'home_shell_native_assist.dart').read_text()}{end}\n",
+                  begin, end)
+    anchor = "  _MdNativeCoreContext? _nativeCoreContext;\n"
+    overlay.literal(home, "native Assist page context tracker", anchor,
+                    "  _MdNativeCoreAssistPage? _nativeCoreAssistPage;\n" + anchor)
+    anchor = "    _nativeCoreFavorites?.trackRoute(\n"
+    overlay.literal(home, "track Assist page eligibility", anchor,
+                    "    if (context == null || !_showsNativeAssistPage) {\n"
+                    "      _nativeCoreAssistPage?.clear();\n"
+                    "    }\n" + anchor)
+    anchor = "      'hideFlutter': _hideFlutter(routes, native: native),\n"
+    overlay.literal(home, "report the opted-in Assist page context", anchor,
+                    "      if (nativeCore != null && native && current.page == MdNav.assist)\n"
+                    "        'nativeCoreAssistPage': _nativeCoreAssistPage?.report,\n" + anchor)
+    anchor = "      case MdNav.assist:\n        return mdAssistNative();\n"
+    overlay.literal(home, "sample Assist inputs and fallback together", anchor,
+                    "      case MdNav.assist:\n"
+                    "        if (_nativeCoreOptIn == true && _liveNativeCoreContext() != null) {\n"
+                    "          return _nativeAssistPage();\n"
+                    "        }\n"
+                    "        return mdAssistNative();\n")
+    anchor = "      case 'page' when mdHomePage(shellNav).page == MdNav.assist:\n"
+    overlay.literal(home, "dispatch Assist actions to the existing Dart handlers", anchor,
+                    "      case 'nativeCoreAssistPageAction':\n"
+                    "        await _onNativeAssistPageAction(id, value);\n"
+                    "      case 'nativeCoreAssistPageFallback' when _acceptsNativeAssistEvent:\n"
+                    + anchor)
 
 
 def patch_wallpaper(overlay):

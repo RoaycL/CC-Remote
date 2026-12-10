@@ -19,6 +19,7 @@ constexpr size_t kPageInputLimit = 256 * 1024;
 constexpr size_t kPageReplyLimit = 1024 * 1024;
 constexpr size_t kAssist = static_cast<size_t>(NativeCoreSurface::Assist);
 constexpr size_t kDevices = static_cast<size_t>(NativeCoreSurface::Devices);
+constexpr size_t kAssistPage = static_cast<size_t>(NativeCoreSurface::AssistPage);
 
 struct SurfaceSpec {
   const char* key;
@@ -29,7 +30,7 @@ struct SurfaceSpec {
   bool page;
 };
 
-constexpr std::array<SurfaceSpec, 4> kSurfaces{{
+constexpr std::array<SurfaceSpec, 5> kSurfaces{{
     {"nativeCore", "assist", "context", "activate", "nativeCoreNavigate", false},
     {"nativeCoreDevices", "devices", "devices_context", "devices_activate",
      "nativeCoreDevicesNavigate", false},
@@ -37,6 +38,8 @@ constexpr std::array<SurfaceSpec, 4> kSurfaces{{
      "all_devices_activate", "nativeCoreAllDevicesAction", true},
     {"nativeCoreFavorites", "favorites", "favorites_context",
      "favorites_activate", "nativeCoreFavoritesAction", true},
+    {"nativeCoreAssistPage", "assist", "assist_page_context",
+     "assist_page_activate", "nativeCoreAssistPageAction", true},
 }};
 
 void LogCore(const char* message) noexcept {
@@ -51,7 +54,8 @@ void LogFallback(size_t index, const char* reason) noexcept {
   char message[160];
   std::snprintf(message, sizeof(message),
                 "WinUI native core falling back to Dart for %s: %s",
-                kSurfaces[index].kind, reason);
+                index == kAssistPage ? "assist page" : kSurfaces[index].kind,
+                reason);
   LogCore(message);
 }
 
@@ -365,7 +369,8 @@ class NativeCore {
   }
 
   void Activate(size_t index, int64_t revision, std::string_view id,
-                MdJsonValue value, bool double_click) {
+                MdJsonValue value, bool double_click,
+                std::function<void()> apply = {}) {
     if (!connection_) return;
     if (connection_->DeliveryFailed()) {
       Fail(kAssist, "reply dispatcher unavailable");
@@ -384,12 +389,18 @@ class NativeCore {
       const bool sent = Send(
           {revision, spec.action_op,
            spec.page ? "page_action" : (toggle ? "toggle" : "navigate"), action},
-          [this, index, revision, action, peer, double_click, toggle](
-              MdJsonValue reply) {
+          [this, index, revision, action, peer, double_click, toggle,
+           apply = std::move(apply)](MdJsonValue reply) {
             if (!CanActivate(index, revision, peer)) return;
+            if (index == kAssistPage && reply.object_val.size() == 1 &&
+                reply.GetBool("rejected")) return;
             if (!(reply == action)) {
               Fail(index, "Rust action reply missing or invalid");
               Refresh();
+              return;
+            }
+            if (apply) {
+              apply();
               return;
             }
             const auto id = reply.GetString("id");
@@ -496,7 +507,8 @@ class NativeCore {
     if (surface.revision == revision) return;
     surface.revision = revision;
     surface.snapshot.Clear();
-    Request request{revision, spec.context_op, "snapshot", *payload, spec.page};
+    Request request{revision, spec.context_op, "snapshot", *payload,
+                    spec.page && index != kAssistPage};
     if (index == kAssist) request.payload.object_val.erase("revision");
     const bool sent = Send(
         std::move(request), [this, index, revision](MdJsonValue snapshot) {
@@ -507,7 +519,10 @@ class NativeCore {
             const auto* page = raw_.Find("page");
             if (!page || page->GetString("kind") != spec.kind) return;
           }
-          if (snapshot.GetString(spec.page ? "kind" : "id") == spec.kind) {
+          const auto* device = index == kAssistPage ? snapshot.Find("device") : nullptr;
+          if (snapshot.GetString(spec.page ? "kind" : "id") == spec.kind &&
+              (index != kAssistPage ||
+               (device && device->IsObject() && !device->Find("code")))) {
             surface.snapshot = std::move(snapshot);
           } else {
             Fail(index, "Rust snapshot missing or invalid");
@@ -529,10 +544,15 @@ class NativeCore {
     if (!page) return false;
     const auto kind = page->GetString("kind");
     if (kind == spec.kind) return surface.displayed == revision;
+    if (index == kAssistPage) return false;
     return kind == "device" && !peer.empty() && page->GetString("id") == peer;
   }
 
   void ApplyLatest(const NativeCoreRender& render) {
+    if (surfaces_[kAssist].failed) {
+      RenderDartFallback(render);
+      return;
+    }
     MdJsonValue merged;
     std::array<int64_t, kSurfaces.size()> displayed{};
     for (size_t i = 0; i < kSurfaces.size(); ++i) {
@@ -549,15 +569,27 @@ class NativeCore {
       } else {
         target = FindSection(merged, spec.kind);
       }
-      if (!target || !(*target == surface.snapshot)) {
+      const auto* projected = &surface.snapshot;
+      MdJsonValue assist_page;
+      if (i == kAssistPage && target) {
+        const auto* device = target->Find("device");
+        const auto* code = device ? device->Find("code") : nullptr;
+        if (code && code->IsString()) {
+          assist_page = surface.snapshot;
+          auto& display = assist_page.object_val.at("device");
+          display.object_val["code"] = display.GetBool("temp") ? *code : JsonString("");
+        }
+        projected = &assist_page;
+      }
+      if (!target || !(*target == *projected)) {
         Fail(i, "Rust snapshot differs from Dart");
         if (i == kAssist) {
-          render(raw_);
+          RenderDartFallback(render);
           return;
         }
         continue;
       }
-      *target = surface.snapshot;
+      *target = i == kAssistPage ? std::move(assist_page) : surface.snapshot;
       if (spec.page) {
         target->object_val["nativeCoreRevision"] = JsonInt(surface.revision);
       } else {
@@ -574,7 +606,7 @@ class NativeCore {
       } catch (...) {
         Fail(kAssist, "native renderer rejected the snapshot");
         InvalidateNativeCoreContent();
-        render(raw_);
+        RenderDartFallback(render);
         return;
       }
     }
@@ -585,10 +617,17 @@ class NativeCore {
         surface.adopted = true;
         char message[96];
         std::snprintf(message, sizeof(message),
-                      "WinUI native core adopted %s", kSurfaces[i].kind);
+                      "WinUI native core adopted %s",
+                      i == kAssistPage ? "assist page" : kSurfaces[i].kind);
         LogCore(message);
       }
     }
+  }
+
+  void RenderDartFallback(const NativeCoreRender& render) {
+    auto state = std::move(raw_);
+    raw_.Clear();
+    render(state);
   }
 
   void Refresh() noexcept {
@@ -669,6 +708,18 @@ void SendNativeCoreFavoriteMenu(int64_t revision, std::string_view peer,
                             revision, "menu", std::move(value), false);
   } catch (...) {
     LogCore("WinUI native core could not send a Favorites menu action.");
+  }
+}
+
+void SendNativeCoreAssistAction(int64_t revision, std::string_view id,
+                                MdJsonValue value,
+                                std::function<void()> apply) noexcept {
+  if (!g_native_core) return;
+  try {
+    g_native_core->Activate(kAssistPage, revision, id, std::move(value), false,
+                            std::move(apply));
+  } catch (...) {
+    LogCore("WinUI native core could not send an Assist action.");
   }
 }
 

@@ -430,6 +430,7 @@ final class MdShellController: NSViewController {
         bar.dimLayer(dialogFull ? 0 : dim)
         if let incoming = incoming {
             if wasFull { _ = setPage(nil) }
+            if nativeCore != nil { (page as? MdAssistPage)?.clearCode() }
             showIncoming(incoming, opening: incomingChanged, modalChanged: modalChanged)
         } else if !setPage(fullPage ?? (enable ? state["page"] as? [String: Any] : nil)) {
             apply([:])
@@ -573,6 +574,7 @@ final class MdShellController: NSViewController {
 
     private func setPage(_ state: [String: Any]?) -> Bool {
         guard let state = state else {
+            if nativeCore != nil { (page as? MdAssistPage)?.clearCode() }
             if #available(macOS 11, *), page is MdSwiftPage {
                 page?.removeFromSuperview()
                 page = nil
@@ -671,6 +673,24 @@ final class MdShellController: NSViewController {
             send("nativeCoreFavoritesFallback", id, value)
         } else {
             send("page", id, value)
+        }
+    }
+
+    fileprivate func sendAssistPage(from source: MdNativePage, revision: Int?, _ id: String,
+                                    _ value: Any?, apply: (@MainActor @Sendable () -> Void)?) {
+        guard let core = nativeCore else {
+            if let apply = apply { apply() } else { send("page", id, value) }
+            return
+        }
+        guard page === source, canNavigateNativeCore else { return }
+        if let revision = revision {
+            core.activateAssistPage(id, value: value, revision: revision) { [weak self, weak source] event in
+                guard let self = self, let source = source, self.page === source,
+                      self.canNavigateNativeCore else { return }
+                if let apply = apply { apply() } else { self.send("nativeCoreAssistPageAction", id, event) }
+            }
+        } else if core.acceptsDartAssistPage {
+            if let apply = apply { apply() } else { send("nativeCoreAssistPageFallback", id, value) }
         }
     }
 
@@ -1819,7 +1839,7 @@ private final class MdIncomingPage: MdNativePage {
 private class MdScrollPage: MdNativePage {
     let scroll = NSScrollView()
     let content = MdFlippedView()
-    private var state: [String: Any]?
+    fileprivate private(set) var state: [String: Any]?
     private var builtWidth: CGFloat = -1
 
     override init(frame: NSRect) {
@@ -2958,6 +2978,7 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     private let partnerField = MdCenteredTextField()
     private var connectButton: MdFilledButton?
     private var rebuildAfterEditing = false
+    private var renderedRevision: Int?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -2987,9 +3008,27 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
 
     private var partnerId: String { partnerField.stringValue.replacingOccurrences(of: " ", with: "") }
 
+    func clearCode() {
+        guard var state = state, var device = state["device"] as? [String: Any],
+              let code = device["code"] as? String, !code.isEmpty else { return }
+        device["code"] = ""
+        state["device"] = device
+        update(state)
+        if rebuildAfterEditing {
+            rebuildAfterEditing = false
+            super.rebuild()
+        }
+    }
+
     @objc private func submit() {
         guard !partnerId.isEmpty else { return }
-        send("connect", partnerId)
+        sendAction("connect", partnerId, revision: renderedRevision)
+    }
+
+    private func sendAction(_ id: String, _ value: Any? = nil, revision: Int?,
+                            apply: (@MainActor @Sendable () -> Void)? = nil) {
+        guard revision == renderedRevision else { return }
+        shell?.sendAssistPage(from: self, revision: revision, id, value, apply: apply)
     }
 
     func controlTextDidChange(_ obj: Notification) { updateConnect() }
@@ -3007,6 +3046,7 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     }
 
     override func build(_ state: [String: Any], width: CGFloat) -> CGFloat {
+        renderedRevision = state["nativeCoreRevision"] as? Int
         let cardWidth = min(680, width - 80)
         let left = floor((width - cardWidth) / 2)
         var y: CGFloat = 28
@@ -3074,7 +3114,8 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
         let button = MdFilledButton(item["action"] as? String ?? "", minWidth: 0, padding: 12,
                                     font: .systemFont(ofSize: 12, weight: .medium), radius: 6)
         button.frame.origin = NSPoint(x: width - 14 - button.frame.width, y: 13.5)
-        button.onClick = { [weak self] in self?.send("setup", index) }
+        let revision = renderedRevision
+        button.onClick = { [weak self] in self?.sendAction("setup", index, revision: revision) }
         card.addSubview(button)
         let textWidth = button.frame.minX - 12 - 54
         let title = MdShellStyle.label(item["title"] as? String ?? "", .systemFont(ofSize: 14, weight: .medium),
@@ -3088,6 +3129,7 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
     }
 
     private func deviceCard(_ device: [String: Any], width: CGFloat) -> NSView {
+        let revision = renderedRevision
         let card = Self.card(width: width, height: 162)
         let title = MdShellStyle.label(device["title"] as? String ?? "", Self.h2, MdShellStyle.text)
         title.frame = NSRect(x: 20, y: 17, width: 200, height: 22)
@@ -3108,6 +3150,7 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
             toggle = control
         }
         toggle.target = self
+        toggle.tag = revision ?? 0
         toggle.action = #selector(serviceToggled(_:))
         toggle.frame.origin = NSPoint(x: width - 20 - toggle.frame.width, y: 28 - toggle.frame.height / 2)
         card.addSubview(toggle)
@@ -3138,7 +3181,7 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
         let methods = device["methods"] as? [[String: Any]] ?? []
         chip.onClick = { [weak self, weak chip] in
             guard let chip = chip, let choice = MdNativeMenu.popUp(methods, below: chip, alignLeft: true) else { return }
-            self?.send("method", choice)
+            self?.sendAction("method", choice, revision: revision)
         }
         card.addSubview(chip)
 
@@ -3179,9 +3222,11 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
             eye.layer?.cornerRadius = 13.5
             eye.frame = NSRect(x: x, y: rowY + 1.5, width: 27, height: 27)
             eye.onClick = { [weak self] in
-                guard let self = self else { return }
-                self.showCode.toggle()
-                self.rebuild()
+                self?.sendAction("toggleCode", revision: revision) { [weak self] in
+                    guard let self = self else { return }
+                    self.showCode.toggle()
+                    self.rebuild()
+                }
             }
             card.addSubview(eye)
             let gear = MdIconButton(symbol: "gearshape", size: 14, tint: MdShellStyle.textSecondary,
@@ -3191,13 +3236,13 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
             let codeMenu = device["codeMenu"] as? [[String: Any]] ?? []
             gear.onClick = { [weak self, weak gear] in
                 guard let gear = gear, let choice = MdNativeMenu.popUp(codeMenu, below: gear, alignLeft: false) else { return }
-                self?.send("codeMenu", choice)
+                self?.sendAction("codeMenu", choice, revision: revision)
             }
             card.addSubview(gear)
             x = gear.frame.maxX + 6
             let share = MdSmallButton(device["share"] as? String ?? "")
             share.frame.origin = NSPoint(x: x, y: rowY + 2)
-            share.onClick = { [weak self] in self?.send("share") }
+            share.onClick = { [weak self] in self?.sendAction("share", revision: revision) }
             card.addSubview(share)
         } else {
             let code = Self.big("••••••")
@@ -3206,11 +3251,11 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
             x = code.frame.maxX + 10
             let change = MdSmallButton(device["change"] as? String ?? "")
             change.frame.origin = NSPoint(x: x, y: rowY + 2)
-            change.onClick = { [weak self] in self?.send("change") }
+            change.onClick = { [weak self] in self?.sendAction("change", revision: revision) }
             card.addSubview(change)
             let copy = MdSmallButton(device["copyId"] as? String ?? "")
             copy.frame.origin = NSPoint(x: change.frame.maxX + 6, y: rowY + 2)
-            copy.onClick = { [weak self] in self?.send("copyId") }
+            copy.onClick = { [weak self] in self?.sendAction("copyId", revision: revision) }
             card.addSubview(copy)
         }
         let caption = MdShellStyle.label(device["caption"] as? String ?? "", Self.caption, MdShellStyle.textSecondary)
@@ -3219,8 +3264,16 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
         return card
     }
 
-    @objc private func serviceToggled(_ sender: NSButton) {
-        send("service", sender.state == .on)
+    @objc private func serviceToggled(_ sender: NSControl) {
+        let on: Bool
+        if #available(macOS 10.15, *), let toggle = sender as? NSSwitch {
+            on = toggle.state == .on
+        } else if let toggle = sender as? NSButton {
+            on = toggle.state == .on
+        } else {
+            return
+        }
+        sendAction("service", on, revision: sender.tag == 0 ? nil : sender.tag)
     }
 
     private func partnerCard(_ partner: [String: Any], width: CGFloat) -> NSView {
