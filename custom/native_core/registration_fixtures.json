@@ -1,0 +1,27 @@
+{
+  "api": "https://account.example.invalid/base/",
+  "nextApi": "https://next.example.invalid/",
+  "publicApi": "https://admin.rustdesk.com./",
+  "captchaPath": "api/mydesk/auth/captcha",
+  "registerPath": "api/mydesk/auth/register",
+  "captcha": {
+    "captcha_id": "fixture-captcha",
+    "image_svg": "data:image/svg+xml,%3Csvg%2F%3E",
+    "expires_in": 1
+  },
+  "fields": {
+    "username": "fixtureuser",
+    "email": "fixture@example.invalid",
+    "password": "ExamplePass",
+    "confirm_password": "ExamplePass",
+    "captcha_id": "fixture-captcha",
+    "captcha": "ABC123"
+  },
+  "responses": [
+    {"status": 404, "body": {"error": "not_found"}, "outcome": "unsupported"},
+    {"status": 403, "body": {"error": "registration_disabled"}, "outcome": "disabled"},
+    {"status": 400, "body": {"error": "verification_failed"}, "outcome": "captchaWrong"},
+    {"status": 429, "body": {}, "retryAfter": " 45 ", "outcome": "rateLimited"},
+    {"status": 200, "body": {"code": 0}, "outcome": "success"}
+  ]
+}

@@ -100,10 +100,7 @@ impl Scope {
         if enabled != "Y" || token.is_empty() {
             return None;
         }
-        let name = serde_json::from_str::<CachedName>(&cache)
-            .ok()
-            .and_then(|cached| cached.name)
-            .unwrap_or_default();
+        let name = cached_name(&cache);
         Some(Self {
             api,
             token,
@@ -130,12 +127,7 @@ impl Scope {
     }
 
     pub(super) fn stamp(&self) -> String {
-        let mut digest = Sha256::new();
-        for part in [&self.api, &self.token, &self.name] {
-            digest.update(part.len().to_le_bytes());
-            digest.update(part);
-        }
-        format!("{:x}", digest.finalize())
+        account_stamp(&self.api, &self.token, &self.name)
     }
 
     pub(super) fn is_current(&self, match_cache: bool) -> bool {
@@ -186,8 +178,24 @@ struct CachedName {
     name: Option<String>,
 }
 
+pub(super) fn cached_name(cache: &str) -> String {
+    serde_json::from_str::<CachedName>(cache)
+        .ok()
+        .and_then(|cached| cached.name)
+        .unwrap_or_default()
+}
+
+pub(super) fn account_stamp(api: &str, token: &str, name: &str) -> String {
+    let mut digest = Sha256::new();
+    for part in [api, token, name] {
+        digest.update(part.len().to_le_bytes());
+        digest.update(part);
+    }
+    format!("{:x}", digest.finalize())
+}
+
 #[derive(Deserialize)]
-struct Profile {
+pub(super) struct Profile {
     name: String,
     display_name: Option<String>,
     avatar: Option<String>,
@@ -202,6 +210,19 @@ struct Profile {
 }
 
 impl Profile {
+    pub(super) fn from_login(mut user: Value) -> serde_json::Result<Self> {
+        if let Some(fields) = user.as_object_mut() {
+            if fields.get("name").map_or(true, Value::is_null) {
+                fields.insert("name".to_owned(), json!(""));
+            }
+        }
+        serde_json::from_value(user)
+    }
+
+    pub(super) fn admin(&self) -> bool {
+        self.is_admin == Some(json!(true))
+    }
+
     fn same_presentation(&self, cache: &str) -> bool {
         serde_json::from_str::<Value>(cache).is_ok_and(|cache| {
             cache["display_name"].as_str().unwrap_or_default()
@@ -211,7 +232,7 @@ impl Profile {
         })
     }
 
-    fn cache(&self) -> String {
+    pub(super) fn cache(&self) -> String {
         let status = match self.status.as_ref().and_then(Value::as_f64) {
             Some(0.0) => 0,
             Some(-1.0) => -1,
@@ -544,6 +565,7 @@ pub(crate) fn start() {
     if LocalConfig::get_option(OPTION_MD_NATIVE_CORE) == "Y" {
         PROFILE.start();
         EMAIL.start();
+        super::auth::start();
     }
 }
 

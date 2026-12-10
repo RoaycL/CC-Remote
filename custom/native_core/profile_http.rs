@@ -16,6 +16,9 @@ use serde_json::Value;
 use std::time::Duration;
 use url::Url;
 
+#[path = "auth_http.rs"]
+pub(crate) mod auth;
+
 const MAX_REPLY: usize = 512 * 1024;
 
 pub(super) fn client(

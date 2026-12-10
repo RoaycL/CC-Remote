@@ -42,7 +42,9 @@
   Future<bool> publishNativeProfile(Map<String, dynamic> reply) async {
     if (!MdNativeProfile.enabled) return false;
     if (reply['result'] == 'reset') {
-      bool signedOut() => bind.mainGetLocalOption(key: 'access_token').isEmpty;
+      final authScope = reply['authScope'];
+      bool signedOut() => bind.mainGetLocalOption(key: 'access_token').isEmpty &&
+          (authScope == null || authScope == MdNativeAuth.scope);
       if (!signedOut()) return false;
       MdWallpapers.instance.stop();
       MdRemoteSessions.instance.resetAccount();
