@@ -1,0 +1,99 @@
+[
+  {
+    "macos": true,
+    "mode": "legacy",
+    "showModes": true,
+    "config": {
+      "enabled": true,
+      "pass_through": true,
+      "bindings": [
+        {"action": "toggle_fullscreen", "key": "enter", "mods": ["shift", "primary", "alt", "ctrl", "ctrl"]},
+        {"action": "screenshot", "key": "p", "mods": ["unknown"]}
+      ]
+    },
+    "local": [
+      {"key": "backspace", "mods": ["primary", "ctrl", "alt", "shift"]},
+      {"key": 8, "mods": ["shift"]},
+      {"key": "digit8", "mods": ["shift"]}
+    ],
+    "actions": [["toggle_fullscreen", "Full Screen"], ["screenshot", "Screenshot"]],
+    "groups": [
+      {
+        "header": "功能快捷键",
+        "footer": "按下以下快捷键时，只在本机触发对应功能，不会发送到被控端。",
+        "action": {"id": "resetShortcuts", "label": "还原默认"},
+        "rows": [
+          {"t": "toggle", "id": "shortcuts", "title": "启用功能快捷键", "value": true},
+          {"t": "keys", "title": "Full Screen", "keys": ["⌘", "⌃", "⌥", "⇧", "↩"], "empty": "未设置",
+            "buttons": [{"id": "key:toggle_fullscreen", "label": "编辑", "enabled": true}]},
+          {"t": "keys", "title": "Screenshot", "keys": [], "empty": "未设置",
+            "buttons": [{"id": "key:screenshot", "label": "编辑", "enabled": true}]}
+        ]
+      },
+      {
+        "header": "仅控制端响应的快捷键",
+        "footer": "远控时按下以下快捷键，仅在控制端本地响应，不会发送到被控端。",
+        "action": {"id": "addLocalShortcut", "label": "添加控制端快捷键"},
+        "rows": [
+          {"t": "keys", "title": "控制端快捷键 {0}", "number": 1, "keys": ["⌃", "⌥", "⇧", "⌘", "⌫"], "empty": "未设置",
+            "buttons": [{"id": "localKey:0", "label": "编辑", "enabled": true}, {"id": "localDel:0", "label": "删除", "enabled": true}]},
+          {"t": "keys", "title": "控制端快捷键 {0}", "number": 2, "keys": ["⇧", "8"], "empty": "未设置",
+            "buttons": [{"id": "localKey:1", "label": "编辑", "enabled": true}, {"id": "localDel:1", "label": "删除", "enabled": true}]}
+        ]
+      },
+      {
+        "header": "远控时的键盘输入",
+        "rows": [{"t": "select", "id": "keyboardMode", "title": "键盘模式", "options": ["映射模式", "翻译模式", "传统模式"],
+          "index": 2, "desc": "映射模式按物理按键发送；翻译模式按输入的字符发送。"}]
+      }
+    ]
+  },
+  {
+    "macos": false,
+    "mode": "translate",
+    "showModes": true,
+    "config": {"enabled": true, "bindings": [{"action": "switch_display_next", "key": "arrow_right", "mods": ["primary", "alt"]}]},
+    "local": [{"key": "x", "mods": ["primary"]}],
+    "actions": [["switch_display_next", "Next Display"]],
+    "groups": [
+      {
+        "header": "功能快捷键",
+        "footer": "按下以下快捷键时，只在本机触发对应功能，不会发送到被控端。",
+        "action": {"id": "resetShortcuts", "label": "还原默认"},
+        "rows": [
+          {"t": "toggle", "id": "shortcuts", "title": "启用功能快捷键", "value": true},
+          {"t": "keys", "title": "Next Display", "keys": ["Ctrl", "Alt", "Right"], "empty": "未设置",
+            "buttons": [{"id": "key:switch_display_next", "label": "编辑", "enabled": true}]}
+        ]
+      },
+      {
+        "header": "远控时的键盘输入",
+        "rows": [{"t": "select", "id": "keyboardMode", "title": "键盘模式", "options": ["映射模式", "翻译模式", "传统模式"],
+          "index": 1, "desc": "映射模式按物理按键发送；翻译模式按输入的字符发送。"}]
+      }
+    ]
+  },
+  {
+    "macos": true,
+    "mode": "map",
+    "showModes": false,
+    "config": null,
+    "local": [],
+    "actions": [["toggle_fullscreen", "Full Screen"]],
+    "groups": [
+      {
+        "header": "功能快捷键",
+        "footer": "按下以下快捷键时，只在本机触发对应功能，不会发送到被控端。",
+        "rows": [{"t": "toggle", "id": "shortcuts", "title": "启用功能快捷键", "value": false,
+          "desc": "开启后可在远控时用快捷键操作本机功能。"}]
+      },
+      {
+        "header": "仅控制端响应的快捷键",
+        "footer": "远控时按下以下快捷键，仅在控制端本地响应，不会发送到被控端。",
+        "action": {"id": "addLocalShortcut", "label": "添加控制端快捷键"},
+        "rows": [{"t": "keys", "title": "控制端快捷键", "keys": [], "empty": "未设置",
+          "buttons": [{"id": "addLocalShortcutRow", "label": "添加", "enabled": true}]}]
+      }
+    ]
+  }
+]

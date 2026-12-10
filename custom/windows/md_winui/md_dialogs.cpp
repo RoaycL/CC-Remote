@@ -1410,6 +1410,12 @@ MUX::UIElement BuildSheetGroup(SheetTarget target, const MdJsonValue& group) {
         rows_host.Children().Append(BuildSheetStepRow(target, row, locked));
       } else if (t == "capture") {
         rows_host.Children().Append(BuildSheetCaptureRow(target, row));
+      } else if (t == "code") {
+        auto code = MakeText(row.GetString("code"), 30.0, kWeightSemiBold,
+                             kColorTextPrimary);
+        code.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+        code.IsTextSelectionEnabled(true);
+        rows_host.Children().Append(code);
       } else {
         rows_host.Children().Append(BuildSheetStandardRow(target, row, locked));
       }

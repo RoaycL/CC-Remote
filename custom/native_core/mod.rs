@@ -26,6 +26,29 @@ mod service_notice;
 pub(crate) mod sessions;
 pub(crate) mod wallpaper;
 
+pub(crate) mod keyboard;
+pub(crate) mod network;
+pub(crate) mod security;
+pub(crate) mod settings_grant;
+
+pub(crate) fn is_settings_option(key: &str) -> bool {
+    security::is_server_option(key) || network::is_server_option(key)
+}
+
+pub(crate) fn change_settings_option(key: &str, value: Option<String>) -> crate::ipc::Data {
+    static SERVICE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _write = SERVICE_WRITE.lock().unwrap();
+    let _restart = value.as_ref().map(|_| crate::ipc::CheckIfRestart::new());
+    let _nat = value
+        .as_ref()
+        .map(|_| crate::common::CheckTestNatType::new());
+    if network::is_server_option(key) {
+        network::server_change(key, value)
+    } else {
+        security::server_change(key, value)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 #[repr(i32)]
 enum Status {

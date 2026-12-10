@@ -462,6 +462,7 @@ MUX::UIElement BuildFieldRow(const MdJsonValue& row, bool locked) {
   std::string value = row.GetString("value");
   std::string rev = row.GetString("rev");
   bool secure = row.GetBool("secure", false);
+  bool enabled = !locked && row.GetBool("enabled", true);
 
   MUXC::Grid grid;
   grid.Padding(MUX::Thickness{16, 10, 16, 10});
@@ -537,13 +538,13 @@ MUX::UIElement BuildFieldRow(const MdJsonValue& row, bool locked) {
     auto pb = it->second.pass_box;
     DetachFieldControl(pb);
     pb.PlaceholderText(Utf8ToWide(placeholder));
-    pb.IsEnabled(!locked);
+    pb.IsEnabled(enabled);
     control = pb;
   } else {
     auto tb = it->second.text_box;
     DetachFieldControl(tb);
     tb.PlaceholderText(Utf8ToWide(placeholder));
-    tb.IsEnabled(!locked);
+    tb.IsEnabled(enabled);
     control = tb;
   }
 
@@ -713,7 +714,7 @@ MUX::UIElement BuildStandardRow(const MdJsonValue& row, bool locked) {
     cb.BorderThickness(MUX::Thickness{1, 1, 1, 1});
     cb.CornerRadius(UniformRadius(4.0));
     cb.VerticalAlignment(MUX::VerticalAlignment::Center);
-    cb.IsEnabled(!locked);
+    cb.IsEnabled(!locked && row.GetBool("enabled", true));
 
     int32_t item_count = 0;
     if (const MdJsonValue* opts = row.Find("options"); opts && opts->IsArray()) {
@@ -830,13 +831,14 @@ MUX::UIElement BuildLockBanner(const MdJsonValue& lock) {
   unlock_btn.Content(
       MakeText(lock.GetString("button"), 13.0, kWeightNormal, kColorWhite));
   StylePrimaryButton(unlock_btn);
-  unlock_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
-                      MUX::RoutedEventArgs const&) {
+  std::string unlock_id = lock.GetString("id", "_unlock");
+  unlock_btn.Click([unlock_id](winrt::Windows::Foundation::IInspectable const&,
+                               MUX::RoutedEventArgs const&) {
     try {
       if (g_settings.building || !g_settings.open) {
         return;
       }
-      EmitSettingsEvent("_unlock", BuildFieldsEventValue());
+      EmitSettingsEvent(unlock_id, BuildFieldsEventValue());
     } catch (...) {
     }
   });
@@ -849,7 +851,7 @@ MUX::UIElement BuildLockBanner(const MdJsonValue& lock) {
   return banner;
 }
 
-MUX::UIElement BuildGroup(const MdJsonValue& group, bool locked) {
+MUX::UIElement BuildGroup(const MdJsonValue& group, bool locked, bool native_grant) {
   MUXC::StackPanel container;
   container.Spacing(0.0);
 
@@ -901,6 +903,7 @@ MUX::UIElement BuildGroup(const MdJsonValue& group, bool locked) {
   }
 
   bool plain = group.GetBool("plain", false);
+  bool has_unlocked_row = false;
   MUXC::StackPanel rows_stack;
   rows_stack.Spacing(0.0);
 
@@ -913,7 +916,9 @@ MUX::UIElement BuildGroup(const MdJsonValue& group, bool locked) {
       if (i > 0 && !plain) {
         rows_stack.Children().Append(MakeDivider(16.0));
       }
-      rows_stack.Children().Append(BuildRow(row, locked));
+      const bool allow_while_locked = native_grant && row.GetBool("allowWhileLocked");
+      has_unlocked_row |= allow_while_locked;
+      rows_stack.Children().Append(BuildRow(row, locked && !allow_while_locked));
     }
   }
 
@@ -927,7 +932,7 @@ MUX::UIElement BuildGroup(const MdJsonValue& group, bool locked) {
   }
   if (locked) {
     card.Opacity(0.55);
-    card.IsHitTestVisible(false);
+    card.IsHitTestVisible(has_unlocked_row);
   }
   card.Child(rows_stack);
   container.Children().Append(card);
@@ -1069,7 +1074,8 @@ void RebuildForm(const MdJsonValue& state, bool reset_scroll) {
         g_settings.groups_host.Children().Append(BuildLockBanner(*lock));
         banner_shown = true;
       }
-      g_settings.groups_host.Children().Append(BuildGroup(group, locked));
+      g_settings.groups_host.Children().Append(
+          BuildGroup(group, locked, state.GetBool("nativeCoreSettingsGrant")));
     }
   }
 
@@ -1450,7 +1456,13 @@ void UpdateSettingsWindow(const MdJsonValue& state) {
 
   const bool general_readback = state.GetBool("nativeCoreGeneralReadback") &&
                                 state.GetString("tab") == "general";
-  if (!general_readback && state == g_settings.last_state) return;
+  const bool readback = general_readback || state.GetBool("nativeCoreSettingsReadback");
+  if (!readback && state == g_settings.last_state) return;
+  if (g_settings.last_state.GetBool("nativeCoreSettingsGrant") &&
+      !state.GetBool("nativeCoreSettingsGrant")) {
+    OnSettingsWindowClosing();
+    DismissNativeAlerts(g_settings.hwnd, MdJsonValue{});
+  }
   auto changed = [&](std::string_view key) {
     const auto* before = g_settings.last_state.Find(key);
     const auto* after = state.Find(key);
@@ -1469,7 +1481,7 @@ void UpdateSettingsWindow(const MdJsonValue& state) {
 
   BuildingScope scope;
   if (tab_switched || changed("tabs")) RebuildTabs(state, tab);
-  if (general_readback || tab_switched || changed("groups") || changed("lock")) {
+  if (readback || tab_switched || changed("groups") || changed("lock")) {
     RebuildForm(state, tab_switched);
   }
   g_settings.last_state = state;
@@ -1487,6 +1499,9 @@ bool CloseSettingsWindow(bool emit_closed) {
   g_settings.hidden_for_modal = false;
 
   OnSettingsWindowClosing();
+  if (hwnd && g_settings.last_state.GetBool("nativeCoreSettingsGrant")) {
+    DismissNativeAlerts(hwnd, MdJsonValue{});
+  }
   ReleaseXamlSource();
 
   if (hwnd && IsWindow(hwnd)) {
