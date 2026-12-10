@@ -17,6 +17,7 @@ startup recovery and SDK resource staging apply independently of the flag.
 | 5 | Rust produces General, Keyboard, Security and Network form groups for the native Settings windows on both hosts. Existing Dart handlers still own language, setup, prompts and server-config orchestration. Flutter Settings remains available. |
 | 6a | Rust projects the top bar and validates the global, account and peer menus on both hosts. Dart still executes the corresponding effects and supplies the complete fallback. |
 | 6b | Rust runs the opted-in update lifecycle. AppKit and WinUI present updates and About using the existing native sheet channels, with Flutter presentation available if the native shell declines. |
+| 6c (partial) | Both main-window hosts start the existing Rust UI status task before attachment. Rust validates the Device Detail menu's Copy Device ID action and the hosts execute it. The overlay generates the Rust locale catalog from Dart. |
 
 Live desktop acceptance, full Device Detail presentation, remaining
 main-window effects and independent native startup remain open.
@@ -542,8 +543,27 @@ with the existing AppKit panel and a WinUI sheet. Flutter can present the
 same state if native presentation fails. The unset and `N` options keep
 the Dart update lifecycle.
 
-M6c and M6d remain pending. Both hosts still create Flutter home. The
-remaining work includes native route and effect ownership, session-only
-dispatch and startup recovery. Live acceptance of the updater sheets,
-installation prompts, active-session warnings and recovery is pending
-on both hosts.
+### M6c implementation to date
+
+The opted-in main process starts the reconnecting UI status task before
+the native host attaches. Windows calls the optional startup hook after
+instance routing. The hook reuses the task's existing lifetime and Tokio
+handle. The existing account and update consumers still subscribe when
+they are ready. Their HTTP and mutation paths are unchanged.
+
+The Device Detail Copy Device ID menu item now sends a clipboard effect
+from the applied top-bar revision. Dart supplies the same formatted ID
+used by its fallback. Both hosts check the revision, window and modal
+state before writing to the clipboard and showing a localized result.
+The existing Dart handler remains available when the native projection
+declines or the effect cannot start. The overlay generates the Rust
+catalog from both Dart dictionaries. While Flutter home supplies the
+effective locale, Rust handles missing keys and numbered substitutions.
+[Peer copy fixtures](../../custom/native_core/peer_copy_fixtures.json) · [Locale fixtures](../../custom/native_core/locale_fixtures.json)
+
+The remaining M6c work is native route ownership and the other main-window
+effects, including account, Settings, device and Assist dialogs. Both hosts
+still create Flutter home. M6d needs the session-only bootstrap, launch and
+reopen routing, one-shot credential delivery, session-to-main requests and
+recovery. Live desktop acceptance remains open for the new clipboard path
+and for the M6b updater and About flows.

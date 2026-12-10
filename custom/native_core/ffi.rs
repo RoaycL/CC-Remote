@@ -67,6 +67,17 @@ pub extern "C" fn md_native_core_abi_version() -> u32 {
 }
 
 #[no_mangle]
+pub extern "C" fn md_native_core_prepare_main() -> i32 {
+    ffi_status(|| {
+        if crate::common::is_cm() || LocalConfig::get_option(OPTION_MD_NATIVE_CORE) != "Y" {
+            return Err(Status::Unavailable);
+        }
+        crate::ui_interface::start_option_status_sync();
+        Ok(())
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn md_native_core_start(
     callback: Option<CallbackFn>,
     ctx: *mut c_void,

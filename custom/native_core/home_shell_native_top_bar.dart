@@ -2,6 +2,8 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
   Map<String, Object?> _nativeTopBarInputs(
       String title, Peer? peer, {String? toolAvatar}) {
     return {
+      'locale': MdI18n.current.name,
+      if (peer != null) 'copyPeerId': formatID(peer.id),
       'title': title,
       if (isMacOS)
         'windowTitle': MdI18n.current == MdLang.zhCN ? getWindowName() : mdAppName,

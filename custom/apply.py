@@ -6631,6 +6631,9 @@ def patch_native_core_presentations(overlay):
 def patch_native_core_top_bar(overlay):
     home = "flutter/lib/mydesk/home_shell.dart"
     sources = ROOT / "custom/native_core"
+    anchor = "import 'package:flutter/material.dart';\n"
+    overlay.literal(home, "Share the Dart peer ID formatting rule", anchor, anchor +
+                    "import 'package:flutter_hbb/common/formatter/id_formatter.dart' show formatID;\n")
     begin = "// MYDESK_NATIVE_TOP_BAR_BEGIN"
     end = "// MYDESK_NATIVE_TOP_BAR_END"
     overlay.block(home, "native top bar producer", "mixin MdHomeShell<T extends StatefulWidget> on State<T> {",
@@ -6656,6 +6659,72 @@ def patch_native_core_top_bar(overlay):
     overlay.literal(home, "recheck native top bar after the remote guard", anchor,
                     "    if (await mdRemoteBlocked() || !mounted || stillCurrent?.call() == false) return;\n"
                     "    switch (id) {\n")
+
+
+def patch_native_core_main_effects(overlay):
+    directory = "flutter/lib/mydesk/i18n"
+    catalog = "// Generated from the MyDesk Dart dictionaries by custom/apply.py.\n"
+    literal = (r"'(?:[^'\\$\x00-\x1f]|\\['\"\\nrt$])*'"
+               r'|"(?:[^"\\$\x00-\x1f]|\\[\'"\\nrt$])*"')
+    entry = re.compile(rf"\s*({literal})\s*:\s*({literal})\s*,")
+    escapes = {"n": "\n", "r": "\r", "t": "\t"}
+
+    def decode(value):
+        return re.sub(r"\\(.)", lambda match: escapes.get(match[1], match[1]), value[1:-1])
+
+    for file, dart, rust in (("en", "mdEn", "EN"), ("zh_tw", "mdZhTW", "ZH_TW")):
+        path = f"{directory}/{file}.dart"
+        source = overlay.read(path).decode("utf-8")
+        table = re.fullmatch(
+            rf"(?:[ \t]*//[^\r\n]*\r?\n)*\s*const Map<String, String> {dart} = \{{(.*)\}};\s*",
+            source, re.S)
+        if table is None:
+            raise PatchError(f"{path}: expected a literal MyDesk translation map")
+        body = table[1]
+        entries = {}
+        pos = 0
+        while body[pos:].strip():
+            comment = re.match(r"\s*//[^\r\n]*", body[pos:])
+            if comment:
+                pos += comment.end()
+                continue
+            pair = entry.match(body, pos)
+            if not pair:
+                line = source.count("\n", 0, table.start(1) + pos) + 1
+                raise PatchError(f"{path}:{line}: unsupported Dart translation entry")
+            key, value = map(decode, pair.groups())
+            if key in entries:
+                raise PatchError(f"{path}: duplicate MyDesk translation key {key!r}")
+            entries[key] = value
+            pos = pair.end()
+
+        catalog += f"\nconst {rust}: &[(&str, &str)] = &[\n"
+        for key, value in sorted(entries.items()):
+            k, v = (json.dumps(s, ensure_ascii=False) for s in (key, value))
+            catalog += f"    ({k}, {v}),\n"
+        catalog += "];\n"
+    path = "custom/native_core/locale_catalog.rs"
+    output = catalog.encode("utf-8")
+    current = overlay.read(path, optional=True)
+    overlay.outputs[path] = output
+    overlay.matched(path, "generate Rust locale catalog", "applied" if current == output else "upstream")
+
+    anchor = "        rustdesk_core_main();\n"
+    overlay.literal("flutter/macos/Runner/MainFlutterWindow.swift",
+                    "Start main UI status before the AppKit host attaches",
+                    anchor, anchor + "        MdNativeCore.prepareMain()\n")
+    anchor = "  command_line_arguments.insert(command_line_arguments.end(), rust_args.begin(), rust_args.end());\n"
+    overlay.literal("flutter/windows/runner/main.cpp",
+                    "Start main UI status after Windows instance routing",
+                    anchor, '''  if (!is_cm_page && !is_install_page) {
+    using PrepareMain = int (*)();
+    if (auto prepare = reinterpret_cast<PrepareMain>(
+            GetProcAddress(hInstance, "md_native_core_prepare_main"))) {
+      prepare();
+    }
+  }
+
+''' + anchor)
 
 
 def patch_native_core_account(overlay):
@@ -15895,6 +15964,7 @@ def main():
             patch_native_core_security(overlay)
             patch_native_core_network(overlay)
             patch_native_core_update(overlay)
+            patch_native_core_main_effects(overlay)
             patch_live_native_profile(overlay)
             patch_native_core_sync_commands(overlay)
             patch_native_core_auth(overlay)

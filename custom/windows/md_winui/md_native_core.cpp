@@ -4,6 +4,7 @@
 
 #include <array>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
@@ -49,6 +50,41 @@ constexpr std::array<SurfaceSpec, 8> kSurfaces{{
      "nativeCoreTopBarAction", false},
 }};
 constexpr size_t kAccount = static_cast<size_t>(NativeCoreSurface::Account);
+
+bool CopyPeerId(HWND owner, const MdJsonValue& copy) {
+  const auto text = Utf8ToWide(copy.GetString("text"));
+  const auto copied = copy.GetString("copied");
+  const auto failed = copy.GetString("failed");
+  if (text.empty() || copied.empty() || failed.empty()) return false;
+
+  const auto bytes = (text.size() + 1) * sizeof(wchar_t);
+  auto data = GlobalAlloc(GMEM_MOVEABLE, bytes);
+  if (!data) return false;
+  auto buffer = GlobalLock(data);
+  if (!buffer) {
+    GlobalFree(data);
+    return false;
+  }
+  std::memcpy(buffer, text.c_str(), bytes);
+  GlobalUnlock(data);
+  if (!OpenClipboard(owner)) {
+    GlobalFree(data);
+    return false;
+  }
+  const bool cleared = EmptyClipboard();
+  const bool written = cleared && SetClipboardData(CF_UNICODETEXT, data);
+  CloseClipboard();
+  if (!written) GlobalFree(data);
+  if (!cleared) return false;
+
+  MdJsonValue toast;
+  toast.type = MdJsonValue::Type::kObject;
+  auto& message = toast.object_val["text"];
+  message.type = MdJsonValue::Type::kString;
+  message.string_val = written ? copied : failed;
+  ShowNativeToast(owner, toast);
+  return true;
+}
 
 void LogCore(const char* message) noexcept {
   try {
@@ -568,10 +604,17 @@ class NativeCore {
             if (!CanActivate(index, revision, peer)) return;
             if ((index == kAssistPage || presentation) && reply.object_val.size() == 1 &&
                 reply.GetBool("rejected")) return;
+            auto copy = index == kTopBar ? reply.object_val.extract("copyPeerId")
+                                          : decltype(reply.object_val)::node_type{};
             if (!(reply == action)) {
               Fail(index, "Rust action reply missing or invalid");
               Refresh();
               return;
+            }
+            if (copy && reply.GetString("id") == "peerMenu") {
+              const auto owner = GetHostHwnd();
+              if (!IsWindowVisible(owner) || raw_.Find("full")) return;
+              if (CopyPeerId(owner, copy.mapped())) return;
             }
             if (apply) {
               apply();

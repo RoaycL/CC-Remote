@@ -1,6 +1,8 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use locale::Locale;
+
 mod account;
 pub(crate) mod account_data;
 pub(crate) mod account_events;
@@ -18,6 +20,7 @@ mod favorites;
 mod ffi;
 pub(crate) mod general;
 mod incoming;
+mod locale;
 mod lock_cover;
 pub(crate) mod power_wake;
 pub(crate) mod profile;
@@ -170,16 +173,6 @@ struct Context {
     open: bool,
 }
 
-#[derive(Deserialize)]
-enum Locale {
-    #[serde(rename = "zhCN")]
-    SimplifiedChinese,
-    #[serde(rename = "zhTW")]
-    TraditionalChinese,
-    #[serde(rename = "en")]
-    English,
-}
-
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Selection {
@@ -195,21 +188,17 @@ struct Activation {
 
 impl Context {
     fn section(&self) -> Value {
-        let (title, assist, favorites) = match self.locale {
-            Locale::SimplifiedChinese => ("远程协助", "开始协助", "收藏设备"),
-            Locale::TraditionalChinese => ("遠端協助", "開始協助", "收藏裝置"),
-            Locale::English => ("Remote assistance", "Assist", "Favorites"),
-        };
+        let tr = |source| self.locale.translate(source, &[]);
         json!({
             "id": "assist",
-            "title": title,
+            "title": tr("远程协助"),
             "symbol": "person.2",
             "open": self.open,
             "items": [
                 {
                     "id": "assist",
                     "kind": "tile",
-                    "label": assist,
+                    "label": tr("开始协助"),
                     "symbol": "person.line.dotted.person.fill",
                     "fallback": "person.2.fill",
                     "selected": self.selected == Selection::Assist,
@@ -217,7 +206,7 @@ impl Context {
                 {
                     "id": "favorites",
                     "kind": "tile",
-                    "label": favorites,
+                    "label": tr("收藏设备"),
                     "symbol": "bookmark.fill",
                     "selected": self.selected == Selection::Favorites,
                 },
@@ -234,7 +223,7 @@ struct Controller {
     favorites: Option<(u64, favorites::Page)>,
     assist_page: Option<(u64, assist_page::Actions)>,
     account_revision: Option<u64>,
-    top_bar: Option<(u64, Value)>,
+    top_bar: Option<(u64, top_bar::TopBar)>,
     service_notice: Option<(u64, service_notice::Context)>,
     incoming: Option<(u64, incoming::Context)>,
     lock_cover: Option<(u64, lock_cover::Context)>,
@@ -385,22 +374,19 @@ impl Controller {
                 {
                     return Err(Status::Stale);
                 }
-                let snapshot = payload.snapshot()?;
-                let reply = json!({"op": "snapshot", "revision": revision, "payload": snapshot});
-                self.top_bar = Some((revision, snapshot));
+                let toolbar = payload.load()?;
+                let reply =
+                    json!({"op": "snapshot", "revision": revision, "payload": toolbar.snapshot});
+                self.top_bar = Some((revision, toolbar));
                 Ok(reply)
             }
             Event::TopBarActivate { revision, payload } => {
-                let (_, snapshot) = self
+                let (_, toolbar) = self
                     .top_bar
                     .as_ref()
                     .filter(|(current, _)| revision == *current)
                     .ok_or(Status::Stale)?;
-                let action = if payload.enabled(snapshot) {
-                    json!(payload)
-                } else {
-                    json!({"rejected": true})
-                };
+                let action = toolbar.activate(payload);
                 Ok(json!({"op": "presentation_action", "revision": revision, "payload": action}))
             }
             Event::ServiceNoticeContext { revision, payload } => {

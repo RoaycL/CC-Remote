@@ -17,6 +17,11 @@ typedef void (*md_native_core_callback)(uint64_t handle,
                                         void *ctx);
 uint32_t md_native_core_abi_version(void);
 
+/* Optional startup hook for the accepted main-window process, before the host
+ * attaches. Returns 0 if the shared UI status task was started or already runs,
+ * or 1 when unavailable or disabled. It does not open a controller handle. */
+int32_t md_native_core_prepare_main(void);
+
 /* 0: success, 1: unavailable/disabled/callback in progress,
  * 2: invalid input or operation, 3: stale revision or stopped handle,
  * 4: already started.

@@ -1,0 +1,35 @@
+[
+  {
+    "locale": "en",
+    "osPasswordMenu": true,
+    "choice": 5,
+    "peer": "123456789/r",
+    "dart": {
+      "text": "123 456 789/r",
+      "copied": "Device ID copied",
+      "failed": "Operation failed"
+    }
+  },
+  {
+    "locale": "zhCN",
+    "osPasswordMenu": false,
+    "choice": 4,
+    "peer": "42",
+    "dart": {
+      "text": "42",
+      "copied": "已复制设备 ID",
+      "failed": "操作失败"
+    }
+  },
+  {
+    "locale": "zhTW",
+    "osPasswordMenu": false,
+    "choice": 4,
+    "peer": "123@relay.example",
+    "dart": {
+      "text": "123@relay.example",
+      "copied": "已複製裝置 ID",
+      "failed": "操作失敗"
+    }
+  }
+]

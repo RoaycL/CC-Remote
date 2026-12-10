@@ -1,4 +1,4 @@
-use super::{account, Status};
+use super::{account, Locale, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -13,6 +13,8 @@ pub(super) struct Context {
     lock_available: bool,
     update_pending: bool,
     labels: Labels,
+    locale: Option<Locale>,
+    copy_peer_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -62,6 +64,39 @@ pub(super) struct Action {
     value: Option<u64>,
 }
 
+pub(super) struct TopBar {
+    pub(super) snapshot: Value,
+    copy: Option<CopyPeerId>,
+}
+
+#[derive(Serialize)]
+struct CopyPeerId {
+    text: String,
+    copied: String,
+    failed: String,
+}
+
+impl TopBar {
+    pub(super) fn activate(&self, action: Action) -> Value {
+        if !action.enabled(&self.snapshot) {
+            return json!({"rejected": true});
+        }
+        let is_copy = action.id == "peerMenu"
+            && self.snapshot["bar"]["peerMenu"]
+                .as_array()
+                .is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["id"].as_u64() == action.value && item["symbol"] == "doc.on.doc"
+                    })
+                });
+        let mut reply = json!(action);
+        if let Some(copy) = self.copy.as_ref().filter(|_| is_copy) {
+            reply["copyPeerId"] = json!(copy);
+        }
+        reply
+    }
+}
+
 fn item(id: usize, label: &str, symbol: &str) -> Value {
     json!({"t": "item", "id": id, "label": label, "symbol": symbol})
 }
@@ -100,9 +135,23 @@ fn peer_menu(peer: &Peer, labels: &Labels) -> Vec<Value> {
 }
 
 impl Context {
-    pub(super) fn snapshot(&self) -> Result<Value, Status> {
+    pub(super) fn load(self) -> Result<TopBar, Status> {
         let mut account = self.account.snapshot()?;
-        Ok(self.project(account["tool"].take()))
+        Ok(self.with_account(account["tool"].take()))
+    }
+
+    fn with_account(self, account: Value) -> TopBar {
+        let snapshot = self.project(account);
+        let copy = self
+            .locale
+            .zip(self.copy_peer_id)
+            .filter(|(_, id)| self.peer.is_some() && !id.is_empty() && !id.contains('\0'))
+            .map(|(locale, text)| CopyPeerId {
+                text,
+                copied: locale.translate("已复制设备 ID", &[]).into_owned(),
+                failed: locale.translate("操作失败", &[]).into_owned(),
+            });
+        TopBar { snapshot, copy }
     }
 
     fn project(&self, account: Value) -> Value {
@@ -157,7 +206,7 @@ impl Context {
 }
 
 impl Action {
-    pub(super) fn enabled(&self, snapshot: &Value) -> bool {
+    fn enabled(&self, snapshot: &Value) -> bool {
         let menu = if self.id == "peerMenu" {
             &snapshot["bar"]["peerMenu"]
         } else {
@@ -226,6 +275,51 @@ mod tests {
             assert_eq!(enabled("peerMenu", Some(5)), locale == "en");
             assert_eq!(enabled("peerMenu", Some(6)), locale == "zhCN");
             assert_eq!(enabled("peerMenu", Some(7)), locale == "en");
+        }
+    }
+
+    #[test]
+    fn peer_copy_effect_matches_dart_and_requires_the_copy_item() {
+        let cases: Value = serde_json::from_str(include_str!("peer_copy_fixtures.json")).unwrap();
+        let projections: Value =
+            serde_json::from_str(include_str!("top_bar_fixtures.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let mut input = projections[0]["input"].clone();
+            input["locale"] = case["locale"].clone();
+            input["copyPeerId"] = case["dart"]["text"].clone();
+            if case["osPasswordMenu"] == false {
+                input["peer"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("osPasswordSaved");
+            }
+            let choice = case["choice"].as_u64().unwrap();
+            let activate = |input: Value, value| {
+                serde_json::from_value::<Context>(input)
+                    .unwrap()
+                    .with_account(Value::Null)
+                    .activate(Action {
+                        id: "peerMenu".into(),
+                        value: Some(value),
+                    })
+            };
+            assert_eq!(
+                activate(input.clone(), choice),
+                json!({"id": "peerMenu", "value": choice, "copyPeerId": case["dart"]})
+            );
+            assert_eq!(
+                activate(input.clone(), 0),
+                json!({"id": "peerMenu", "value": 0})
+            );
+            assert_eq!(
+                activate(input.clone(), choice + 1),
+                json!({"rejected": true})
+            );
+            input.as_object_mut().unwrap().remove("copyPeerId");
+            assert_eq!(
+                activate(input, choice),
+                json!({"id": "peerMenu", "value": choice})
+            );
         }
     }
 }

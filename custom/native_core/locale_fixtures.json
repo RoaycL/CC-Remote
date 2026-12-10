@@ -1,0 +1,32 @@
+[
+  {
+    "locale": "en",
+    "source": "无法打开网页账号中心",
+    "args": [],
+    "dart": "Couldn't open the account center"
+  },
+  {
+    "locale": "zhTW",
+    "source": "设备 ID：{0}\n验证码：{1}",
+    "args": ["A", "B"],
+    "dart": "裝置 ID：A\n驗證碼：B"
+  },
+  {
+    "locale": "zhCN",
+    "source": "设备 ID：{0}\n验证码：{1}",
+    "args": ["A"],
+    "dart": "设备 ID：A\n验证码：{1}"
+  },
+  {
+    "locale": "en",
+    "source": "{0} fps（{1}）",
+    "args": ["{1}", "B"],
+    "dart": "B fps (B)"
+  },
+  {
+    "locale": "en",
+    "source": "缺少的键 {0}",
+    "args": ["A"],
+    "dart": "缺少的键 A"
+  }
+]

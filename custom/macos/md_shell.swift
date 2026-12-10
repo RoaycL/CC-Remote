@@ -736,8 +736,18 @@ final class MdShellController: NSViewController {
         }
         guard canNavigateNativeCore else { return }
         nativeCore?.activatePresentation(.topBar, id: id, value: value, revision: revision,
-                                         rust: true) { [weak self] event in
-            guard let self = self, self.canNavigateNativeCore else { return }
+                                         rust: true) { [weak self] reply in
+            guard let self = self, self.canNavigateNativeCore, let window = self.view.window else { return }
+            var event = reply
+            if let copy = event.removeValue(forKey: "copyPeerId") as? [String: String],
+               id == "peerMenu", let text = copy["text"], !text.isEmpty,
+               let copied = copy["copied"], let failed = copy["failed"] {
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                let ok = pasteboard.setString(text, forType: .string)
+                MdToast.show(ok ? copied : failed, seconds: 3, on: window)
+                return
+            }
             self.send(MdNativeCore.Presentation.topBar.event, id, event)
         }
     }

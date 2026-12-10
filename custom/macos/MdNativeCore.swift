@@ -3,6 +3,14 @@ import Darwin
 
 @MainActor
 final class MdNativeCore {
+    static func prepareMain() {
+        typealias Prepare = @convention(c) () -> Int32
+        let process = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        if let symbol = dlsym(process, "md_native_core_prepare_main") {
+            _ = unsafeBitCast(symbol, to: Prepare.self)()
+        }
+    }
+
     enum Presentation: String, CaseIterable {
         case notice, incoming, lock, topBar
 
@@ -270,12 +278,14 @@ final class MdNativeCore {
                          expecting: "presentation_action") { [weak self] reply in
             guard let self = self, self.acceptsPresentation(surface, revision: revision, rust: true) else { return }
             if reply?.count == 1, reply?["rejected"] as? Bool == true { return }
-            guard let reply = reply, NSDictionary(dictionary: reply).isEqual(to: sentAction) else {
+            var action = reply
+            let copy = surface == .topBar ? action?.removeValue(forKey: "copyPeerId") : nil
+            guard var event = action, NSDictionary(dictionary: event).isEqual(to: sentAction) else {
                 self.disablePresentation(surface, "Rust action reply missing or invalid")
                 self.refresh()
                 return
             }
-            var event = reply
+            if let copy = copy { event["copyPeerId"] = copy }
             event.removeValue(forKey: "id")
             event["revision"] = revision
             deliver(event)
