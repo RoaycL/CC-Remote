@@ -3,6 +3,7 @@
 #include <cwchar>
 #include <delayimp.h>
 #include <iterator>
+#include <winrt/Microsoft.Windows.ApplicationModel.Resources.h>
 
 #define MD_WINUI_EXPORTS
 #include "md_json.h"
@@ -319,6 +320,22 @@ void DeactivateDllManifest() {
   if (g_state.act_ctx != INVALID_HANDLE_VALUE) {
     ReleaseActCtx(g_state.act_ctx);
     g_state.act_ctx = INVALID_HANDLE_VALUE;
+  }
+}
+
+void RequireWinuiPri() {
+  namespace MRT = winrt::Microsoft::Windows::ApplicationModel::Resources;
+  const auto path = MRT::ResourceLoader::GetDefaultResourceFilePath();
+  WIN32_FILE_ATTRIBUTE_DATA file{};
+  const BOOL found = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &file);
+  const DWORD error = found ? ERROR_INVALID_DATA : GetLastError();
+  const bool present = found && !(file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                       (file.nFileSizeHigh || file.nFileSizeLow);
+  const auto message = "MRT default PRI: " + winrt::to_string(path) +
+                       (present ? " (present)" : " (missing or empty)");
+  LogDebug(message.c_str());
+  if (!present) {
+    winrt::throw_hresult(HRESULT_FROM_WIN32(error));
   }
 }
 
@@ -2631,6 +2648,8 @@ MD_WINUI_API int md_winui_init(void) {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     winrt::check_hresult(hr);
     g_state.com_initialized = true;
+    step = "MRT default PRI";
+    RequireWinuiPri();
     // Dispatcher and XAML callbacks can outlive asynchronous queue shutdown.
     HMODULE pinned_module = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |

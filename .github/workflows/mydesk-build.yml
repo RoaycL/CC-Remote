@@ -563,7 +563,8 @@ jobs:
             Copy-Item -Path $_.FullName -Destination $target -Force
           }
           $required = @('md_winui.dll', 'Microsoft.UI.Xaml.dll',
-                        'Microsoft.UI.Windowing.Core.dll', 'Microsoft.WindowsAppRuntime.dll')
+                        'Microsoft.UI.Windowing.Core.dll', 'Microsoft.WindowsAppRuntime.dll',
+                        'MRM.dll', 'resources.pri')
           $required += @(Get-ChildItem -LiteralPath $winui.Path -Recurse -File |
             Where-Object { $_.Extension -in '.pri', '.xbf' } |
             ForEach-Object { $_.FullName.Substring($winui.Path.Length).TrimStart('\', '/') })
