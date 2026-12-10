@@ -1,44 +1,78 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-import xml.etree.ElementTree as ET
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from stage_resources import verify_pri
 
 
-class WinUIResourceTests(unittest.TestCase):
-    def test_root_pri_must_contain_shell_xaml_and_the_winui_theme(self):
-        theme_path = "Microsoft.UI.Xaml/Themes/themeresources.xbf"
-        framework = ET.fromstring(f"""
-            <PriInfo><ResourceMap name="WinUI" primary="true">
-                <NamedResource uri="ms-resource://WinUI/Files/Microsoft.UI.Xaml/Themes/themeresources.xaml">
-                    <Candidate type="Path"><Value>{theme_path}</Value></Candidate>
-                </NamedResource>
-            </ResourceMap></PriInfo>
-        """)
-        merged = ET.fromstring(ET.tostring(framework))
-        markup = {"Sidebar": "<Grid/>"}
-        sidebar = ET.SubElement(merged.find("ResourceMap"), "NamedResource",
-                               uri="ms-resource://WinUI/md_winui/Sidebar")
-        candidate = ET.SubElement(sidebar, "Candidate", type="String")
-        ET.SubElement(candidate, "Value").text = markup["Sidebar"]
+THEME_PATH = "Microsoft.UI.Xaml/Themes/themeresources.xbf"
+THEME_DUMP = """<?xml version="1.0" encoding="UTF-16" standalone="yes"?>
+<PriInfo>
+    <ResourceMap name="Microsoft.WindowsAppRuntime.1.6" version="1.0" primary="true">
+        <ResourceMapSubtree name="Files">
+            <ResourceMapSubtree name="Microsoft.UI.Xaml">
+                <ResourceMapSubtree name="Themes">
+                    <NamedResource name="themeresources.{extension}"
+                        uri="ms-resource://Microsoft.WindowsAppRuntime.1.6/Files/Microsoft.UI.Xaml/Themes/themeresources.{extension}">
+                        <Candidate qualifiers="Contrast-standard" type="{kind}">
+                            <QualifierSet>
+                                <Qualifier name="Contrast" value="standard" priority="700" scoreAsDefault="1.000" />
+                            </QualifierSet>
+                            <Value>{value}</Value>
+                        </Candidate>
+                    </NamedResource>
+                </ResourceMapSubtree>
+            </ResourceMapSubtree>
+        </ResourceMapSubtree>
+    </ResourceMap>
+</PriInfo>
+"""
 
-        with TemporaryDirectory() as directory:
-            output = Path(directory)
-            theme = output / theme_path
-            theme.parent.mkdir(parents=True)
-            theme.write_bytes(b"XBF")
-            package = output / "framework.msix"
-            with ZipFile(package, "w") as archive:
-                archive.writestr(theme_path, b"XBF")
-            with ZipFile(package) as archive:
-                with self.assertRaisesRegex(ValueError, "shell XAML.*Sidebar"):
-                    verify_pri(framework, framework, markup, output, archive)
-                verify_pri(framework, merged, markup, output, archive)
-                theme.write_bytes(b"OLD")
-                with self.assertRaisesRegex(ValueError, r"themeresources\.xbf differs"):
-                    verify_pri(framework, merged, markup, output, archive)
-                theme.unlink()
-                with self.assertRaisesRegex(ValueError, "Missing or empty framework XBF"):
-                    verify_pri(framework, merged, markup, output, archive)
+
+class WinUIResourceTests(unittest.TestCase):
+    def setUp(self):
+        self.output = Path(self.enterContext(TemporaryDirectory()))
+        self.package = self.output / "framework.msix"
+        self.pri = self.output / "resources.pri"
+        self.pri.write_bytes(b"SDK PRI")
+        self.xml = self.output / "dump.xml"
+        self.makepri = Path("makepri.exe")
+        self.enterContext(patch("stage_resources.subprocess.run"))
+
+    def test_utf16_dump_with_embedded_theme_requires_the_original_sdk_pri(self):
+        dump = THEME_DUMP.format(extension="xbf", kind="Embedded", value="WEJGAA==")
+        self.xml.write_bytes(dump.encode("utf-16"))
+        with ZipFile(self.package, "w") as archive:
+            archive.writestr("resources.pri", b"SDK PRI")
+        with ZipFile(self.package) as archive:
+            verify_pri(self.makepri, self.output, archive, self.xml)
+
+            wrong_subtree = dump.replace('name="Files"', 'name="Strings"').replace("/Files/", "/Strings/")
+            self.xml.write_bytes(wrong_subtree.encode("utf-16"))
+            with self.assertRaisesRegex(ValueError, "No WinUI themeresources XBF"):
+                verify_pri(self.makepri, self.output, archive, self.xml)
+
+            self.xml.write_bytes(dump.encode("utf-16"))
+            self.pri.write_bytes(b"OLD PRI")
+            with self.assertRaisesRegex(ValueError, r"resources\.pri differs"):
+                verify_pri(self.makepri, self.output, archive, self.xml)
+
+    def test_path_backed_theme_requires_the_original_xbf_file(self):
+        dump = THEME_DUMP.format(extension="xaml", kind="Path", value=THEME_PATH.replace("/", "\\"))
+        self.xml.write_bytes(dump.encode("utf-16"))
+        theme = self.output / THEME_PATH
+        theme.parent.mkdir(parents=True)
+        theme.write_bytes(b"XBF")
+        with ZipFile(self.package, "w") as archive:
+            archive.writestr("resources.pri", b"SDK PRI")
+            archive.writestr(THEME_PATH, b"XBF")
+        with ZipFile(self.package) as archive:
+            verify_pri(self.makepri, self.output, archive, self.xml)
+            theme.write_bytes(b"OLD")
+            with self.assertRaisesRegex(ValueError, r"themeresources\.xbf differs"):
+                verify_pri(self.makepri, self.output, archive, self.xml)
+            theme.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing or empty framework XBF"):
+                verify_pri(self.makepri, self.output, archive, self.xml)

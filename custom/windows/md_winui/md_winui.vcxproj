@@ -149,7 +149,7 @@
     <Import Project="packages\Microsoft.WindowsAppSDK.1.6.250205002\build\native\Microsoft.WindowsAppSDK.targets" Condition="Exists('packages\Microsoft.WindowsAppSDK.1.6.250205002\build\native\Microsoft.WindowsAppSDK.targets')" />
   </ImportGroup>
 
-  <!-- The runner uses one app-local PRI for WinUI and the shell's markup. -->
+  <!-- Stage the SDK's app-local PRI for the unpackaged runner. -->
   <Target Name="StageWinUIResources" AfterTargets="Build">
     <Exec Command="python &quot;$(MSBuildProjectDirectory)\stage_resources.py&quot; build &quot;$(TargetPath)&quot; $(Platform)" />
   </Target>

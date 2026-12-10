@@ -601,12 +601,10 @@ std::wstring LoadXamlResourceImpl(int resource_id) {
   return PrepareXaml(std::string_view(data, size));
 }
 
-MUX::FrameworkElement LoadShellXaml(MRT::ResourceMap const& markup,
-                                   const wchar_t* key) {
-  const auto candidate = markup.GetValue(key);
-  if (!candidate) winrt::throw_hresult(E_FAIL);
-  return LoadEmbeddedXaml(PrepareXaml(winrt::to_string(candidate.ValueAsString())))
-      .try_as<MUX::FrameworkElement>();
+MUX::FrameworkElement LoadShellXaml(int resource_id) {
+  const auto xaml = LoadXamlResourceImpl(resource_id);
+  if (xaml.empty()) winrt::throw_hresult(E_FAIL);
+  return LoadEmbeddedXaml(xaml).try_as<MUX::FrameworkElement>();
 }
 
 // Forward declarations for image refresh callbacks.
@@ -2992,14 +2990,8 @@ static HWND AttachShell(HWND host) {
     BeginAttachStep("Sidebar DesktopWindowXamlSource::Initialize");
     sidebar_source.Initialize(host_id);
 
-    BeginAttachStep("md_winui PRI subtree");
-    const MRT::ResourceManager resource_manager;
-    const auto main_resources = resource_manager.MainResourceMap();
-    if (!main_resources) winrt::throw_hresult(E_FAIL);
-    const auto markup = main_resources.GetSubtree(L"md_winui");
-    if (!markup) winrt::throw_hresult(E_FAIL);
     BeginAttachStep("load Sidebar.xaml");
-    auto sidebar_fe = LoadShellXaml(markup, L"Sidebar");
+    auto sidebar_fe = LoadShellXaml(IDR_SIDEBAR_XAML);
     if (!sidebar_fe) {
       sidebar_fe = BuildFallbackSidebar();
     }
@@ -3083,7 +3075,7 @@ static HWND AttachShell(HWND host) {
     topbar_source.Initialize(host_id);
 
     BeginAttachStep("load TopBar.xaml");
-    auto topbar_fe = LoadShellXaml(markup, L"TopBar");
+    auto topbar_fe = LoadShellXaml(IDR_TOPBAR_XAML);
     if (!topbar_fe) {
       topbar_fe = BuildFallbackTopBar();
     }
@@ -3207,7 +3199,7 @@ static HWND AttachShell(HWND host) {
     page_source.Initialize(host_id);
 
     BeginAttachStep("load PageHost.xaml");
-    auto page_fe = LoadShellXaml(markup, L"PageHost");
+    auto page_fe = LoadShellXaml(IDR_PAGEHOST_XAML);
     if (!page_fe) {
       page_fe = BuildFallbackPageHost();
     }
