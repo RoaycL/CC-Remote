@@ -3272,6 +3272,10 @@ MD_WINUI_API char* md_winui_call(const char* method, const char* json_args) {
           }
           if (!has_incoming || content.Find("bar") != nullptr) {
             UpdateTopBar(content);
+          } else if (const auto* tools = content.Find("tools");
+                     tools && tools->IsArray() && !(*tools == g_state.last_tools)) {
+            RebuildTopBarTools(*tools);
+            g_state.last_tools = *tools;
           }
           UpdateNativePage(content);
         };

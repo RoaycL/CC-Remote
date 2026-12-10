@@ -28,21 +28,10 @@ struct CurrentUser {
 
 impl CurrentUser {
     fn read() -> Result<Option<Self>, Status> {
-        let token = LocalConfig::get_option(OPTION_ACCESS_TOKEN);
-        if token.is_empty() {
-            return Ok(None);
-        }
-        let info = LocalConfig::get_option(OPTION_USER_INFO);
-        if LocalConfig::get_option(OPTION_ACCESS_TOKEN) != token {
-            return Err(Status::Stale);
-        }
-        if info.is_empty() {
-            Ok(None)
-        } else {
-            serde_json::from_str(&info)
-                .map(Some)
-                .map_err(|_| Status::Invalid)
-        }
+        LocalConfig::get_option_if_set(OPTION_USER_INFO, OPTION_ACCESS_TOKEN)
+            .filter(|info| !info.is_empty())
+            .map(|info| serde_json::from_str(&info).map_err(|_| Status::Invalid))
+            .transpose()
     }
 }
 
@@ -65,10 +54,10 @@ impl Context {
         let nickname = dart_trim(display_name);
         let avatar = match (&self.avatar_key, &self.avatar_digest) {
             (None, None) => None,
-            (Some(key), Some(digest)) if !name.is_empty() && key.starts_with("avatar-") => {
+            (Some(key), Some(digest)) if key.starts_with("avatar-") => {
                 let data = user
                     .and_then(|u| u.avatar.as_deref())
-                    .filter(|data| !data.is_empty())
+                    .filter(|data| !name.is_empty() && !data.is_empty())
                     .ok_or(Status::Stale)?;
                 if format!("{:x}", Sha256::digest(data)) != *digest {
                     return Err(Status::Stale);
@@ -95,6 +84,7 @@ impl Context {
                 "id": "account",
                 "symbol": "person.crop.circle.fill",
                 "tooltip": label,
+                "avatar": avatar.map_or("", String::as_str),
                 "menu": [
                     {"t": "item", "id": 0, "label": label, "enabled": false},
                     {"t": "sep"},
@@ -175,6 +165,7 @@ mod tests {
                         "id": "account",
                         "symbol": "person.crop.circle.fill",
                         "tooltip": "e\u{301}xample (@sample)",
+                        "avatar": "",
                         "menu": [
                             {"t": "item", "id": 0, "label": "e\u{301}xample (@sample)", "enabled": false},
                             {"t": "sep"},
@@ -221,6 +212,11 @@ mod tests {
             context.project(Some(&user), false).unwrap()["avatar"],
             "avatar-1"
         );
+        assert_eq!(
+            context.project(Some(&user), false).unwrap()["tool"]["avatar"],
+            "avatar-1"
+        );
         assert_eq!(context.project(Some(&other), false), Err(Status::Stale));
+        assert_eq!(context.project(None, false), Err(Status::Stale));
     }
 }

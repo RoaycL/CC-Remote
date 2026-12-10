@@ -261,22 +261,23 @@ Keep the Dart report available during rollout and fall back per surface.
 | **3c · Sign-in and sign-out** | Move `POST /api/login` (including email and two-factor challenges), `GET /api/login-options` and `POST /api/logout`. Reuse Rust OIDC (`POST /api/oidc/auth`, `GET /api/oidc/auth-query`). | Password login, OIDC completion and cancellation, email/2FA verification, API switch during login, and local sign-out after a timeout. |
 | **3d · Registration** | Move `GET /api/mydesk/auth/captcha` and `POST /api/mydesk/auth/register` with the existing server policy checks. | CAPTCHA expiry and retry, validation errors, unsupported registration, and API switch while a challenge is open. |
 | **3e · Address book reads** | Move `GET /api/ab` and the POST reads at `/api/ab/settings`, `/api/ab/personal`, `/api/ab/shared/profiles`, `/api/ab/peers` and `/api/ab/tags/{guid}`. | Legacy and newer server shapes, current-book selection, compression and pagination, cached startup, and partial pulls. |
-| **3f · Address book writes** | Move `POST /api/ab` for legacy books and the peer/tag add (POST), update/rename (PUT) and removal (DELETE) routes under `/api/ab/peer` and `/api/ab/tag`. | Shared-book permissions, credential and alias precedence, expiry during a write, and mutation readback. |
+| **3f · Address book writes** | Move `POST /api/ab` for legacy books. For shared and personal books, move `POST /api/ab/{peer,tag}/add/{guid}`, `PUT /api/ab/peer/update/{guid}`, `PUT /api/ab/tag/{rename,update}/{guid}` and `DELETE /api/ab/{peer,tag}/{guid}`. | Shared-book permissions, credential and alias precedence, expiry during a write, and mutation readback. |
 | **3g · Groups and signed-in devices** | Move `GET /api/device-group/accessible`, `GET /api/users` and `GET /api/peers` for groups, and `GET /api/peers` with MyDesk's owned-device filters. Reuse the Rust bridge reader where the contracts match. Adopt signed-in lists after merged order and presence agree. | Group access and user labels, paginated and empty lists, ownership filtering for admins, duplicate IDs, self and presence, and AB/favorite/recent/account precedence. |
-| **3h · Account event feed** | Move `GET /api/mydesk/events` (ETag and long poll) and `POST /api/mydesk/events` (topic bump). Transfer invalidation and fallback scheduling with each consumer that adopts the feed. | First baseline, `304`, epoch and topic changes, unavailable feed with periodic refresh, auth failure and API switch mid-poll. |
+| **3h · Account event feed** | Move `GET /api/mydesk/events` (ETag and long poll) and `POST /api/mydesk/events` (topic bump). Keep one poll per account on this device. Deliver its invalidations to Dart consumers until their reads and fallback scheduling move in later cuts. | First baseline, `304`, epoch and topic changes, unavailable feed with periodic refresh, auth failure and API switch mid-poll. |
 | **3i · Device names and specs** | Move `GET /api/mydesk/device-names` and `GET /api/mydesk/device-info`, plus the `PUT` to each route's `/{id}` child. | Local and synced name precedence, hardware formatting, empty results, and scope changes during publication. |
 | **3j · Device wallpaper** | Move `GET/DELETE /api/mydesk/devices/{id}/wallpaper` and coordinate with the existing Rust publisher. | Cache and ETags, removal, unsupported servers, and account changes during image loads. |
 | **3k · Remote sessions** | Move `GET /api/mydesk/sessions`, `POST /api/mydesk/devices/{id}/sessions/ended` and `POST /api/mydesk/devices/{id}/disconnect`. | Watch results, disconnect one or all, pending timeout, and scope change during a request. |
-| **3l · Power and wake** | Move `POST /api/mydesk/devices/{id}/power` and then the network metadata, wake agent and job routes under `/api/mydesk`. The metadata routes are `devices/network`, `devices/{id}/network` and `wake/availability`. Agent and job routes are `wake-agent`, `wake-agent/poll`, `wake`, `wake/{job}` and `wake/{job}/result`. | Power outcomes, wake permissions and rate limits, job expiry and cancellation, and account change mid-operation. |
+| **3l · Power and wake** | Move `POST /api/mydesk/devices/{id}/power`, then the remaining Dart wake paths under `/api/mydesk`. Move the metadata reads `GET devices/network` and `GET wake/availability` and the write `PUT devices/{id}/network`. Reuse the Rust wake agent for `PUT wake-agent`, `GET wake-agent/poll` and `POST wake/{job}/result`. Move `POST wake` and `GET wake/{job}` for job submission and readback. | Power outcomes, wake permissions and rate limits, job expiry and local cancellation, and account change mid-operation. |
 
-Keep the existing `LocalConfig` options `access_token` (opaque string) and
-`user_info` (JSON). 3a reads both where Dart's local-option calls read them.
-An absent token means signed out. An unusable profile or a snapshot that
-disagrees with the current Dart report leaves that report in control. 3a
-observes Dart's existing expiry resets and makes no HTTP requests. Keep the
-email result tied to the account that requested it. Use Dart's existing
-Unicode formatting for the avatar initial. Use the existing image cache and
-verify that the image reference corresponds to the cached profile.
+3a reads the existing `LocalConfig` options under one lock and projects
+`user_info` only while the opaque `access_token` is set. The shell receives
+token presence as a boolean. Completed cache writes from Dart and Rust OIDC
+request a fresh snapshot. The Dart fallback uses the same presence check, so
+the account tool and page lose their previous name and avatar as soon as the
+token clears. An unusable profile or a mismatched snapshot leaves the current
+Dart report in control. An expired or invalid token follows Dart's existing
+server-driven reset. 3a uses Dart's live email state and Unicode avatar
+initial, and verifies the avatar reference against the cached profile.
 
 For HTTP cuts, scope requests and caches to the effective API, account and
 token, and discard obsolete completions before publishing or writing. Preserve
@@ -285,8 +286,11 @@ on `401`. A transport or decode failure preserves the cached profile and
 offers the existing retry. Keep endpoint-specific `401/403` behavior, such as
 the event feed backing off and profile edits reporting an authorization
 error. Preserve AB/group cache formats and the existing token-match check.
-Switch one writer or polling loop at a time. Read back uncertain mutations
-before accepting another write. Keep tokens, emails and names out of logs.
+Switch one writer or polling loop at a time. In 3b, route Dart's existing
+profile refresh through the Rust service before switching the profile
+editors. In 3c, move token lifecycle onto the same cache publication path.
+Read back uncertain mutations before accepting another write. Keep tokens,
+emails and names out of logs.
 [user_model.dart](../../flutter/lib/models/user_model.dart) · [profile.dart](../../flutter/lib/mydesk/account/profile.dart) · [account.dart](../../flutter/lib/mydesk/account.dart) · [register_model.dart](../../flutter/lib/mydesk/account/register_model.dart) · [ab_model.dart](../../flutter/lib/models/ab_model.dart) · [group_model.dart](../../flutter/lib/models/group_model.dart) · [account_devices.dart](../../flutter/lib/mydesk/account_devices.dart) · [account_events.dart](../../flutter/lib/mydesk/sync/account_events.dart)
 
 ## Later milestones

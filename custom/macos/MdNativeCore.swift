@@ -177,7 +177,7 @@ final class MdNativeCore {
                 state["page"] = raw["page"]
                 if accountRevision != nil {
                     logFallback("account", "native renderer rejected the snapshot")
-                    clearAccount()
+                    accountSnapshot = nil
                     accountRevision = nil
                     state["tools"] = raw["tools"]
                 }
@@ -345,17 +345,14 @@ private extension MdNativeCore {
             clearAccount()
             return
         }
-        guard revision != accountRevision else { return }
+        guard revision > (accountRevision ?? 0) else { return }
         accountRevision = revision
         accountSnapshot = nil
         connection.send("account_context", revision: revision, payload: payload,
                         expecting: "snapshot") { [weak self, weak connection] payload in
             guard let self = self, let connection = connection, self.connection === connection,
                   self.accountRevision == revision else { return }
-            guard let payload = payload, payload["id"] as? String == "account" else {
-                self.clearAccount()
-                return
-            }
+            guard let payload = payload, payload["id"] as? String == "account" else { return }
             self.accountSnapshot = payload
             self.refresh()
         }
@@ -369,7 +366,7 @@ private extension MdNativeCore {
     func mergeAccount(into state: inout [String: Any]) -> Int? {
         guard let revision = accountRevision, let snapshot = accountSnapshot else { return nil }
         guard replaceAccount(in: &state, with: snapshot) else {
-            clearAccount()
+            accountSnapshot = nil
             return nil
         }
         return revision
@@ -388,7 +385,6 @@ private extension MdNativeCore {
             guard indices.count == 1, let index = indices.first,
                   NSDictionary(dictionary: tool).isEqual(to: tools[index]) else { return false }
             tools[index] = tool
-            tools[index]["avatar"] = avatarKey
         } else if !(tool is NSNull) || !indices.isEmpty {
             return false
         }

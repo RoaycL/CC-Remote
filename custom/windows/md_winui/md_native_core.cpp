@@ -357,18 +357,10 @@ bool MergeAccount(MdJsonValue& state, const MdJsonValue& snapshot) {
       fields.object_val[key] = *header->Find(key);
     }
     if (avatar->IsString()) fields.object_val["avatar"] = *avatar;
-    auto& native_account = fields.object_val["nativeCoreAccount"];
-    native_account.type = MdJsonValue::Type::kBool;
-    native_account.bool_val = true;
   } else if (!header->IsNull()) {
     return false;
   }
-  if (target) {
-    *target = *tool;
-    if (tool->GetString("id") == "account") {
-      target->object_val["avatar"] = avatar->IsString() ? *avatar : JsonString("");
-    }
-  }
+  if (target) *target = *tool;
   return true;
 }
 
@@ -564,7 +556,6 @@ class NativeCore {
           if (snapshot.GetString(spec.page ? "kind" : "id") == spec.kind) {
             surface.snapshot = std::move(snapshot);
           } else if (index == kAccount) {
-            surface.Clear();
             return;
           } else {
             Fail(index, "Rust snapshot missing or invalid");
@@ -601,7 +592,7 @@ class NativeCore {
         if (MergeAccount(merged, surface.snapshot)) {
           displayed[i] = surface.revision;
         } else {
-          surface.Clear();
+          surface.snapshot.Clear();
         }
         continue;
       }
