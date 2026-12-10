@@ -15,8 +15,12 @@ private extension MdSwiftPage {
             }
         case "favorites":
             return MdSwiftPage(kind: kind) { page in
-                MdSwiftFavoritesView(page: page.state, store: .shared,
-                                     send: page.actions, setVisible: page.visibility)
+                let send: (String, Any?) -> Void = { [weak page] id, value in
+                    guard let page = page, page.window != nil else { return }
+                    page.shell?.sendDartFavorites(from: page, id, value)
+                }
+                return MdSwiftFavoritesView(page: page.state, store: .shared,
+                                            send: send, setVisible: page.visibility)
             }
         case "device":
             return MdSwiftPage(kind: kind) { page in

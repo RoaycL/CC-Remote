@@ -145,6 +145,7 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
         )) {
       return;
     }
+    if (follow) tracker._openedPeer = null;
     await mdFavoritesNativeEvent(context, id, target, (p) {
       tracker._openedPeer = p.id;
       shellGo(MdNavState(MdNav.device, p.id));
