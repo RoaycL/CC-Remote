@@ -10,8 +10,14 @@ pub(super) struct Context {
     selected: Option<String>,
     open: bool,
     self_id: String,
+    #[serde(default)]
+    signed_in: bool,
+    #[serde(default)]
+    address_book: Vec<Peer>,
     favorites: Vec<Peer>,
     recent: Vec<Peer>,
+    #[serde(default)]
+    account: Vec<Peer>,
 }
 
 #[derive(Deserialize)]
@@ -39,13 +45,18 @@ impl Context {
         let selected = self.selected.as_deref();
         let mut seen = HashSet::new();
         let (online, offline): (Vec<_>, Vec<_>) = self
-            .favorites
+            .address_book
             .iter()
+            .chain(&self.favorites)
             .chain(&self.recent)
+            .chain(&self.account)
             .filter(|p| {
-                !p.id.is_empty()
-                    && !is_this_device(&p.id, &self.self_id)
-                    && seen.insert(p.id.as_str())
+                let is_self = if self.signed_in {
+                    p.id == self.self_id
+                } else {
+                    is_this_device(&p.id, &self.self_id)
+                };
+                !p.id.is_empty() && !is_self && seen.insert(p.id.as_str())
             })
             .partition(|p| p.online);
         let mut peer_ids = Vec::new();

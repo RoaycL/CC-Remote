@@ -1,3 +1,7 @@
+#[path = "native_core/peer_rows.rs"]
+mod peer_rows;
+
+use self::peer_rows::{build_peers_page_url, map_platform, parse_owned_page, OWNED_PAGE_LIMIT};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -11,8 +15,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PAGE_SIZE: usize = 100;
-const MAX_PAGES: usize = 100;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 static RUNNER: Mutex<Option<Runner>> = Mutex::new(None);
@@ -176,63 +178,6 @@ fn account_devices_event(result: Result<Vec<AccountDevice>, String>) -> Value {
     }
 }
 
-fn build_peers_page_url(api_server: &str, page: usize) -> Result<String, String> {
-    let base = api_server.trim().trim_end_matches('/');
-    if base.is_empty() {
-        return Err("api server is not configured".to_owned());
-    }
-    let mut url = url::Url::parse(&format!("{base}/api/peers"))
-        .map_err(|_| "invalid api server URL".to_owned())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err("invalid api server URL".to_owned());
-    }
-    let page_str = page.to_string();
-    let page_size_str = PAGE_SIZE.to_string();
-    url.query_pairs_mut()
-        .clear()
-        // v2.7 reads page. RustDesk Pro uses current.
-        .append_pair("page", &page_str)
-        .append_pair("current", &page_str)
-        .append_pair("pageSize", &page_size_str)
-        .append_pair("accessible", "")
-        .append_pair("status", "1");
-    Ok(url.into())
-}
-
-fn map_platform(os_value: Option<&Value>) -> String {
-    let field_owned: String;
-    let field_str = match os_value {
-        None | Some(Value::Null) => return String::new(),
-        Some(Value::String(s)) => s.as_str(),
-        Some(other) => {
-            field_owned = other.to_string();
-            field_owned.as_str()
-        }
-    };
-    let first = field_str.split(" / ").next().unwrap_or_default();
-    let mapped = match first.to_lowercase().as_str() {
-        "windows" => Some("Windows"),
-        "linux" => Some("Linux"),
-        "macos" => Some("Mac OS"),
-        "android" => Some("Android"),
-        _ => {
-            if field_str.to_lowercase().contains("linux") {
-                Some("Linux")
-            } else {
-                None
-            }
-        }
-    };
-    match mapped {
-        Some(platform) => platform.to_owned(),
-        None => first.trim().to_owned(),
-    }
-}
-
 struct HttpPageResponse {
     status_code: u16,
     body: String,
@@ -261,27 +206,13 @@ struct ParsedPage {
 }
 
 fn parse_peers_page(body_json: &str, username: &str) -> Result<ParsedPage, String> {
-    let body: Value =
-        serde_json::from_str(body_json).map_err(|_| "Invalid /api/peers response".to_owned())?;
-    let Some(obj) = body.as_object() else {
-        return Err("Invalid /api/peers response".to_owned());
-    };
-    let Some(total) = obj.get("total").and_then(Value::as_i64) else {
-        return Err("Invalid /api/peers response".to_owned());
-    };
-    let Some(rows) = obj.get("data").and_then(Value::as_array) else {
-        return Err("Invalid /api/peers response".to_owned());
-    };
-
+    let page = parse_owned_page(body_json, username)
+        .ok_or_else(|| "Invalid /api/peers response".to_owned())?;
     let mut devices = Vec::new();
-    for row in rows {
+    for row in page.rows {
         let Some(row_obj) = row.as_object() else {
             continue;
         };
-        // Admins and members of shared groups can also receive other users' peers.
-        if row_obj.get("user_name").and_then(Value::as_str) != Some(username) {
-            continue;
-        }
         let id = row_obj
             .get("id")
             .and_then(Value::as_str)
@@ -300,7 +231,7 @@ fn parse_peers_page(body_json: &str, username: &str) -> Result<ParsedPage, Strin
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let platform = map_platform(info.and_then(|m| m.get("os")));
+        let platform = map_platform(info.and_then(|m| m.get("os")), true);
         devices.push(AccountDevice {
             id: id.to_owned(),
             alias: String::new(),
@@ -312,8 +243,8 @@ fn parse_peers_page(body_json: &str, username: &str) -> Result<ParsedPage, Strin
     }
 
     Ok(ParsedPage {
-        total,
-        raw_count: rows.len(),
+        total: page.total,
+        raw_count: page.raw_count,
         devices,
     })
 }
@@ -356,7 +287,10 @@ where
                 devices.push(device);
             }
         }
-        if parsed.raw_count == 0 || (seen as i128) >= (parsed.total as i128) || page >= MAX_PAGES {
+        if parsed.raw_count == 0
+            || (seen as i128) >= (parsed.total as i128)
+            || page >= OWNED_PAGE_LIMIT
+        {
             return Ok(devices);
         }
         page += 1;
@@ -638,7 +572,7 @@ mod tests {
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].platform, "Android");
 
-        // Stops at MAX_PAGES (100) even when total exceeds seen.
+        // Stops at OWNED_PAGE_LIMIT (100) even when total exceeds seen.
         let mut page_calls = 0;
         let devices = fetch_account_devices_with("https://api.example.com", "alice", None, |_| {
             page_calls += 1;
@@ -652,8 +586,8 @@ mod tests {
             })
         })
         .unwrap();
-        assert_eq!(page_calls, MAX_PAGES);
-        assert_eq!(devices.len(), MAX_PAGES);
+        assert_eq!(page_calls, OWNED_PAGE_LIMIT);
+        assert_eq!(devices.len(), OWNED_PAGE_LIMIT);
     }
 
     #[test]

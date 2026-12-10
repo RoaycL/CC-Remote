@@ -11,8 +11,11 @@ typedef _MdNativeAllDevicesPeer = ({
 typedef _MdNativeAllDevicesInputs = ({
   String selfId,
   _MdNativeAllDevicesPeer? selfPeer,
+  String? accountScope,
+  List<_MdNativeAllDevicesPeer> addressBook,
   List<_MdNativeAllDevicesPeer> favorites,
   List<_MdNativeAllDevicesPeer> recent,
+  List<_MdNativeAllDevicesPeer> account,
   bool swiftUI,
   bool tipDismissed,
   bool computerOpen,
@@ -46,12 +49,15 @@ class _MdNativeCoreAllDevices {
     return current != null &&
         current.selfId == next.selfId &&
         current.selfPeer == next.selfPeer &&
+        current.accountScope == next.accountScope &&
         current.swiftUI == next.swiftUI &&
         current.tipDismissed == next.tipDismissed &&
         current.computerOpen == next.computerOpen &&
         current.mobileOpen == next.mobileOpen &&
+        listEquals(current.addressBook, next.addressBook) &&
         listEquals(current.favorites, next.favorites) &&
         listEquals(current.recent, next.recent) &&
+        listEquals(current.account, next.account) &&
         mapEquals(current.labels, next.labels);
   }
 
@@ -87,6 +93,11 @@ class _MdNativeCoreAllDevices {
         'payload': {
           'selfId': next.selfId,
           'selfPeer': self == null ? null : peer(self),
+          if (next.accountScope != null) ...{
+            'signedIn': true,
+            'addressBook': next.addressBook.map(peer).toList(),
+            'account': next.account.map(peer).toList(),
+          },
           'favorites': next.favorites.map(peer).toList(),
           'recent': next.recent.map(peer).toList(),
           'swiftUI': next.swiftUI,
@@ -112,22 +123,23 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
     final prefs = MdDevicePrefs.instance;
     final selfId = devices.selfId;
     final self = devices.selfPeer();
+    final scope = devices.nativeSignedInScope;
     final swiftUI = MdShell.swiftUIPages;
     final savedPasswords = <String, bool>{};
+    bool isSelf(Peer p) =>
+        scope == null ? isThisDevice(p, selfId: selfId) : p.id == selfId;
     _MdNativeAllDevicesPeer peer(Peer p) => (
       id: p.id,
       alias: p.alias,
       hostname: p.hostname,
       platform: p.platform,
-      online: mdPeerOnline(p),
+      online: scope == null ? mdPeerOnline(p) : p.online,
       fileTransfer:
-          swiftUI &&
-          !isThisDevice(p, selfId: selfId) &&
-          mdToolVisible(p, MdTool.fileTransfer),
+          swiftUI && !isSelf(p) && mdToolVisible(p, MdTool.fileTransfer),
       osPasswordSaved:
           swiftUI &&
               p.id.isNotEmpty &&
-              !isThisDevice(p, selfId: selfId) &&
+              !isSelf(p) &&
               mdOsPasswordSupported(p.platform)
           ? savedPasswords.putIfAbsent(p.id, () => mdHasSavedOsPassword(p.id))
           : null,
@@ -135,8 +147,15 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
     return (
       selfId: selfId,
       selfPeer: self == null ? null : peer(self),
+      accountScope: scope,
+      addressBook: scope == null
+          ? const []
+          : devices.nativeAddressBook.map(peer).toList(),
       favorites: devices.favorites.map(peer).toList(),
       recent: devices.recent.map(peer).toList(),
+      account: scope == null
+          ? const []
+          : devices.nativeOwnedDevices.map(peer).toList(),
       swiftUI: swiftUI,
       tipDismissed: prefs.addDeviceBannerDismissed,
       computerOpen: !prefs.isGroupCollapsed(MdDeviceKind.computer),
@@ -171,7 +190,9 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
   }
 
   Map<String, Object> _nativeAllDevicesReport(MdNav page) {
-    if (gFFI.userModel.isLogin) return const {};
+    if (gFFI.userModel.isLogin &&
+        MdDevices.instance.nativeSignedInScope == null)
+      return const {};
     return switch (page) {
       MdNav.allDevices =>
         (_nativeCoreAllDevices ??= _MdNativeCoreAllDevices()).report(
@@ -188,7 +209,8 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
         tracker == null ||
         !shellOn ||
         _liveNativeCoreContext() == null ||
-        gFFI.userModel.isLogin ||
+        (gFFI.userModel.isLogin &&
+            MdDevices.instance.nativeSignedInScope == null) ||
         value is! Map) {
       return;
     }
@@ -214,14 +236,9 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
       return;
     }
     if (isWindows && followingOpen) tracker._openedPeer = null;
-    mdAllDevicesNativeEvent(
-      context,
-      id,
-      target,
-      (p) {
-        tracker._openedPeer = p.id;
-        shellGo(MdNavState(MdNav.device, p.id));
-      },
-    );
+    mdAllDevicesNativeEvent(context, id, target, (p) {
+      tracker._openedPeer = p.id;
+      shellGo(MdNavState(MdNav.device, p.id));
+    });
   }
 }

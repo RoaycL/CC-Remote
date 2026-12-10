@@ -1,0 +1,59 @@
+{
+  "username": "fixture-owner",
+  "owned": {
+    "pages": [
+      {"total": 5, "data": [
+        {"id": "other-user", "user_name": "fixture-other", "info": {"device_name": "Hidden"}},
+        {"id": "first", "user_name": "fixture-owner", "info": {"device_name": "Old"}},
+        {"id": "", "user_name": "fixture-owner"}
+      ]},
+      {"total": 5, "data": [
+        {"id": "second", "user_name": "fixture-owner", "info": {"os": "iOS / Example"}},
+        {"id": "first", "user_name": "fixture-owner", "info": {"os": "Linux / Example", "device_name": "Desk", "memory": "32GB"}}
+      ]}
+    ],
+    "expected": [
+      {"id": "first", "platform": "Linux", "hostname": "Desk", "memory": "32GB"},
+      {"id": "second", "platform": "iOS", "hostname": null, "memory": null}
+    ]
+  },
+  "groups": {
+    "pages": [
+      {"status": 200, "body": {"total": 101, "data": [{"name": "Zed"}, {"name": "Alpha"}]}},
+      {"status": 404, "body": {"error": "Not found"}},
+      {"status": 200, "body": {"total": 2, "data": [
+        {"name": "fixture-other", "display_name": "Colleague"},
+        {"name": "fixture-owner", "display_name": "Owner"}
+      ]}},
+      {"status": 200, "body": {"total": 0, "data": []}}
+    ],
+    "expected": {
+      "status": 200,
+      "device_groups": [{"name": "Alpha"}, {"name": "Zed"}],
+      "users": [{"name": "fixture-owner", "display_name": "Owner"},
+        {"name": "fixture-other", "display_name": "Colleague"}],
+      "peers": []
+    }
+  },
+  "signedIn": {
+    "addressBook": [
+      {"id": "shared", "alias": "Book alias", "hostname": "", "platform": "Windows", "online": false, "badge": 0, "fileTransfer": false},
+      {"id": "self", "alias": "Local", "hostname": "", "platform": "Linux", "online": true, "badge": 0, "fileTransfer": false}
+    ],
+    "favorites": [
+      {"id": "shared", "alias": "Favorite alias", "hostname": "", "platform": "Windows", "online": true, "badge": 0, "fileTransfer": false},
+      {"id": "favorite", "alias": "", "hostname": "Favorite", "platform": "Windows", "online": true, "badge": 2, "fileTransfer": true}
+    ],
+    "recent": [
+      {"id": "favorite", "alias": "Recent alias", "hostname": "", "platform": "Windows", "online": false, "badge": 2, "fileTransfer": false},
+      {"id": "recent", "alias": "", "hostname": "Recent", "platform": "Mac OS", "online": false, "badge": 0, "fileTransfer": false}
+    ],
+    "account": [
+      {"id": "shared", "alias": "Account alias", "hostname": "", "platform": "Windows", "online": true, "badge": 0, "fileTransfer": false},
+      {"id": "phone", "alias": "", "hostname": "Phone", "platform": "Android", "online": true, "badge": 0, "fileTransfer": false}
+    ],
+    "expectedSidebar": ["device:favorite", "device:phone", "device:shared", "device:recent", "all"],
+    "expectedComputerRows": ["self", "shared", "favorite", "recent"],
+    "expectedMobileRows": ["phone"]
+  }
+}

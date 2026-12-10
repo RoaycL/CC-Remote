@@ -6242,11 +6242,12 @@ def patch_live_native_profile(overlay):
 
     ui_rust = "src/ui_interface.rs"
     anchor = "async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc::Data>) {\n"
-    overlay.literal(ui_rust, "Start native profile work on the existing UI runtime", anchor,
-                    anchor + f"    #[cfg({native})]\n"
-                    "    if reconnect && !crate::common::is_cm() {\n"
-                    "        crate::native_core::profile::start();\n"
-                    "    }\n")
+    native_services = (anchor + f"    #[cfg({native})]\n"
+                       "    if reconnect && !crate::common::is_cm() {\n"
+                       "        crate::native_core::profile::start();\n")
+    overlay.literal(ui_rust, "Start native account work on the existing UI runtime", anchor,
+                    native_services + "        crate::native_core::account_data::start();\n    }\n",
+                    previous=native_services + "    }\n")
     anchor = "pub enum DeployResult {"
     overlay.literal(ui_rust, "Guard profile commits against effective API changes", anchor,
                     f'''#[cfg({native})]
@@ -6339,6 +6340,368 @@ def patch_native_core_sync_commands(overlay):
     overlay.literal("src/flutter_ffi.rs", "read native General settings and profile scope",
                     anchor, general + profile + anchor,
                     previous=(general + anchor, profile + anchor))
+
+
+def patch_native_account_data(overlay):
+    core = ROOT / "custom/native_core"
+    for dest in ("mydesk/account/native_account_data.dart", "models/ab_model_native.dart"):
+        overlay.asset(f"flutter/lib/{dest}", (core / Path(dest).name).read_bytes())
+
+    ab = "flutter/lib/models/ab_model.dart"
+    anchor = "import '../common.dart';\n"
+    overlay.literal(ab, "Load the native address book producer", anchor,
+                    anchor + "import '../mydesk/account/native_account_data.dart';\n\n"
+                    "part 'ab_model_native.dart';\n")
+    anchor = "  var _cacheLoadOnceFlag = false;\n"
+    overlay.literal(ab, "Bind address books to the active API and account", anchor,
+                    anchor + "  String _nativeAbScope = '';\n")
+    anchor = '''    print("reset ab model");
+'''
+    overlay.literal(ab, "Invalidate native address book work on reset", anchor,
+                    anchor + '''    if (MdNativeAccountData.enabled) {
+      _nativeAbScope = '';
+      _pulling = false;
+      _personalAbGuid = null;
+      _maxPeerOneAb = 0;
+    }
+''')
+    anchor = "    if (gFFI.userModel.networkError.isNotEmpty) return;\n"
+    overlay.literal(ab, "Pull the address book catalog and selected book through Rust", anchor,
+                    anchor + '''    if (MdNativeAccountData.enabled) {
+      await _pullNativeAb(force: force, quiet: quiet);
+      return;
+    }
+''')
+    anchor = "      _cacheLoadOnceFlag = true;\n"
+    overlay.literal(ab, "Load the token-matched address book cache through Rust", anchor,
+                    anchor + '''      if (MdNativeAccountData.enabled) {
+        await _loadNativeAbCache();
+        return;
+      }
+''')
+    anchor = "  _deserializeCache(dynamic data) {\n    if (data == null) return;\n    reset();"
+    overlay.literal(ab, "Keep the native cache intact when hydrating the model", anchor,
+                    "  _deserializeCache(dynamic data, {bool resetModel = true}) {\n"
+                    "    if (data == null) return;\n    if (resetModel) reset();")
+    anchor = "  _saveCache() {\n    try {\n"
+    overlay.literal(ab, "Save the existing address book cache format through Rust", anchor,
+                    anchor + '''      if (MdNativeAccountData.enabled) {
+        final scope = _nativeAbScope;
+        if (MdNativeAccountData.isCurrent(scope)) {
+          unawaited(MdNativeAccountData.request('saveAbCache', scope, _serializeCache()));
+        }
+        return;
+      }
+''')
+    for line in ('debugPrint("load ab cache: $e");', "debugPrint('ab save:$e');",
+                 'debugPrint("pull ab \\"${name()}\\"");',
+                 'debugPrint("Error occurred while pulling address book: $e");',
+                 "debugPrint('getRecentPeers: $e');", "debugPrint('_syncFromRecentWithoutLock: $e');",
+                 'debugPrint("getdefaultSharedPassword: $e");', 'print("removeNonExistentTags: $e");'):
+        overlay.literal(ab, "Keep account data out of native address book logs", line,
+                        "if (!MdNativeAccountData.enabled) " + line)
+    anchor = "  Future<bool> pullAbImpl({quiet = false});"
+    overlay.literal(ab, "Bind each native book to its originating scope", anchor,
+                    "  String _nativeScope = '';\n  Future<void>? _nativeWork;\n\n" + anchor,
+                    previous="  String _nativeScope = '';\n\n" + anchor)
+    for tail, handler in (("    bool ret = false;", "_pullNativeLegacyAb"),
+                          ("    bool ret = true;", "_pullNativeBook")):
+        anchor = "  Future<bool> pullAbImpl({quiet = false}) async {\n" + tail
+        overlay.literal(ab, "Read book peers and tags through Rust", anchor,
+                        anchor.replace(tail,
+                                       f"    if (MdNativeAccountData.enabled) return {handler}(quiet);\n"
+                                       + tail))
+
+    desktop = 'any(target_os = "macos", target_os = "windows")'
+    native = f'all(feature = "flutter", {desktop})'
+    anchor = (f'#[cfg({native})]\n'
+              '#[path = "../custom/native_core/profile_http.rs"]\n'
+              'pub(crate) mod md_profile_http;')
+    overlay.literal("src/common.rs", "Use the scoped account data transport", anchor,
+                    f'#[cfg({native})]\n'
+                    '#[path = "../custom/native_core/account_data_http.rs"]\n'
+                    'pub(crate) mod md_account_data_http;\n\n' + anchor)
+    ffi = "src/flutter_ffi.rs"
+    anchor = f'    #[cfg({desktop})]\n    if let Some(id) = _key.strip_prefix("md-native-profile:")'
+    overlay.literal(ffi, "Submit native account data work on macOS and Windows", anchor,
+                    f'''    #[cfg({desktop})]
+    if let Some(id) = _key.strip_prefix("md-native-account-data:").and_then(|id| id.parse().ok()) {{
+        crate::native_core::account_data::submit(id, &_value);
+        return;
+    }}
+''' + anchor)
+    anchor = '    SyncReturn(main_get_common(key))\n'
+    overlay.literal(ffi, "Advertise the native account data service", anchor,
+                    f'''    #[cfg({desktop})]
+    if key == "md-native-account-data-available" {{
+        return SyncReturn("Y".to_owned());
+    }}
+''' + anchor)
+    anchor = '\n[target.\'cfg(not(target_os = "linux"))\'.dependencies]\n'
+    overlay.literal("Cargo.toml", "Decode gzip from the rendezvous proxy", anchor,
+                    'flate2 = "1"\n' + anchor)
+    anchor = ' "flutter_rust_bridge",\n "fon",\n'
+    overlay.literal("Cargo.lock", "Record the existing gzip dependency for RustDesk", anchor,
+                    ' "flate2",\n' + anchor)
+    for record, field in (("Ab", "ab_entries"), ("Group", "users")):
+        anchor = f"pub struct {record} {{\n"
+        overlay.literal(CONFIG, f"Read the optional API scope on native {field} caches", anchor,
+                        anchor + '    #[serde(default, skip_serializing)]\n'
+                        '    pub md_native_scope: String,\n')
+
+
+def patch_native_ab_writes(overlay):
+    ab = "flutter/lib/models/ab_model.dart"
+    overlay.asset("flutter/lib/models/ab_model_native_writes.dart",
+                  (ROOT / "custom/native_core/ab_model_native_writes.dart").read_bytes())
+    anchor = "part 'ab_model_native.dart';\n"
+    overlay.literal(ab, "Include native address book edits", anchor,
+                    anchor + "part 'ab_model_native_writes.dart';\n")
+    anchor = "  LegacyAb();\n"
+    overlay.literal(ab, "Keep a legacy edit's draft private until readback", anchor,
+                    anchor + "  LegacyAb? _nativeDraftOf;\n")
+
+    def before(anchor, addition):
+        overlay.literal(ab, "Submit address book edits through Rust", anchor, addition + anchor)
+
+    anchor = '    debugPrint("pushAb: toastIfFail:$toastIfFail, toastIfSucc:$toastIfSucc");'
+    before(anchor, '''    if (MdNativeAccountData.enabled) {
+      return _pushNativeLegacy(toastIfFail, toastIfSucc);
+    }
+''')
+    legacy_edits = [
+        ("bool full = false;", "draft.addPeers(ps)", "_nativeAbWriteFailed"),
+        ("peers.map((e) {\n      if (ids.contains(e.id)) {",
+         "draft.changeTagForPeers(ids, tags)", "false"),
+        ("final it = peers.where((element) => element.id == id);\n    if (it.isEmpty) {",
+         "draft.changeAlias(id: id, alias: alias)", "false"),
+        ("bool peerSyncEqual(Peer a, Peer b) {", "draft.syncFromRecent(recents)", "null"),
+        ("bool changed = false;\n    final it = peers.where((element) => element.id == id);",
+         "draft.changePersonalHashPassword(id, hash)", "false"),
+        ("peers.removeWhere((e) => ids.contains(e.id));", "draft.deletePeers(ids)", "false"),
+        ("for (var e in tagList) {\n      if (!tagContainBy(e)) {",
+         "draft.addTags(tagList, tagColorMap)", "false"),
+        ("tags.value = tags.map((e) {",
+         "draft.renameTag(oldTag, newTag)", "false"),
+        ("if (tags.contains(tag)) {\n      tagColors[tag] = color.value;",
+         "draft.setTagColor(tag, color)", "false"),
+        ("gFFI.abModel.selectedTags.remove(tag);", "draft.deleteTag(tag)", "false"),
+    ]
+    for body, edit, stale in legacy_edits:
+        if stale == "null":
+            branch = f"      await _editNativeLegacy<void>((draft) => {edit}, null);\n      return;\n"
+        else:
+            branch = f"      return _editNativeLegacy((draft) => {edit}, {stale});\n"
+        before("    " + body,
+               "    if (MdNativeAccountData.enabled && _nativeDraftOf == null) {\n"
+               + branch + "    }\n")
+
+    shared_edits = [
+        ("Future<String?> addPeers(List<Map<String, dynamic>> ps) async {",
+         "      return _addNativeSharedPeers(ps);", "peer/add"),
+        ("Future<bool> changeTagForPeers(List<String> ids, List<dynamic> tags) async {",
+         """      return _nativeSharedResult('updatePeer',
+          () => [for (final id in ids) {'id': id, 'tags': tags}]);""", "peer/update"),
+        ("Future<bool> changeAlias({required String id, required String alias}) async {",
+         "      return _nativeSharedResult('updatePeer', () => [{'id': id, 'alias': alias}]);",
+         "peer/update"),
+        ("Future<bool> changeNote({required String id, required String note}) async {",
+         "      return _nativeSharedResult('updatePeer', () => [{'id': id, 'note': note}]);",
+         "peer/update"),
+        ("Future<bool> _setPassword(Object bodyContent) async {",
+         "      return _nativeSharedResult('updatePeer', () => [bodyContent], bump: false);", "peer/update"),
+        ("Future<bool> deletePeers(List<String> ids) async {",
+         "      return _nativeSharedResult('deletePeers', () => [ids]);", "peer"),
+        ("Future<bool> addTags(\n      List<String> tagList, Map<String, int> tagColorMap) async {",
+         """      return _nativeSharedResult('addTag', () => [
+        for (final tag in tagList) {
+          'name': tag,
+          'color': tagColorMap[tag] ??
+              str2color2(tag, existing: tagColors.values.toList()).value,
+        },
+      ]);""", "tag/add"),
+        ("Future<bool> setTagColor(String tag, Color color) async {",
+         "      return _nativeSharedResult('updateTag', () => [{'name': tag, 'color': color.value}]);",
+         "tag/update"),
+        ("Future<bool> deleteTag(String tag) async {",
+         "      return _nativeSharedResult('deleteTags', () => [[tag]]);", "tag"),
+    ]
+    for declaration, branch, route in shared_edits:
+        api = f'"${{await bind.mainGetApiServer()}}/api/ab/{route}/${{profile.guid}}";'
+        tail = ("    try {\n      final api = " + api if route == "tag"
+                else "    try {\n      final api =\n          " + api)
+        anchor = f"  {declaration}\n{tail}"
+        overlay.literal(ab, "Submit shared or personal book edits through Rust", anchor,
+                        f"  {declaration}\n    if (MdNativeAccountData.enabled) {{\n"
+                        f"{branch}\n    }}\n{tail}")
+    anchor = ('    try {\n      final api =\n'
+              '          "${await bind.mainGetApiServer()}/api/ab/tag/rename/${profile.guid}";')
+    before(anchor, """    if (MdNativeAccountData.enabled) {
+      return _nativeSharedResult('renameTag', () => [{'old': oldTag, 'new': newTag}]);
+    }
+""")
+    anchor = "    bool uiUpdate = false;\n    bool saveCache = false;"
+    before(anchor, """    if (MdNativeAccountData.enabled) {
+      await _syncNativeShared(recents);
+      return;
+    }
+""")
+    for call in ("await personalAb.pullAb(quiet: true);", "await ab.pullAb(quiet: true);"):
+        # The awaited command result already contains readback on the native path.
+        anchor = ("      ret = await personalAb.changePersonalHashPassword(id, hash);\n      "
+                  if call.startswith("await personalAb") else
+                  "    final ret = await ab.changeSharedPassword(id, password);\n    ")
+        overlay.literal(ab, "Keep one readback after password edits", anchor + call,
+                        anchor + "if (!MdNativeAccountData.enabled) " + call)
+
+    anchor = "      final recents = await getRecentPeers();\n"
+    overlay.literal(ab, "Bind recent-session sync to the book active before loading peers", anchor,
+                    "      final nativeBook = MdNativeAccountData.enabled ? current : null;\n"
+                    + anchor + "      if (nativeBook != null &&\n"
+                    "          (!identical(nativeBook, current) || !nativeBook._nativeBookCurrent)) return;\n")
+    for declaration, operation, stale in (
+        ("Future<bool> renameTag(String oldTag, String newTag) async {",
+         "final ret = await current.renameTag(oldTag, newTag);", "false"),
+        ("Future<bool> deletePeers(List<String> ids) async {",
+         "final ret = await current.deletePeers(ids);", "false"),
+    ):
+        anchor = f"  {declaration}\n    {operation}"
+        overlay.literal(ab, "Recheck the selected book before applying selection changes", anchor,
+                        f"  {declaration}\n"
+                        "    final nativeBook = MdNativeAccountData.enabled ? current : null;\n"
+                        f"    {operation}\n    if (nativeBook != null &&\n"
+                        "        (!identical(nativeBook, current) || !nativeBook._nativeBookCurrent))"
+                        f" return {stale};")
+
+
+def patch_native_directory(overlay):
+    core = ROOT / "custom/native_core"
+    for dest in ("models/group_model_native.dart", "mydesk/account_devices_native.dart"):
+        overlay.asset(f"flutter/lib/{dest}", (core / Path(dest).name).read_bytes())
+    group = "flutter/lib/models/group_model.dart"
+    anchor = "import 'package:flutter/widgets.dart';\n"
+    overlay.literal(group, "Support queued group cache writes", anchor,
+                    "import 'dart:async';\n" + anchor)
+    anchor = "import '../utils/http_service.dart' as http;\n"
+    overlay.literal(group, "Load the native directory producer", anchor,
+                    "import '../mydesk/account/native_account_data.dart';\n"
+                    + anchor + "\npart 'group_model_native.dart';\n")
+    anchor = "  var _statusCode = 200;\n"
+    overlay.literal(group, "Scope native group pulls", anchor,
+                    anchor + "  String _nativeGroupScope = '';\n"
+                    "  bool _nativeGroupPulling = false;\n")
+    anchor = "    if (gFFI.userModel.networkError.isNotEmpty) return;\n"
+    overlay.literal(group, "Read device groups, users and peers through Rust", anchor,
+                    anchor + '''    if (MdNativeAccountData.enabled) {
+      await _pullNativeGroup(force, quiet);
+      return;
+    }
+''')
+    anchor = "      _cacheLoadOnceFlag = true;\n"
+    overlay.literal(group, "Load the token-matched group cache through Rust", anchor,
+                    anchor + '''      if (MdNativeAccountData.enabled) {
+        await _loadNativeGroupCache();
+        return;
+      }
+''')
+    anchor = '      final map = (<String, dynamic>{\n'
+    overlay.literal(group, "Save the same group cache fields through Rust", anchor,
+                    '''      if (MdNativeAccountData.enabled) {
+        final scope = _nativeGroupScope;
+        if (MdNativeAccountData.isCurrent(scope)) {
+          unawaited(MdNativeAccountData.request('saveGroupCache', scope, {
+            "device_groups": deviceGroups.map((e) => e.toGroupCacheJson()).toList(),
+            "users": users.map((e) => e.toGroupCacheJson()).toList(),
+            "peers": peers.map((e) => e.toGroupCacheJson()).toList(),
+          }));
+        }
+        return;
+      }
+''' + anchor)
+    anchor = "  reset() async {\n"
+    overlay.literal(group, "Invalidate native group work on reset", anchor,
+                    anchor + '''    if (MdNativeAccountData.enabled) {
+      _nativeGroupScope = '';
+      _nativeGroupPulling = false;
+      groupLoading.value = false;
+      _statusCode = 200;
+    }
+''')
+    for line in ("debugPrint('group save:$e');", 'debugPrint("load group cache: $e");'):
+        overlay.literal(group, "Keep group cache data out of logs", line,
+                        "if (!MdNativeAccountData.enabled) " + line)
+
+    ab = "flutter/lib/models/ab_model.dart"
+    anchor = "  BaseAb get current => addressbooks[_currentName.value] ?? _dummyAb;\n"
+    overlay.literal(ab, "Hide books from an obsolete account or API", anchor,
+                    "  BaseAb get current => MdNativeAccountData.enabled &&\n"
+                    "      !MdNativeAccountData.isCurrent(_nativeAbScope)\n"
+                    "      ? _dummyAb\n"
+                    "      : addressbooks[_currentName.value] ?? _dummyAb;\n")
+
+    devices = "flutter/lib/mydesk/devices.dart"
+    anchor = "import 'account_devices.dart';\n"
+    overlay.literal(devices, "Use the scoped owned-device reader", anchor,
+                    anchor + "import 'account/native_account_data.dart';\n")
+    anchor = "  Map<String, Peer> _accountPeers = {};\n"
+    overlay.literal(devices, "Scope the live owned-device list", anchor,
+                    anchor + "  String _nativeAccountScope = '';\n")
+    anchor = "    final headers = getHttpHeaders();\n    bool isCurrentSession() =>\n"
+    overlay.literal(devices, "Bind the device request before resolving its API", anchor,
+                    '''    final nativeScope = MdNativeAccountData.enabled
+        ? MdNativeAccountData.scope : null;
+''' + anchor)
+    anchor = "        username == gFFI.userModel.userName.value &&\n"
+    overlay.literal(devices, "Discard owned-device results from an obsolete API or account", anchor,
+                    anchor + "        (nativeScope == null || MdNativeAccountData.isCurrent(nativeScope)) &&\n")
+    anchor = "          apiServer: server, username: username, headers: headers);\n"
+    overlay.literal(devices, "Send the original device request scope", anchor,
+                    "          apiServer: server, username: username, headers: headers,\n"
+                    "          nativeScope: nativeScope);\n")
+    anchor = "      if (!isCurrentSession()) return;\n"
+    overlay.literal(devices, "Keep presence scoped to the account that supplied it", anchor,
+                    anchor + '''      final scopeChanged = nativeScope != null && nativeScope != _nativeAccountScope;
+      if (scopeChanged) {
+        _nativeAccountScope = nativeScope;
+        _accountPeers = {};
+      }
+''')
+    anchor = "      if (peers.length == _accountPeers.length &&\n"
+    overlay.literal(devices, "Publish readiness for an empty signed-in directory", anchor,
+                    "      if (!scopeChanged && peers.length == _accountPeers.length &&\n")
+    anchor = "  Peer? accountPeer(String id) => _accountPeers[id];\n"
+    overlay.literal(devices, "Hide owned peers outside their API and account", anchor,
+                    '''  Peer? accountPeer(String id) => _liveAccountPeers[id];
+
+  Map<String, Peer> get _liveAccountPeers =>
+      !MdNativeAccountData.enabled || MdNativeAccountData.isCurrent(_nativeAccountScope)
+          ? _accountPeers : const {};
+
+  String? get nativeSignedInScope => gFFI.userModel.isLogin &&
+      MdNativeAccountData.enabled && MdNativeAccountData.isCurrent(_nativeAccountScope)
+      ? _nativeAccountScope : null;
+
+  Iterable<Peer> get nativeAddressBook =>
+      gFFI.abModel.currentAbPeers.map(_withAlias);
+
+  Iterable<Peer> get nativeOwnedDevices => _liveAccountPeers.values.map(_withAlias);
+''')
+    for reader in ("_accountPeers.values.where((peer)", "addAll(_accountPeers.values);"):
+        overlay.literal(devices, "Feed only current owned peers to the Dart fallback", reader,
+                        reader.replace("_accountPeers", "_liveAccountPeers"))
+
+    account = "flutter/lib/mydesk/account_devices.dart"
+    anchor = "import 'package:flutter_hbb/utils/http_service.dart' as http;\n"
+    overlay.literal(account, "Load the native owned-device producer", anchor,
+                    anchor + "import 'account/native_account_data.dart';\n\n"
+                    "part 'account_devices_native.dart';\n")
+    anchor = "  required Map<String, String> headers,\n}) async {\n"
+    overlay.literal(account, "Fetch owned devices through Rust on both native hosts", anchor,
+                    '''  required Map<String, String> headers,
+  String? nativeScope,
+}) async {
+  if (nativeScope != null) return _fetchNativeAccountDevices(nativeScope, username);
+''')
 
 
 def patch_wallpaper(overlay):
@@ -13326,9 +13689,12 @@ def patch_account_event_ab(overlay):
         imp + "import '../mydesk/sync/account_events.dart' show mdAccountEventsBump; // MYDESK_UI\n",
     )
     head = "  Future<void> pullNonLegacyAfterChange({String? name}) async {\n"
+    legacy = head + "    mdAccountEventsBump('ab'); // MYDESK_UI\n"
     overlay.literal(
         model, "MyDesk report address book changes", head,
-        head + "    mdAccountEventsBump('ab'); // MYDESK_UI\n",
+        head + "    if (MdNativeAccountData.enabled) return;\n"
+        "    mdAccountEventsBump('ab'); // MYDESK_UI\n",
+        previous=legacy,
     )
     toast = "    if (ret && toastIfSucc) {\n"
     overlay.literal(
@@ -13582,6 +13948,9 @@ def main():
             patch_native_core_general(overlay)
             patch_live_native_profile(overlay)
             patch_native_core_sync_commands(overlay)
+            patch_native_account_data(overlay)
+            patch_native_ab_writes(overlay)
+            patch_native_directory(overlay)
             patch_windows_ui_font(overlay)
             patch_windows_native(overlay, brand)
             patch_fallback_settings(overlay)

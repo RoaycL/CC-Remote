@@ -2,12 +2,17 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 mod account;
+pub(crate) mod account_data;
+mod address_book;
+mod address_book_write;
 mod all_devices;
 mod assist_page;
 mod devices;
+mod directory;
 mod favorites;
 mod ffi;
 pub(crate) mod general;
+mod peer_rows;
 pub(crate) mod profile;
 
 #[derive(Debug, PartialEq, Eq)]

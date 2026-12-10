@@ -12,8 +12,11 @@ typedef _MdNativeDevicesContext = ({
   String selfId,
   String? selected,
   bool open,
+  String? accountScope,
+  List<_MdNativeCorePeer> addressBook,
   List<_MdNativeCorePeer> favorites,
   List<_MdNativeCorePeer> recent,
+  List<_MdNativeCorePeer> account,
 });
 
 class _MdNativeCoreDevices {
@@ -28,8 +31,11 @@ class _MdNativeCoreDevices {
         current.selfId == next.selfId &&
         current.selected == next.selected &&
         current.open == next.open &&
+        current.accountScope == next.accountScope &&
+        listEquals(current.addressBook, next.addressBook) &&
         listEquals(current.favorites, next.favorites) &&
-        listEquals(current.recent, next.recent);
+        listEquals(current.recent, next.recent) &&
+        listEquals(current.account, next.account);
   }
 
   void track(_MdNativeDevicesContext? next) {
@@ -68,6 +74,11 @@ class _MdNativeCoreDevices {
           'selfId': context.selfId,
           'selected': context.selected,
           'open': context.open,
+          if (context.accountScope != null) ...{
+            'signedIn': true,
+            'addressBook': context.addressBook.map(peer).toList(),
+            'account': context.account.map(peer).toList(),
+          },
           'favorites': context.favorites.map(peer).toList(),
           'recent': context.recent.map(peer).toList(),
         },
@@ -81,8 +92,10 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
       MdHomeShell._nativeCoreOptIn == true && !gFFI.userModel.isLogin;
 
   _MdNativeDevicesContext? _liveNativeDevices(_MdNativeCoreContext? assist) {
-    if (assist == null || gFFI.userModel.isLogin) return null;
+    if (assist == null) return null;
     final devices = MdDevices.instance;
+    final scope = devices.nativeSignedInScope;
+    if (gFFI.userModel.isLogin && scope == null) return null;
     final selfId = devices.selfId;
     final sessions = MdRemoteSessions.instance;
     final badges = <String, int>{};
@@ -92,7 +105,7 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
       alias: p.alias,
       hostname: p.hostname,
       platform: p.platform,
-      online: mdPeerOnline(p),
+      online: scope == null ? mdPeerOnline(p) : p.online,
       badge: badges.putIfAbsent(p.id, () => sessions.countOf(p.id)),
     );
     final nav = shellNav;
@@ -106,8 +119,23 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
         _ => null,
       },
       open: _open['devices']!,
-      favorites: devices.favorites.where(isRemotePeer).map(peer).toList(),
-      recent: devices.recent.where(isRemotePeer).map(peer).toList(),
+      accountScope: scope,
+      addressBook: scope == null
+          ? const []
+          : devices.nativeAddressBook.map(peer).toList(),
+      favorites:
+          (scope == null
+                  ? devices.favorites.where(isRemotePeer)
+                  : devices.favorites)
+              .map(peer)
+              .toList(),
+      recent:
+          (scope == null ? devices.recent.where(isRemotePeer) : devices.recent)
+              .map(peer)
+              .toList(),
+      account: scope == null
+          ? const []
+          : devices.nativeOwnedDevices.map(peer).toList(),
     );
   }
 

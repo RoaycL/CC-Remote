@@ -79,15 +79,15 @@ impl Reply {
     }
 }
 
-struct Scope {
-    api: String,
-    token: String,
+pub(super) struct Scope {
+    pub(super) api: String,
+    pub(super) token: String,
     cache: String,
-    name: String,
+    pub(super) name: String,
 }
 
 impl Scope {
-    fn read() -> Option<Self> {
+    pub(super) fn read() -> Option<Self> {
         if config::is_disable_account() {
             return None;
         }
@@ -109,7 +109,7 @@ impl Scope {
         })
     }
 
-    fn stamp(&self) -> String {
+    pub(super) fn stamp(&self) -> String {
         let mut digest = Sha256::new();
         for part in [&self.api, &self.token, &self.name] {
             digest.update(part.len().to_le_bytes());
@@ -118,13 +118,17 @@ impl Scope {
         format!("{:x}", digest.finalize())
     }
 
-    fn is_current(&self, match_cache: bool) -> bool {
+    pub(super) fn is_current(&self, match_cache: bool) -> bool {
         Self::read().is_some_and(|current| {
             current.api == self.api
                 && current.token == self.token
                 && current.name == self.name
                 && (!match_cache || current.cache == self.cache)
         })
+    }
+
+    pub(super) async fn expire(&mut self) -> bool {
+        self.store(None).await.is_ok()
     }
 
     async fn store(&mut self, profile: Option<Profile>) -> Result<(), Outcome> {
