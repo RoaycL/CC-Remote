@@ -624,7 +624,9 @@ final class MdShellController: NSViewController {
             (page as? MdSwiftPage)?.state.allDevicesActions = allDevicesActions(state, swiftUI: true)
         }
         if nativeCore != nil, kind == "favorites", #available(macOS 11, *) {
-            (page as? MdSwiftPage)?.state.favoritesActions = favoritesActions(state)
+            (page as? MdSwiftPage)?.state.favoritesActions = (state["nativeCoreRevision"] as? Int).map {
+                ($0, favoritesActions($0))
+            }
         }
         page?.update(state)
         pageHost.isHidden = false
@@ -654,16 +656,23 @@ final class MdShellController: NSViewController {
         })
     }
 
-    fileprivate func favoritesActions(_ state: [String: Any])
-        -> (revision: Int, send: (String, Any?) -> Void)? {
-        guard nativeCore != nil, let revision = state["nativeCoreRevision"] as? Int else { return nil }
-        return (revision, { [weak self] id, value in
+    fileprivate func favoritesActions(_ revision: Int) -> (String, Any?) -> Void {
+        { [weak self] id, value in
             guard let self = self, self.canNavigateNativeCore else { return }
             self.nativeCore?.activateFavorites(id, value: value, revision: revision) { [weak self] action, event in
                 guard let self = self, self.canNavigateNativeCore else { return }
                 self.send("nativeCoreFavoritesAction", action, event)
             }
-        })
+        }
+    }
+
+    fileprivate func sendDartFavorites(from source: MdNativePage, _ id: String, _ value: Any?) {
+        if let nativeCore = nativeCore {
+            guard page === source, canNavigateNativeCore, nativeCore.acceptsDartFavorites else { return }
+            send("nativeCoreFavoritesFallback", id, value)
+        } else {
+            send("page", id, value)
+        }
     }
 
     fileprivate func send(_ type: String, _ id: String? = nil, _ value: Any? = nil) {
@@ -675,8 +684,6 @@ final class MdShellController: NSViewController {
                nativeCore.activateDevices(id, allowed: canNavigateNativeCore) { return }
             if type == "page", page?.kind == "allDevices", nativeCore.ownsAllDevices,
                ["tip", "group", "open", "info", "connect", "menu"].contains(id) { return }
-            if type == "page", page?.kind == "favorites", nativeCore.ownsFavorites,
-               ["add", "open", "connect", "menu"].contains(id) { return }
         }
         var args: [String: Any] = ["type": type]
         if let id = id { args["id"] = id }
@@ -2843,8 +2850,12 @@ private final class MdFavoritesPage: MdScrollPage {
     private typealias Actions = (String, Any?) -> Void
     override var kind: String { "favorites" }
 
+    override func send(_ id: String, _ value: Any? = nil) {
+        shell?.sendDartFavorites(from: self, id, value)
+    }
+
     override func build(_ state: [String: Any], width: CGFloat) -> CGFloat {
-        let native = shell?.favoritesActions(state)?.send
+        let native = (state["nativeCoreRevision"] as? Int).flatMap { shell?.favoritesActions($0) }
         let left: CGFloat = 40, listWidth = min(1080, width - 80)
         let add = MdGreyButton(state["add"] as? String ?? "", height: 24)
         add.frame.origin = NSPoint(x: left + listWidth - add.frame.width, y: 15)
@@ -2897,12 +2908,18 @@ private final class MdFavoritesPage: MdScrollPage {
         let more = MdIconButton(symbol: "ellipsis", size: 14, tint: MdShellStyle.textMuted)
         more.layer?.cornerRadius = 4
         more.frame = NSRect(x: width - 14 - 24, y: 17, width: 24, height: 22)
-        more.onClick = { [weak self, weak more] in
-            guard let self = self, let more = more,
-                  let choice = MdNativeMenu.popUp(menu, below: more, alignLeft: false) else { return }
-            let value: [String: Any] = ["peer": id, "choice": choice]
-            if let native = native { native("menu", value) }
-            else { self.send("menu", value) }
+        if let native = native {
+            more.onClick = { [weak more] in
+                guard let more = more,
+                      let choice = MdNativeMenu.popUp(menu, below: more, alignLeft: false) else { return }
+                native("menu", ["peer": id, "choice": choice])
+            }
+        } else {
+            more.onClick = { [weak self, weak more] in
+                guard let self = self, let more = more,
+                      let choice = MdNativeMenu.popUp(menu, below: more, alignLeft: false) else { return }
+                self.send("menu", ["peer": id, "choice": choice])
+            }
         }
         card.addSubview(more)
         let button = MdGreyButton(connect, height: 22)

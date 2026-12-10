@@ -5586,6 +5586,12 @@ def patch_macos_native_favorites(overlay):
     overlay.literal(home, "dispatch validated Favorites actions", anchor,
                     "      case 'nativeCoreFavoritesAction':\n"
                     "        await _onNativeFavoritesAction(id, value);\n" + anchor)
+    anchor = "      case 'page' when mdHomePage(shellNav).page == MdNav.favorites:\n"
+    overlay.literal(home, "keep Dart Favorites actions on their originating page", anchor,
+                    "      case 'nativeCoreFavoritesFallback'\n"
+                    "          when _nativeCoreOptIn == true &&\n"
+                    "              _liveNativeCoreContext() != null &&\n"
+                    "              shellNav.nav == MdNav.favorites:\n" + anchor)
 
 
 def patch_wallpaper(overlay):

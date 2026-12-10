@@ -311,7 +311,7 @@ private extension MdNativeCore {
         guard revision != allDevicesRevision else { return }
         allDevicesRevision = revision
         allDevicesSnapshot = nil
-        connection.sendPageContext("all_devices_context", payload: payload, revision: revision) { [weak self, weak connection] payload in
+        connection.sendAllDevicesContext(payload, revision: revision) { [weak self, weak connection] payload in
             guard let self = self, let connection = connection, self.connection === connection,
                   self.allDevicesRevision == revision,
                   (self.raw?["page"] as? [String: Any])?["kind"] as? String == "allDevices" else { return }
@@ -417,7 +417,7 @@ private extension MdNativeCore {
         guard revision != favoritesRevision else { return }
         favoritesRevision = revision
         favoritesSnapshot = nil
-        connection.sendPageContext("favorites_context", payload: payload, revision: revision) { [weak self, weak connection] payload in
+        connection.sendFavoritesContext(payload, revision: revision) { [weak self, weak connection] payload in
             guard let self = self, let connection = connection, self.connection === connection,
                   self.favoritesRevision == revision,
                   (self.raw?["page"] as? [String: Any])?["kind"] as? String == "favorites" else { return }
@@ -464,6 +464,12 @@ private extension MdNativeCore {
 }
 
 extension MdNativeCore {
+    var acceptsDartFavorites: Bool {
+        guard !ownsFavorites, let raw = raw, raw["on"] as? Bool == true,
+              raw["blocked"] as? Bool == false, raw["full"] == nil else { return false }
+        return (raw["page"] as? [String: Any])?["kind"] as? String == "favorites"
+    }
+
     func activateFavorites(_ id: String, value: Any?, revision: Int,
                            dispatch: @escaping @MainActor @Sendable (String, [String: Any]) -> Void) {
         let follow = id == "followConnect"
@@ -589,12 +595,37 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         }, receive: receive)
     }
 
-    func sendPageContext(_ op: String, payload: [String: Any], revision: Int,
-                         receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
+    func sendAllDevicesContext(_ payload: [String: Any], revision: Int,
+                               receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
         let payload = Payload(values: payload)
         Self.queue.async {
             let reply = self.request({
-                let request: [String: Any] = ["op": op, "revision": revision,
+                let request: [String: Any] = ["op": "all_devices_context", "revision": revision,
+                                              "payload": payload.values]
+                guard JSONSerialization.isValidJSONObject(request),
+                      let input = try? JSONSerialization.data(withJSONObject: request),
+                      input.count <= Self.maxPageInputLength else { return nil }
+                return input
+            }, replyLimit: Self.maxPageReplyLength)
+            let result: Payload?
+            if let reply = reply,
+               let message = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any],
+               message["op"] as? String == "snapshot", message["revision"] as? Int == revision,
+               let payload = message["payload"] as? [String: Any] {
+                result = Payload(values: payload)
+            } else {
+                result = nil
+            }
+            DispatchQueue.main.async { receive(result?.values) }
+        }
+    }
+
+    func sendFavoritesContext(_ payload: [String: Any], revision: Int,
+                              receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
+        let payload = Payload(values: payload)
+        Self.queue.async {
+            let reply = self.request({
+                let request: [String: Any] = ["op": "favorites_context", "revision": revision,
                                               "payload": payload.values]
                 guard JSONSerialization.isValidJSONObject(request),
                       let input = try? JSONSerialization.data(withJSONObject: request),
