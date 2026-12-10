@@ -5374,6 +5374,7 @@ def patch_macos_native(overlay):
                     "        self.contentViewController = MdShellController.wrap(flutterViewController) // MYDESK_UI\n",
                     previous="        self.contentViewController = MdShellController.wrap(flutterViewController) // MYDESK_UI\n")
     patch_macos_native_devices(overlay)
+    patch_macos_native_all_devices(overlay)
     main = "flutter/lib/main.dart"
     # The main window's app (class App), not _runApp's sub-window apps.
     overlay.literal(main, "MyDesk native shell route observer",
@@ -5492,7 +5493,8 @@ def patch_macos_native_devices(overlay):
                   f"{begin}\n{helpers}{end}\n", begin, end)
     anchor = "import 'package:flutter/material.dart';\n"
     overlay.literal(home, "native Devices context equality", anchor,
-                    "import 'package:flutter/foundation.dart' show listEquals;\n" + anchor)
+                    "import 'package:flutter/foundation.dart' show listEquals, mapEquals;\n" + anchor,
+                    previous="import 'package:flutter/foundation.dart' show listEquals;\n" + anchor)
     anchor = "  _MdNativeCoreContext? _nativeCoreContext;\n"
     overlay.literal(home, "native Devices context tracker", anchor,
                     anchor + "  late final _nativeCoreDevices = _MdNativeCoreDevices();\n")
@@ -5523,6 +5525,39 @@ def patch_macos_native_devices(overlay):
                       "              _acceptNativeCoreDevicesEvent(value, requiresOpen: false):\n")
     overlay.literal(home, "dispatch validated Devices toggle", anchor,
                     anchor + devices_toggle, previous=devices_toggle + anchor)
+
+
+def patch_macos_native_all_devices(overlay):
+    home = "flutter/lib/mydesk/home_shell.dart"
+    begin, end = "// MYDESK_NATIVE_ALL_DEVICES_BEGIN", "// MYDESK_NATIVE_ALL_DEVICES_END"
+    helpers = (ROOT / "custom/native_core/home_shell_native_all_devices.dart").read_text()
+    overlay.block(home, "native All Devices context helpers",
+                  "mixin MdHomeShell<T extends StatefulWidget> on State<T> {",
+                  f"{begin}\n{helpers}{end}\n", begin, end)
+    anchor = "import 'devices/device_groups.dart' show MdDevicePrefs;\n"
+    overlay.literal(home, "native All Devices group preferences", anchor,
+                    "import 'devices/device_groups.dart' show MdDevicePrefs, isThisDevice;\n")
+    anchor = "import 'devices/device_actions.dart' show MdDeviceActions, mdPeerOnline;\n"
+    overlay.literal(home, "native All Devices menu capabilities", anchor,
+                    "import 'devices/device_actions.dart' show MdDeviceActions, MdTool, mdPeerOnline;\n"
+                    "import 'remote/auto_unlock.dart' show mdHasSavedOsPassword;\n"
+                    "import 'remote/auto_unlock_ui.dart' show mdOsPasswordSupported;\n"
+                    "import 'widgets/device_sheets.dart' show mdToolVisible;\n")
+    anchor = "  late final _nativeCoreDevices = _MdNativeCoreDevices();\n"
+    overlay.literal(home, "native All Devices context tracker", anchor,
+                    anchor + "  late final _nativeCoreAllDevices = _MdNativeCoreAllDevices();\n")
+    anchor = "    _nativeCoreDevices.track(_liveNativeDevices(context));\n"
+    overlay.literal(home, "track All Devices eligibility", anchor,
+                    anchor + "    _nativeCoreAllDevices.trackRoute(\n"
+                    "        context == null || gFFI.userModel.isLogin ? null : shellNav.nav);\n")
+    anchor = "      if (native) 'page': _page(current.page, peer),\n"
+    overlay.literal(home, "report signed-out All Devices inputs", anchor,
+                    anchor + "      if (nativeCore != null && native)\n"
+                    "        ..._nativeAllDevicesReport(current.page),\n")
+    anchor = "      case 'page' when id == 'reloadLocal' && MdShell.swiftUIPages:\n"
+    overlay.literal(home, "dispatch validated All Devices actions", anchor,
+                    "      case 'nativeCoreAllDevicesAction':\n"
+                    "        _onNativeAllDevicesAction(id, value);\n" + anchor)
 
 
 def patch_wallpaper(overlay):

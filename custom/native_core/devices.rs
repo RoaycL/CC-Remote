@@ -102,7 +102,7 @@ impl Section {
     }
 }
 
-fn platform_symbol(platform: &str) -> &'static str {
+pub(super) fn platform_symbol(platform: &str) -> &'static str {
     // Dart uses simple lowercase, so dotted capital I becomes a single `i`.
     let platform: String = platform
         .chars()

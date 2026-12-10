@@ -1,4 +1,4 @@
-use super::{Controller, Status};
+use super::{Controller, Event, Status};
 use base::config::keys::OPTION_MD_NATIVE_CORE;
 use hbb_common::config::LocalConfig;
 use std::{
@@ -9,6 +9,8 @@ use std::{
 };
 
 const MAX_INPUT: usize = 16 * 1024;
+const MAX_PAGE_INPUT: usize = 256 * 1024;
+const MAX_PAGE_REPLY: usize = 1024 * 1024;
 type CallbackFn = unsafe extern "C" fn(u64, *const u8, usize, *mut c_void);
 
 #[derive(Clone, Copy)]
@@ -120,11 +122,15 @@ pub(super) unsafe fn start_with_option(
 #[no_mangle]
 pub unsafe extern "C" fn md_native_core_event(handle: u64, json: *const u8, len: usize) -> i32 {
     ffi_status(|| {
-        if handle == 0 || json.is_null() || len == 0 || len > MAX_INPUT {
+        if handle == 0 || json.is_null() || len == 0 || len > MAX_PAGE_INPUT {
             return Err(Status::Invalid);
         }
         let json = str::from_utf8(slice::from_raw_parts(json, len)).map_err(|_| Status::Invalid)?;
         let event = serde_json::from_str(json).map_err(|_| Status::Invalid)?;
+        let page_context = matches!(&event, Event::AllDevicesContext { .. });
+        if len > MAX_INPUT && !page_context {
+            return Err(Status::Invalid);
+        }
         let (callback, reply) = {
             let mut registry = REGISTRY.lock().map_err(|_| Status::Unavailable)?;
             let active = registry
@@ -136,6 +142,9 @@ pub unsafe extern "C" fn md_native_core_event(handle: u64, json: *const u8, len:
                 return Err(Status::Unavailable);
             }
             let reply = active.controller.event(event)?.to_string();
+            if page_context && reply.len() > MAX_PAGE_REPLY {
+                return Err(Status::Invalid);
+            }
             active.in_callback = true;
             (active.callback, reply)
         };

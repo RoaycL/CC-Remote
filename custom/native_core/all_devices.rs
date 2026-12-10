@@ -1,0 +1,454 @@
+use super::{devices::platform_symbol, Status};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Context {
+    self_id: String,
+    self_peer: Option<Peer>,
+    favorites: Vec<Peer>,
+    recent: Vec<Peer>,
+    #[serde(rename = "swiftUI")]
+    swift_ui: bool,
+    tip_dismissed: bool,
+    computer_open: bool,
+    mobile_open: bool,
+    labels: Labels,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Peer {
+    id: String,
+    alias: String,
+    hostname: String,
+    platform: String,
+    online: bool,
+    file_transfer: bool,
+    os_password_saved: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Labels {
+    computer: String,
+    mobile: String,
+    unnamed: String,
+    self_tag: String,
+    connect: String,
+    online: String,
+    offline: String,
+    tip_title: String,
+    tip_body: String,
+    close: String,
+    empty_title: String,
+    empty_hint: String,
+    file_transfer: String,
+    refresh: String,
+    rename: String,
+    info: String,
+    os_password: String,
+    os_password_saved: String,
+    favorite: String,
+    unfavorite: String,
+    copy: String,
+    delete: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "id",
+    content = "value",
+    rename_all = "lowercase",
+    deny_unknown_fields
+)]
+pub(super) enum Action {
+    Tip,
+    Group(String),
+    Open(String),
+    Info(String),
+    Connect(String),
+    Menu(String, String),
+}
+
+pub(super) struct Page(pub(super) Value);
+
+impl Context {
+    pub(super) fn project(&self) -> Page {
+        let mut seen = HashSet::new();
+        let mut peers: Vec<_> = self
+            .favorites
+            .iter()
+            .map(|peer| (peer, true))
+            .chain(self.recent.iter().map(|peer| (peer, false)))
+            .filter(|(peer, _)| !peer.id.is_empty() && seen.insert(peer.id.as_str()))
+            .collect();
+        if !self.self_id.is_empty() {
+            if let Some(i) = peers.iter().position(|(peer, _)| peer.id == self.self_id) {
+                peers[..=i].rotate_right(1);
+            } else if let Some(peer) = self.self_peer.as_ref().filter(|p| p.id == self.self_id) {
+                peers.insert(0, (peer, false));
+            }
+        }
+
+        let (mut computers, mut mobiles) = (Vec::new(), Vec::new());
+        for (peer, favorite) in peers {
+            let rows = if is_mobile(&peer.platform) {
+                &mut mobiles
+            } else {
+                &mut computers
+            };
+            rows.push(self.row(peer, favorite));
+        }
+        let labels = &self.labels;
+        let groups: Vec<_> = [
+            ("computer", &labels.computer, self.computer_open, computers),
+            ("mobile", &labels.mobile, self.mobile_open, mobiles),
+        ]
+        .into_iter()
+        .filter(|(_, _, _, rows)| !rows.is_empty())
+        .map(|(kind, label, open, rows)| {
+            json!({"id": kind, "label": label, "count": rows.len(), "open": open, "rows": rows})
+        })
+        .collect();
+        let mut page = json!({
+            "kind": "allDevices",
+            "empty": {"title": labels.empty_title, "hint": labels.empty_hint},
+            "groups": groups,
+        });
+        if !self.tip_dismissed {
+            page["tip"] =
+                json!({"title": labels.tip_title, "body": labels.tip_body, "close": labels.close});
+        }
+        if self.swift_ui {
+            page["swiftUI"] = json!({"connect": labels.connect, "online": labels.online, "offline": labels.offline});
+        }
+        Page(page)
+    }
+
+    fn row(&self, peer: &Peer, favorite: bool) -> Value {
+        let labels = &self.labels;
+        let is_self = peer.id == self.self_id;
+        let name = if !peer.alias.is_empty() {
+            &peer.alias
+        } else if !peer.hostname.is_empty() {
+            &peer.hostname
+        } else {
+            &labels.unnamed
+        };
+        let mut row = json!({
+            "id": peer.id, "name": name, "symbol": platform_symbol(&peer.platform), "self": is_self,
+            "online": true, "canConnect": !is_self && peer.online, "tooltip": labels.info,
+        });
+        if is_self {
+            row["tag"] = json!(labels.self_tag);
+        }
+        if self.swift_ui {
+            row["useLocalName"] = json!(!is_self);
+            let mut menu = json!({
+                "refresh": labels.refresh, "rename": labels.rename, "info": labels.info,
+                "fav": if favorite { &labels.unfavorite } else { &labels.favorite }, "copy": labels.copy,
+            });
+            if !is_self {
+                menu["delete"] = json!(labels.delete);
+                if peer.file_transfer {
+                    menu["fileTransfer"] = json!(labels.file_transfer);
+                }
+                if let Some(saved) = peer.os_password_saved {
+                    menu["os-password"] = json!(if saved {
+                        &labels.os_password_saved
+                    } else {
+                        &labels.os_password
+                    });
+                }
+            }
+            row["menu"] = menu;
+        }
+        row
+    }
+}
+
+impl Page {
+    pub(super) fn validate(&self, action: &Action) -> Result<(), Status> {
+        let groups = self.0["groups"].as_array().into_iter().flatten();
+        let visible_row = |id: &str| {
+            groups
+                .clone()
+                .filter(|group| group["open"] == true)
+                .flat_map(|group| group["rows"].as_array().into_iter().flatten())
+                .find(|row| row["id"] == id)
+        };
+        let allowed = match action {
+            Action::Tip => self.0.get("tip").is_some(),
+            Action::Group(kind) => groups.clone().any(|group| group["id"] == kind.as_str()),
+            Action::Open(id) => visible_row(id).is_some_and(|row| row["self"] == false),
+            Action::Info(id) => visible_row(id).is_some(),
+            Action::Connect(id) => visible_row(id).is_some_and(|row| row["canConnect"] == true),
+            Action::Menu(id, action) => visible_row(id).is_some_and(|row| {
+                row["menu"].get(action).is_some()
+                    && (action != "fileTransfer" || row["canConnect"] == true)
+            }),
+        };
+        allowed.then_some(()).ok_or(Status::Invalid)
+    }
+}
+
+fn is_mobile(platform: &str) -> bool {
+    // Match Dart's simple lowercase and the ASCII boundaries around "ios".
+    let platform: String = platform
+        .chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect();
+    platform.contains("android")
+        || platform.contains("iphone")
+        || platform.contains("ipad")
+        || platform
+            .split(|c: char| !c.is_ascii_lowercase())
+            .any(|word| word == "ios")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Controller, Event, Status};
+    use serde_json::{json, Value};
+
+    const TIP_BODY: &str = "Install CC Remote on your other devices and sign in with the same account, or add devices to Favorites, for quick remote control and file transfer.";
+    const EMPTY_HINT: &str = "No devices yet. Devices you've connected to, favorites and address book devices appear here.";
+
+    fn peer(id: &str, alias: &str, host: &str, platform: &str, online: bool) -> Value {
+        json!({"id": id, "alias": alias, "hostname": host, "platform": platform, "online": online,
+               "fileTransfer": id != "self", "osPasswordSaved": null})
+    }
+
+    fn fixture(swift_ui: bool) -> Value {
+        let mut favorite = peer("favorite", " Lab PC ", "Ignored", "Windows", false);
+        favorite["osPasswordSaved"] = json!(true);
+        let mut mac = peer("mac", "", "MacBook", "Mac OS", true);
+        mac["osPasswordSaved"] = json!(false);
+        mac["fileTransfer"] = json!(false);
+        json!({
+            "selfId": "self",
+            "selfPeer": peer("self", "", "Synthetic self", "Mac OS", true),
+            "favorites": [
+                peer("phone", "", "Pixel", "ANDROID", false),
+                peer("", "", "Missing ID", "Mac OS", true),
+                favorite,
+            ],
+            "recent": [
+                peer("favorite", "Recent copy", "", "Android", true),
+                mac,
+                peer("self", "Stored self", "", "Mac OS", true),
+                peer("bios", "", "", "BIOS", false),
+                peer("ios", "", "iPhone", "\u{0130}OS 17", true),
+                peer("ipad", "", "Tablet", "iPad", true),
+            ],
+            "swiftUI": swift_ui, "tipDismissed": false, "computerOpen": true, "mobileOpen": false,
+            "labels": {
+                "computer": "Computers", "mobile": "Phones & tablets", "unnamed": "Remote device",
+                "selfTag": "This device", "connect": "Connect", "online": "Online", "offline": "Offline",
+                "tipTitle": "Add your other devices", "tipBody": TIP_BODY, "close": "Close",
+                "emptyTitle": "No devices", "emptyHint": EMPTY_HINT,
+                "fileTransfer": "File transfer", "refresh": "Refresh", "rename": "Rename",
+                "info": "Device info", "osPassword": "Lock-screen password…",
+                "osPasswordSaved": "Lock-screen password (saved)", "favorite": "Favorites",
+                "unfavorite": "Remove from favorites", "copy": "Copy device ID", "delete": "Delete device",
+            },
+        })
+    }
+
+    fn event(op: &str, revision: u64, payload: Value) -> Event {
+        serde_json::from_value(json!({"op": op, "revision": revision, "payload": payload})).unwrap()
+    }
+
+    #[test]
+    fn swift_ui_projection_matches_dart_order_groups_and_menus() {
+        let result = Controller::default()
+            .event(event("all_devices_context", 7, fixture(true)))
+            .unwrap();
+        let page = &result["payload"];
+        assert_eq!(result["op"], "snapshot");
+        assert_eq!(result["revision"], 7);
+        assert_eq!(page["kind"], "allDevices");
+        assert_eq!(
+            page["tip"],
+            json!({
+                "title": "Add your other devices", "body": TIP_BODY, "close": "Close",
+            })
+        );
+        assert_eq!(
+            page["swiftUI"],
+            json!({"connect": "Connect", "online": "Online", "offline": "Offline"})
+        );
+        let groups = page["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        let rows = |index: usize| groups[index]["rows"].as_array().unwrap();
+        for (index, (id, label, open, count)) in [
+            ("computer", "Computers", true, 4),
+            ("mobile", "Phones & tablets", false, 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                groups[index],
+                json!({"id": id, "label": label, "open": open, "count": count, "rows": rows(index)})
+            );
+            assert_eq!(rows(index).len(), count);
+        }
+        let expected = [
+            (
+                "self",
+                "Stored self",
+                "apple.logo",
+                false,
+                false,
+                false,
+                None,
+            ),
+            (
+                "favorite",
+                " Lab PC ",
+                "square.grid.2x2.fill",
+                false,
+                true,
+                true,
+                Some("Lock-screen password (saved)"),
+            ),
+            (
+                "mac",
+                "MacBook",
+                "apple.logo",
+                true,
+                false,
+                false,
+                Some("Lock-screen password…"),
+            ),
+            ("bios", "Remote device", "iphone", false, false, true, None),
+            ("phone", "Pixel", "candybarphone", false, true, true, None),
+            ("ios", "iPhone", "iphone", true, false, true, None),
+            (
+                "ipad",
+                "Tablet",
+                "square.grid.2x2.fill",
+                true,
+                false,
+                true,
+                None,
+            ),
+        ];
+        for (row, (id, name, symbol, can_connect, favorite, file_transfer, password)) in
+            rows(0).iter().chain(rows(1)).zip(expected)
+        {
+            let is_self = id == "self";
+            let mut menu = json!({
+                "refresh": "Refresh", "rename": "Rename", "info": "Device info", "copy": "Copy device ID",
+                "fav": if favorite { "Remove from favorites" } else { "Favorites" },
+            });
+            if !is_self {
+                menu["delete"] = json!("Delete device");
+            }
+            if file_transfer {
+                menu["fileTransfer"] = json!("File transfer");
+            }
+            if let Some(password) = password {
+                menu["os-password"] = json!(password);
+            }
+            let mut expected = json!({
+                "id": id, "name": name, "symbol": symbol, "self": is_self, "online": true,
+                "canConnect": can_connect, "useLocalName": !is_self, "tooltip": "Device info", "menu": menu,
+            });
+            if is_self {
+                expected["tag"] = json!("This device");
+            }
+            assert_eq!(*row, expected);
+        }
+    }
+
+    #[test]
+    fn appkit_projection_matches_dart_empty_and_synthetic_self() {
+        let mut inputs = fixture(false);
+        inputs["selfId"] = json!("");
+        let self_peer = inputs["selfPeer"].take();
+        inputs["recent"] = json!([]);
+        inputs["favorites"] = json!([]);
+        inputs["tipDismissed"] = json!(true);
+        let mut controller = Controller::default();
+        let expected_empty = json!({"kind": "allDevices", "groups": [],
+                                    "empty": {"title": "No devices", "hint": EMPTY_HINT}});
+        let reply = controller
+            .event(event("all_devices_context", 1, inputs.clone()))
+            .unwrap();
+        assert_eq!(reply["payload"], expected_empty);
+
+        inputs["selfId"] = json!("self");
+        inputs["selfPeer"] = self_peer;
+        let reply = controller
+            .event(event("all_devices_context", 2, inputs))
+            .unwrap();
+        let mut expected_self = expected_empty;
+        expected_self["groups"] = json!([{
+            "id": "computer", "label": "Computers", "count": 1, "open": true,
+            "rows": [{"id": "self", "name": "Synthetic self", "symbol": "apple.logo", "self": true,
+                      "tag": "This device", "online": true, "canConnect": false, "tooltip": "Device info"}],
+        }]);
+        assert_eq!(reply["payload"], expected_self);
+    }
+
+    #[test]
+    fn actions_require_the_current_visible_control() {
+        let activate = |revision, action| event("all_devices_activate", revision, action);
+        let mut controller = Controller::default();
+        controller
+            .event(event("all_devices_context", 7, fixture(true)))
+            .unwrap();
+        for action in [
+            json!({"id": "tip"}),
+            json!({"id": "group", "value": "mobile"}),
+            json!({"id": "info", "value": "self"}),
+            json!({"id": "open", "value": "favorite"}),
+            json!({"id": "connect", "value": "mac"}),
+            json!({"id": "menu", "value": ["favorite", "rename"]}),
+            json!({"id": "menu", "value": ["favorite", "delete"]}),
+        ] {
+            assert_eq!(
+                controller.event(activate(7, action.clone())).unwrap(),
+                json!({"op": "page_action", "revision": 7, "payload": action}),
+            );
+        }
+        for action in [
+            json!({"id": "group", "value": "missing"}),
+            json!({"id": "open", "value": "self"}),
+            json!({"id": "info", "value": "ios"}),
+            json!({"id": "info", "value": "missing"}),
+            json!({"id": "connect", "value": "favorite"}),
+            json!({"id": "menu", "value": ["favorite", "fileTransfer"]}),
+            json!({"id": "menu", "value": ["mac", "fileTransfer"]}),
+            json!({"id": "menu", "value": ["self", "delete"]}),
+            json!({"id": "menu", "value": ["mac", "unknown"]}),
+        ] {
+            assert_eq!(controller.event(activate(7, action)), Err(Status::Invalid));
+        }
+        let mut appkit = fixture(false);
+        appkit["tipDismissed"] = json!(true);
+        controller
+            .event(event("all_devices_context", 8, appkit))
+            .unwrap();
+        assert_eq!(
+            controller.event(activate(7, json!({"id": "tip"}))),
+            Err(Status::Stale)
+        );
+        assert_eq!(
+            controller.event(activate(8, json!({"id": "tip"}))),
+            Err(Status::Invalid)
+        );
+        assert_eq!(
+            controller.event(activate(
+                8,
+                json!({"id": "menu", "value": ["mac", "rename"]})
+            )),
+            Err(Status::Invalid)
+        );
+    }
+}

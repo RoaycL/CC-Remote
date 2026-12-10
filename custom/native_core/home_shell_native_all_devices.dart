@@ -1,0 +1,204 @@
+typedef _MdNativeAllDevicesPeer = ({
+  String id,
+  String alias,
+  String hostname,
+  String platform,
+  bool online,
+  bool fileTransfer,
+  bool? osPasswordSaved,
+});
+
+typedef _MdNativeAllDevicesInputs = ({
+  String selfId,
+  _MdNativeAllDevicesPeer? selfPeer,
+  List<_MdNativeAllDevicesPeer> favorites,
+  List<_MdNativeAllDevicesPeer> recent,
+  bool swiftUI,
+  bool tipDismissed,
+  bool computerOpen,
+  bool mobileOpen,
+  Map<String, String> labels,
+});
+
+class _MdNativeCoreAllDevices {
+  static int _lastRevision = 0;
+  int _revision = 0;
+  _MdNativeAllDevicesInputs? _inputs;
+  bool _onPage = false;
+
+  void trackRoute(MdNav? page) {
+    if (page != MdNav.allDevices) _onPage = false;
+    if (page != MdNav.allDevices && page != MdNav.device) _inputs = null;
+  }
+
+  bool _matches(_MdNativeAllDevicesInputs next) {
+    final current = _inputs;
+    return current != null &&
+        current.selfId == next.selfId &&
+        current.selfPeer == next.selfPeer &&
+        current.swiftUI == next.swiftUI &&
+        current.tipDismissed == next.tipDismissed &&
+        current.computerOpen == next.computerOpen &&
+        current.mobileOpen == next.mobileOpen &&
+        listEquals(current.favorites, next.favorites) &&
+        listEquals(current.recent, next.recent) &&
+        mapEquals(current.labels, next.labels);
+  }
+
+  bool accepts(
+    Object? revision,
+    _MdNativeAllDevicesInputs live, {
+    required bool onPage,
+  }) =>
+      revision is int &&
+      revision == _revision &&
+      (!onPage || _onPage) &&
+      _matches(live);
+
+  Map<String, Object> report(_MdNativeAllDevicesInputs next) {
+    if (!_onPage || !_matches(next)) {
+      _inputs = next;
+      _revision = ++_lastRevision;
+    }
+    _onPage = true;
+    Map<String, Object?> peer(_MdNativeAllDevicesPeer p) => {
+      'id': p.id,
+      'alias': p.alias,
+      'hostname': p.hostname,
+      'platform': p.platform,
+      'online': p.online,
+      'fileTransfer': p.fileTransfer,
+      'osPasswordSaved': p.osPasswordSaved,
+    };
+    final self = next.selfPeer;
+    return {
+      'nativeCoreAllDevices': {
+        'revision': _revision,
+        'payload': {
+          'selfId': next.selfId,
+          'selfPeer': self == null ? null : peer(self),
+          'favorites': next.favorites.map(peer).toList(),
+          'recent': next.recent.map(peer).toList(),
+          'swiftUI': next.swiftUI,
+          'tipDismissed': next.tipDismissed,
+          'computerOpen': next.computerOpen,
+          'mobileOpen': next.mobileOpen,
+          'labels': next.labels,
+        },
+      },
+    };
+  }
+
+  Map<String, Object> followReport() => _inputs == null
+      ? const {}
+      : {
+          'nativeCoreAllDevices': {'revision': _revision},
+        };
+}
+
+extension<T extends StatefulWidget> on MdHomeShell<T> {
+  _MdNativeAllDevicesInputs _nativeAllDevicesInputs() {
+    final devices = MdDevices.instance;
+    final prefs = MdDevicePrefs.instance;
+    final selfId = devices.selfId;
+    final self = devices.selfPeer();
+    final swiftUI = MdShell.swiftUIPages;
+    final savedPasswords = <String, bool>{};
+    _MdNativeAllDevicesPeer peer(Peer p) => (
+      id: p.id,
+      alias: p.alias,
+      hostname: p.hostname,
+      platform: p.platform,
+      online: p.online,
+      fileTransfer:
+          swiftUI && p.id != selfId && mdToolVisible(p, MdTool.fileTransfer),
+      osPasswordSaved:
+          swiftUI &&
+              p.id.isNotEmpty &&
+              !isThisDevice(p, selfId: selfId) &&
+              mdOsPasswordSupported(p.platform)
+          ? savedPasswords.putIfAbsent(p.id, () => mdHasSavedOsPassword(p.id))
+          : null,
+    );
+    return (
+      selfId: selfId,
+      selfPeer: self == null ? null : peer(self),
+      favorites: gFFI.favoritePeersModel.peers.map(peer).toList(),
+      recent: gFFI.recentPeersModel.peers.map(peer).toList(),
+      swiftUI: swiftUI,
+      tipDismissed: prefs.addDeviceBannerDismissed,
+      computerOpen: !prefs.isGroupCollapsed(MdDeviceKind.computer),
+      mobileOpen: !prefs.isGroupCollapsed(MdDeviceKind.mobile),
+      labels: {
+        'computer': tr('电脑'),
+        'mobile': tr('手机/平板'),
+        'unnamed': tr('远程设备'),
+        'selfTag': tr('本机'),
+        'connect': tr('连接'),
+        'online': tr('在线'),
+        'offline': tr('离线'),
+        'tipTitle': tr('添加你的其他设备'),
+        'tipBody': tr('在其他设备上安装 {0} 并登录同一账号，或将常用设备加入收藏，即可快速进行远程控制和文件传输。', [
+          mdAppName,
+        ]),
+        'close': tr('关闭'),
+        'emptyTitle': tr('暂无设备'),
+        'emptyHint': tr('还没有设备。连接过的设备、收藏和地址簿里的设备会显示在这里。'),
+        'fileTransfer': tr('文件传输'),
+        'refresh': tr('刷新'),
+        'rename': tr('重命名'),
+        'info': tr('设备信息'),
+        'osPassword': tr('锁屏密码…'),
+        'osPasswordSaved': tr('锁屏密码（已保存）'),
+        'favorite': tr('收藏设备'),
+        'unfavorite': tr('取消收藏'),
+        'copy': tr('复制设备 ID'),
+        'delete': tr('删除设备'),
+      },
+    );
+  }
+
+  Map<String, Object> _nativeAllDevicesReport(MdNav page) {
+    if (gFFI.userModel.isLogin) return const {};
+    return switch (page) {
+      MdNav.allDevices => _nativeCoreAllDevices.report(
+        _nativeAllDevicesInputs(),
+      ),
+      MdNav.device => _nativeCoreAllDevices.followReport(),
+      _ => const {},
+    };
+  }
+
+  void _onNativeAllDevicesAction(String? id, Object? value) {
+    if (MdHomeShell._nativeCoreOptIn != true ||
+        !shellOn ||
+        _liveNativeCoreContext() == null ||
+        gFFI.userModel.isLogin ||
+        value is! Map) {
+      return;
+    }
+    final nav = shellNav;
+    final onPage = nav.nav == MdNav.allDevices;
+    final target = value['value'];
+    final followingOpen =
+        id == 'connect' &&
+        value['follow'] == true &&
+        nav.nav == MdNav.device &&
+        target is String &&
+        nav.deviceId == target;
+    if ((!onPage && !followingOpen) ||
+        !_nativeCoreAllDevices.accepts(
+          value['revision'],
+          _nativeAllDevicesInputs(),
+          onPage: onPage,
+        )) {
+      return;
+    }
+    mdAllDevicesNativeEvent(
+      context,
+      id,
+      target,
+      (p) => shellGo(MdNavState(MdNav.device, p.id)),
+    );
+  }
+}

@@ -225,6 +225,14 @@ restart to test off. [custom/README.md:10](../../custom/README.md#L10) · [custo
 - Apply the Rust section when it matches the legacy section at the current revision. Use the Dart section during startup, when signed in or blocked, or if the Devices operation fails, including a report beyond the v1 size limit. A Devices failure leaves Assist available. All Devices and Favorites page state still comes from their existing producers.
 - Test the projection and click validation against local fixtures, including duplicate and self precedence, presence order, truncation, locales and selection. In a clean scratch copy, apply the overlay twice, check it, run the Rust tests offline, and type-check Runner. In an isolated app profile, compare both renderers with the flag off and on, then exercise sign-in, modal and cover transitions, and sidebar clicks during a refresh.
 
+## Milestone 2b · Local All Devices page
+
+- On the signed-out macOS All Devices route with `md-native-core=Y`, add a revisioned page context through the overlay. Feed Rust the ordered favorites and recents, the self record, the existing tip and group preferences, menu capability flags, and labels from the shared Dart catalog. Keep the complete Dart page in each report.
+- Rust projects `page[kind=allDevices]` through `all_devices_context` on ABI v1. It filters empty and duplicate IDs, prefers favorites, moves or inserts self first, and preserves source order within the computer and mobile groups. It builds the tip, empty state, row names, symbols, self tag, connect eligibility and SwiftUI menu. The page has no search field, row selection or session counts. Selection and session badges come from the sidebar. Keep SwiftUI's existing local-name and presence resolution.
+- Adopt the page in both renderers after it matches the Dart page and applies successfully. Keep the Dart page and click handler during startup, sign-in, covers, blocked state or a page-specific failure. Allow 256 KiB for the page context and 1 MiB for its reply. Keep the existing limits for sidebar operations.
+- Route clicks from the applied page revision through `all_devices_activate`. Rust checks the tip, group, row, connect and menu controls in that projection. Dart rechecks live inputs and routes, then executes the existing handlers and preference writes. Preserve the existing double-click follow-through to Connect when the first click opens that peer's detail.
+- Test the projection and action rules against Dart fixtures for both renderers. Verify the overlay twice and with `--check` on a clean scratch copy, run the Rust harness offline, and type-check the concatenated Runner sources. Manually compare the flag-off and flag-on pages and exercise reloads, language changes, modal transitions and fallback in an isolated app profile.
+
 ## Later milestones
 
 Each cutover is a buildable flag-on slice with an off-path smoke test. Use

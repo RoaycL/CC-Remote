@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod all_devices;
 mod devices;
 mod ffi;
 
@@ -34,6 +35,16 @@ enum Event {
     DevicesActivate {
         revision: u64,
         payload: Activation,
+    },
+    #[serde(rename = "all_devices_context")]
+    AllDevicesContext {
+        revision: u64,
+        payload: all_devices::Context,
+    },
+    #[serde(rename = "all_devices_activate")]
+    AllDevicesActivate {
+        revision: u64,
+        payload: all_devices::Action,
     },
 }
 
@@ -104,6 +115,7 @@ impl Context {
 struct Controller {
     active: Option<(u64, Context)>,
     devices: Option<(u64, devices::Section)>,
+    all_devices: Option<(u64, all_devices::Page)>,
 }
 
 impl Controller {
@@ -152,6 +164,28 @@ impl Controller {
                     .ok_or(Status::Stale)?;
                 let op = section.action(&payload.id)?;
                 Ok(json!({"op": op, "revision": revision, "payload": {"id": payload.id}}))
+            }
+            Event::AllDevicesContext { revision, payload } => {
+                if self
+                    .all_devices
+                    .as_ref()
+                    .is_some_and(|(current, _)| revision <= *current)
+                {
+                    return Err(Status::Stale);
+                }
+                let page = payload.project();
+                let reply = json!({"op": "snapshot", "revision": revision, "payload": page.0});
+                self.all_devices = Some((revision, page));
+                Ok(reply)
+            }
+            Event::AllDevicesActivate { revision, payload } => {
+                let (_, page) = self
+                    .all_devices
+                    .as_ref()
+                    .filter(|(current, _)| revision == *current)
+                    .ok_or(Status::Stale)?;
+                page.validate(&payload)?;
+                Ok(json!({"op": "page_action", "revision": revision, "payload": payload}))
             }
         }
     }

@@ -634,6 +634,16 @@ final class MdShellController: NSViewController {
         return nil
     }
 
+    fileprivate func allDevicesActions(_ revision: Int) -> (String, Any?) -> Void {
+        { [weak self] id, value in
+            guard let self = self, self.canNavigateNativeCore else { return }
+            self.nativeCore?.activateAllDevices(id, value: value, revision: revision) { [weak self] action, event in
+                guard let self = self, self.canNavigateNativeCore else { return }
+                self.send("nativeCoreAllDevicesAction", action, event)
+            }
+        }
+    }
+
     fileprivate func send(_ type: String, _ id: String? = nil, _ value: Any? = nil) {
         guard !blocked else { return }
         if let nativeCore = nativeCore, let id = id {
@@ -641,6 +651,8 @@ final class MdShellController: NSViewController {
                nativeCore.activate(id, allowed: canNavigateNativeCore) { return }
             if (type == "toggle" && id == "devices") || (type == "nav" && (id == "all" || id.hasPrefix("device:"))),
                nativeCore.activateDevices(id, allowed: canNavigateNativeCore) { return }
+            if type == "page", page?.kind == "allDevices", nativeCore.ownsAllDevices,
+               ["tip", "group", "open", "info", "connect", "menu"].contains(id) { return }
         }
         var args: [String: Any] = ["type": type]
         if let id = id { args["id"] = id }
@@ -1933,13 +1945,17 @@ private final class MdDeviceCards: NSView {
 
 /// 全部设备: UU Mac's grouped device list (电脑 / 手机/平板).
 private final class MdAllDevicesPage: MdScrollPage {
+    private typealias Actions = (String, Any?) -> Void
     override var kind: String { "allDevices" }
 
     override func build(_ state: [String: Any], width: CGFloat) -> CGFloat {
+        let native = (state["nativeCoreRevision"] as? Int).flatMap { shell?.allDevicesActions($0) }
+        let send: Actions = native ?? { [weak self] id, value in self?.send(id, value) }
+        let doubleClick = native == nil ? "connect" : "followConnect"
         let left: CGFloat = 40, cardWidth = width - 80
         var y: CGFloat = 24
         if let tip = state["tip"] as? [String: Any] {
-            let card = tipCard(tip, width: cardWidth)
+            let card = tipCard(tip, width: cardWidth) { send("tip", nil) }
             card.frame.origin = NSPoint(x: left, y: y)
             content.addSubview(card)
             y = card.frame.maxY + 17
@@ -1956,14 +1972,14 @@ private final class MdAllDevicesPage: MdScrollPage {
             let open = group["open"] as? Bool ?? true
             let header = groupHeader(group, open: open)
             header.frame = NSRect(x: left, y: y, width: 160, height: 24)
-            header.onClick = { [weak self] in self?.send("group", id) }
+            header.onClick = { send("group", id) }
             content.addSubview(header)
             y = header.frame.maxY + 12
             if open {
                 let rows = group["rows"] as? [[String: Any]] ?? []
                 let cards = MdDeviceCards(x: left, y: y, width: cardWidth, count: rows.count,
                                           clip: scroll.contentView) { [weak self] index in
-                    self?.deviceRow(rows[index], width: cardWidth)
+                    self?.deviceRow(rows[index], width: cardWidth, send: send, doubleClick: doubleClick)
                 }
                 content.addSubview(cards)
                 y = cards.frame.maxY
@@ -1973,7 +1989,7 @@ private final class MdAllDevicesPage: MdScrollPage {
         return y + 24
     }
 
-    private func tipCard(_ tip: [String: Any], width: CGFloat) -> NSView {
+    private func tipCard(_ tip: [String: Any], width: CGFloat, onClose: @escaping () -> Void) -> NSView {
         let card = MdCardView()
         card.hoverColor = nil
         let icon = NSImageView(frame: NSRect(x: 16, y: 15, width: 16, height: 16))
@@ -1991,7 +2007,7 @@ private final class MdAllDevicesPage: MdScrollPage {
         let close = MdIconButton(symbol: "xmark", size: 11, tint: MdShellStyle.textMuted,
                                  tooltip: tip["close"] as? String)
         close.frame = NSRect(x: width - 42, y: 11, width: 30, height: 24)
-        close.onClick = { [weak self] in self?.send("tip") }
+        close.onClick = onClose
         [icon, title, body, close].forEach(card.addSubview)
         card.frame = NSRect(x: 0, y: 0, width: width, height: body.frame.maxY + 14)
         return card
@@ -2014,14 +2030,15 @@ private final class MdAllDevicesPage: MdScrollPage {
         return header
     }
 
-    private func deviceRow(_ row: [String: Any], width: CGFloat) -> NSView {
+    private func deviceRow(_ row: [String: Any], width: CGFloat,
+                           send: @escaping Actions, doubleClick: String) -> NSView {
         let card = MdCardView()
         card.frame = NSRect(x: 0, y: 0, width: width, height: 56)
         let id = row["id"] as? String ?? ""
         let isSelf = row["self"] as? Bool == true
-        card.onClick = { [weak self] in self?.send(isSelf ? "info" : "open", id) }
+        card.onClick = { send(isSelf ? "info" : "open", id) }
         if row["canConnect"] as? Bool == true {
-            card.onDoubleClick = { [weak self] in self?.send("connect", id) }
+            card.onDoubleClick = { send(doubleClick, id) }
         }
         let tile = MdPaletteView(frame: NSRect(x: 16, y: 17, width: 22, height: 22))
         tile.wantsLayer = true
@@ -2036,12 +2053,12 @@ private final class MdAllDevicesPage: MdScrollPage {
         let info = MdIconButton(symbol: "info.circle", size: 16, tint: MdShellStyle.textSecondary,
                                 tooltip: row["tooltip"] as? String)
         info.frame = NSRect(x: width - 68, y: 15, width: 26, height: 26)
-        info.onClick = { [weak self] in self?.send("info", id) }
+        info.onClick = { send("info", id) }
         card.addSubview(info)
         if !isSelf {
             let next = MdIconButton(symbol: "chevron.right", size: 11, tint: MdShellStyle.textMuted)
             next.frame = NSRect(x: width - 36, y: 15, width: 26, height: 26)
-            next.onClick = { [weak self] in self?.send("open", id) }
+            next.onClick = { send("open", id) }
             card.addSubview(next)
         }
 

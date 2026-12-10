@@ -48,6 +48,11 @@ final class MdNativeCore {
     private var devicesSnapshot: [String: Any]?
     private var displayedDevicesRevision: Int?
     private var devicesFailed = false
+    private var allDevicesRevision: Int?
+    private var allDevicesSnapshot: [String: Any]?
+    private var displayedAllDevicesRevision: Int?
+    private var allDevicesFailed = false
+    var ownsAllDevices: Bool { displayedAllDevicesRevision != nil }
     private(set) var raw: [String: Any]?
 
     init(refresh: @escaping () -> Void, dispatch: @escaping (String, String, Int) -> Void) {
@@ -69,6 +74,7 @@ final class MdNativeCore {
             context = nil
             snapshot = nil
             clearDevices()
+            clearAllDevices()
             return
         }
         guard let next = Context(value) else {
@@ -78,6 +84,7 @@ final class MdNativeCore {
         defer {
             if let connection = connection {
                 receiveDevices(state["nativeCoreDevices"], through: connection)
+                receiveAllDevices(state["nativeCoreAllDevices"], through: connection)
             }
         }
         if next == context { return }
@@ -143,14 +150,26 @@ final class MdNativeCore {
             }
         }
         let devicesRevision = mergeDevices(into: &state)
-        guard apply(state) else {
-            close()
-            return false
+        var pageRevision = mergeAllDevices(into: &state)
+        if !apply(state) {
+            if pageRevision != nil {
+                disableAllDevices()
+                pageRevision = nil
+                state["page"] = raw["page"]
+                guard apply(state) else {
+                    close()
+                    return false
+                }
+            } else {
+                close()
+                return false
+            }
         }
-        // A cover or shell-off report leaves the old sidebar views in place.
+        // A cover or shell-off report can leave the old views in place.
         if raw["on"] as? Bool == true, !(raw["full"] is [String: Any]) {
             displayedRevision = revision
             displayedDevicesRevision = devicesRevision
+            displayedAllDevicesRevision = pageRevision
         }
         return true
     }
@@ -253,6 +272,113 @@ final class MdNativeCore {
         requestedRevision = nil
         snapshot = nil
         clearDevices()
+        clearAllDevices()
+    }
+}
+
+private extension MdNativeCore {
+    func receiveAllDevices(_ value: Any?, through connection: MdNativeCoreConnection) {
+        guard !allDevicesFailed, let value = value else {
+            clearAllDevices()
+            return
+        }
+        guard let args = value as? [String: Any], let revision = args["revision"] as? Int,
+              revision > 0, let page = raw?["page"] as? [String: Any] else {
+            disableAllDevices()
+            return
+        }
+        if page["kind"] as? String == "device", args["payload"] == nil {
+            // The double-click monitor may still follow the click that opened this detail.
+            if allDevicesRevision != revision { clearAllDevices() }
+            return
+        }
+        guard page["kind"] as? String == "allDevices", let payload = args["payload"] as? [String: Any] else {
+            disableAllDevices()
+            return
+        }
+        guard revision != allDevicesRevision else { return }
+        allDevicesRevision = revision
+        allDevicesSnapshot = nil
+        connection.sendAllDevicesContext(payload, revision: revision) { [weak self, weak connection] payload in
+            guard let self = self, let connection = connection, self.connection === connection,
+                  self.allDevicesRevision == revision,
+                  (self.raw?["page"] as? [String: Any])?["kind"] as? String == "allDevices" else { return }
+            if let payload = payload, payload["kind"] as? String == "allDevices" {
+                self.allDevicesSnapshot = payload
+            } else {
+                self.disableAllDevices()
+            }
+            self.refresh()
+        }
+    }
+
+    func mergeAllDevices(into state: inout [String: Any]) -> Int? {
+        guard let revision = allDevicesRevision, var snapshot = allDevicesSnapshot,
+              let page = state["page"] as? [String: Any], page["kind"] as? String == "allDevices" else {
+            return nil
+        }
+        guard NSDictionary(dictionary: snapshot).isEqual(to: page) else {
+            disableAllDevices()
+            return nil
+        }
+        snapshot["nativeCoreRevision"] = revision
+        state["page"] = snapshot
+        return revision
+    }
+
+    func canActivateAllDevices(_ revision: Int, followPeer: String?) -> Bool {
+        guard allDevicesRevision == revision, allDevicesSnapshot != nil,
+              let page = raw?["page"] as? [String: Any] else { return false }
+        if page["kind"] as? String == "allDevices" { return displayedAllDevicesRevision == revision }
+        guard let followPeer = followPeer else { return false }
+        return page["kind"] as? String == "device" && page["id"] as? String == followPeer
+    }
+
+    func disableAllDevices() {
+        allDevicesFailed = true
+        clearAllDevices()
+    }
+
+    func clearAllDevices() {
+        allDevicesRevision = nil
+        allDevicesSnapshot = nil
+    }
+}
+
+extension MdNativeCore {
+    func activateAllDevices(_ id: String, value: Any?, revision: Int,
+                            dispatch: @escaping @MainActor @Sendable (String, [String: Any]) -> Void) {
+        let follow = id == "followConnect"
+        let followPeer = follow ? value as? String : nil
+        guard canActivateAllDevices(revision, followPeer: followPeer), let connection = connection else { return }
+        let actionID = follow ? "connect" : id
+        var request: [String: any Sendable] = ["id": actionID]
+        switch actionID {
+        case "tip":
+            guard value == nil else { return }
+        case "group", "open", "info", "connect":
+            guard let target = value as? String else { return }
+            request["value"] = target
+        case "menu":
+            guard let target = value as? [String], target.count == 2 else { return }
+            request["value"] = target
+        default: return
+        }
+        let action = request
+        connection.send("all_devices_activate", revision: revision, payload: action,
+                        expecting: "page_action") { [weak self, weak connection] payload in
+            guard let self = self, let connection = connection, self.connection === connection,
+                  self.canActivateAllDevices(revision, followPeer: followPeer) else { return }
+            guard let payload = payload, NSDictionary(dictionary: action).isEqual(to: payload) else {
+                self.disableAllDevices()
+                self.refresh()
+                return
+            }
+            var event = payload
+            event["revision"] = revision
+            if follow { event["follow"] = true }
+            dispatch(actionID, event)
+        }
     }
 }
 
@@ -273,6 +399,8 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
 
     private static let queue = DispatchQueue(label: "mydesk.native-core", qos: .userInitiated)
     private static let maxJSONLength = 16 * 1024
+    private static let maxPageInputLength = 256 * 1024
+    private static let maxPageReplyLength = 1024 * 1024
     private static let symbols: Symbols? = {
         let process = UnsafeMutableRawPointer(bitPattern: -2) // Darwin RTLD_DEFAULT
         guard let version = dlsym(process, "md_native_core_abi_version"),
@@ -289,13 +417,19 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         case empty, invalid, data(Data)
     }
 
+    // The standard codec creates a fresh object graph, and the shell only reads it.
+    private struct Payload: @unchecked Sendable {
+        let values: [String: Any]
+    }
+
     private var handle: UInt64 = 0
     private var reply: Reply = .empty
+    private var replyLimit = maxJSONLength
     private static let callback: Callback = { handle, json, len, ctx in
         guard let ctx = ctx else { return }
         let connection = Unmanaged<MdNativeCoreConnection>.fromOpaque(ctx).takeUnretainedValue()
         guard case .empty = connection.reply, handle != 0, handle == connection.handle,
-              let json = json, len > 0, len <= maxJSONLength else {
+              let json = json, len > 0, len <= connection.replyLimit else {
             connection.reply = .invalid
             return
         }
@@ -324,10 +458,6 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
 
     func sendDevicesContext(_ payload: [String: Any], revision: Int,
                             receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
-        // The standard codec creates a fresh object graph, and the shell only reads it.
-        struct Payload: @unchecked Sendable {
-            let values: [String: Any]
-        }
         let payload = Payload(values: payload)
         send(revision: revision, expecting: "snapshot", makeInput: {
             let request: [String: Any] = ["op": "devices_context", "revision": revision,
@@ -337,6 +467,31 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
                   input.count <= Self.maxJSONLength else { return nil }
             return input
         }, receive: receive)
+    }
+
+    func sendAllDevicesContext(_ payload: [String: Any], revision: Int,
+                               receive: @escaping @MainActor @Sendable ([String: Any]?) -> Void) {
+        let payload = Payload(values: payload)
+        Self.queue.async {
+            let reply = self.request({
+                let request: [String: Any] = ["op": "all_devices_context", "revision": revision,
+                                              "payload": payload.values]
+                guard JSONSerialization.isValidJSONObject(request),
+                      let input = try? JSONSerialization.data(withJSONObject: request),
+                      input.count <= Self.maxPageInputLength else { return nil }
+                return input
+            }, replyLimit: Self.maxPageReplyLength)
+            let result: Payload?
+            if let reply = reply,
+               let message = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any],
+               message["op"] as? String == "snapshot", message["revision"] as? Int == revision,
+               let payload = message["payload"] as? [String: Any] {
+                result = Payload(values: payload)
+            } else {
+                result = nil
+            }
+            DispatchQueue.main.async { receive(result?.values) }
+        }
     }
 
     private func send(revision: Int, expecting: String, makeInput: @escaping @Sendable () -> Data?,
@@ -355,8 +510,9 @@ private final class MdNativeCoreConnection: @unchecked Sendable {
         }
     }
 
-    private func request(_ makeInput: () -> Data?) -> Data? {
+    private func request(_ makeInput: () -> Data?, replyLimit: Int = maxJSONLength) -> Data? {
         guard let symbols = Self.symbols, handle != 0, let input = makeInput() else { return nil }
+        self.replyLimit = replyLimit
         defer { reply = .empty }
         let status = input.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
             symbols.event(handle, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)

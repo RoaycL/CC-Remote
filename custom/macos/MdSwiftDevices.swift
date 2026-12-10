@@ -232,15 +232,18 @@ private struct MdSwiftDevicesView: View {
     @ObservedObject var store: MdSwiftBridgeStore
     let send: (String, Any?) -> Void
     let setVisible: (Set<String>) -> Void
+    let nativeActions: (Int) -> ((String, Any?) -> Void)?
 
     private let coordinateSpace = "mdAllDevicesScroll"
 
     var body: some View {
+        let revision = page.values["nativeCoreRevision"] as? Int
+        let send = revision.flatMap(nativeActions) ?? self.send
         GeometryReader { viewport in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if let tip = page.values["tip"] as? [String: String] {
-                        tipCard(tip).padding(.bottom, 17)
+                        tipCard(tip, send: send).padding(.bottom, 17)
                     }
                     let groups = page.values["groups"] as? [[String: Any]] ?? []
                     if groups.isEmpty {
@@ -248,11 +251,11 @@ private struct MdSwiftDevicesView: View {
                     }
                     ForEach(["computer", "mobile"], id: \.self) { id in
                         if let group = groups.first(where: { $0["id"] as? String == id }) {
-                            groupHeader(id, group).padding(.bottom, 12)
+                            groupHeader(id, group, send: send).padding(.bottom, 12)
                             if group["open"] as? Bool != false {
                                 let rows = group["rows"] as? [[String: Any]] ?? []
                                 ForEach(rows.compactMap(MdSwiftDeviceRow.init)) { row in
-                                    deviceCard(row).equatable()
+                                    deviceCard(row, send: send, revision: revision).equatable()
                                         .background(GeometryReader { geometry in
                                             let frame = geometry.frame(in: .named(coordinateSpace))
                                             let visible = frame.maxY > 0 && frame.minY < viewport.size.height
@@ -274,7 +277,8 @@ private struct MdSwiftDevicesView: View {
         }
     }
 
-    private func deviceCard(_ row: MdSwiftDeviceRow) -> MdSwiftDeviceCard {
+    private func deviceCard(_ row: MdSwiftDeviceRow, send: @escaping (String, Any?) -> Void,
+                            revision: Int?) -> MdSwiftDeviceCard {
         let peer = store.peers[row.id]
         let dartName = row.data["name"] as? String ?? row.id
         let name: String
@@ -289,11 +293,12 @@ private struct MdSwiftDevicesView: View {
         let labels = page.values["swiftUI"] as? [String: String] ?? [:]
         return MdSwiftDeviceCard(
             row: row, name: name, online: online, canConnect: canConnect && online,
-            labels: labels, send: send
+            labels: labels, send: send, nativeCoreRevision: revision
         )
     }
 
-    private func groupHeader(_ id: String, _ group: [String: Any]) -> some View {
+    private func groupHeader(_ id: String, _ group: [String: Any],
+                             send: @escaping (String, Any?) -> Void) -> some View {
         let open = group["open"] as? Bool != false
         return Button(action: { send("group", id) }) {
             HStack(spacing: 6) {
@@ -316,7 +321,7 @@ private struct MdSwiftDevicesView: View {
         .buttonStyle(PlainButtonStyle())
     }
 
-    private func tipCard(_ tip: [String: String]) -> some View {
+    private func tipCard(_ tip: [String: String], send: @escaping (String, Any?) -> Void) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: "info.circle.fill").font(.system(size: 14))
                 .foregroundColor(Color(MdPalette.accentText))
@@ -388,12 +393,14 @@ private struct MdSwiftDeviceCard: View, Equatable {
     let canConnect: Bool
     let labels: [String: String]
     let send: (String, Any?) -> Void
+    let nativeCoreRevision: Int?
 
     @State private var hovering = false
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.row == rhs.row && lhs.name == rhs.name && lhs.online == rhs.online &&
-            lhs.canConnect == rhs.canConnect && lhs.labels == rhs.labels
+            lhs.canConnect == rhs.canConnect && lhs.labels == rhs.labels &&
+            lhs.nativeCoreRevision == rhs.nativeCoreRevision
     }
 
     var body: some View {
@@ -426,7 +433,9 @@ private struct MdSwiftDeviceCard: View, Equatable {
             .onTapGesture {
                 // At once; a following double click connects (MdDoubleClickFollow).
                 send(row.isSelf ? "info" : "open", row.id)
-                if canConnect { MdDoubleClickFollow.arm { send("connect", row.id) } }
+                if canConnect {
+                    MdDoubleClickFollow.arm { send(nativeCoreRevision == nil ? "connect" : "followConnect", row.id) }
+                }
             }
 
             if canConnect {
