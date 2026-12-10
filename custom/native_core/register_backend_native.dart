@@ -22,7 +22,7 @@ class _NativeRegisterHttp extends http.HttpService {
     if (form == null ||
         _scope != scope ||
         (!captcha && method != http.HttpMethod.post)) {
-      throw const FormatException('Native registration request unavailable');
+      throw Exception('Native registration request unavailable');
     }
     final reply = await MdNativeAuth.request(
         scope,
@@ -33,7 +33,7 @@ class _NativeRegisterHttp extends http.HttpService {
         },
         form: form);
     final value = reply['value'];
-    if (reply['result'] != 'ok' || value is! Map<String, dynamic>) {
+    if (_form != form || reply['result'] != 'ok' || value is! Map<String, dynamic>) {
       // In the Dart model, transport errors trigger a fresh challenge.
       throw Exception('Native registration request unavailable');
     }

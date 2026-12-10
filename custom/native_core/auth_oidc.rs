@@ -52,7 +52,10 @@ impl NativeOidc {
         uuid: &str,
         attempt: u64,
     ) -> ResultType<HbbHttpResponse<AuthBody>> {
-        let url = OidcSession::query_url(api, code, id, uuid)?;
+        let mut url = http::endpoint(api, "oidc/auth-query")
+            .ok_or_else(|| anyhow!("Invalid auth response"))?;
+        url.query_pairs_mut()
+            .extend_pairs([("code", code), ("id", id), ("uuid", uuid)]);
         self.request(url, None, attempt)
     }
 
@@ -72,7 +75,9 @@ impl NativeOidc {
         }
         let (sender, receiver) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
-            let _ = sender.send(http::request(url, headers, body, true, || current(attempt)).await);
+            let _ = sender.send(
+                http::request(url, headers, body, http::Route::Oidc, || current(attempt)).await,
+            );
         });
         let response = receiver
             .blocking_recv()

@@ -19,6 +19,7 @@ class _NativeLoginBackend extends MdLoginBackend {
     final form = _form;
     if (form == null) throw RequestException(0, 'Failed');
     final reply = await MdNativeAuth.request(_scope, op, form: form);
+    if (_form != form) throw RequestException(0, 'Failed');
     switch (reply['result']) {
       case 'ok':
         return reply;
@@ -68,11 +69,13 @@ class _NativeLoginBackend extends MdLoginBackend {
 
   Future<void> _bindLogin(String? scope) async {
     if (scope == null || scope != MdNativeAuth.scope) return;
+    final api = await bind.mainGetApiServer();
     final token = bind.mainGetLocalOption(key: 'access_token');
     final user = gFFI.userModel.userName.value;
-    await MdWakeAgent.instance.rememberLogin(token, user);
+    if (scope != MdNativeAuth.scope) return;
+    await MdWakeAgent.instance.rememberAccount(api, token, user);
     if (scope == MdNativeAuth.scope) {
-      unawaited(MdWallpapers.instance.start(token, user));
+      unawaited(MdWallpapers.instance.start(token, user, apiServer: api));
     }
   }
 

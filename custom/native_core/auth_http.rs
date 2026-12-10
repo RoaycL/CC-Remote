@@ -15,6 +15,13 @@ use url::Url;
 
 const MAX_REPLY: usize = 512 * 1024;
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum Route {
+    Configured,
+    Oidc,
+    PreviousApi,
+}
+
 pub(crate) struct Response {
     pub status: u16,
     pub body: Vec<u8>,
@@ -22,16 +29,25 @@ pub(crate) struct Response {
 }
 
 pub(crate) fn endpoint(api: &str, path: &str) -> Option<Url> {
-    let url = Url::parse(&format!("{}/api/{path}", api.trim_end_matches('/'))).ok()?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
+    let (_, authority_and_path) = api.split_once("://")?;
+    let authority = authority_and_path.split('/').next()?;
+    let base = Url::parse(api).ok()?;
+    if authority.is_empty()
+        || authority.contains('@')
+        || api.contains('\\')
+        || !matches!(base.scheme(), "http" | "https")
+        || !base.has_host()
+        || base.port() == Some(0)
+        || base.query().is_some()
+        || base.fragment().is_some()
     {
         return None;
     }
-    Some(url)
+    Url::parse(&format!(
+        "{}/api/{path}",
+        base.as_str().trim_end_matches('/')
+    ))
+    .ok()
 }
 
 async fn tcp(
@@ -106,7 +122,7 @@ pub(crate) async fn request(
     url: Url,
     headers: header::HeaderMap,
     body: Option<String>,
-    oidc: bool,
+    route: Route,
     current: impl Fn() -> bool,
 ) -> Option<Response> {
     let method = if body.is_some() {
@@ -115,14 +131,16 @@ pub(crate) async fn request(
         Method::GET
     };
     let proxy = Config::get_socks();
-    let rust_transport = oidc
+    let rust_transport = route == Route::Oidc
         || proxy.is_some()
         || config::option2bool(
             OPTION_ENABLE_FLUTTER_HTTP_ON_RUST,
             &LocalConfig::get_option(OPTION_ENABLE_FLUTTER_HTTP_ON_RUST),
         );
+    // The rendezvous proxy sends a path and always forwards to its configured API.
+    let allow_tcp = rust_transport && route != Route::PreviousApi;
     let use_tcp = || tcp(&url, &method, &headers, body.as_deref(), &current);
-    if rust_transport && should_use_raw_tcp_for_api(url.as_str()) {
+    if allow_tcp && should_use_raw_tcp_for_api(url.as_str()) {
         return use_tcp().await;
     }
 
@@ -159,7 +177,7 @@ pub(crate) async fn request(
                 tls = TlsType::NativeTls;
             }
             Err(error) => {
-                return if rust_transport && (method == Method::GET || error.is_connect()) {
+                return if allow_tcp && (method == Method::GET || error.is_connect()) {
                     use_tcp().await
                 } else {
                     None
@@ -171,7 +189,7 @@ pub(crate) async fn request(
         upsert_tls_cache(tls_url, tls, invalid_cert);
     }
     let status = response.status().as_u16();
-    if rust_transport && method == Method::GET && status >= 500 {
+    if allow_tcp && method == Method::GET && status >= 500 {
         if let Some(response) = use_tcp().await {
             return Some(response);
         }

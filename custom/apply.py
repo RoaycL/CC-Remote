@@ -6389,18 +6389,19 @@ import 'native_auth.dart';
     retireNativeForm();
     unawaited(cancel());""")
     anchor = "  bool _isCurrent(int attempt) => !_disposed && attempt == _attempt;"
-    overlay.literal(login, "retire native requests before their presenter closes",
-                    anchor, """  void retireNativeForm() {
+    retire_login = """  void retireNativeForm() {
     final backend = _backend;
     if (backend is _NativeLoginBackend) backend.dispose();
-  }
-
-""" + anchor)
+"""
+    overlay.literal(login, "retire native requests before their presenter closes",
+                    anchor, retire_login + "    _registration?.retireNativeForm();\n  }\n\n" + anchor,
+                    previous=retire_login + "  }\n\n" + anchor)
     anchor = "        await _backend.storeLogin(response, withUser: challenge == null);"
     overlay.literal(login, "drop obsolete native login completions before host effects",
                     anchor, """        if (_backend is _NativeLoginBackend && !_isCurrent(attempt)) return false;
 """ + anchor)
     for anchor in (
+        "      debugPrint('queryOidcLoginOptions failed: $error');",
         "    debugPrint('Failed to $operation account authentication $error');",
         "      debugPrint('Failed to refresh account models: $error');\n"
         "      debugPrintStack(stackTrace: stackTrace);",
@@ -6441,10 +6442,13 @@ import 'native_auth.dart';
         'op': 'logout',
         if (server != null) 'server': server,
       }});
-      if (reply['result'] != 'ok' &&
-          bind.mainGetLocalOption(key: 'access_token').isNotEmpty) {{
-        if (server != null) throw StateError(translate('Failed'));
-        showToast(translate('Failed'));
+      if (reply['result'] != 'ok') {{
+        if (bind.mainGetLocalOption(key: 'access_token').isEmpty) {{
+          await publishNativeProfile(const {{'result': 'reset', 'resetOther': true}});
+        }} else {{
+          if (server != null) throw StateError(translate('Failed'));
+          showToast(translate('Failed'));
+        }}
       }}
     }} finally {{
       MdWakeAgent.instance.afterLogout();
@@ -6634,12 +6638,32 @@ def patch_native_core_registration(overlay):
     anchor = "        _http = http.HttpService(),"
     overlay.literal(model, "select the registration transport before loading the challenge",
                     anchor, "        _http = MdNativeAuth.enabled ? _NativeRegisterHttp() : http.HttpService(),")
-    anchor = "    _disposed = true;\n    _clearCaptcha();"
+    anchor = "  @override\n  void dispose() {\n    _disposed = true;\n    _clearCaptcha();"
     overlay.literal(model, "retire the native CAPTCHA and registration requests on close",
-                    anchor, """    _disposed = true;
+                    anchor, """  void retireNativeForm() {
+    final transport = _http;
+    if (transport is! _NativeRegisterHttp) return;
+    _disposed = true;
+    transport.close();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    retireNativeForm();
+    _clearCaptcha();""", previous="""  @override
+  void dispose() {
+    _disposed = true;
     final transport = _http;
     if (transport is _NativeRegisterHttp) transport.close();
     _clearCaptcha();""")
+    sheet = f"{account}/md_register_sheet.dart"
+    anchor = "        case 'cancel':\n          return sheet.close();"
+    overlay.literal(sheet, "retire native registration before closing the sheet", anchor,
+                    "        case 'cancel':\n          c.retireNativeForm();\n          return sheet.close();")
+    anchor = "  await pendingSubmit;\n  c.removeListener(syncCaptcha);"
+    overlay.literal(sheet, "retire native registration if its presenter went away", anchor,
+                    "  if (!registered) c.retireNativeForm();\n" + anchor)
 
 
 def patch_native_core_sync_commands(overlay):

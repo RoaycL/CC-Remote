@@ -24,7 +24,6 @@ fn endpoint(api: &str, requested: &str, submit: bool) -> Option<Url> {
     let url = http::endpoint(api.trim(), path)?;
     let host = url.host_str()?;
     if host.strip_suffix('.').unwrap_or(host) == "admin.rustdesk.com"
-        || url.port() == Some(0)
         || Url::parse(requested).ok()? != url
     {
         return None;
@@ -50,7 +49,7 @@ pub(super) async fn request(
     } else {
         None
     };
-    let response = http::request(url, headers, body, false, current)
+    let response = http::request(url, headers, body, http::Route::Configured, current)
         .await
         .ok_or(Failure::Network)?;
     Ok(legacy_reply(response))

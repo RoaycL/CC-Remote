@@ -9,7 +9,7 @@ use base::config::keys::{
     OPTION_USER_INFO,
 };
 use hbb_common::{
-    config::{self, LocalConfig},
+    config::{self, Config, LocalConfig},
     tokio::{self, sync::mpsc},
 };
 use reqwest::header::{self, HeaderMap, HeaderValue};
@@ -381,8 +381,12 @@ struct Identity {
 }
 
 async fn identity() -> Result<Identity, Failure> {
-    tokio::task::spawn_blocking(|| Identity {
-        id: crate::ui_interface::get_id(),
+    let id = match crate::ipc::get_config_async("id", 1_000).await {
+        Ok(Some(id)) if !id.is_empty() => Some(id),
+        _ => None,
+    };
+    tokio::task::spawn_blocking(move || Identity {
+        id: id.unwrap_or_else(Config::get_id),
         uuid: crate::ui_interface::get_uuid(),
     })
     .await
@@ -456,9 +460,13 @@ async fn login(scope: &Scope, revision: u64, mut body: Value, password: bool) ->
     body["uuid"] = json!(identity.uuid);
     body["deviceInfo"] = json!(crate::ui_interface::get_login_device_info());
     let url = http::endpoint(&scope.api, "login").ok_or(Failure::Network)?;
-    let response = http::request(url, headers(), Some(body.to_string()), false, || {
-        scope.current_form(revision)
-    })
+    let response = http::request(
+        url,
+        headers(),
+        Some(body.to_string()),
+        http::Route::Configured,
+        || scope.current_form(revision),
+    )
     .await
     .ok_or(Failure::Network)?;
     finish_login(scope, revision, decode_login(response)?, password, None).await
@@ -482,6 +490,9 @@ async fn finish_login(
             let Some(token) = body.access_token else {
                 return Ok(json!({"result": "ok", "value": {"type": ACCESS_TOKEN}}));
             };
+            if token.is_empty() {
+                return Err(Failure::BadResponse { status: 200 });
+            }
             let cache = profile
                 .as_ref()
                 .map(Profile::cache)
@@ -567,9 +578,11 @@ async fn login_options(scope: &Scope, revision: u64) -> Reply {
         return Ok(json!({"result": "ok", "value": []}));
     }
     let url = http::endpoint(&scope.api, "login-options").ok_or(Failure::Network)?;
-    let response = http::request(url, headers(), None, false, || scope.current_form(revision))
-        .await
-        .ok_or(Failure::Network)?;
+    let response = http::request(url, headers(), None, http::Route::Configured, || {
+        scope.current_form(revision)
+    })
+    .await
+    .ok_or(Failure::Network)?;
     decode_options(response)
 }
 
@@ -629,21 +642,34 @@ async fn poll_oidc(scope: &Scope, revision: u64) -> Reply {
     Ok(reply)
 }
 
+fn logout_target(api: &str, previous_api: Option<&str>) -> Option<(url::Url, http::Route)> {
+    let current = http::endpoint(api, "logout");
+    let url = http::endpoint(previous_api.unwrap_or(api), "logout")?;
+    let route = if current.as_ref() == Some(&url) {
+        http::Route::Configured
+    } else {
+        http::Route::PreviousApi
+    };
+    Some((url, route))
+}
+
 async fn logout(scope: Scope, server: Option<String>) -> Reply {
-    if let (Ok(identity), Some(url)) = (
-        identity().await,
-        http::endpoint(server.as_deref().unwrap_or(&scope.api), "logout"),
-    ) {
-        let mut headers = headers();
-        if let Ok(mut bearer) = HeaderValue::from_str(&format!("Bearer {}", scope.token)) {
+    if !scope.token.is_empty() {
+        if let (Some((url, route)), Ok(mut bearer)) = (
+            logout_target(&scope.api, server.as_deref()),
+            HeaderValue::from_str(&format!("Bearer {}", scope.token)),
+        ) {
             bearer.set_sensitive(true);
-            headers.insert(header::AUTHORIZATION, bearer);
-            let body = json!({"id": identity.id, "uuid": identity.uuid}).to_string();
-            let _ = tokio::time::timeout(
-                Duration::from_secs(2),
-                http::request(url, headers, Some(body), false, || scope.current()),
-            )
-            .await;
+            if let Ok(identity) = identity().await {
+                let mut headers = headers();
+                headers.insert(header::AUTHORIZATION, bearer);
+                let body = json!({"id": identity.id, "uuid": identity.uuid}).to_string();
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    http::request(url, headers, Some(body), route, || scope.current()),
+                )
+                .await;
+            }
         }
     }
     let reset_scope =
@@ -733,5 +759,38 @@ mod tests {
             finish_login(&scope, 0, completion, true, Some(1)).await,
             Err(Failure::Stale)
         ));
+    }
+
+    #[tokio::test]
+    async fn empty_login_token_is_a_bad_response() {
+        let scope = Scope {
+            api: "https://fixture.invalid".into(),
+            token: String::new(),
+            name: String::new(),
+        };
+        let body = decode_login(response(
+            200,
+            &json!({"type": ACCESS_TOKEN, "access_token": ""}),
+        ))
+        .ok()
+        .unwrap();
+        assert!(matches!(
+            finish_login(&scope, 0, body, true, None).await,
+            Err(Failure::BadResponse { status: 200 })
+        ));
+    }
+
+    #[test]
+    fn logout_uses_the_selected_api_without_proxying_through_a_different_server() {
+        let current = "https://fixture.invalid:8443";
+        let previous = "https://fixture.invalid/old";
+        let (url, route) = logout_target(current, Some(previous)).unwrap();
+        assert_eq!(url.as_str(), "https://fixture.invalid/old/api/logout");
+        assert!(route == http::Route::PreviousApi);
+        assert!(matches!(
+            logout_target(current, None),
+            Some((_, http::Route::Configured))
+        ));
+        assert!(logout_target("https://", None).is_none());
     }
 }
