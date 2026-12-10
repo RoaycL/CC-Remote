@@ -417,7 +417,7 @@ fn verified(path: &Path, asset: &Asset) -> bool {
 fn discard_cache(path: &Path) {
     if let Err(err) = fs::remove_dir_all(path) {
         if err.kind() != io::ErrorKind::NotFound {
-            log::warn!("Failed to discard update cache {}: {err}", path.display());
+            log::warn!("Failed to discard update cache: {err}");
         }
     }
 }
@@ -746,15 +746,35 @@ fn should_prefetch(can_install: bool, ready: bool) -> bool {
 }
 
 pub(crate) fn command(command: &str) -> String {
-    run_command(command, false)
+    run_command(command, false, true)
+}
+
+#[cfg(all(feature = "flutter", any(target_os = "macos", windows)))]
+pub(crate) fn native_command(command: &str) -> String {
+    run_command(command, false, false)
+}
+
+#[cfg(all(feature = "flutter", any(target_os = "macos", windows)))]
+pub(crate) fn signal_cancel(request: u64) {
+    CANCELLED.fetch_max(request, Ordering::Relaxed);
+}
+
+#[cfg(all(feature = "flutter", any(target_os = "macos", windows)))]
+pub(crate) fn download_status() -> u64 {
+    DOWNLOADED_BYTES.load(Ordering::Relaxed)
+}
+
+#[cfg(all(feature = "flutter", any(target_os = "macos", windows)))]
+pub(crate) fn reset_download_status() {
+    DOWNLOADED_BYTES.store(0, Ordering::Relaxed);
 }
 
 #[cfg(all(feature = "flutter", any(target_os = "macos", windows)))]
 pub(crate) fn background_check() {
-    let _ = run_command("check", true);
+    let _ = run_command("check", true, true);
 }
 
-fn run_command(command: &str, background: bool) -> String {
+fn run_command(command: &str, background: bool, log_details: bool) -> String {
     let result = (|| -> ResultType<Value> {
         let (command, request) = command.split_once(':').unwrap_or((command, "0"));
         match command {
@@ -810,14 +830,20 @@ fn run_command(command: &str, background: bool) -> String {
                     if let Some(root) = root.as_ref() {
                         match scan_cache(root, latest, CacheScan::Startup) {
                             Ok(path) => state.cache_path = path,
-                            Err(err) => log::warn!("Failed to clean shared update cache: {err}"),
+                            Err(err) if log_details => {
+                                log::warn!("Failed to clean shared update cache: {err}")
+                            }
+                            Err(_) => log::trace!("Failed to clean shared update cache"),
                         }
                     }
                     let latest = latest.filter(|_| state.cache_path.is_none());
                     match scan_cache(&std::env::temp_dir(), latest, CacheScan::Legacy) {
                         Ok(Some(path)) => state.cache_path = Some(path),
                         Ok(None) => {}
-                        Err(err) => log::warn!("Failed to clean stale update files: {err}"),
+                        Err(err) if log_details => {
+                            log::warn!("Failed to clean stale update files: {err}")
+                        }
+                        Err(_) => log::trace!("Failed to clean stale update files"),
                     }
                     state.cleaned_at_startup = true;
                 }
@@ -907,7 +933,11 @@ fn run_command(command: &str, background: bool) -> String {
     match result {
         Ok(value) => value.to_string(),
         Err(err) => {
-            log::warn!("CC Remote update {command}: {err:#}");
+            if log_details {
+                log::warn!("CC Remote update {command}: {err:#}");
+            } else {
+                log::trace!("Native update command failed");
+            }
             json!({"failed": true}).to_string()
         }
     }

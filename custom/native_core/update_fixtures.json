@@ -1,0 +1,28 @@
+{
+  "currentVersion": "1.5.3+1",
+  "checks": [
+    {
+      "reply": {"newer": false, "version": "1.5.3+1", "canInstall": false, "silent": false},
+      "phase": "upToDate",
+      "latestVersion": null
+    },
+    {
+      "reply": {"newer": true, "version": "1.5.3+12", "canInstall": false, "silent": false},
+      "phase": "available",
+      "latestVersion": "1.5.3+12"
+    },
+    {
+      "reply": {"newer": true, "version": "1.5.3+12", "canInstall": true, "silent": true, "total": 6},
+      "phase": "available",
+      "latestVersion": "1.5.3+12"
+    },
+    {
+      "reply": {"newer": true, "version": "1.5.3+12", "canInstall": true, "silent": true, "total": 6, "path": "/verified"},
+      "phase": "ready",
+      "latestVersion": "1.5.3+12"
+    }
+  ],
+  "activeSessions": {"active": true},
+  "cancelled": {"cancelled": true},
+  "missing": {"missing": true}
+}

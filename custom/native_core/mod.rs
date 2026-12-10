@@ -24,6 +24,7 @@ pub(crate) mod profile;
 mod service_notice;
 pub(crate) mod sessions;
 mod top_bar;
+pub(crate) mod update;
 pub(crate) mod wallpaper;
 
 pub(crate) mod keyboard;

@@ -16,9 +16,10 @@ startup recovery and SDK resource staging apply independently of the flag.
 | 4 | Both hosts consume Assist and incoming-session projections. The service reload notice and native lock cover are macOS-specific. Windows uses the Flutter lock cover. |
 | 5 | Rust produces General, Keyboard, Security and Network form groups for the native Settings windows on both hosts. Existing Dart handlers still own language, setup, prompts and server-config orchestration. Flutter Settings remains available. |
 | 6a | Rust projects the top bar and validates the global, account and peer menus on both hosts. Dart still executes the corresponding effects and supplies the complete fallback. |
+| 6b | Rust runs the opted-in update lifecycle. AppKit and WinUI present updates and About using the existing native sheet channels, with Flutter presentation available if the native shell declines. |
 
-Live desktop acceptance, full Device Detail presentation, update and About,
-remaining main-window effects and independent native startup remain open.
+Live desktop acceptance, full Device Detail presentation, remaining
+main-window effects and independent native startup remain open.
 Session windows continue to use their existing Flutter engines.
 
 ## Dart fallback baseline
@@ -521,5 +522,28 @@ and its handlers in control.
 
 The fixtures cover all three locales, the split between the Windows title
 bar and device header, account visibility, the update badge and positional
-peer menus. M6b through M6d remain pending. The current main Flutter
-bootstrap still creates the home on both platforms.
+peer menus.
+
+### M6b implementation
+
+With `md-native-core=Y`, the main bootstrap activates the Rust update
+controller. Its automatic check and session watch use the reconnecting UI
+status runtime. The updater's existing blocking commands own the feed,
+installer verification, staging and installation. An in-flight download
+can be cancelled while those commands are busy. Rust publishes the ready
+prompt once for the version and requires the displayed warning revision
+to authorize interrupting active sessions. It rechecks sessions before an
+unconfirmed install.
+
+Dart translates and presents the Rust state through the existing AppKit
+update sheet and the WinUI form sheet. WinUI offers progress, cancellation
+and one-step download and restart. About uses the current updater version
+with the existing AppKit panel and a WinUI sheet. Flutter can present the
+same state if native presentation fails. The unset and `N` options keep
+the Dart update lifecycle.
+
+M6c and M6d remain pending. Both hosts still create Flutter home. The
+remaining work includes native route and effect ownership, session-only
+dispatch and startup recovery. Live acceptance of the updater sheets,
+installation prompts, active-session warnings and recovery is pending
+on both hosts.

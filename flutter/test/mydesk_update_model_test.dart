@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hbb/mydesk/updater/update_model.dart';
@@ -17,6 +18,66 @@ const release = {
 void main() {
   setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.macOS);
   tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+  final fixture = jsonDecode(
+    File('../custom/native_core/update_fixtures.json').readAsStringSync(),
+  ) as Map<String, dynamic>;
+
+  test('checks and active-session warnings match the native fixture', () async {
+    for (final check in fixture['checks'] as List<dynamic>) {
+      final commands = <String>[];
+      final model = MdUpdateModel.test(
+        () async => fixture['currentVersion'] as String,
+        (command) async {
+          commands.add(command);
+          return jsonEncode(switch (command) {
+            'check' => check['reply'],
+            'sessions' => fixture['activeSessions'],
+            'install-confirmed' => fixture['missing'],
+            _ => throw StateError(command),
+          });
+        },
+      );
+      addTearDown(model.dispose);
+      await model.check();
+      expect(model.phase.name, check['phase']);
+      expect(model.latestVersion, check['latestVersion']);
+      if (model.phase == MdUpdatePhase.ready) {
+        expect(model.hasActiveSessions, isTrue);
+        await model.installAndRestart();
+        expect(model.phase, MdUpdatePhase.ready);
+        expect(commands, ['check', 'sessions', 'sessions']);
+        await model.installAndRestart(confirmActiveSessions: true);
+        expect(commands.last, 'install-confirmed');
+        expect(model.phase, MdUpdatePhase.failed);
+        expect(model.downloadedPath, isNull);
+      }
+    }
+  });
+
+  test('a cancelled download returns to the available update', () async {
+    final response = Completer<String>();
+    final model = MdUpdateModel.test(
+      () async => fixture['currentVersion'] as String,
+      (command) async {
+        return switch (command) {
+          'check' => jsonEncode(fixture['checks'][2]['reply']),
+          'download:1' => await response.future,
+          'cancel:1' => '{}',
+          'sessions' => jsonEncode(fixture['activeSessions']),
+          _ => throw StateError(command),
+        };
+      },
+    );
+    addTearDown(model.dispose);
+    await model.check();
+    final download = model.download();
+    model.cancelDownload();
+    response.complete(jsonEncode(fixture['cancelled']));
+    await download;
+    expect(model.phase, MdUpdatePhase.available);
+    expect(model.downloadedPath, isNull);
+  });
 
   test('visible check joins the silent check and surfaces failure', () async {
     final response = Completer<String>();

@@ -1545,6 +1545,15 @@ void RebuildSheetContent(SheetSlot& slot,
   // 3. Groups.
   slot.groups_host.Children().Clear();
   bool has_groups = false;
+  if (const auto* progress = state.Find("downloadProgress");
+      progress && (progress->IsNull() || progress->IsNumber())) {
+    MUXC::ProgressBar bar;
+    bar.Maximum(1.0);
+    bar.IsIndeterminate(progress->IsNull());
+    bar.Value(std::clamp(progress->AsDouble(), 0.0, 1.0));
+    slot.groups_host.Children().Append(bar);
+    has_groups = true;
+  }
   if (const MdJsonValue* groups = state.Find("groups");
       groups && groups->IsArray() && !groups->array_val.empty()) {
     for (const auto& group : groups->array_val) {

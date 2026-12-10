@@ -6861,6 +6861,197 @@ def patch_native_core_account(overlay):
                     "                    return;\n")
 
 
+def patch_native_core_update(overlay):
+    core = ROOT / "custom/native_core"
+    base = "flutter/lib/mydesk/"
+    model = base + "updater/update_model.dart"
+    overlay.asset(base + "updater/update_model_native.dart",
+                  (core / "update_model_native.dart").read_bytes())
+    anchor = "import '../i18n/i18n.dart';\n"
+    overlay.literal(model, "Include the Rust updater adapter", anchor,
+                    anchor + "\npart 'update_model_native.dart';\n")
+    anchor = "  MdUpdatePhase _phase = MdUpdatePhase.idle;"
+    overlay.literal(model, "Select one update lifecycle", anchor,
+                    """  _MdNativeUpdate? _native;
+  bool get nativeUpdateEnabled => _native != null;
+  String? get nativeAboutVersion => _native?.aboutVersion;
+  bool claimNativeUpdatePrompt() => _native?.claimPrompt() ?? false;
+  int? get nativeWarningRevision =>
+      _hasActiveSessions ? _native?.readyRevision : null;
+  String get sheetInstallAction {
+    final revision = nativeWarningRevision;
+    if (revision != null) return 'installWarned:$revision';
+    return _hasActiveSessions ? 'installWarned' : 'install';
+  }
+
+  void _nativeChanged() => notifyListeners();
+
+""" + anchor)
+    anchor = "  String? get error => _error;"
+    overlay.literal(model, "Translate update outcomes from Rust", anchor,
+                    "  String? get error =>\n"
+                    "      _native != null && _error != null ? tr(_error!) : _error;")
+    anchor = "  Future<void> check({bool silent = false}) => _joinCheck(silent);"
+    overlay.literal(model, "Check through the selected updater", anchor,
+                    "  Future<void> check({bool silent = false}) =>\n"
+                    "      _native?.check(silent) ?? _joinCheck(silent);")
+    for name, request in (("retry", "native.request('retry')"),
+                          ("download", "native.request(\n"
+                           "          _phase == MdUpdatePhase.failed ? 'retry' : 'download')")):
+        anchor = f"  Future<void> {name}() {{\n"
+        overlay.literal(model, f"Route {name} to Rust when enabled", anchor,
+                        anchor + "    final native = _native;\n"
+                        f"    if (native != null) return {request};\n")
+    anchor = "  void cancelDownload() {\n"
+    overlay.literal(model, "Cancel the native download without waiting on verification", anchor,
+                    anchor + "    final native = _native;\n"
+                    "    if (native != null) return native.cancel();\n")
+    anchor = "  Future<void> installAndRestart({bool confirmActiveSessions = false}) async {\n"
+    overlay.literal(model, "Require the displayed warning revision for native install", anchor,
+                    """  Future<void> installAndRestart({
+    bool confirmActiveSessions = false,
+    int? warnedRevision,
+  }) async {
+    final native = _native;
+    if (native != null) {
+      return native.request(warnedRevision == null
+          ? 'install'
+          : 'installWarned:$warnedRevision');
+    }
+""")
+    anchor = ("  void startAutoCheck() {\n"
+              "    if (!_supported || _autoCheck != null) return;\n")
+    overlay.literal(model, "Observe the opted-in Rust updater", anchor,
+                    """  Future<void> nativeDownloadAndInstall() =>
+      _native?.request('downloadAndInstall') ?? Future.value();
+
+""" + anchor + """    if (identical(this, instance) &&
+        (_native ??= _MdNativeUpdate.start(this)) != null) {
+      return;
+    }
+""")
+    anchor = "    _autoCheck?.cancel();\n"
+    overlay.literal(model, "Dispose the native updater observer", anchor,
+                    "    _native?.dispose();\n" + anchor)
+
+    home = base + "home.dart"
+    anchor = "    upd.startAutoCheck();\n"
+    overlay.literal(home, "Show a prefetched native update after mounting", anchor,
+                    anchor + """    if (upd.nativeUpdateEnabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _onUpdateState());
+    }
+""")
+    anchor = "    if (upd.latestVersion == _promptedVersion) return;\n"
+    overlay.literal(home, "Claim the native ready prompt once per version", anchor,
+                    """    if (upd.nativeUpdateEnabled) {
+      if (upd.claimNativeUpdatePrompt()) unawaited(showMdUpdateDialog(context));
+      return;
+    }
+""" + anchor)
+
+    update = base + "update.dart"
+    anchor = "m.hasActiveSessions ? 'installWarned' : 'install'"
+    overlay.literal(update, "Bind the native install buttons to a ready revision", anchor,
+                    "m.sheetInstallAction", count=2)
+    anchor = "                  ? button('download', tr('立即更新'), primary: true)"
+    overlay.literal(update, "Keep Windows download and restart as one action", anchor,
+                    """                  ? m.nativeUpdateEnabled
+                      ? button('downloadAndInstall', tr('下载并重启更新'), primary: true)
+                      : button('download', tr('立即更新'), primary: true)""")
+    anchor = "        'maxHeight': 260,\n"
+    overlay.literal(update, "Send numeric progress to WinUI", anchor,
+                    anchor + """        if (m.nativeUpdateEnabled && m.phase == MdUpdatePhase.downloading)
+          'downloadProgress': pct,
+""")
+    anchor = "      switch (id) {\n"
+    overlay.literal(update, "Validate the native sheet's warned action", anchor,
+                    """      if (m.nativeUpdateEnabled && id.startsWith('installWarned:')) {
+        final revision = int.tryParse(id.substring('installWarned:'.length));
+        if (revision != null) {
+          unawaited(m.installAndRestart(warnedRevision: revision));
+        }
+        return;
+      }
+""" + anchor)
+    anchor = "    listen: [m],\n"
+    overlay.literal(update, "Keep the Flutter update fallback reachable", anchor,
+                    anchor + "    replaceExisting: !m.nativeUpdateEnabled,\n"
+                    "    fallbackOnShellFailure: m.nativeUpdateEnabled,\n")
+    anchor = "        case 'download':\n          unawaited(m.download());\n"
+    overlay.literal(update, "Run the WinUI download and restart action", anchor,
+                    anchor + """        case 'downloadAndInstall':
+          unawaited(m.nativeDownloadAndInstall());
+""")
+    anchor = "Future<void> _downloadAndInstall(MdUpdateModel m) async {\n"
+    overlay.literal(update, "Share the native one-step progress with Flutter fallback",
+                    anchor, anchor + "  if (m.nativeUpdateEnabled) return m.nativeDownloadAndInstall();\n")
+    anchor = "  List<Widget> _actions() {\n    switch (m.phase) {"
+    overlay.literal(update, "Capture the rendered Flutter warning revision", anchor,
+                    "  List<Widget> _actions() {\n"
+                    "    final warnedRevision = m.nativeWarningRevision;\n"
+                    "    switch (m.phase) {", count=2)
+    anchor = "                  confirmActiveSessions: m.hasActiveSessions"
+    overlay.literal(update, "Keep Flutter's warned native install safe", anchor,
+                    "                  warnedRevision: warnedRevision,\n"
+                    "                  confirmActiveSessions: m.hasActiveSessions", count=2)
+    anchor = "              if (_win) ...[\n"
+    overlay.literal(update, "Keep cancellation reachable in the Flutter updater",
+                    anchor, """              if (m.nativeUpdateEnabled && !installing)
+                _Btn(label: tr('取消下载'), onTap: m.cancelDownload),
+""" + anchor)
+
+    about = base + "pages/server_settings_page.dart"
+    anchor = "import '../native/md_native.dart' show mdNativeCall;\n"
+    overlay.literal(about, "Use the native About presentation on WinUI", anchor,
+                    anchor + "import '../native/md_sheet.dart';\n"
+                    "import '../updater/update_model.dart';\n")
+    anchor = "  final version = await bind.mainGetVersion();\n"
+    overlay.literal(about, "Supply About version from the native updater", anchor,
+                    """  final update = MdUpdateModel.instance;
+  final version = update.nativeAboutVersion ?? await bind.mainGetVersion();
+  if (Platform.isWindows && update.nativeUpdateEnabled && MdSheet.available) {
+    if (!context.mounted || MdSheet.busy) return;
+    if (await MdSheet.show(
+      replaceExisting: false,
+      fallbackOnShellFailure: true,
+      build: () => {
+        'title': tr('关于'),
+        'message': '$mdAppName\\n${tr('版本 {0}', [version])}\\n'
+            '${tr('基于 RustDesk 开源项目（AGPL-3.0）')}',
+        'width': 360,
+        'buttons': [
+          {'id': 'close', 'label': tr('好的'), 'primary': true, 'cancel': true},
+        ],
+      },
+      onEvent: (sheet, id, _) async {
+        if (id == 'close') await sheet.close();
+      },
+    )) return;
+  }
+""")
+
+    ffi = "src/flutter_ffi.rs"
+    anchor = ('    #[cfg(any(target_os = "macos", target_os = "windows"))]\n'
+              '    if key == "md-native-core:has-account-token" {\n')
+    overlay.literal(ffi, "Read native update state without blocking Flutter", anchor,
+                    """    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(input) = key.strip_prefix("md-native-update:") {
+        return SyncReturn(crate::native_core::update::read(input));
+    }
+    if key.starts_with("md-native-update-command:") {
+        return SyncReturn(String::new());
+    }
+""" + anchor)
+    anchor = "        return crate::updater::cc::command(command);\n    }\n"
+    overlay.literal(ffi, "Keep blocking updater operations on the existing FFI workers",
+                    anchor, anchor + """    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(action) = key.strip_prefix("md-native-update-command:") {
+        crate::native_core::update::request(action);
+        return String::new();
+    }
+""")
+
+
 def patch_live_native_profile(overlay):
     core = ROOT / "custom/native_core"
     overlay.asset("flutter/lib/mydesk/account/native_profile.dart",
@@ -7005,11 +7196,13 @@ def patch_live_native_profile(overlay):
                      "        crate::native_core::profile::start();\n")
     account_start = "        crate::native_core::account_data::start();\n"
     device_start = "        crate::native_core::device_http::start();\n"
+    update_start = "        crate::native_core::update::start();\n"
     end = "    }\n"
-    overlay.literal(ui_rust, "Start native account and device work on the existing UI runtime",
-                    anchor, profile_start + account_start + device_start + end,
+    overlay.literal(ui_rust, "Start native account, device and update work on the existing UI runtime",
+                    anchor, profile_start + account_start + device_start + update_start + end,
                     previous=(profile_start + end, profile_start + account_start + end,
-                              profile_start + device_start + end))
+                              profile_start + device_start + end,
+                              profile_start + account_start + device_start + end))
     anchor = "pub enum DeployResult {"
     overlay.literal(ui_rust, "Guard profile commits against effective API changes", anchor,
                     f'''#[cfg({native})]
@@ -15701,6 +15894,7 @@ def main():
             patch_native_core_keyboard(overlay)
             patch_native_core_security(overlay)
             patch_native_core_network(overlay)
+            patch_native_core_update(overlay)
             patch_live_native_profile(overlay)
             patch_native_core_sync_commands(overlay)
             patch_native_core_auth(overlay)
