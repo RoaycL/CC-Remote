@@ -1,5 +1,6 @@
 // Build with MSVC beside the staged md_winui.dll using /MANIFEST:EMBED and
-// /MANIFESTINPUT with the runner's runner.exe.manifest. Pass a fresh temporary
+// /MANIFESTINPUT with the runner's runner.exe.manifest. Then run
+// stage_resources.py package test_winui_islands.exe x64. Pass a fresh temporary
 // directory for the test's APPDATA so each run starts with a clean startup marker.
 #include "md_winui.h"
 

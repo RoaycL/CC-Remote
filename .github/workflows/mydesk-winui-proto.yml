@@ -194,6 +194,8 @@ jobs:
           if (-not (Test-Path (Join-Path $dist.Path 'md_winui.dll'))) {
             throw 'md_winui.dll missing from staged output'
           }
+          python custom/windows/md_winui/stage_resources.py package (Join-Path $dist.Path 'CC-Remote.exe') x64
+          if ($LASTEXITCODE -ne 0) { throw 'WinUI resource or WinRT registration staging failed' }
 
           $afterBytes = (Get-ChildItem -Path $dist -Recurse -File | Measure-Object -Property Length -Sum).Sum
           $deltaMB = [math]::Round(($afterBytes - $beforeBytes) / 1MB, 2)
