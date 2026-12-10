@@ -3945,6 +3945,7 @@ final class MdForm: NSObject, NSTextFieldDelegate {
             popup.selectItem(at: row["index"] as? Int ?? -1)
             popup.target = self
             popup.action = #selector(controlChanged(_:))
+            popup.isEnabled = row["enabled"] as? Bool ?? true
             popup.sizeToFit()
             popup.frame.size.width = max(popup.frame.width, 150)
             actions[ObjectIdentifier(popup)] = (id, "select")

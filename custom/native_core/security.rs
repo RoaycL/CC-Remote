@@ -322,6 +322,53 @@ fn can_use_pin() -> bool {
         && ui_interface::get_builtin_option(OPTION_DISABLE_UNLOCK_PIN) != "Y"
 }
 
+fn apply_control_policy(
+    groups: &mut [Value],
+    writable: bool,
+    access: &str,
+    fixed: impl Fn(&str) -> bool,
+) {
+    for rows in groups
+        .iter_mut()
+        .filter_map(|group| group["rows"].as_array_mut())
+    {
+        for row in rows {
+            let enabled = match row["id"].as_str() {
+                Some("sameAccount") => !fixed(OPTION_MD_SAME_ACCOUNT),
+                Some("autoUnlock") => !fixed(OPTION_MD_AUTO_UNLOCK),
+                Some("remotePower") => !fixed(OPTION_MD_REMOTE_POWER),
+                Some("approve") => !fixed(OPTION_APPROVE_MODE),
+                Some("verify") => !fixed(OPTION_VERIFICATION_METHOD),
+                Some("tempLength") => !fixed(OPTION_TEMPORARY_PASSWORD_LENGTH),
+                Some("virtualDisplay") => !fixed(OPTION_MD_VIRTUAL_DISPLAY),
+                Some("touchId") => !fixed(OPTION_MD_TOUCH_ID),
+                Some(id) => PERMISSIONS
+                    .iter()
+                    .find(|&&(action, _, _)| action == id)
+                    .map_or(true, |&(_, key, _)| {
+                        !matches!(access, "full" | "view") && !fixed(key)
+                    }),
+                None => true,
+            };
+            if !writable || !enabled {
+                row["enabled"] = json!(false);
+            }
+            if let Some(buttons) = row.get_mut("buttons").and_then(Value::as_array_mut) {
+                for button in buttons {
+                    let fixed = match button["id"].as_str() {
+                        Some("whitelist") => fixed(OPTION_WHITELIST),
+                        Some("pin") => fixed(PIN),
+                        _ => false,
+                    };
+                    if !writable || fixed {
+                        button["enabled"] = json!(false);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn snapshot(input: &str) -> String {
     let Ok(live) = serde_json::from_str::<Live>(input) else {
         return String::new();
@@ -337,14 +384,21 @@ pub(crate) fn snapshot(input: &str) -> String {
         can_use_pin: can_use_pin(),
         has_pin: matches!(status, "locked" | "unlocked"),
     };
-    json!({
-        "locked": caps.locked,
-        "groups": project(
-            &live, caps,
-            |key| if config::is_outgoing_only() { String::new() } else { ui_interface::get_option(key) },
-            LocalConfig::get_option,
-        ),
-    }).to_string()
+    let server = |key: &str| {
+        if config::is_outgoing_only() {
+            String::new()
+        } else {
+            ui_interface::get_option(key)
+        }
+    };
+    let mut groups = project(&live, caps, server, LocalConfig::get_option);
+    apply_control_policy(
+        &mut groups,
+        can_write_security(),
+        &server(OPTION_ACCESS_MODE),
+        ui_interface::is_option_fixed,
+    );
+    json!({"locked": caps.locked, "groups": groups}).to_string()
 }
 
 #[derive(Deserialize)]
@@ -637,5 +691,30 @@ mod tests {
         );
         assert!(server_option("whitelist", &json!(["2001:db8::1/129"]), false).is_none());
         assert!(server_option("tempLength", &json!(3), false).is_none());
+    }
+
+    #[test]
+    fn policy_disables_fixed_controls_and_access_mode_permissions() {
+        let mut groups = [group(
+            false,
+            vec![
+                toggle("keyboard", "Keyboard", true, None),
+                select("approve", "Approval", 0, APPROVAL),
+                select("verify", "Verification", 0, VERIFICATION),
+                buttons(
+                    "Whitelist",
+                    "",
+                    vec![action("whitelist", "Edit", true, false)],
+                ),
+            ],
+        )];
+        apply_control_policy(&mut groups, true, "full", |key| {
+            matches!(key, OPTION_APPROVE_MODE | OPTION_WHITELIST)
+        });
+        let rows = groups[0]["rows"].as_array().unwrap();
+        assert_eq!(rows[0]["enabled"], false);
+        assert_eq!(rows[1]["enabled"], false);
+        assert_ne!(rows[2]["enabled"], false);
+        assert_eq!(rows[3]["buttons"][0]["enabled"], false);
     }
 }

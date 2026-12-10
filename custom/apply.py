@@ -5622,8 +5622,6 @@ def patch_native_core_general(overlay):
                 .is_some_and(crate::native_core::is_settings_option) => {{
                 let reply = tokio::task::spawn_blocking(move || {{
                     let key = name.trim_start_matches("{settings_prefix}");
-                    let _restart = value.as_ref().map(|_| CheckIfRestart::new());
-                    let _nat = value.as_ref().map(|_| CheckTestNatType::new());
                     crate::native_core::change_settings_option(key, value)
                 }}).await;
                 match reply {{
@@ -5632,8 +5630,15 @@ def patch_native_core_general(overlay):
                 }}
             }}
 """
+    previous_settings_service = settings_service.replace(
+        "                    crate::native_core::change_settings_option(key, value)\n",
+        "                    let _restart = value.as_ref().map(|_| CheckIfRestart::new());\n"
+        "                    let _nat = value.as_ref().map(|_| CheckTestNatType::new());\n"
+        "                    crate::native_core::change_settings_option(key, value)\n")
     overlay.literal(ipc, "read and write native Settings service options", anchor,
-                    anchor + settings_service + general_service, previous=anchor + general_service)
+                    anchor + settings_service + general_service,
+                    previous=(anchor + general_service,
+                              anchor + previous_settings_service + general_service))
     anchor = ('    #[cfg(target_os = "macos")]\n'
               '    if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {\n'
               '        return c.send_after_main_listener_ready(data, TIMEOUT_MS).await;\n'

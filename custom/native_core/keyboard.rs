@@ -470,6 +470,11 @@ pub(crate) fn write(input: &str) -> &'static str {
     ) else {
         return "invalid";
     };
+    if updates.iter().any(|(key, _)| {
+        *key == OPTION_MD_LOCAL_SHORTCUTS && crate::ui_interface::is_option_fixed(key)
+    }) {
+        return "denied";
+    }
     match LocalConfig::update_options_if(LOCAL_KEYS, &settings.raw, &updates) {
         Ok(true) => {
             if updates

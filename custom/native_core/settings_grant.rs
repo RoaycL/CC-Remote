@@ -1,6 +1,6 @@
 use crate::{ipc, ui_interface};
 use base::config::keys::{
-    OPTION_DISABLE_UNLOCK_PIN, OPTION_HIDE_NETWORK_SETTINGS, OPTION_HIDE_PROXY_SETTINGS,
+    OPTION_DISABLE_UNLOCK_PIN, OPTION_HIDE_NETWORK_SETTINGS, OPTION_HIDE_SECURITY_SETTINGS,
     OPTION_MD_NATIVE_CORE, OPTION_MD_TOUCH_ID,
 };
 use hbb_common::{
@@ -105,11 +105,15 @@ fn stamp(window: u64, pin: &str) -> Option<PinStamp> {
 }
 
 pub(super) fn status(window: u64) -> &'static str {
-    if !enabled() || !GRANT.lock().unwrap().matches(window) {
+    if !enabled() {
+        return "closed";
+    }
+    let mut grant = GRANT.lock().unwrap();
+    if !grant.matches(window) {
         return "closed";
     }
     let pin = current_pin();
-    GRANT.lock().unwrap().status(window, pin.as_deref())
+    grant.status(window, pin.as_deref())
 }
 
 pub(super) fn authorized(window: u64) -> bool {
@@ -137,13 +141,13 @@ pub(super) fn pin_updated(window: u64, pin: Option<&str>) {
 }
 
 fn unlock_allowed(network: bool) -> bool {
-    if network {
-        !config::is_disable_settings()
-            && ui_interface::get_builtin_option(OPTION_HIDE_NETWORK_SETTINGS) != "Y"
-            && ui_interface::get_builtin_option(OPTION_HIDE_PROXY_SETTINGS) != "Y"
-    } else {
-        !config::is_outgoing_only()
-    }
+    !config::is_disable_settings()
+        && if network {
+            ui_interface::get_builtin_option(OPTION_HIDE_NETWORK_SETTINGS) != "Y"
+        } else {
+            !config::is_outgoing_only()
+                && ui_interface::get_builtin_option(OPTION_HIDE_SECURITY_SETTINGS) != "Y"
+        }
 }
 
 #[derive(Deserialize)]

@@ -15,6 +15,8 @@ use url::Url;
 
 const SOCKS: &str = "socks";
 const SOCKS_IPC: &str = "md-native-settings-option:socks";
+const SOCKS_SUMMARY: &str = "socks-summary";
+const SOCKS_SUMMARY_IPC: &str = "md-native-settings-option:socks-summary";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -218,24 +220,65 @@ pub(crate) fn snapshot(input: &str) -> String {
             &ui_interface::get_option(OPTION_DIRECT_SERVER),
         );
     }
-    json!(project(
+    let mut groups = project(
         &live,
         !matches!(state, "none" | "unlocked"),
         ip_direct,
-        direct
-    ))
-    .to_string()
+        direct,
+    );
+    for rows in groups
+        .iter_mut()
+        .filter_map(|group| group["rows"].as_array_mut())
+    {
+        for row in rows {
+            let enabled = match row["id"].as_str() {
+                Some("ipDirect") => {
+                    can_direct() && !ui_interface::is_option_fixed(OPTION_MD_IP_DIRECT)
+                }
+                Some("directAccess") => {
+                    can_direct() && !ui_interface::is_option_fixed(OPTION_DIRECT_SERVER)
+                }
+                Some("tailnetOn") => {
+                    allowed() && !ui_interface::is_option_fixed(OPTION_MD_TAILNET_ENABLED)
+                }
+                _ => true,
+            };
+            if !enabled {
+                row["enabled"] = json!(false);
+            }
+            if let Some(buttons) = row.get_mut("buttons").and_then(Value::as_array_mut) {
+                for button in buttons {
+                    if matches!(button["id"].as_str(), Some("proxy" | "clearProxy")) && !can_proxy()
+                    {
+                        button["enabled"] = json!(false);
+                    }
+                }
+            }
+        }
+    }
+    json!(groups).to_string()
 }
 
 pub(crate) fn is_server_option(key: &str) -> bool {
     matches!(
         key,
-        OPTION_MD_IP_DIRECT | OPTION_DIRECT_SERVER | OPTION_MD_TAILNET_ENABLED | SOCKS
+        OPTION_MD_IP_DIRECT
+            | OPTION_DIRECT_SERVER
+            | OPTION_MD_TAILNET_ENABLED
+            | SOCKS
+            | SOCKS_SUMMARY
     )
 }
 
 pub(crate) fn server_change(key: &str, value: Option<String>) -> ipc::Data {
     let reply_key = format!("md-native-settings-option:{key}");
+    if key == SOCKS_SUMMARY {
+        return if value.is_none() && can_read_proxy() {
+            ipc::Data::Config((reply_key, Some(local_proxy_summary())))
+        } else {
+            ipc::Data::SecurityConfigError("Proxy summary is unavailable".into())
+        };
+    }
     if key == SOCKS {
         if !can_proxy() {
             return ipc::Data::SecurityConfigError("Proxy setting is unavailable".into());
@@ -294,13 +337,20 @@ fn format_proxy(proxy: &str) -> Option<String> {
     ))
 }
 
+fn local_proxy_summary() -> String {
+    Config::get_socks()
+        .and_then(|proxy| format_proxy(&proxy.proxy))
+        .unwrap_or_default()
+}
+
 pub(crate) fn proxy_summary() -> String {
     if LocalConfig::get_option(OPTION_MD_NATIVE_CORE) != "Y" || !can_read_proxy() {
         return String::new();
     }
-    ipc::get_socks()
-        .and_then(|proxy| format_proxy(&proxy.proxy))
-        .unwrap_or_default()
+    ipc::get_config(SOCKS_SUMMARY_IPC)
+        .ok()
+        .flatten()
+        .unwrap_or_else(local_proxy_summary)
 }
 
 #[derive(Deserialize)]

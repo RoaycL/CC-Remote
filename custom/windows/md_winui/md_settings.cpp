@@ -714,7 +714,7 @@ MUX::UIElement BuildStandardRow(const MdJsonValue& row, bool locked) {
     cb.BorderThickness(MUX::Thickness{1, 1, 1, 1});
     cb.CornerRadius(UniformRadius(4.0));
     cb.VerticalAlignment(MUX::VerticalAlignment::Center);
-    cb.IsEnabled(!locked);
+    cb.IsEnabled(!locked && row.GetBool("enabled", true));
 
     int32_t item_count = 0;
     if (const MdJsonValue* opts = row.Find("options"); opts && opts->IsArray()) {
@@ -851,7 +851,7 @@ MUX::UIElement BuildLockBanner(const MdJsonValue& lock) {
   return banner;
 }
 
-MUX::UIElement BuildGroup(const MdJsonValue& group, bool locked) {
+MUX::UIElement BuildGroup(const MdJsonValue& group, bool locked, bool native_grant) {
   MUXC::StackPanel container;
   container.Spacing(0.0);
 
@@ -903,6 +903,7 @@ MUX::UIElement BuildGroup(const MdJsonValue& group, bool locked) {
   }
 
   bool plain = group.GetBool("plain", false);
+  bool has_unlocked_row = false;
   MUXC::StackPanel rows_stack;
   rows_stack.Spacing(0.0);
 
@@ -915,7 +916,9 @@ MUX::UIElement BuildGroup(const MdJsonValue& group, bool locked) {
       if (i > 0 && !plain) {
         rows_stack.Children().Append(MakeDivider(16.0));
       }
-      rows_stack.Children().Append(BuildRow(row, locked));
+      const bool allow_while_locked = native_grant && row.GetBool("allowWhileLocked");
+      has_unlocked_row |= allow_while_locked;
+      rows_stack.Children().Append(BuildRow(row, locked && !allow_while_locked));
     }
   }
 
@@ -929,7 +932,7 @@ MUX::UIElement BuildGroup(const MdJsonValue& group, bool locked) {
   }
   if (locked) {
     card.Opacity(0.55);
-    card.IsHitTestVisible(false);
+    card.IsHitTestVisible(has_unlocked_row);
   }
   card.Child(rows_stack);
   container.Children().Append(card);
@@ -1071,7 +1074,8 @@ void RebuildForm(const MdJsonValue& state, bool reset_scroll) {
         g_settings.groups_host.Children().Append(BuildLockBanner(*lock));
         banner_shown = true;
       }
-      g_settings.groups_host.Children().Append(BuildGroup(group, locked));
+      g_settings.groups_host.Children().Append(
+          BuildGroup(group, locked, state.GetBool("nativeCoreSettingsGrant")));
     }
   }
 
@@ -1457,6 +1461,7 @@ void UpdateSettingsWindow(const MdJsonValue& state) {
   if (g_settings.last_state.GetBool("nativeCoreSettingsGrant") &&
       !state.GetBool("nativeCoreSettingsGrant")) {
     OnSettingsWindowClosing();
+    DismissNativeAlerts(g_settings.hwnd, MdJsonValue{});
   }
   auto changed = [&](std::string_view key) {
     const auto* before = g_settings.last_state.Find(key);
@@ -1494,6 +1499,9 @@ bool CloseSettingsWindow(bool emit_closed) {
   g_settings.hidden_for_modal = false;
 
   OnSettingsWindowClosing();
+  if (hwnd && g_settings.last_state.GetBool("nativeCoreSettingsGrant")) {
+    DismissNativeAlerts(hwnd, MdJsonValue{});
+  }
   ReleaseXamlSource();
 
   if (hwnd && IsWindow(hwnd)) {
