@@ -5501,6 +5501,98 @@ def patch_native_core_shell(overlay):
                     "    }\n")
 
 
+def patch_native_core_general(overlay):
+    native = "flutter/lib/mydesk/settings/settings_native.dart"
+    anchor = "import 'dart:convert' show jsonEncode;"
+    overlay.literal(native, "decode the Rust General settings form", anchor,
+                    "import 'dart:convert' show jsonDecode, jsonEncode;")
+    anchor = "import 'package:flutter/material.dart';\n"
+    overlay.literal(native, "use the existing desktop Rust bridge for General", anchor,
+                    anchor + "import 'package:flutter_hbb/models/platform_model.dart' show bind;\n")
+    anchor = "      case MdSettingsTab.general:\n        _general(form);\n"
+    overlay.literal(native, "use Rust General state when available", anchor,
+                    anchor + "        _applyNativeGeneral(form);\n")
+    anchor = "  static void _general(_Form f) {"
+    begin, end = "  // MYDESK_NATIVE_GENERAL_BEGIN", "  // MYDESK_NATIVE_GENERAL_END"
+    helpers = (ROOT / "custom/native_core/settings_native_general.dart").read_text()
+    overlay.block(native, "native General settings adapter", anchor,
+                  f"{begin}\n{helpers}{end}\n", begin, end)
+    anchor = "  static Future<bool?> _send(String method) async {"
+    overlay.literal(native, "allow a forced General settings readback", anchor,
+                    "  static Future<bool?> _send(String method, {bool generalReadback = false}) async {")
+    anchor = "    if (method == 'settingsUpdate' && encoded == _sent) return null;"
+    overlay.literal(native, "deliver readback after a rejected native setting", anchor,
+                    "    if (generalReadback) {\n"
+                    "      return mdNativeCall<bool>(method, {...state, 'nativeCoreGeneralReadback': true});\n"
+                    "    }\n" + anchor)
+    anchor = "    if (await mdRemoteBlocked()) return;"
+    overlay.literal(native, "refresh a General control after a remote-guard rejection", anchor,
+                    "    if (await mdRemoteBlocked()) {\n"
+                    "      if (_isNativeGeneralAction(id)) {\n"
+                    "        unawaited(_send('settingsUpdate', generalReadback: true));\n"
+                    "      }\n"
+                    "      return;\n"
+                    "    }")
+
+    model = "flutter/lib/mydesk/settings/settings_model.dart"
+    anchor = "  Future<void> setIdlePause(int minutes) async {"
+    overlay.literal(model, "serialize General writes with the existing settings guards",
+                    anchor, """  Future<void> writeNativeGeneralOption(
+      String id, Object? value, bool Function() active) =>
+      _serialize(() async {
+        if (!active()) return;
+        final key = switch (id) {
+          'dragOverlay' => mdDragOverlayKey,
+          'wallpaper' => kOptionAllowRemoveWallpaper,
+          'idlePause' => null,
+          _ => throw ArgumentError.value(id, 'id'),
+        };
+        if (key != null) _requireUnlocked(key);
+        try {
+          final input = jsonEncode({'id': id, 'value': value});
+          final reply = await bind.mainGetCommon(key: 'md-native-general-write:$input');
+          if (reply != 'ok') throw StateError(reply);
+        } finally {
+          if (key == null) {
+            notifyListeners();
+          } else {
+            await _reload();
+          }
+        }
+      });
+
+""" + anchor)
+
+    ffi = "src/flutter_ffi.rs"
+    desktop = 'any(target_os = "macos", target_os = "windows")'
+    anchor = '    if let Some(args) = key.strip_prefix("resolve-api-server:") {'
+    overlay.literal(ffi, "read the Rust General settings form", anchor,
+                    f"""    #[cfg({desktop})]
+    if let Some(input) = key.strip_prefix("md-native-general:") {{
+        return SyncReturn(crate::native_core::general::snapshot(input));
+    }}
+    if key.starts_with("md-native-general-write:") {{
+        return SyncReturn(String::new());
+    }}
+""" + anchor)
+    anchor = '    } else if key == "transfer-job-id" {'
+    overlay.literal(ffi, "apply a Rust General settings action on the async bridge", anchor,
+                    f"""    }} else if let Some(_input) = key.strip_prefix("md-native-general-write:") {{
+        #[cfg({desktop})]
+        return crate::native_core::general::write(_input).to_owned();
+        #[cfg(not({desktop}))]
+        return String::new();
+""" + anchor)
+
+    anchor = 'pub const OPTION_MD_NATIVE_CORE: &str = "md-native-core";'
+    overlay.literal("libs/base/src/config/keys.rs", "name the existing General option keys",
+                    anchor, anchor + """
+pub const OPTION_MD_AUTO_LAUNCH: &str = "mydesk-auto-launch";
+pub const OPTION_MD_CLOSE_WINDOW: &str = "mydesk-close-window";
+pub const OPTION_MD_DRAG_OVERLAY: &str = "md-drag-overlay";
+pub const OPTION_MD_IDLE_PAUSE: &str = "md-idle-pause";""")
+
+
 def patch_macos_native_devices(overlay):
     home = "flutter/lib/mydesk/home_shell.dart"
     anchor = "  bool isFavorite(String id) =>\n"
@@ -12953,6 +13045,7 @@ def main():
             patch_macos_native(overlay)
             patch_windows_session_dialogs(overlay)
             patch_macos_swift_bridge(overlay)
+            patch_native_core_general(overlay)
             patch_windows_ui_font(overlay)
             patch_windows_native(overlay, brand)
             patch_fallback_settings(overlay)

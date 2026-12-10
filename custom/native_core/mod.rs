@@ -5,6 +5,7 @@ mod all_devices;
 mod devices;
 mod favorites;
 mod ffi;
+pub(crate) mod general;
 
 #[derive(Debug, PartialEq, Eq)]
 #[repr(i32)]

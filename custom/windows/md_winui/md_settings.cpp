@@ -1446,7 +1446,9 @@ void UpdateSettingsWindow(const MdJsonValue& state) {
     return;
   }
 
-  if (state == g_settings.last_state) return;
+  const bool general_readback = state.GetBool("nativeCoreGeneralReadback") &&
+                                state.GetString("tab") == "general";
+  if (!general_readback && state == g_settings.last_state) return;
   auto changed = [&](std::string_view key) {
     const auto* before = g_settings.last_state.Find(key);
     const auto* after = state.Find(key);
@@ -1465,7 +1467,7 @@ void UpdateSettingsWindow(const MdJsonValue& state) {
 
   BuildingScope scope;
   if (tab_switched || changed("tabs")) RebuildTabs(state, tab);
-  if (tab_switched || changed("groups") || changed("lock")) {
+  if (general_readback || tab_switched || changed("groups") || changed("lock")) {
     RebuildForm(state, tab_switched);
   }
   g_settings.last_state = state;

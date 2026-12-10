@@ -256,8 +256,15 @@ against the same data.
 2. **Local peers.** Transfer the Devices sidebar, All Devices and Favorites in separate cuts. Preserve self and duplicate precedence, tips/group preferences, peer-menu/info/rename/delete, never-connected favorites and saved codes. Move local Device Detail and tool order after the lists. Test disabled tools and session launch/focus through the original dispatcher.
 3. **Account and signed-in devices.** Port login/profile, AB/group and the feed plus account-backed device services in increments. Migrate signed-in pages when permissions, alias/credential precedence, remote session actions, power, wake and wallpaper agree. Test OIDC cancel, CAPTCHA and verification, and account/API changes while pulls or mutations are pending.
 4. **Assist, sidebar notices and covers.** Move Assist setup/code/service, the reload notice, incoming banner/expanded state and the lock cover with their forms. Verify OS permission, locked/fallback startup, incoming count-only display and disconnect against a replaced server instance.
-5. **Settings.** Move General/Keyboard before Security/Network. Transfer the shared unlock grant with the latter pair and migrate their sheets, alerts and the legacy SOCKS editor. Verify live form revisions/focus, readback, fixed settings, PIN relock, vault join/cancel and Tailscale login/logout.
+5. **Settings.** Move General and Keyboard before Security and Network, following the cuts below.
 6. **Main-shell cutover.** Move the top bar, menu dispatch, update lifecycle, About and remaining main-window effects. Start the flag-on Swift/Rust main UI independently of Dart home state. Keep a usable legacy bootstrap for recovery and keep the session dispatcher. Verify launch, reopen, deep links, update warnings with active sessions and session-to-main requests before making this path available.
+
+## Milestone 5 plan
+
+1. **M5a · General.** Produce the existing General groups in Rust for AppKit and WinUI with `md-native-core=Y`. Keep the shared Settings channel, MyDesk translations and Dart's live service, wake and language inputs. Rust reads the existing options and handles drag overlay, wallpaper and idle pause through the current setters. Keep autostart, installation, wake locks, window close behavior, wake-agent actions and language changes on their existing Dart handlers. Compare the rendered form with the Dart producer and verify readback and policy checks.
+2. **M5b · Keyboard.** Move shortcut and keyboard-mode state and validated writes. Keep the existing recording presentation while checking keycaps, normalization, conflict resolution and session reloads.
+3. **M5c · Security.** Move the shared Settings unlock grant first, then carry over Security rows, writes, sheets and alerts. Verify fixed options, field revisions and focus, PIN relock, and vault join and cancel.
+4. **M5d · Network.** Move Network onto the same grant with its forms, alerts and legacy SOCKS editor. Verify readback, live form revisions and focus, and Tailscale login and logout.
 
 ## Open questions before later cuts
 
