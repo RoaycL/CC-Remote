@@ -5264,6 +5264,15 @@ def patch_wake(overlay, brand):
         '''  Future<void> logOut({String? apiServer}) async {
     final tag = gFFI.dialogManager.showLoading(translate('Waiting'));''',
         '''  Future<void> logOut({String? apiServer, bool showWaiting = true}) async {
+    if (MdNativeAuth.enabled) {
+      await _nativeLogOut(apiServer, showWaiting);
+      return;
+    }
+    // MyDesk: macOS shows its own native progress sheet instead.
+    final tag = showWaiting
+        ? gFFI.dialogManager.showLoading(translate('Waiting'))
+        : null;''',
+        previous='''  Future<void> logOut({String? apiServer, bool showWaiting = true}) async {
     // MyDesk: macOS shows its own native progress sheet instead.
     final tag = showWaiting
         ? gFFI.dialogManager.showLoading(translate('Waiting'))
@@ -6320,7 +6329,12 @@ def patch_native_core_auth(overlay):
     core = ROOT / "custom/native_core"
     for asset in ("native_auth.dart", "login_backend_native.dart"):
         overlay.asset(f"flutter/lib/mydesk/account/{asset}", (core / asset).read_bytes())
+    overlay.asset("flutter/test/native_core_auth_parity_test.dart",
+                  (core / "auth_parity_test.dart").read_bytes())
     login = "flutter/lib/mydesk/account/md_login_controller.dart"
+    anchor = "import 'package:flutter_hbb/common.dart' show gFFI, isWeb, translate;"
+    overlay.literal(login, "use the existing HTTP status toast for native login", anchor,
+                    anchor.replace("isWeb, translate", "isWeb, showToast, translate"))
     anchor = "import 'register_model.dart';\n"
     overlay.literal(login, "select the native auth backend for either desktop presenter", anchor,
                     """import '../wake/wake_model.dart';
@@ -6365,30 +6379,52 @@ import 'native_auth.dart';
     overlay.literal(login, "accept the committed native OIDC response", anchor,
                     "          _backend.hasToken(response);")
     anchor = "    if (_challenge != null) _submitting = false;"
-    overlay.literal(login, "retire canceled native email and 2FA challenges", anchor,
-                    """    if (_challenge != null) {
-      _submitting = false;
-      final backend = _backend;
-      if (backend is _NativeLoginBackend) backend.clearVerification();
-    }""")
+    overlay.literal(login, "retire canceled native authentication requests", anchor,
+                    anchor + """
+    final backend = _backend;
+    if (backend is _NativeLoginBackend) backend.reset();""")
     anchor = "    _disposed = true;\n    unawaited(cancel());"
     overlay.literal(login, "invalidate the native authentication form on close", anchor,
                     """    _disposed = true;
+    retireNativeForm();
+    unawaited(cancel());""")
+    anchor = "  bool _isCurrent(int attempt) => !_disposed && attempt == _attempt;"
+    overlay.literal(login, "retire native requests before their presenter closes",
+                    anchor, """  void retireNativeForm() {
     final backend = _backend;
     if (backend is _NativeLoginBackend) backend.dispose();
-    unawaited(cancel());""")
+  }
+
+""" + anchor)
+    anchor = "        await _backend.storeLogin(response, withUser: challenge == null);"
+    overlay.literal(login, "drop obsolete native login completions before host effects",
+                    anchor, """        if (_backend is _NativeLoginBackend && !_isCurrent(attempt)) return false;
+""" + anchor)
+    for anchor in (
+        "    debugPrint('Failed to $operation account authentication $error');",
+        "      debugPrint('Failed to refresh account models: $error');\n"
+        "      debugPrintStack(stackTrace: stackTrace);",
+        "      debugPrint('Failed to cancel account authentication $error');\n"
+        "      debugPrintStack(stackTrace: stackTrace);",
+    ):
+        indent = " " * (len(anchor) - len(anchor.lstrip()))
+        overlay.literal(login, "keep native authentication failures out of debug logs", anchor,
+                        indent + "if (_backend is! _NativeLoginBackend) {\n"
+                        + "\n".join("  " + line for line in anchor.splitlines())
+                        + "\n" + indent + "}")
+
+    sheet = "flutter/lib/mydesk/account/md_login_sheet.dart"
+    anchor = "          result = false;\n          return sheet.close();\n        case 'back':"
+    overlay.literal(sheet, "retire the native form before closing the login sheet", anchor,
+                    "          c.retireNativeForm();\n" + anchor)
+    anchor = "  try {\n    await pendingSubmit;"
+    overlay.literal(sheet, "retire the native form if its presenter went away", anchor,
+                    "  try {\n    if (result != true) c.retireNativeForm();\n    await pendingSubmit;")
 
     user = "flutter/lib/models/user_model.dart"
     anchor = "import '../mydesk/account/native_profile.dart';"
     overlay.literal(user, "import the native sign-out service", anchor,
                     anchor + "\nimport '../mydesk/account/native_auth.dart';")
-    anchor = "    // MyDesk: macOS shows its own native progress sheet instead."
-    overlay.literal(user, "route desktop sign-out through the native auth service", anchor,
-                    """    if (MdNativeAuth.enabled) {
-      await _nativeLogOut(apiServer, showWaiting);
-      return;
-    }
-""" + anchor)
     begin = "  // MYDESK_NATIVE_LOGOUT_BEGIN"
     end = "  // MYDESK_NATIVE_LOGOUT_END"
     overlay.block(user, "keep the existing wake and waiting lifecycle around native sign-out",
@@ -6405,7 +6441,11 @@ import 'native_auth.dart';
         'op': 'logout',
         if (server != null) 'server': server,
       }});
-      if (reply['result'] == 'network') showToast(translate('Failed'));
+      if (reply['result'] != 'ok' &&
+          bind.mainGetLocalOption(key: 'access_token').isNotEmpty) {{
+        if (server != null) throw StateError(translate('Failed'));
+        showToast(translate('Failed'));
+      }}
     }} finally {{
       MdWakeAgent.instance.afterLogout();
       if (tag != null) gFFI.dialogManager.dismissByTag(tag);
@@ -6417,28 +6457,13 @@ import 'native_auth.dart';
 
     desktop = 'any(target_os = "macos", target_os = "windows")'
     ffi = "src/flutter_ffi.rs"
-    anchor = "pub fn main_get_common_sync(key: String) -> SyncReturn<String> {\n"
+    anchor = '    SyncReturn(main_get_common(key))'
     overlay.literal(ffi, "expose native auth availability and form lifetime", anchor,
-                    anchor + f'''    #[cfg({desktop})]
+                    f'''    #[cfg({desktop})]
     if let Some(command) = key.strip_prefix("md-native-auth-") {{
-        use crate::native_core::auth;
-        let reply = match command {{
-            "available" => if auth::available() {{ "Y".to_owned() }} else {{ String::new() }},
-            "scope" => auth::current_scope(),
-            "open" => auth::open_form(),
-            _ => {{
-                if let Some(form) = command.strip_prefix("close:").and_then(|id| id.parse().ok()) {{
-                    auth::close_form(form);
-                }}
-                if let Some(form) = command.strip_prefix("cancel-oidc:").and_then(|id| id.parse().ok()) {{
-                    auth::cancel_form_oidc(form);
-                }}
-                String::new()
-            }}
-        }};
-        return SyncReturn(reply);
+        return SyncReturn(crate::native_core::auth::command(command));
     }}
-''')
+''' + anchor)
     anchor = f'    #[cfg({desktop})]\n    if let Some(id) = _key.strip_prefix("md-native-profile:")'
     overlay.literal(ffi, "submit native auth with the existing Flutter bridge", anchor,
                     f'''    #[cfg({desktop})]
@@ -6520,9 +6545,12 @@ pub(crate) use native_oidc::NativeOidc;
                     f'''        auth_attempt: u64,
         #[cfg({desktop})] native: Option<NativeOidc>,
     ) {{
-        let current = || Self::auth_attempt_is_current(auth_attempt);
+        let lock: &RwLock<Self> = &OIDC_SESSION;
         #[cfg({desktop})]
-        let current = || current() && native.as_ref().map_or(true, NativeOidc::is_current);
+        let lock = if native.is_some() {{ &*native_oidc::SESSION }} else {{ lock }};
+        let current = || Self::auth_attempt_is_current(lock, auth_attempt);
+        #[cfg({desktop})]
+        let current = || current() && native.as_ref().map_or(true, |native| native.is_current(auth_attempt));
         let request_auth = || {{
             let result = Self::auth(&api_server, &op, &id, &uuid);
             log::info!("Request oidc auth result: {{:?}}", &result);
@@ -6530,7 +6558,7 @@ pub(crate) use native_oidc::NativeOidc;
         }};
         #[cfg({desktop})]
         let request_auth = || native.as_ref().map_or_else(
-            request_auth, |native| native.auth(&api_server, &op, &id, &uuid)
+            request_auth, |native| native.auth(&api_server, &op, &id, &uuid, auth_attempt)
         );
         let auth_request_res = request_auth();
         if !current() {{
@@ -6544,7 +6572,7 @@ pub(crate) use native_oidc::NativeOidc;
             let query = || Self::query(&api_server, &code_url.code, &id, &uuid);
             #[cfg({desktop})]
             let query = || native.as_ref().map_or_else(
-                query, |native| native.query(&api_server, &code_url.code, &id, &uuid)
+                query, |native| native.query(&api_server, &code_url.code, &id, &uuid, auth_attempt)
             );
             let query_result = query();
             if !current() {{
@@ -6560,6 +6588,31 @@ pub(crate) use native_oidc::NativeOidc;
     anchor = '        if begin.elapsed() >= query_timeout && Self::auth_attempt_is_current(auth_attempt) {'
     overlay.literal(oidc, "discard an obsolete OIDC timeout", anchor,
                     "        if begin.elapsed() >= query_timeout && current() {")
+    for anchor in (
+        "    fn auth_attempt_is_current(auth_attempt: u64) -> bool {\n        OIDC_SESSION",
+        "    fn set_state_if_current(auth_attempt: u64, state_msg: &'static str, failed_msg: String) {\n"
+        "        let mut session = OIDC_SESSION",
+    ):
+        overlay.literal(oidc, "publish OIDC results to the selected session", anchor,
+                        anchor.replace("(auth_attempt:", "(lock: &RwLock<Self>, auth_attempt:")
+                        .replace("OIDC_SESSION", "lock"))
+    for anchor in (
+        "            let mut session = OIDC_SESSION.write().unwrap();\n"
+        "            if !session.is_current_auth_attempt(auth_attempt) {\n"
+        "                return;\n            }\n            session.set_state(WAITING_ACCOUNT_AUTH",
+        "Ok(HbbHttpResponse::<_>::Data(auth_body)) => {\n"
+        "                    let mut session = OIDC_SESSION.write().unwrap();",
+        "let query_timeout = OIDC_SESSION.read().unwrap().query_timeout;",
+    ):
+        overlay.literal(oidc, "keep OIDC payloads in the selected session", anchor,
+                        anchor.replace("OIDC_SESSION", "lock"))
+    for state in ("REQUESTING_ACCOUNT_AUTH", "WAITING_ACCOUNT_AUTH"):
+        anchor = f"Self::set_state_if_current(auth_attempt, {state},"
+        overlay.literal(oidc, "send OIDC errors to the selected session", anchor,
+                        anchor.replace("(auth_attempt", "(lock, auth_attempt"), count=2)
+    anchor = "Self::set_state_if_current(\n                    auth_attempt,"
+    overlay.literal(oidc, "send malformed OIDC replies to the selected session", anchor,
+                    "Self::set_state_if_current(\n                    lock,\n                    auth_attempt,")
     anchor = "            Self::auth_task(api_server, op, id, uuid, remember_me, auth_attempt);"
     overlay.literal(oidc, "retain the legacy OIDC entry point", anchor,
                     f'''            Self::auth_task(
@@ -6567,6 +6620,26 @@ pub(crate) use native_oidc::NativeOidc;
                 #[cfg({desktop})]
                 None,
             );''')
+
+
+def patch_native_core_registration(overlay):
+    core = ROOT / "custom/native_core"
+    account = "flutter/lib/mydesk/account"
+    model = f"{account}/register_model.dart"
+    overlay.asset(f"{account}/register_backend_native.dart",
+                  (core / "register_backend_native.dart").read_bytes())
+    anchor = "import 'package:flutter_hbb/utils/http_service.dart' as http;\n"
+    overlay.literal(model, "share the native registration transport across desktop sheets",
+                    anchor, anchor + "\nimport 'native_auth.dart';\n\npart 'register_backend_native.dart';\n")
+    anchor = "        _http = http.HttpService(),"
+    overlay.literal(model, "select the registration transport before loading the challenge",
+                    anchor, "        _http = MdNativeAuth.enabled ? _NativeRegisterHttp() : http.HttpService(),")
+    anchor = "    _disposed = true;\n    _clearCaptcha();"
+    overlay.literal(model, "retire the native CAPTCHA and registration requests on close",
+                    anchor, """    _disposed = true;
+    final transport = _http;
+    if (transport is _NativeRegisterHttp) transport.close();
+    _clearCaptcha();""")
 
 
 def patch_native_core_sync_commands(overlay):
@@ -13836,6 +13909,7 @@ def main():
             patch_live_native_profile(overlay)
             patch_native_core_sync_commands(overlay)
             patch_native_core_auth(overlay)
+            patch_native_core_registration(overlay)
             patch_windows_ui_font(overlay)
             patch_windows_native(overlay, brand)
             patch_fallback_settings(overlay)

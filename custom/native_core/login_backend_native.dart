@@ -15,15 +15,16 @@ class _NativeLoginBackend extends MdLoginBackend {
     return const MdLoginBackend();
   }
 
-  Future<Object?> _request(Map<String, Object?> op) async {
+  Future<Map<String, dynamic>> _request(Map<String, Object?> op) async {
     final form = _form;
     if (form == null) throw RequestException(0, 'Failed');
     final reply = await MdNativeAuth.request(_scope, op, form: form);
     switch (reply['result']) {
       case 'ok':
-        return reply['value'];
+        return reply;
       case 'http':
-        throw RequestException(reply['status'] as int, reply['message'] as String);
+        throw RequestException(
+            reply['status'] as int, reply['message'] as String);
       case 'badResponse':
         final status = reply['status'] as int;
         if (status != 200 && op['op'] != 'loginOptions') {
@@ -39,27 +40,45 @@ class _NativeLoginBackend extends MdLoginBackend {
   Future<LoginResponse> login(LoginRequest request) async {
     final reply = await _request(request.type == HttpType.kAuthReqTypeEmailCode
         ? {'op': 'verify', 'code': request.verificationCode}
-        : {'op': 'login', 'username': request.username, 'password': request.password});
-    return LoginResponse.fromJson(reply as Map<String, dynamic>);
+        : {
+            'op': 'login',
+            'username': request.username,
+            'password': request.password
+          });
+    return _NativeLoginResponse(
+      reply['value'] as Map<String, dynamic>,
+      _committedUserScope(reply),
+    );
   }
 
   @override
   bool hasToken(LoginResponse response) =>
-      response.type == HttpType.kAuthResTypeToken;
+      response is _NativeLoginResponse && response.committed;
 
   @override
-  Future<void> storeLogin(LoginResponse response, {required bool withUser}) async {
+  Future<void> storeLogin(LoginResponse response, {required bool withUser}) =>
+      _bindLogin((response as _NativeLoginResponse).scope);
+
+  String? _committedUserScope(Map<String, dynamic> reply) {
+    final account = reply['account'];
+    return account is Map && account['admin'] is bool
+        ? account['scope'] as String?
+        : null;
+  }
+
+  Future<void> _bindLogin(String? scope) async {
+    if (scope == null || scope != MdNativeAuth.scope) return;
     final token = bind.mainGetLocalOption(key: 'access_token');
     final user = gFFI.userModel.userName.value;
     await MdWakeAgent.instance.rememberLogin(token, user);
-    if (token == bind.mainGetLocalOption(key: 'access_token')) {
+    if (scope == MdNativeAuth.scope) {
       unawaited(MdWallpapers.instance.start(token, user));
     }
   }
 
   @override
   Future<List<dynamic>> loginOptions() async =>
-      await _request({'op': 'loginOptions'}) as List<dynamic>;
+      (await _request({'op': 'loginOptions'}))['value'] as List<dynamic>;
 
   @override
   Future<void> startOidc(String provider) async {
@@ -73,15 +92,19 @@ class _NativeLoginBackend extends MdLoginBackend {
   }
 
   @override
-  Future<String> oidcResult() async => jsonEncode(await _request({'op': 'oidcPoll'}));
+  Future<String> oidcResult() async {
+    final reply = await _request({'op': 'oidcPoll'});
+    await _bindLogin(_committedUserScope(reply));
+    return jsonEncode(reply['value']);
+  }
 
   @override
-  LoginResponse parseOidc(Map<String, dynamic> body) => LoginResponse.fromJson(body);
+  LoginResponse parseOidc(Map<String, dynamic> body) =>
+      _NativeLoginResponse(body, null);
 
-  void clearVerification() {
-    if (_form == null) return;
-    dispose();
-    _form = MdNativeAuth.openForm();
+  void reset() {
+    final form = _form;
+    if (form != null) _form = MdNativeAuth.resetForm(form);
   }
 
   void dispose() {
@@ -89,4 +112,13 @@ class _NativeLoginBackend extends MdLoginBackend {
     _form = null;
     if (form != null) MdNativeAuth.closeForm(form);
   }
+}
+
+class _NativeLoginResponse extends LoginResponse {
+  _NativeLoginResponse(Map<String, dynamic> value, this.scope)
+      : committed = value['committed'] == true,
+        super.fromJson(value);
+
+  final String? scope;
+  final bool committed;
 }

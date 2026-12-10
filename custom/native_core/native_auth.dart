@@ -28,6 +28,9 @@ class MdNativeAuth {
   static void closeForm(int form) =>
       bind.mainGetCommonSync(key: '$_event-close:$form');
 
+  static int? resetForm(int form) =>
+      int.tryParse(bind.mainGetCommonSync(key: '$_event-reset:$form'));
+
   static void cancelOidc(int form) =>
       bind.mainGetCommonSync(key: '$_event-cancel-oidc:$form');
 
@@ -40,7 +43,8 @@ class MdNativeAuth {
       Map<String, dynamic> result = reply;
       if (account is Map<String, dynamic>) {
         try {
-          if (!await gFFI.userModel.publishNativeProfile(account)) {
+          if (!await gFFI.userModel.publishNativeProfile(account) ||
+              (account['authScope'] ?? account['scope']) != scope) {
             result = const {'result': 'stale'};
           }
         } catch (_) {
@@ -51,8 +55,9 @@ class MdNativeAuth {
     });
   }
 
-  static Future<Map<String, dynamic>> request(String scope,
-      Map<String, Object?> operation, {int? form}) async {
+  static Future<Map<String, dynamic>> request(
+      String scope, Map<String, Object?> operation,
+      {int? form}) async {
     if (scope.isEmpty || scope != MdNativeAuth.scope) {
       return const {'result': 'stale'};
     }

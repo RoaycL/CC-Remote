@@ -1,0 +1,61 @@
+{
+  "password": {
+    "type": "account",
+    "username": "fixture-user",
+    "password": " Example password ",
+    "autoLogin": true
+  },
+  "challenges": [
+    {
+      "reply": {
+        "type": "email_check",
+        "secret": "fixture-secret",
+        "user": {"name": "fixture-user", "email": "fixture@example.invalid"}
+      },
+      "verify": {
+        "type": "email_code",
+        "username": "fixture-user",
+        "secret": "fixture-secret",
+        "verificationCode": "X9a27b",
+        "autoLogin": true
+      }
+    },
+    {
+      "reply": {
+        "type": "email_check",
+        "tfa_type": "tfa_check",
+        "secret": "fixture-secret"
+      },
+      "verify": {
+        "type": "email_code",
+        "secret": "fixture-secret",
+        "verificationCode": "123456",
+        "tfaCode": "123456",
+        "autoLogin": true
+      }
+    }
+  ],
+  "success": {
+    "type": "access_token",
+    "access_token": "fixture-token",
+    "user": {
+      "name": "fixture-user",
+      "display_name": "测试",
+      "status": -1,
+      "is_admin": true,
+      "email": "fixture@example.invalid",
+      "info": {}
+    }
+  },
+  "cache": {"name": "fixture-user", "display_name": "测试", "avatar": "", "status": -1},
+  "options": [
+    {
+      "wire": ["oidc/legacy", "common-oidc/[{\"name\":\"azure\",\"label\":\"Microsoft\"}]"],
+      "providers": [{"name": "azure", "label": "Microsoft"}]
+    },
+    {
+      "wire": ["account", "oidc/azure"],
+      "providers": [{"name": "azure"}]
+    }
+  ]
+}

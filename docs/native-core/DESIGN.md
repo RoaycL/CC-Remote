@@ -293,6 +293,33 @@ Read back uncertain mutations before accepting another write. Keep tokens,
 emails and names out of logs.
 [user_model.dart](../../flutter/lib/models/user_model.dart) · [profile.dart](../../flutter/lib/mydesk/account/profile.dart) · [account.dart](../../flutter/lib/mydesk/account.dart) · [register_model.dart](../../flutter/lib/mydesk/account/register_model.dart) · [ab_model.dart](../../flutter/lib/models/ab_model.dart) · [group_model.dart](../../flutter/lib/models/group_model.dart) · [account_devices.dart](../../flutter/lib/mydesk/account_devices.dart) · [account_events.dart](../../flutter/lib/mydesk/sync/account_events.dart)
 
+### Milestone 3c and 3d implementation
+
+- **3c.** With `md-native-core=Y` on macOS and Windows, Rust handles password
+  login, email and 2FA verification, provider discovery and logout. The
+  existing Rust OIDC worker runs scoped attempts with their own session
+  state. Closing a form, canceling an attempt or changing API or account
+  invalidates pending results. Rust writes the token and profile cache
+  together and publishes through the 3b cache path. Logout clears local
+  credentials after the two-second HTTP deadline and resets address book
+  and group state. [auth.rs](../../custom/native_core/auth.rs) · [auth_oidc.rs](../../custom/native_core/auth_oidc.rs)
+- **3d.** The registration form uses Rust for both the CAPTCHA GET and
+  registration POST. Rust checks the requested endpoint against the
+  effective API and applies the public-server exclusion. The Dart form
+  continues to validate the fields, apply server policy and Retry-After
+  responses, and refresh expired CAPTCHA challenges. A server change
+  requires a fresh challenge before the form sends credentials. [registration.rs](../../custom/native_core/registration.rs) · [register_model.dart](../../flutter/lib/mydesk/account/register_model.dart)
+- AppKit, SwiftUI and WinUI use the same Dart sheet controller and fallback
+  presentation. An unset flag, `N` or an unavailable service selects the
+  Dart backend. Scoped HTTP retains the configured proxy and raw TCP route
+  selection. Writes can fall back following a connection failure before
+  transmission. [auth_http.rs](../../custom/native_core/auth_http.rs) · [apply.py](../../custom/apply.py)
+
+Offline verification covers clean overlay reapplication, the Rust harness
+with real workspace crates, shared Dart fixtures, Runner type-checking and
+a WinUI adapter smoke test. Live account-server acceptance on all three
+renderers remains open, along with cuts 3e–3l. [auth fixtures](../../custom/native_core/auth_fixtures.json) · [registration fixtures](../../custom/native_core/registration_fixtures.json)
+
 ## Milestone 4 plan
 
 1. **NC-M4a · Assist page.** Project the local device, verification mode, allow-remote switch, setup rows and partner connection form on macOS and Windows. Use the live `ServerModel`, verification and service options, `MdSetupState` and the Dart locale catalog. Preserve the order of the sign-in, macOS permission and service-install rows. Bind the live temporary code at render time and release it when a cover takes over. Keep it out of the revisioned context, action messages and logs. Validate Rust-owned actions against the displayed revision and recheck both Rust and Dart fallback actions against live inputs before dispatching to the existing handlers. Keep the complete Dart page for startup and fallback. Compare all three verification modes and locales, service confirmation, setup changes and a cover arriving during an action on both hosts.
