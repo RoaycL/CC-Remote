@@ -1,0 +1,37 @@
+[
+  {
+    "action": {"id": "tip"},
+    "tipDismissed": false,
+    "computerOpen": true,
+    "mobileOpen": false,
+    "dart": {"key": "mydesk-add-device-banner-dismissed", "value": "Y"}
+  },
+  {
+    "action": {"id": "tip"},
+    "tipDismissed": true,
+    "computerOpen": true,
+    "mobileOpen": false,
+    "dart": null
+  },
+  {
+    "action": {"id": "group", "value": "computer"},
+    "tipDismissed": true,
+    "computerOpen": true,
+    "mobileOpen": false,
+    "dart": {"key": "mydesk-device-group-collapsed-computer", "value": "Y"}
+  },
+  {
+    "action": {"id": "group", "value": "mobile"},
+    "tipDismissed": false,
+    "computerOpen": true,
+    "mobileOpen": false,
+    "dart": {"key": "mydesk-device-group-collapsed-mobile", "value": ""}
+  },
+  {
+    "action": {"id": "group", "value": "other"},
+    "tipDismissed": false,
+    "computerOpen": true,
+    "mobileOpen": false,
+    "dart": null
+  }
+]

@@ -289,7 +289,8 @@ impl Controller {
                     return Err(Status::Stale);
                 }
                 let page = payload.project()?;
-                let reply = json!({"op": "snapshot", "revision": revision, "payload": page.0});
+                let reply =
+                    json!({"op": "snapshot", "revision": revision, "payload": page.snapshot});
                 if reply.to_string().len() > all_devices::MAX_REPLY {
                     return Err(Status::Invalid);
                 }
@@ -302,8 +303,8 @@ impl Controller {
                     .as_ref()
                     .filter(|(current, _)| revision == *current)
                     .ok_or(Status::Stale)?;
-                page.validate(&payload)?;
-                Ok(json!({"op": "page_action", "revision": revision, "payload": payload}))
+                let reply = page.activate(&payload)?;
+                Ok(json!({"op": "page_action", "revision": revision, "payload": reply}))
             }
             Event::FavoritesContext { revision, payload } => {
                 if self

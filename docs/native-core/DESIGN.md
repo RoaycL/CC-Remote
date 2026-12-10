@@ -17,7 +17,7 @@ startup recovery and SDK resource staging apply independently of the flag.
 | 5 | Rust produces General, Keyboard, Security and Network form groups for the native Settings windows on both hosts. Existing Dart handlers still own language, setup, prompts and server-config orchestration. Flutter Settings remains available. |
 | 6a | Rust projects the top bar and validates the global, account and peer menus on both hosts. Dart still executes the corresponding effects and supplies the complete fallback. |
 | 6b | Rust runs the opted-in update lifecycle. AppKit and WinUI present updates and About using the existing native sheet channels, with Flutter presentation available if the native shell declines. |
-| 6c (partial) | Both main-window hosts start the existing Rust UI status task before attachment. Rust validates the Device Detail menu's Copy Device ID action and the hosts execute it. The overlay generates the Rust locale catalog from Dart. |
+| 6c (partial) | Both hosts start the Rust UI status task before attachment. Rust validates the Device Detail clipboard action and persists All Devices banner and group preferences. The overlay generates the Rust locale catalog from Dart. |
 
 Live desktop acceptance, full Device Detail presentation, remaining
 main-window effects and independent native startup remain open.
@@ -561,9 +561,17 @@ catalog from both Dart dictionaries. While Flutter home supplies the
 effective locale, Rust handles missing keys and numbered substitutions.
 [Peer copy fixtures](../../custom/native_core/peer_copy_fixtures.json) · [Locale fixtures](../../custom/native_core/locale_fixtures.json)
 
-The remaining M6c work is native route ownership and the other main-window
-effects, including account, Settings, device and Assist dialogs. Both hosts
-still create Flutter home. M6d needs the session-only bootstrap, launch and
-reopen routing, one-shot credential delivery, session-to-main requests and
-recovery. Live desktop acceptance remains open for the new clipboard path
-and for the M6b updater and About flows.
+In All Devices, the applied Rust revision validates tip dismissal and group
+expansion or collapse. Rust writes the same local options as the Flutter page
+and requests readback through the existing action reply. Repeated clicks on
+one revision request the same stored value. Dart reads the store after
+acknowledgement and on subsequent renders, including after a route or modal
+change drops an acknowledgement. Its original handlers still write the
+preferences when the native projection declines. [Preference fixtures](../../custom/native_core/all_devices_preference_fixtures.json)
+
+Remaining M6c work includes native route ownership and the remaining account,
+Settings, Device Detail and Assist effects. Both hosts still create Flutter
+home. M6d needs the session-only dispatcher bootstrap, open-or-focus launch
+routing, one-shot credential delivery, deep links, reopen, session-to-main
+requests and recovery. Live desktop acceptance remains for the preference
+and clipboard paths and for the M6b updater and About flows.

@@ -6381,6 +6381,38 @@ def patch_macos_native_all_devices(overlay):
     overlay.block(home, "native All Devices context helpers",
                   "mixin MdHomeShell<T extends StatefulWidget> on State<T> {",
                   f"{begin}\n{helpers}{end}\n", begin, end)
+    keys = "libs/base/src/config/keys.rs"
+    anchor = 'pub const OPTION_FLUTTER_PEER_SORTING: &str = "peer-sorting";'
+    overlay.literal(keys, "native All Devices preference keys", anchor,
+                    'pub const OPTION_MD_ADD_DEVICE_BANNER_DISMISSED: &str = "mydesk-add-device-banner-dismissed";\n'
+                    'pub const OPTION_MD_COMPUTER_GROUP_COLLAPSED: &str = "mydesk-device-group-collapsed-computer";\n'
+                    'pub const OPTION_MD_MOBILE_GROUP_COLLAPSED: &str = "mydesk-device-group-collapsed-mobile";\n'
+                    + anchor)
+    prefs = "flutter/lib/mydesk/devices/device_groups.dart"
+    anchor = "  bool _loaded = false;\n"
+    overlay.literal(prefs, "enable readback when the native All Devices context is sent", anchor,
+                    anchor +
+                    "  bool _nativePreferences = false;\n\n"
+                    "  void enableNativeReadback() => _nativePreferences = true;\n")
+    anchor = "  bool get addDeviceBannerDismissed {\n"
+    overlay.literal(prefs, "read native All Devices preferences from their local store", anchor,
+                    anchor +
+                    "    if (_nativePreferences) {\n"
+                    "      return bind.mainGetLocalOption(key: addDeviceBannerDismissedKey) == 'Y';\n"
+                    "    }\n")
+    anchor = "  bool isGroupCollapsed(MdDeviceKind kind) {\n"
+    overlay.literal(prefs, "read native device group preferences from their local store", anchor,
+                    anchor +
+                    "    if (_nativePreferences) {\n"
+                    "      return bind.mainGetLocalOption(key: groupCollapsedKey(kind)) == 'Y';\n"
+                    "    }\n")
+    for check in ("_addDeviceBannerDismissed != dismissed", "_collapsed[kind] != collapsed"):
+        anchor = f"    if ({check}) {{\n"
+        overlay.literal(prefs, "refresh native preferences after a Dart fallback write", anchor,
+                        "    if (_nativePreferences) {\n"
+                        "      reload();\n"
+                        "      return;\n"
+                        "    }\n" + anchor)
     anchor = "import 'devices/device_groups.dart' show MdDevicePrefs;\n"
     overlay.literal(home, "native All Devices group preferences", anchor,
                     "import 'devices/device_groups.dart' show MdDevicePrefs, isThisDevice;\n")

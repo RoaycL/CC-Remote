@@ -20,6 +20,7 @@ constexpr size_t kPageInputLimit = 256 * 1024;
 constexpr size_t kPageReplyLimit = 1024 * 1024;
 constexpr size_t kAssist = static_cast<size_t>(NativeCoreSurface::Assist);
 constexpr size_t kDevices = static_cast<size_t>(NativeCoreSurface::Devices);
+constexpr size_t kAllDevices = static_cast<size_t>(NativeCoreSurface::AllDevices);
 constexpr size_t kAssistPage = static_cast<size_t>(NativeCoreSurface::AssistPage);
 constexpr size_t kIncoming = static_cast<size_t>(NativeCoreSurface::Incoming);
 constexpr size_t kTopBar = static_cast<size_t>(NativeCoreSurface::TopBar);
@@ -606,6 +607,11 @@ class NativeCore {
                 reply.GetBool("rejected")) return;
             auto copy = index == kTopBar ? reply.object_val.extract("copyPeerId")
                                           : decltype(reply.object_val)::node_type{};
+            const auto id = action.GetString("id");
+            auto readback = index == kAllDevices && (id == "tip" || id == "group")
+                && reply.GetBool("preferenceReadback")
+                ? reply.object_val.extract("preferenceReadback")
+                : decltype(reply.object_val)::node_type{};
             if (!(reply == action)) {
               Fail(index, "Rust action reply missing or invalid");
               Refresh();
@@ -620,9 +626,9 @@ class NativeCore {
               apply();
               return;
             }
-            const auto id = reply.GetString("id");
             const auto& spec = kSurfaces[index];
             if (spec.page || presentation) {
+              if (readback) reply.object_val.insert(std::move(readback));
               if (presentation) reply.object_val.erase("id");
               reply.object_val["revision"] = JsonInt(revision);
               if (double_click) {

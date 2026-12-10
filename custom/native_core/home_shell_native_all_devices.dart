@@ -101,6 +101,7 @@ class _MdNativeCoreAllDevices {
           'favorites': next.favorites.map(peer).toList(),
           'recent': next.recent.map(peer).toList(),
           'swiftUI': next.swiftUI,
+          'persistPreferences': true,
           'tipDismissed': next.tipDismissed,
           'computerOpen': next.computerOpen,
           'mobileOpen': next.mobileOpen,
@@ -121,6 +122,7 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
   _MdNativeAllDevicesInputs _nativeAllDevicesInputs() {
     final devices = MdDevices.instance;
     final prefs = MdDevicePrefs.instance;
+    prefs.enableNativeReadback();
     final selfId = devices.selfId;
     final self = devices.selfPeer();
     final scope = devices.nativeSignedInScope;
@@ -204,6 +206,13 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
   }
 
   void _onNativeAllDevicesAction(String? id, Object? value) {
+    if (MdHomeShell._nativeCoreOptIn == true &&
+        value is Map &&
+        value['preferenceReadback'] == true &&
+        (id == 'tip' || id == 'group')) {
+      MdDevicePrefs.instance.reload();
+      return;
+    }
     final tracker = _nativeCoreAllDevices;
     if (MdHomeShell._nativeCoreOptIn != true ||
         tracker == null ||

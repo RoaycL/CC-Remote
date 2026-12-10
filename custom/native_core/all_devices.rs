@@ -2,6 +2,11 @@ use super::{
     devices::{is_this_device, platform_symbol},
     Status,
 };
+use base::config::keys::{
+    OPTION_MD_ADD_DEVICE_BANNER_DISMISSED, OPTION_MD_COMPUTER_GROUP_COLLAPSED,
+    OPTION_MD_MOBILE_GROUP_COLLAPSED,
+};
+use hbb_common::config::LocalConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -24,6 +29,8 @@ pub(super) struct Context {
     #[serde(rename = "swiftUI")]
     swift_ui: bool,
     tip_dismissed: bool,
+    #[serde(default)]
+    persist_preferences: bool,
     computer_open: bool,
     mobile_open: bool,
     labels: Labels,
@@ -84,7 +91,33 @@ pub(super) enum Action {
     Menu(String, String),
 }
 
-pub(super) struct Page(pub(super) Value);
+pub(super) struct Page {
+    pub(super) snapshot: Value,
+    persist_preferences: bool,
+}
+
+struct Preference {
+    key: &'static str,
+    collapsed_or_dismissed: bool,
+}
+
+impl Preference {
+    fn value(&self) -> &'static str {
+        if self.collapsed_or_dismissed {
+            "Y"
+        } else {
+            ""
+        }
+    }
+
+    fn persist(&self) {
+        // Duplicate clicks on the same revision request the same stored state.
+        let stored = LocalConfig::get_option(self.key) == "Y";
+        if stored != self.collapsed_or_dismissed {
+            LocalConfig::set_option(self.key.to_owned(), self.value().to_owned());
+        }
+    }
+}
 
 impl Context {
     fn is_self(&self, id: &str) -> bool {
@@ -165,7 +198,10 @@ impl Context {
             }
             page["swiftUI"] = json!({"connect": labels.connect, "online": labels.online, "offline": labels.offline});
         }
-        Ok(Page(page))
+        Ok(Page {
+            snapshot: page,
+            persist_preferences: self.persist_preferences,
+        })
     }
 
     fn row(&self, peer: &Peer, favorite: bool) -> Value {
@@ -213,8 +249,46 @@ impl Context {
 }
 
 impl Page {
+    pub(super) fn activate(&self, action: &Action) -> Result<Value, Status> {
+        self.validate(action)?;
+        let mut reply = json!(action);
+        if let Some(preference) = self.preference(action) {
+            preference.persist();
+            reply["preferenceReadback"] = json!(true);
+        }
+        Ok(reply)
+    }
+
+    fn preference(&self, action: &Action) -> Option<Preference> {
+        if !self.persist_preferences {
+            return None;
+        }
+        let (key, collapsed_or_dismissed) = match action {
+            Action::Tip if self.snapshot.get("tip").is_some() => {
+                (OPTION_MD_ADD_DEVICE_BANNER_DISMISSED, true)
+            }
+            Action::Group(kind) => {
+                let key = match kind.as_str() {
+                    "computer" => OPTION_MD_COMPUTER_GROUP_COLLAPSED,
+                    "mobile" => OPTION_MD_MOBILE_GROUP_COLLAPSED,
+                    _ => return None,
+                };
+                let group = self.snapshot["groups"]
+                    .as_array()?
+                    .iter()
+                    .find(|group| group["id"] == kind.as_str())?;
+                (key, group["open"].as_bool()?)
+            }
+            _ => return None,
+        };
+        Some(Preference {
+            key,
+            collapsed_or_dismissed,
+        })
+    }
+
     pub(super) fn validate(&self, action: &Action) -> Result<(), Status> {
-        let groups = self.0["groups"].as_array().into_iter().flatten();
+        let groups = self.snapshot["groups"].as_array().into_iter().flatten();
         let visible_row = |id: &str| {
             groups
                 .clone()
@@ -223,7 +297,7 @@ impl Page {
                 .find(|row| row["id"] == id)
         };
         let allowed = match action {
-            Action::Tip => self.0.get("tip").is_some(),
+            Action::Tip => self.snapshot.get("tip").is_some(),
             Action::Group(kind) => groups.clone().any(|group| group["id"] == kind.as_str()),
             Action::Open(id) => visible_row(id).is_some_and(|row| row["self"] == false),
             Action::Info(id) => visible_row(id).is_some(),
@@ -254,7 +328,7 @@ fn is_mobile(platform: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::{Controller, Event, Status};
-    use super::Context;
+    use super::{Action, Context};
     use serde_json::{json, Value};
 
     #[test]
@@ -268,7 +342,7 @@ mod tests {
             inputs[key] = signed_in[key].clone();
         }
         let context: Context = serde_json::from_value(inputs.clone()).unwrap();
-        let page = context.project().ok().unwrap().0;
+        let page = context.project().ok().unwrap().snapshot;
         let computer = &page["groups"][0]["rows"];
         let ids = |rows: &Value| {
             json!(rows
@@ -349,6 +423,41 @@ mod tests {
 
     fn event(op: &str, revision: u64, payload: Value) -> Event {
         serde_json::from_value(json!({"op": op, "revision": revision, "payload": payload})).unwrap()
+    }
+
+    #[test]
+    fn preference_effects_match_dart_for_displayed_controls() {
+        let cases: Value =
+            serde_json::from_str(include_str!("all_devices_preference_fixtures.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let mut inputs = fixture(false);
+            inputs["persistPreferences"] = json!(true);
+            inputs["tipDismissed"] = case["tipDismissed"].clone();
+            inputs["computerOpen"] = case["computerOpen"].clone();
+            inputs["mobileOpen"] = case["mobileOpen"].clone();
+            let project = |inputs| {
+                serde_json::from_value::<Context>(inputs)
+                    .unwrap()
+                    .project()
+                    .unwrap()
+            };
+            let page = project(inputs.clone());
+            let action: Action = serde_json::from_value(case["action"].clone()).unwrap();
+            let effect = page
+                .preference(&action)
+                .map(|p| json!({"key": p.key, "value": p.value()}));
+            assert_eq!(
+                effect.unwrap_or(Value::Null),
+                case["dart"],
+                "{}",
+                case["action"]
+            );
+            if case["dart"].is_null() {
+                assert_eq!(page.activate(&action), Err(Status::Invalid));
+            }
+            inputs.as_object_mut().unwrap().remove("persistPreferences");
+            assert!(project(inputs).preference(&action).is_none());
+        }
     }
 
     #[test]

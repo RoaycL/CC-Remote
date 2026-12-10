@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_hbb/common.dart' show gFFI, initGlobalFFI, isTest;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
@@ -154,5 +157,42 @@ void main() {
     prefs.reload();
     expect(prefs.addDeviceBannerDismissed, isFalse);
     expect(prefs.isGroupCollapsed(MdDeviceKind.mobile), isFalse);
+  });
+
+  test('All Devices preference effects match the Dart fallback', () async {
+    final cases = jsonDecode(File(
+      '../custom/native_core/all_devices_preference_fixtures.json',
+    ).readAsStringSync()) as List;
+    final prefs = MdDevicePrefs.instance;
+    final tip = MdDevicePrefs.addDeviceBannerDismissedKey;
+    final computer = MdDevicePrefs.groupCollapsedKey(MdDeviceKind.computer);
+    final mobile = MdDevicePrefs.groupCollapsedKey(MdDeviceKind.mobile);
+    for (final fixture in cases) {
+      binding.local
+        ..clear()
+        ..[tip] = fixture['tipDismissed'] == true ? 'Y' : ''
+        ..[computer] = fixture['computerOpen'] == true ? '' : 'Y'
+        ..[mobile] = fixture['mobileOpen'] == true ? '' : 'Y';
+      prefs.reload();
+      final before = Map.of(binding.local);
+      final action = fixture['action'];
+      switch (action['id']) {
+        case 'tip' when !prefs.addDeviceBannerDismissed:
+          await prefs.setAddDeviceBannerDismissed(true);
+        case 'group':
+          for (final kind in MdDeviceKind.values) {
+            if (kind.name == action['value']) {
+              await prefs.toggleGroupCollapsed(kind);
+            }
+          }
+      }
+      final changes = [
+        for (final entry in binding.local.entries)
+          if (before[entry.key] != entry.value)
+            {'key': entry.key, 'value': entry.value},
+      ];
+      expect(changes, fixture['dart'] == null ? [] : [fixture['dart']],
+          reason: '$action');
+    }
   });
 }

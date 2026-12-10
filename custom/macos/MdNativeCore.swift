@@ -869,12 +869,16 @@ extension MdNativeCore {
                         expecting: "page_action") { [weak self, weak connection] payload in
             guard let self = self, let connection = connection, self.connection === connection,
                   self.canActivateAllDevices(revision, followPeer: followPeer) else { return }
-            guard let payload = payload, NSDictionary(dictionary: action).isEqual(to: payload) else {
+            var reply = payload
+            let readback = (actionID == "tip" || actionID == "group")
+                && reply?["preferenceReadback"] as? Bool == true
+            if readback { reply?.removeValue(forKey: "preferenceReadback") }
+            guard var event = reply, NSDictionary(dictionary: action).isEqual(to: event) else {
                 self.disableAllDevices("Rust action reply missing or invalid")
                 self.refresh()
                 return
             }
-            var event = payload
+            if readback { event["preferenceReadback"] = true }
             event["revision"] = revision
             if follow { event["follow"] = true }
             dispatch(actionID, event)
