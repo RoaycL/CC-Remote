@@ -8,6 +8,7 @@
       "supportsRemoveWallpaper": false,
       "wakeEnabled": true,
       "wakeFooter": "Agent running, waiting for wake requests.",
+      "language": "default",
       "languages": [["default", "System"], ["zh-cn", "简体中文"], ["zh-tw", "繁體中文"], ["en", "English"]]
     },
     "local": {"mydesk-auto-launch": "N", "mydesk-close-window": "quit", "md-idle-pause": " 0xA "},
@@ -43,7 +44,7 @@
     ]
   },
   {
-    "name": "Windows install in Traditional Chinese",
+    "name": "Windows install in Traditional Chinese during a language change",
     "macos": false,
     "context": {
       "canManageService": true,
@@ -51,9 +52,10 @@
       "supportsRemoveWallpaper": true,
       "wakeEnabled": false,
       "wakeFooter": "開啟後，同一區域網內、登入同一帳號的其他裝置關機或睡眠時，可以透過這臺裝置傳送開機指令。適合一直開機的電腦，如 Mac mini。",
+      "language": "fr",
       "languages": [["default", "跟隨系統"], ["zh-cn", "简体中文"], ["zh-tw", "繁體中文"], ["en", "English"], ["fr", "Français (fr)"]]
     },
-    "local": {"lang": "fr", "md-idle-pause": "15", "keep-awake-during-outgoing-sessions": "N"},
+    "local": {"lang": "en", "md-idle-pause": "15", "keep-awake-during-outgoing-sessions": "N"},
     "server": {"allow-remove-wallpaper": "Y"},
     "groups": [
       {
@@ -95,6 +97,7 @@
       "supportsRemoveWallpaper": false,
       "wakeEnabled": false,
       "wakeFooter": "开启后，同一局域网内、登录同一账号的其他设备关机或睡眠时，可以通过这台设备发送开机指令。适合一直开机的电脑，如 Mac mini。",
+      "language": "unknown",
       "languages": [["default", "跟随系统"], ["zh-cn", "简体中文"], ["zh-tw", "繁體中文"], ["en", "English"]]
     },
     "local": {"lang": "unknown", "md-idle-pause": "0x+A"},

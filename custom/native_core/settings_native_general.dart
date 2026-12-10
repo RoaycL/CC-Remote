@@ -1,4 +1,5 @@
   static bool? _nativeGeneralOptIn;
+  static const _nativeGeneralPrefix = 'nativeGeneral:';
 
   static final _nativeGeneralHandlers = <String, _Handler>{
     for (final id in const ['dragOverlay', 'wallpaper', 'idlePause'])
@@ -8,8 +9,9 @@
   static bool _isNativeGeneralAction(String? id) =>
       _open &&
       _tab == MdSettingsTab.general &&
-      _nativeGeneralHandlers.containsKey(id) &&
-      identical(_handlers[id], _nativeGeneralHandlers[id]);
+      id != null &&
+      id.startsWith(_nativeGeneralPrefix) &&
+      _handlers.containsKey(id);
 
   static void _applyNativeGeneral(_Form form) {
     try {
@@ -24,6 +26,7 @@
         'supportsRemoveWallpaper': s.supportsRemoveWallpaper,
         'wakeEnabled': MdWakeAgent.instance.enabled,
         'wakeFooter': mdWakeAgentStatus() ?? mdWakeAgentHint(),
+        'language': s.lang,
         'languages': [for (final e in s.langs) [e.key, e.value]],
       });
       final raw = bind.mainGetCommonSync(key: 'md-native-general:$input');
@@ -33,13 +36,13 @@
         ..clear()
         ..addAll(groups);
       for (final entry in _nativeGeneralHandlers.entries) {
-        if (form.handlers.containsKey(entry.key)) {
-          form.handlers[entry.key] = entry.value;
+        if (form.handlers.remove(entry.key) != null) {
+          form.handlers['$_nativeGeneralPrefix${entry.key}'] = entry.value;
         }
       }
-    } catch (error) {
+    } catch (_) {
       _nativeGeneralOptIn = false;
-      debugPrint('Native General settings snapshot failed: $error');
+      debugPrint('Native General settings snapshot failed');
     }
   }
 
@@ -72,21 +75,35 @@
             button['label'] = tr(button['label'] as String);
           }
         }
+        final id = row['id'];
+        if (id is String && _nativeGeneralHandlers.containsKey(id)) {
+          row['id'] = '$_nativeGeneralPrefix$id';
+        }
       }
     }
     return groups;
   }
 
   static Future<void> _writeNativeGeneral(String id, Object? value) async {
+    final context = _context;
+    bool windowActive() =>
+        _open &&
+        _tab == MdSettingsTab.general &&
+        identical(_context, context) &&
+        context?.mounted == true;
     try {
       await MdSettings.instance.writeNativeGeneralOption(
           id,
           value,
-          () => _isNativeGeneralAction(id) && _context?.mounted == true);
-    } catch (error) {
-      debugPrint('Native General settings write failed: $error');
-      if (_isNativeGeneralAction(id)) {
-        unawaited(_send('settingsUpdate', generalReadback: true));
+          () => windowActive() &&
+              _isNativeGeneralAction('$_nativeGeneralPrefix$id'));
+    } catch (_) {
+      if (windowActive()) {
+        showToast(tr('设置保存失败，请重试。'));
+      }
+    } finally {
+      if (windowActive()) {
+        await _send('settingsUpdate', generalReadback: true);
       }
     }
   }

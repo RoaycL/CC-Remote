@@ -5509,7 +5509,8 @@ def patch_native_core_general(overlay):
                     "import 'dart:convert' show jsonDecode, jsonEncode;")
     anchor = "import 'package:flutter/material.dart';\n"
     overlay.literal(native, "use the existing desktop Rust bridge for General", anchor,
-                    anchor + "import 'package:flutter_hbb/models/platform_model.dart' show bind;\n")
+                    anchor + "import 'package:flutter_hbb/common.dart' show showToast;\n"
+                    "import 'package:flutter_hbb/models/platform_model.dart' show bind;\n")
     anchor = "      case MdSettingsTab.general:\n        _general(form);\n"
     overlay.literal(native, "use Rust General state when available", anchor,
                     anchor + "        _applyNativeGeneral(form);\n")
@@ -5521,38 +5522,42 @@ def patch_native_core_general(overlay):
     anchor = "  static Future<bool?> _send(String method) async {"
     overlay.literal(native, "allow a forced General settings readback", anchor,
                     "  static Future<bool?> _send(String method, {bool generalReadback = false}) async {")
-    anchor = "    if (method == 'settingsUpdate' && encoded == _sent) return null;"
-    overlay.literal(native, "deliver readback after a rejected native setting", anchor,
-                    "    if (generalReadback) {\n"
-                    "      return mdNativeCall<bool>(method, {...state, 'nativeCoreGeneralReadback': true});\n"
-                    "    }\n" + anchor)
+    anchor = ("    if (method == 'settingsUpdate' && encoded == _sent) return null;\n"
+              "    _sent = encoded;\n"
+              "    return mdNativeCall<bool>(method, state);")
+    overlay.literal(native, "deliver the General readback to the native control", anchor,
+                    "    if (!generalReadback && method == 'settingsUpdate' && encoded == _sent) return null;\n"
+                    "    _sent = encoded;\n"
+                    "    return mdNativeCall<bool>(method,\n"
+                    "        generalReadback ? {...state, 'nativeCoreGeneralReadback': true} : state);")
     anchor = "    if (await mdRemoteBlocked()) return;"
-    overlay.literal(native, "refresh a General control after a remote-guard rejection", anchor,
-                    "    if (await mdRemoteBlocked()) {\n"
-                    "      if (_isNativeGeneralAction(id)) {\n"
-                    "        unawaited(_send('settingsUpdate', generalReadback: true));\n"
-                    "      }\n"
+    overlay.literal(native, "dispatch native General actions in arrival order", anchor,
+                    "    if (_isNativeGeneralAction(id)) {\n"
+                    "      await run(value);\n"
                     "      return;\n"
-                    "    }")
+                    "    }\n" + anchor)
 
     model = "flutter/lib/mydesk/settings/settings_model.dart"
+    anchor = "import '../native/md_shell.dart' show MdShellRouteObserver;"
+    overlay.literal(model, "use the existing remote guard for native General writes", anchor,
+                    "import '../native/md_shell.dart' show MdShellRouteObserver, mdRemoteBlocked;")
     anchor = "  Future<void> setIdlePause(int minutes) async {"
     overlay.literal(model, "serialize General writes with the existing settings guards",
                     anchor, """  Future<void> writeNativeGeneralOption(
       String id, Object? value, bool Function() active) =>
       _serialize(() async {
-        if (!active()) return;
+        if (!active() || await mdRemoteBlocked() || !active()) return;
         final key = switch (id) {
           'dragOverlay' => mdDragOverlayKey,
           'wallpaper' => kOptionAllowRemoveWallpaper,
           'idlePause' => null,
-          _ => throw ArgumentError.value(id, 'id'),
+          _ => throw ArgumentError('Unknown General setting'),
         };
         if (key != null) _requireUnlocked(key);
         try {
           final input = jsonEncode({'id': id, 'value': value});
           final reply = await bind.mainGetCommon(key: 'md-native-general-write:$input');
-          if (reply != 'ok') throw StateError(reply);
+          if (reply != 'ok') throw StateError('General setting was not confirmed');
         } finally {
           if (key == null) {
             notifyListeners();
@@ -5566,7 +5571,7 @@ def patch_native_core_general(overlay):
 
     ffi = "src/flutter_ffi.rs"
     desktop = 'any(target_os = "macos", target_os = "windows")'
-    anchor = '    if let Some(args) = key.strip_prefix("resolve-api-server:") {'
+    anchor = '    // Metadata verification performs blocking network requests.'
     overlay.literal(ffi, "read the Rust General settings form", anchor,
                     f"""    #[cfg({desktop})]
     if let Some(input) = key.strip_prefix("md-native-general:") {{
@@ -5583,6 +5588,57 @@ def patch_native_core_general(overlay):
         return crate::native_core::general::write(_input).to_owned();
         #[cfg(not({desktop}))]
         return String::new();
+""" + anchor)
+
+    desktop_flutter = f'all(feature = "flutter", {desktop})'
+    ipc = "src/ipc.rs"
+    anchor = "        Data::Config((name, value)) => match value {\n"
+    overlay.literal(ipc, "read and write only the opt-in General service options", anchor,
+                    anchor + f"""            #[cfg({desktop_flutter})]
+            value if crate::native_core::general::is_server_option(&name) => {{
+                let reply = tokio::task::spawn_blocking(move || {{
+                    crate::native_core::general::server_option(name, value)
+                }})
+                .await;
+                match reply {{
+                    Ok(reply) => allow_err!(stream.send(&reply).await),
+                    Err(_) => log::trace!("Native General service operation failed"),
+                }}
+            }}
+""")
+    anchor = ('    #[cfg(target_os = "macos")]\n'
+              '    if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {\n'
+              '        return c.send_after_main_listener_ready(data, TIMEOUT_MS).await;\n'
+              '    }')
+    overlay.literal(ipc, "require host confirmation of native General writes", anchor,
+                    f"""    #[cfg({desktop_flutter})]
+    if let Data::Config((key, Some(value))) = data {{
+        if crate::native_core::general::is_server_option(key) {{
+            c.send(data).await?;
+            return match c.next_timeout(TIMEOUT_MS).await? {{
+                Some(Data::Config((name, Some(saved)))) if &name == key && &saved == value => Ok(()),
+                _ => bail!("The host did not confirm the General setting"),
+            }};
+        }}
+    }}
+""" + anchor)
+
+    anchor = "#[inline]\npub fn install_path() -> String {"
+    overlay.literal("src/ui_interface.rs", "publish the General service readback to the UI cache",
+                    anchor, f"""#[cfg({desktop_flutter})]
+pub(crate) fn set_native_general_option(key: &str, value: String) -> hbb_common::ResultType<()> {{
+    let result = ipc::set_config(key, value.clone());
+    let actual = if result.is_ok() {{
+        Some(value)
+    }} else {{
+        ipc::get_config(key).ok().flatten()
+    }};
+    if let Some(actual) = actual {{
+        OPTIONS.lock().unwrap().insert(key.to_owned(), actual);
+    }}
+    result
+}}
+
 """ + anchor)
 
     anchor = 'pub const OPTION_MD_NATIVE_CORE: &str = "md-native-core";'

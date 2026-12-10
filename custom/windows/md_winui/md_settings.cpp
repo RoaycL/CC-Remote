@@ -743,7 +743,9 @@ MUX::UIElement BuildStandardRow(const MdJsonValue& row, bool locked) {
             }
             if (auto box = sender.try_as<MUXC::ComboBox>()) {
               int32_t chosen = box.SelectedIndex();
-              if (chosen >= 0 && chosen != initial_idx) {
+              // The initial index can undo a General change still in flight.
+              if (chosen >= 0 &&
+                  (chosen != initial_idx || id == "nativeGeneral:idlePause")) {
                 EmitSettingsEvent(id, std::to_string(chosen));
               }
             }

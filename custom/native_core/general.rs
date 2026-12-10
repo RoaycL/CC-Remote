@@ -1,11 +1,14 @@
-use crate::{flutter_ffi, get_local_option, ui_interface};
+use crate::{get_local_option, ipc, ui_interface};
 use base::config::keys::{
     OPTION_ALLOW_REMOVE_WALLPAPER, OPTION_HIDE_SECURITY_SETTINGS,
     OPTION_KEEP_AWAKE_DURING_INCOMING_SESSIONS, OPTION_KEEP_AWAKE_DURING_OUTGOING_SESSIONS,
-    OPTION_LANGUAGE, OPTION_MD_AUTO_LAUNCH, OPTION_MD_CLOSE_WINDOW, OPTION_MD_DRAG_OVERLAY,
-    OPTION_MD_IDLE_PAUSE, OPTION_MD_NATIVE_CORE,
+    OPTION_MD_AUTO_LAUNCH, OPTION_MD_CLOSE_WINDOW, OPTION_MD_DRAG_OVERLAY, OPTION_MD_IDLE_PAUSE,
+    OPTION_MD_NATIVE_CORE,
 };
-use hbb_common::{config, log};
+use hbb_common::{
+    config::{self, Config, LocalConfig},
+    log,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -20,6 +23,7 @@ struct Context {
     supports_remove_wallpaper: bool,
     wake_enabled: bool,
     wake_footer: String,
+    language: String,
     languages: Vec<(String, String)>,
 }
 
@@ -156,16 +160,11 @@ fn project(
         ],
     }));
 
-    let language = local(OPTION_LANGUAGE);
-    let language_index = if language.is_empty() && !context.languages.is_empty() {
-        0
-    } else {
-        context
-            .languages
-            .iter()
-            .position(|(code, _)| code == &language)
-            .map_or(-1, |i| i as i32)
-    };
+    let language_index = context
+        .languages
+        .iter()
+        .position(|(code, _)| code == &context.language)
+        .map_or(-1, |i| i as i32);
     groups.push(json!({"rows": [{
         "t": "select",
         "id": "lang",
@@ -184,12 +183,9 @@ pub(crate) fn snapshot(input: &str) -> String {
     if !enabled() {
         return String::new();
     }
-    let context = match serde_json::from_str(input) {
-        Ok(context) => context,
-        Err(err) => {
-            log::trace!("Invalid native General settings context: {err}");
-            return String::new();
-        }
+    let Ok(context) = serde_json::from_str(input) else {
+        log::trace!("Invalid native General settings context");
+        return String::new();
     };
     let outgoing_only = config::is_outgoing_only();
     let groups = project(
@@ -232,6 +228,32 @@ impl Action {
     }
 }
 
+pub(crate) fn is_server_option(key: &str) -> bool {
+    matches!(key, OPTION_MD_DRAG_OVERLAY | OPTION_ALLOW_REMOVE_WALLPAPER)
+}
+
+fn server_options_allowed() -> bool {
+    !config::is_outgoing_only()
+        && !config::is_disable_settings()
+        && ui_interface::get_builtin_option(OPTION_HIDE_SECURITY_SETTINGS) != "Y"
+}
+
+pub(crate) fn server_option(key: String, value: Option<String>) -> ipc::Data {
+    if let Some(value) = value {
+        if !matches!(value.as_str(), "Y" | "N")
+            || ui_interface::is_option_fixed(&key)
+            || !server_options_allowed()
+        {
+            return ipc::Data::SecurityConfigError("General setting is unavailable".into());
+        }
+        if Config::get_option(&key) != value {
+            Config::set_option(key.clone(), value);
+        }
+    }
+    let actual = Config::get_option(&key);
+    ipc::Data::Config((key, Some(actual)))
+}
+
 pub(crate) fn write(input: &str) -> &'static str {
     if !enabled() {
         return "disabled";
@@ -246,8 +268,10 @@ pub(crate) fn write(input: &str) -> &'static str {
         return "fixed option";
     }
     if key == OPTION_MD_IDLE_PAUSE {
-        if idle_minutes(&get_local_option(key)).to_string() != value {
-            flutter_ffi::main_set_local_option(key.to_owned(), value.clone());
+        if idle_minutes(&get_local_option(key)).to_string() != value
+            && LocalConfig::refresh_from_file(Some((key, &value))).is_err()
+        {
+            return "write failed";
         }
         return if idle_minutes(&get_local_option(key)).to_string() == value {
             "ok"
@@ -255,20 +279,15 @@ pub(crate) fn write(input: &str) -> &'static str {
             "readback failed"
         };
     }
-    if config::is_outgoing_only()
-        || config::is_disable_settings()
-        || ui_interface::get_builtin_option(OPTION_HIDE_SECURITY_SETTINGS) == "Y"
+    if !server_options_allowed()
         || (key == OPTION_ALLOW_REMOVE_WALLPAPER && !ui_interface::support_remove_wallpaper())
     {
         return "unavailable option";
     }
-    if flutter_ffi::main_set_option(key.to_owned(), value.clone()).is_err() {
-        return "write failed";
-    }
-    if ui_interface::get_option(key) == value {
+    if ui_interface::set_native_general_option(key, value).is_ok() {
         "ok"
     } else {
-        "readback failed"
+        "write unconfirmed"
     }
 }
 
