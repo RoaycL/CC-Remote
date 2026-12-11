@@ -4,10 +4,8 @@ use crate::{
     flutter::{get_cur_session_id, sessions, FlutterSession},
     flutter_ffi::SessionID,
 };
-use base::message_proto::{message, Message};
-use hbb_common::{
-    log, rendezvous_proto::ConnType, tokio::sync::mpsc::UnboundedSender, ResultType, Stream,
-};
+use base::message_proto::message;
+use hbb_common::{log, rendezvous_proto::ConnType, tokio::sync::mpsc::UnboundedSender};
 use serde::Serialize;
 use std::{
     cell::Cell,
@@ -466,15 +464,16 @@ impl Ticket {
         capture.record(Instant::now(), stage, self)
     }
 
-    pub(crate) async fn send(self, peer: &mut Stream, msg: &Message) -> ResultType<()> {
+    pub(crate) fn mark_send_begin(self) {
         self.record(Stage::NetSendBegin);
-        let result = peer.send(msg).await;
-        self.record(if result.is_ok() {
+    }
+
+    pub(crate) fn mark_send_result(self, sent: bool) {
+        self.record(if sent {
             Stage::NetSent
         } else {
             Stage::NetSendFailed
         });
-        result
     }
 }
 

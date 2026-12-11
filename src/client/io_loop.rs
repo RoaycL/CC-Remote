@@ -871,10 +871,14 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 #[cfg(all(windows, feature = "flutter"))]
                 if let Some(trace) = mouse_trace {
-                    allow_err!(trace.send(peer, &msg).await);
-                    return true;
+                    trace.mark_send_begin();
                 }
-                allow_err!(peer.send(&msg).await);
+                let result = peer.send(&msg).await;
+                #[cfg(all(windows, feature = "flutter"))]
+                if let Some(trace) = mouse_trace {
+                    trace.mark_send_result(result.is_ok());
+                }
+                allow_err!(result);
             }
             Data::SendFiles((id, r#type, path, to, file_num, include_hidden, is_remote)) => {
                 log::info!("send files, is remote {}", is_remote);
@@ -3331,8 +3335,16 @@ mod tests {
         assert_eq!(rows.last().unwrap()["stage"], "disarm");
         let allowed = ["trial", "stage", "t_us", "trial_us", "seq", "kind", "mask", "send_seq"];
         assert!(rows.iter().all(|row| row["trial"] == "A1"
-            && row.as_object().unwrap().keys().all(|field| allowed.contains(&field.as_str()))));
+            && row
+                .as_object()
+                .unwrap()
+                .keys()
+                .all(|field| allowed.contains(&field.as_str()))));
+        assert!(rows
+            .windows(2)
+            .all(|pair| pair[0]["trial_us"].as_u64() <= pair[1]["trial_us"].as_u64()));
         let sent: Vec<_> = rows.iter().filter(|row| row["stage"] == "net_sent").collect();
+        assert_eq!(sent.len(), 3);
         for (i, (kind, mask)) in [("down", 9), ("move", 8), ("up", 10)].into_iter().enumerate() {
             let row = sent[i];
             assert_eq!(row["seq"], i + 1);
