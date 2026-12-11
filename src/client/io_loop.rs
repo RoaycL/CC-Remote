@@ -755,6 +755,8 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
+        #[cfg(all(windows, feature = "flutter"))]
+        let (data, mouse_trace) = crate::platform::windows::duet_mouse_trace::dequeue(data);
         match data {
             Data::Close => {
                 self.send_close_reason(peer, "").await;
@@ -866,6 +868,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         _ => {}
                     },
                     _ => {}
+                }
+                #[cfg(all(windows, feature = "flutter"))]
+                if let Some(trace) = mouse_trace {
+                    allow_err!(trace.send(peer, &msg).await);
+                    return true;
                 }
                 allow_err!(peer.send(&msg).await);
             }
@@ -3246,6 +3253,97 @@ mod tests {
             arrives(&mut far).await,
             "a clipboard after the login was held back"
         );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn duet_mouse_trace_preserves_wire_order_and_stops_recording() {
+        use crate::platform::windows::duet_mouse_trace as trace;
+        use hbb_common::sodiumoxide::crypto::secretbox;
+        use std::{env, fs};
+
+        const SESSION: uuid::Uuid = uuid::Uuid::from_u128(1);
+        let run = std::path::PathBuf::from(env::var_os("LOCALAPPDATA").unwrap())
+            .join(format!("cc-duet-win-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&run).unwrap();
+        let log = run.join("mouse.jsonl");
+        assert!(trace::input(SESSION, 9, || true).is_none());
+        assert!(!log.exists());
+        let previous = env::var_os("CC_DUET_WIN_CAPTURE_DIR");
+        env::set_var("CC_DUET_WIN_CAPTURE_DIR", &run);
+        trace::start(|| Some(SESSION));
+        if let Some(previous) = previous {
+            env::set_var("CC_DUET_WIN_CAPTURE_DIR", previous);
+        } else {
+            env::remove_var("CC_DUET_WIN_CAPTURE_DIR");
+        }
+
+        let (mut remote, mut peer, mut far) = remote_and_peer().await;
+        hbb_common::sodiumoxide::init().unwrap();
+        let key = secretbox::gen_key();
+        peer.set_key(key.clone());
+        far.set_key(key);
+        *remote.handler.sender.write().unwrap() = Some(remote.sender.clone());
+
+        let status = run.join("capture-status.txt");
+        let command = run.join("capture-command.txt");
+        let temp = run.join("test-command.tmp");
+        for (request, expected, masks) in [
+            (None, "ready", &[9, 10][..]),
+            (Some("A1"), "armed A1", &[9, 8, 10]),
+            (Some("off"), "off", &[9, 10]),
+        ] {
+            if let Some(request) = request {
+                fs::write(&temp, request).unwrap();
+                fs::rename(&temp, &command).unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while fs::read_to_string(&status).as_deref().ok() != Some(expected) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+
+            assert!(trace::input(uuid::Uuid::nil(), 9, || true).is_none());
+            assert!(trace::input(SESSION, 9, || false).is_none());
+            for &mask in masks {
+                let ticket = trace::input(SESSION, mask, || true);
+                assert_eq!(ticket.is_some(), expected == "armed A1");
+                remote.handler.send_mouse(mask, 12345, -23456, false, false, false, false);
+                drop(ticket);
+                let data = remote.receiver.try_recv().unwrap();
+                assert!(remote.handle_msg_from_ui(data, &mut peer).await);
+                let bytes = timeout(1000, far.next()).await.unwrap().unwrap().unwrap();
+                let message = Message::parse_from_bytes(&bytes).unwrap();
+                let event = message.mouse_event();
+                assert_eq!((event.mask, event.x, event.y), (mask, 12345, -23456));
+            }
+        }
+
+        let rows: Vec<serde_json::Value> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 20);
+        assert_eq!(rows.first().unwrap()["stage"], "arm");
+        assert_eq!(rows.last().unwrap()["stage"], "disarm");
+        let allowed = ["trial", "stage", "t_us", "trial_us", "seq", "kind", "mask", "send_seq"];
+        assert!(rows.iter().all(|row| row["trial"] == "A1"
+            && row.as_object().unwrap().keys().all(|field| allowed.contains(&field.as_str()))));
+        let sent: Vec<_> = rows.iter().filter(|row| row["stage"] == "net_sent").collect();
+        for (i, (kind, mask)) in [("down", 9), ("move", 8), ("up", 10)].into_iter().enumerate() {
+            let row = sent[i];
+            assert_eq!(row["seq"], i + 1);
+            assert_eq!(row["send_seq"], i + 1);
+            assert_eq!(row["kind"], kind);
+            assert_eq!(row["mask"], mask);
+        }
+        for file in [log, status] {
+            fs::remove_file(file).unwrap();
+        }
+        fs::remove_dir(run).unwrap();
     }
 
     #[tokio::test]

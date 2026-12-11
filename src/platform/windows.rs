@@ -100,6 +100,8 @@ use windows_service::{
 use winreg::{enums::*, RegKey};
 
 mod acl;
+#[cfg(feature = "flutter")]
+pub(crate) mod duet_mouse_trace;
 pub(crate) mod installer_files;
 mod installer_handoff;
 mod installer_shell;

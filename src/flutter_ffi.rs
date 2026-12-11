@@ -1867,6 +1867,10 @@ pub fn cm_get_clients_length() -> usize {
 
 pub fn main_init(app_dir: String, custom_client_config: String) {
     initialize(&app_dir, &custom_client_config);
+    #[cfg(windows)]
+    crate::platform::windows::duet_mouse_trace::start(
+        crate::platform::windows::duet_mouse_trace::selected_session,
+    );
     crate::keyboard::shortcuts::reload_from_config();
 }
 
@@ -2088,6 +2092,10 @@ pub fn session_send_mouse(session_id: SessionID, msg: String) {
             } << 3;
         }
         if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+            #[cfg(windows)]
+            let _trace = crate::platform::windows::duet_mouse_trace::input(session_id, mask, || {
+                crate::platform::windows::duet_mouse_trace::may_control(&session)
+            });
             session.send_mouse(mask, x, y, alt, ctrl, shift, command);
         }
     }

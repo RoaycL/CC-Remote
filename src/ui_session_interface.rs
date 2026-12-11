@@ -1792,6 +1792,11 @@ impl<T: InvokeUiSession> Interface for Session<T> {
     }
 
     fn send(&self, data: Data) {
+        #[cfg(all(windows, feature = "flutter"))]
+        let Some(data) = crate::platform::windows::duet_mouse_trace::enqueue(&self.sender, data)
+        else {
+            return;
+        };
         if let Some(sender) = self.sender.read().unwrap().as_ref() {
             sender.send(data).ok();
         }

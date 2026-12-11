@@ -5041,6 +5041,8 @@ pub enum Data {
     RejectInsecureConnection,
     Login((String, String, String, bool)),
     Message(Message),
+    #[cfg(all(windows, feature = "flutter"))]
+    DuetMouse(Box<(Message, crate::platform::windows::duet_mouse_trace::Ticket)>),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     InitialClipboard(usize, Option<Message>),
     SendFiles((i32, JobType, String, String, i32, bool, bool)),
