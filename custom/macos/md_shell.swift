@@ -4678,6 +4678,10 @@ final class MdFormSheet: NSObject {
         let sheet = MdFormSheet(channel: channel, parent: parent)
         sheet.token = key(channel, state["sheet"])
         sheet.dartToken = state["sheet"] ?? ""
+        if state["opaqueSurface"] as? Bool == true {
+            sheet.content.wantsLayer = true
+            sheet.content.paletteBackground = MdPalette.surface
+        }
         sheets[sheet.token] = sheet
         sheet.update(state)
         parent.beginSheet(sheet.panel) { [weak sheet] _ in
@@ -4792,7 +4796,10 @@ final class MdFormSheet: NSObject {
         updateView = nil
         let restore = form.begin(in: panel)
         content.subviews.forEach { $0.removeFromSuperview() }
-        let width = CGFloat((state["width"] as? NSNumber)?.doubleValue ?? 420)
+        let preferredWidth = CGFloat((state["width"] as? NSNumber)?.doubleValue ?? 420)
+        let width = state["fitParent"] as? Bool == true
+            ? min(preferredWidth, parent?.contentLayoutRect.width ?? preferredWidth)
+            : preferredWidth
         let inner = width - 40
         var y: CGFloat = 20
         if let title = state["title"] as? String, !title.isEmpty {

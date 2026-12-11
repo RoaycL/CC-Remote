@@ -732,7 +732,24 @@ class MdNativeSettings {
               [
                 if (s.proxySummary.isNotEmpty)
                   f.button('clearProxy', tr('清除'), (_) => s.clearProxy()),
-                f.button('proxy', tr('设置'), (_) => _dialog(s.editProxy)),
+                f.button('proxy', tr('设置'), (_) async {
+                  if (Platform.isWindows) {
+                    final context = _context;
+                    await s.editWindowsProxy(() =>
+                        _open &&
+                        _tab == MdSettingsTab.network &&
+                        context?.mounted == true &&
+                        identical(_context, context));
+                    return;
+                  }
+                  if (!Platform.isMacOS) return _dialog(s.editProxy);
+                  final context = _context;
+                  if (context == null || !context.mounted) return;
+                  await s.editMacProxy(context,
+                      settingsActive: () => _open &&
+                          _tab == MdSettingsTab.network &&
+                          identical(_context, context));
+                }),
               ],
               desc: s.proxySummary.isEmpty ? tr('不使用代理') : s.proxySummary);
           f.toggle('ipDirect', tr('允许通过 IP 地址连接'), s.ipDirect,

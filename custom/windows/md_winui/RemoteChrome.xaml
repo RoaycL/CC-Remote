@@ -50,6 +50,7 @@
 
     <!-- Right: signal/delay + session tools + divider + 46x40 Win32 caption buttons -->
     <StackPanel
+        x:Name="ChromeRightArea"
         Grid.Column="2"
         Orientation="Horizontal"
         VerticalAlignment="Stretch">

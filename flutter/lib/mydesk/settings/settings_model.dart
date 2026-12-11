@@ -30,6 +30,9 @@ import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 
+import 'settings_proxy_macos.dart';
+import 'settings_proxy_windows.dart';
+
 enum MdThemeMode { light, dark, system }
 
 enum MdApproveMode { password, click, both }
@@ -969,9 +972,77 @@ class MdSettings extends ChangeNotifier {
   }
 
   Future<void> editProxy(BuildContext context) async {
+    if (isMacOS) return editMacProxy(context);
     _requireUnlocked(proxyKey);
     await _runDialog(context, changeSocks5Proxy);
     await load();
+  }
+
+  Future<void> editWindowsProxy(bool Function() active) async {
+    if (!active() || isLocked(proxyKey)) return;
+    final socks = await bind.mainGetSocks();
+    return showMdWindowsProxy(
+      socks.length == 3 ? socks : const ['', '', ''],
+      active: active,
+      maxPasswordLength: bind.mainMaxEncryptLen(),
+      save: (proxy, username, password, mayCommit) async {
+        if (proxy.isNotEmpty) {
+          final host = proxy.contains('://') ? proxy.split('://')[1] : proxy;
+          final error = await bind.mainTestIfValidServer(
+              server: host, testWithProxy: false);
+          if (error.isNotEmpty) return translate(error);
+        }
+        await _write(proxyKey, () async {
+          if (!mayCommit()) return;
+          await bind.mainSetSocks(
+              proxy: proxy, username: username, password: password);
+        });
+        return '';
+      },
+    );
+  }
+
+  Future<void> editMacProxy(BuildContext context,
+      {bool Function()? settingsActive}) async {
+    if (!context.mounted || _dialogOpen || settingsActive?.call() == false) {
+      return;
+    }
+    _requireUnlocked(proxyKey);
+    final socks = await bind.mainGetSocks();
+    if (settingsActive?.call() == false || isLocked(proxyKey)) return;
+    await _runMacProxyDialog(
+        context, socks.length == 3 ? socks : const ['', '', ''],
+        parentSettings: settingsActive != null,
+        save: (proxy, username, password) async {
+      if (proxy.isNotEmpty) {
+        final host = proxy.contains('://') ? proxy.split('://')[1] : proxy;
+        final error = await bind.mainTestIfValidServer(
+            server: host, testWithProxy: false);
+        if (error.isNotEmpty) return translate(error);
+      }
+      await _write(proxyKey, () async {
+        if (!context.mounted || settingsActive?.call() == false) {
+          throw StateError('Proxy settings closed');
+        }
+        await bind.mainSetSocks(
+            proxy: proxy, username: username, password: password);
+      });
+      return '';
+    });
+  }
+
+  Future<void> _runMacProxyDialog(BuildContext context, List<String> socks,
+      {required bool parentSettings, required MdProxySave save}) async {
+    if (!context.mounted || _dialogOpen) return;
+    _dialogOpen = true;
+    try {
+      await showMdMacProxy(context, socks,
+          parentSettings: parentSettings,
+          maxPasswordLength: bind.mainMaxEncryptLen(),
+          save: save);
+    } finally {
+      _dialogOpen = false;
+    }
   }
 
   Future<void> clearProxy() => _write(

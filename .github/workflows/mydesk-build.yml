@@ -61,7 +61,7 @@ jobs:
       - name: Resolve the version for all preview builds
         id: version
         shell: bash
-        run: python3 custom/release.py version --preview --preview-build 118 | tee -a "$GITHUB_OUTPUT"
+        run: python3 custom/release.py version --preview --preview-build 119 | tee -a "$GITHUB_OUTPUT"
 
   macos-arm64:
     needs: preview-version

@@ -6120,9 +6120,6 @@ def patch_native_core_network(overlay):
     overlay.literal(native, "select the Rust Network form or use the existing producer", anchor,
                     "      case MdSettingsTab.network:\n"
                     "        if (!_applyNativeNetwork(form)) _network(form);")
-    anchor = "import '../widgets/md_dialog.dart' show showMdTextInput;"
-    overlay.literal(model, "use the same form presentation for SOCKS", anchor,
-                    "import '../native/md_sheet.dart' show MdSheet, mdSheetField;\n" + anchor)
     overlay.literal(model, "refresh the proxy summary without loading credentials",
                     "final (rawLanguages, socks, passwordSet) = await (\n"
                     "      bind.mainGetLangs(),\n"

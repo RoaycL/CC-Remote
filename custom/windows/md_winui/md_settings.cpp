@@ -60,6 +60,7 @@ struct SettingsState {
   MUXC::StackPanel tabs_host{nullptr};
   MUXC::ScrollViewer scroll{nullptr};
   MUXC::StackPanel groups_host{nullptr};
+  winrt::weak_ref<MUXC::Button> proxy_button;
 
   std::string active_tab;
   std::string last_title;
@@ -391,6 +392,11 @@ MUXC::Button MakeActionButton(const MdJsonValue& spec, bool locked) {
   btn.CornerRadius(UniformRadius(4.0));
   btn.VerticalAlignment(MUX::VerticalAlignment::Center);
   btn.IsEnabled(enabled);
+  if (id == "proxy" ||
+      (id.rfind("nativeNetwork:", 0) == 0 &&
+       id.compare(id.rfind(':') + 1, std::string::npos, "proxy") == 0)) {
+    g_settings.proxy_button = winrt::make_weak(btn);
+  }
 
   if (!symbol.empty()) {
     btn.Width(28.0);
@@ -973,6 +979,7 @@ void RebuildTabs(const MdJsonValue& state, std::string_view active_tab) {
     btn.Padding(MUX::Thickness{6, 0, 6, 0});
     btn.CornerRadius(UniformRadius(0.0));
     btn.VerticalContentAlignment(MUX::VerticalAlignment::Stretch);
+    btn.Tag(winrt::box_value(winrt::to_hstring(id)));
     StyleFlatButton(btn, kColorTransparent, kColorTabHover, kColorHover,
                     selected ? kColorTextPrimary : kColorTextSecondary,
                     kColorTextPrimary, kColorTextPrimary);
@@ -1025,6 +1032,27 @@ void RebuildTabs(const MdJsonValue& state, std::string_view active_tab) {
   }
 }
 
+void UpdateTabSelection(std::string_view previous_tab, std::string_view active_tab) {
+  const auto previous = winrt::to_hstring(previous_tab);
+  const auto active = winrt::to_hstring(active_tab);
+  for (const auto& child : g_settings.tabs_host.Children()) {
+    auto btn = child.as<MUXC::Button>();
+    const auto id = winrt::unbox_value<winrt::hstring>(btn.Tag());
+    if (id != previous && id != active) continue;
+
+    const bool selected = id == active;
+    auto foreground = Brush(selected ? kColorTextPrimary : kColorTextSecondary);
+    btn.Foreground(foreground);
+    auto inner = btn.Content().as<MUXC::Grid>();
+    auto content = inner.Children().GetAt(0).as<MUXC::StackPanel>();
+    content.Children().GetAt(0).as<MUXC::FontIcon>().Foreground(
+        Brush(selected ? kColorAccent : kColorTextSecondary));
+    content.Children().GetAt(1).as<MUXC::TextBlock>().Foreground(foreground);
+    inner.Children().GetAt(1).as<MUXC::Border>().Background(
+        Brush(selected ? kColorAccent : kColorTransparent));
+  }
+}
+
 void RebuildForm(const MdJsonValue& state, bool reset_scroll) {
   if (!g_settings.groups_host) {
     return;
@@ -1057,6 +1085,7 @@ void RebuildForm(const MdJsonValue& state, bool reset_scroll) {
     }
   }
 
+  g_settings.proxy_button = {};
   g_settings.groups_host.Children().Clear();
 
   const MdJsonValue* lock = state.Find("lock");
@@ -1160,6 +1189,7 @@ MUXC::Grid BuildFallbackSettingsRoot() {
 void ReleaseXamlSource() {
   BuildingScope scope;
   g_settings.focus_revoker.revoke();
+  g_settings.proxy_button = {};
 
   for (auto& kv : g_settings.fields) {
     if (kv.second.text_box) {
@@ -1483,12 +1513,16 @@ void UpdateSettingsWindow(const MdJsonValue& state) {
     SetWindowTextW(g_settings.hwnd, Utf8ToWide(title).c_str());
   }
 
-  std::string tab = state.GetString("tab");
-  bool tab_switched = (tab != g_settings.active_tab);
-  g_settings.active_tab = tab;
+  auto tab = state.GetString("tab");
+  const bool tab_switched = tab != g_settings.active_tab;
 
   BuildingScope scope;
-  if (tab_switched || changed("tabs")) RebuildTabs(state, tab);
+  if (changed("tabs")) {
+    RebuildTabs(state, tab);
+  } else if (tab_switched) {
+    UpdateTabSelection(g_settings.active_tab, tab);
+  }
+  g_settings.active_tab = std::move(tab);
   if (readback || tab_switched || changed("groups") || changed("lock")) {
     RebuildForm(state, tab_switched);
   }
@@ -1541,6 +1575,21 @@ MUX::XamlRoot GetSettingsXamlRoot() {
     return g_settings.root.XamlRoot();
   } catch (...) {
     return nullptr;
+  }
+}
+
+void FocusSettingsProxyButton() {
+  if (!IsSettingsWindowOpen() || GetActiveWindow() != g_settings.hwnd ||
+      g_settings.active_tab != "network") {
+    return;
+  }
+  try {
+    if (auto button = g_settings.proxy_button.get();
+        button && button.XamlRoot() && button.IsEnabled()) {
+      button.Focus(MUX::FocusState::Programmatic);
+    }
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("FocusSettingsProxyButton failed", e.code());
   }
 }
 

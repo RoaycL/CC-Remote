@@ -503,6 +503,7 @@ MUXC::Grid BuildFallbackRemoteChromeTree() {
   drag.Children().Append(scroll);
 
   MUXC::StackPanel right;
+  right.Name(L"ChromeRightArea");
   right.Orientation(MUXC::Orientation::Horizontal);
   right.VerticalAlignment(MUX::VerticalAlignment::Stretch);
   MUXC::Grid::SetColumn(right, 2);
@@ -1109,10 +1110,15 @@ bool AttachRemoteChrome(HWND owner_hwnd,
     BuildSessionToolButtons(*inst);
 
     if (inst->signal_btn && inst->signal_panel) {
-      // Retain the passive indicator and title-bar hit testing until opt-in.
-      auto children = inst->signal_btn.Parent().as<MUXC::StackPanel>().Children();
+      // Parent() can be null before the tree is attached to the island.
+      auto right = find(L"ChromeRightArea").try_as<MUXC::StackPanel>();
+      auto children = right ? right.Children() : nullptr;
       uint32_t index = 0;
-      if (!children.IndexOf(inst->signal_btn, index)) return false;
+      if (!children || !children.IndexOf(inst->signal_btn, index)) {
+        LogDebug("Remote chrome signal button is missing from ChromeRightArea.");
+        source.Close();
+        return false;
+      }
       inst->signal_btn.Content(nullptr);
       inst->signal_panel.Margin(MUX::Thickness{4, 0, 6, 0});
       children.SetAt(index, inst->signal_panel);
@@ -1567,9 +1573,9 @@ bool EnableRemoteChromePanels(HWND owner_hwnd) {
     if (c.panels_enabled) return true;
     auto panel = c.signal_panel;
     auto button = c.signal_btn;
-    auto parent = panel ? panel.Parent().try_as<MUXC::StackPanel>() : nullptr;
-    if (!parent) return false;
-    auto children = parent.Children();
+    auto right = c.root_grid.FindName(L"ChromeRightArea").try_as<MUXC::StackPanel>();
+    if (!panel || !right) return false;
+    auto children = right.Children();
     uint32_t index = 0;
     if (!children.IndexOf(panel, index)) return false;
 
