@@ -97,7 +97,7 @@ enum MdNative {
                     .paragraphStyle: paragraph,
                 ])
                 NSApp.activate(ignoringOtherApps: true)
-                NSApp.orderFrontStandardAboutPanel(options: [
+                MdAboutPanel.shared.show(in: registrar.view?.window as? MainFlutterWindow, options: [
                     .applicationName: args["name"] as? String ?? "",
                     .applicationVersion: args["version"] as? String ?? "",
                     .version: "",

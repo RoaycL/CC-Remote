@@ -5376,8 +5376,12 @@ def patch_macos_native(overlay):
     """Native AppKit pieces (menus, later sheets/windows) behind the
     "mydesk/native" channel, registered for every Flutter engine."""
     swift = "flutter/macos/Runner/MainFlutterWindow.swift"
+    overlay.literal(f"{MACOS}/Runner/Base.lproj/MainMenu.xib", "anchor the About panel to the main window",
+                    'selector="orderFrontStandardAboutPanel:" target="-1"',
+                    'selector="mdShowAbout:" target="QvC-M9-y7g"')
     content = ((ROOT / "custom/macos/md_native.swift").read_text().rstrip("\n")
                .removesuffix("// MYDESK_NATIVE_END") +
+               (ROOT / "custom/macos/MdAboutPanel.swift").read_text() +
                (ROOT / "custom/macos/MdPalette.swift").read_text() +
                (ROOT / "custom/macos/md_shell.swift").read_text() +
                (ROOT / "custom/macos/MdUpdateSheet.swift").read_text() +
