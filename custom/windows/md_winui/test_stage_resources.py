@@ -119,6 +119,11 @@ class WinUIActivationTests(unittest.TestCase):
         self.assertNotIn("Optional.dll", written)
         verify_winrt_manifest(path, classes)
 
+        path.write_text(written.replace(r"%CC_REMOTE_WINUI_DIR%\dcompi.dll", "dcompi.dll"),
+                        encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, r"Invalid WinRT loadFrom path for dcompi\.dll"):
+            verify_winrt_manifest(path, classes)
+
         path.write_text(written.replace("Microsoft.UI.Composition.Compositor", "Test.Other"), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, r"Microsoft\.UI\.Composition\.Compositor \(dcompi\.dll"):
             verify_winrt_manifest(path, classes)

@@ -241,6 +241,7 @@ void DismissNativeAlerts(HWND owner_hwnd, const MdJsonValue& args);
 bool ShowNativePopUpMenu(HWND owner_hwnd, const MdJsonValue& args);
 bool ShowNativeToast(HWND owner_hwnd, const MdJsonValue& args);
 bool IsMainModalDialogOpen();
+MUX::Hosting::DesktopWindowXamlSource GetMainWindowModalSource();
 bool IsWindowModalAlertOpen(HWND owner_hwnd);
 bool IsAnyDialogWindowOpen();
 void CleanupWindowDialogs(HWND owner_hwnd);

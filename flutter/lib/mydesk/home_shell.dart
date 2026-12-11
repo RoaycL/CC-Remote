@@ -303,6 +303,10 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     final native = shellNativePage(shellNav) && !shellFullWindow;
     if (shellOn) _showNative(native ? mdHomePage(shellNav).page : null);
     final routes = MdShellRouteObserver.instance;
+    if (isWindows && routes.hasWindowModal) {
+      MdShell.off(showFlutterShell: true);
+      return;
+    }
     if (MdLockNative.showing) {
       // Native lock cover over the whole window (no sidebar or top bar).
       MdShell.update({

@@ -3127,17 +3127,29 @@ def patch_ui(overlay, brand):
         + "    }\n",
     )
     imp = "import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';\n"
+    sizing_import = "import 'package:flutter_hbb/mydesk/home.dart' show ensureMyDeskMinSize; // MYDESK_UI\n"
     overlay.literal(
         "flutter/lib/main.dart", "MyDesk UI window sizing import", imp,
-        imp + "import 'package:flutter_hbb/mydesk/home.dart' show ensureMyDeskMinSize; // MYDESK_UI\n",
+        imp + sizing_import.replace("ensureMyDeskMinSize", "ensureMyDeskMinSize, restoreMyDeskMainWindow"),
+        previous=imp + sizing_import,
     )
     restore = "    await restoreWindowPosition(WindowType.Main);\n"
+    sizing = (
+        "    if (!bind.isIncomingOnly()) { // MYDESK_UI\n"
+        "      await ensureMyDeskMinSize();\n"
+        "    }\n"
+    )
     overlay.literal(
         "flutter/lib/main.dart", "MyDesk UI main window minimum after restore", restore,
-        restore
-        + "    if (!bind.isIncomingOnly()) { // MYDESK_UI\n"
-        + "      await ensureMyDeskMinSize();\n"
+        "    if (isWindows && !bind.isIncomingOnly()) { // MYDESK_UI\n"
+        + "      await restoreMyDeskMainWindow();\n"
+        + "    } else {\n"
+        + "      await restoreWindowPosition(WindowType.Main);\n"
+        + "      if (!bind.isIncomingOnly()) {\n"
+        + "        await ensureMyDeskMinSize();\n"
+        + "      }\n"
         + "    }\n",
+        previous=restore + sizing,
     )
 
     desktop = ('#[cfg(all(feature = "flutter", '
@@ -6877,9 +6889,10 @@ import 'mydesk/pages/device_page_native.dart' show MdDeviceNative;
 import 'mydesk/remote_sessions/remote_sessions.dart' show MdRemoteSessions;
 import 'mydesk/wallpaper/wallpaper_service.dart' show MdWallpapers;
 """
+    previous_bootstrap_imports = bootstrap_imports.replace(devices_import, devices_import + standalone_imports)
     overlay.literal(main, "session bootstrap imports", anchor,
-                    bootstrap_imports.replace(devices_import, devices_import + standalone_imports) + anchor,
-                    previous=(bootstrap_imports + anchor, """import 'package:uni_links/uni_links.dart' show getInitialLink, linkStream;
+                    previous_bootstrap_imports.replace("show MdNav, MdNavState;", "show MdNav, MdNavState, MyDeskHome;") + anchor,
+                    previous=(previous_bootstrap_imports + anchor, bootstrap_imports + anchor, """import 'package:uni_links/uni_links.dart' show getInitialLink, linkStream;
 
 import 'desktop/pages/desktop_home_page.dart' show mdDispatchDesktopWindowCall;
 import 'mydesk/connect.dart' show mdConnect;
@@ -7455,6 +7468,13 @@ def patch_native_core_update(overlay):
     overlay.literal(update, "Keep the Flutter update fallback reachable", anchor,
                     anchor + "    replaceExisting: !m.nativeUpdateEnabled,\n"
                     "    fallbackOnShellFailure: m.nativeUpdateEnabled,\n")
+    anchor = "    build: () => _nativeState(m),\n"
+    overlay.literal(update, "Center every WinUI update state on the main window", anchor,
+                    """    build: () => {
+      ..._nativeState(m),
+      if (Platform.isWindows) 'parent': 'mainWindow',
+    },
+""")
     anchor = "        case 'download':\n          unawaited(m.download());\n"
     overlay.literal(update, "Run the WinUI download and restart action", anchor,
                     anchor + """        case 'downloadAndInstall':
@@ -7493,6 +7513,7 @@ def patch_native_core_update(overlay):
       replaceExisting: false,
       fallbackOnShellFailure: true,
       build: () => {
+        'parent': 'mainWindow',
         'title': tr('关于'),
         'message': '$mdAppName\\n${tr('版本 {0}', [version])}\\n'
             '${tr('基于 RustDesk 开源项目（AGPL-3.0）')}',

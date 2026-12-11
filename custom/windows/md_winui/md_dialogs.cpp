@@ -466,6 +466,45 @@ void DecodeCaptchaAsync(std::string b64, MUXC::Image const& target_image) {
 // 1. Form Sheets (MdFormSheet / MdForm via WinUI ContentDialog)
 // ---------------------------------------------------------------------------
 
+struct MainWindowModalHost {
+  MUXH::DesktopWindowXamlSource source{nullptr};
+  HWND return_focus = nullptr;
+
+  ~MainWindowModalHost() { Close(); }
+
+  MUX::XamlRoot Open() {
+    // The page XamlRoot excludes the sidebar and title bar.
+    return_focus = GetFocus();
+    source = MUXH::DesktopWindowXamlSource();
+    source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(GetHostHwnd()));
+    MUXC::Grid root;
+    root.Background(Brush(kColorTransparent));
+    source.Content(root);
+    auto bridge = source.SiteBridge();
+    bridge.ResizePolicy(winrt::Microsoft::UI::Content::ContentSizePolicy::
+                            ResizeContentToParentWindow);
+    bridge.MoveInZOrderAtTop();
+    bridge.Show();
+    return root.XamlRoot();
+  }
+
+  void Close() {
+    auto closing = std::exchange(source, nullptr);
+    HWND focus = std::exchange(return_focus, nullptr);
+    if (!closing) return;
+    try {
+      closing.Close();
+    } catch (const winrt::hresult_error& e) {
+      LogHresult("Closing main window modal source failed", e.code());
+    }
+    HWND owner = GetHostHwnd();
+    if (IsHwndOrChildLocal(owner, GetActiveWindow()) &&
+        IsHwndOrChildLocal(owner, focus)) {
+      SetFocus(focus);
+    }
+  }
+};
+
 enum class SheetTarget {
   Main = 0,
   Settings = 1,
@@ -495,6 +534,7 @@ struct SheetSlot {
   std::string primary_btn_id;
   std::string last_state_sig;
 
+  MainWindowModalHost window_modal;
   MUXC::ContentDialog dialog{nullptr};
   MUXC::Grid container{nullptr};
   MUXC::StackPanel title_row{nullptr};
@@ -1707,6 +1747,7 @@ void ClearSheetControls(SheetSlot& slot) {
   slot.error_text = nullptr;
   slot.buttons_row = nullptr;
   slot.dialog = nullptr;
+  slot.window_modal.Close();
   slot.last_state_sig.clear();
   slot.capture = false;
   slot.has_buttons = false;
@@ -1717,7 +1758,7 @@ void ClearSheetControls(SheetSlot& slot) {
 }
 
 bool CreateAndShowSheetDialog(SheetTarget target,
-                              MUX::XamlRoot const& xaml_root,
+                              MUX::XamlRoot xaml_root,
                               const MdJsonValue& state) {
   auto& slot = SlotFor(target);
   ClearSheetControls(slot);
@@ -1726,6 +1767,9 @@ bool CreateAndShowSheetDialog(SheetTarget target,
   uint64_t gen = ++slot.generation;
 
   try {
+    if (target == SheetTarget::Main) {
+      xaml_root = slot.window_modal.Open();
+    }
     MUXC::ContentDialog dialog;
     dialog.XamlRoot(xaml_root);
     dialog.RequestedTheme(MUX::ElementTheme::Light);
@@ -2016,6 +2060,7 @@ struct ActiveAlert {
   int countdown_remaining = 0;
   uint64_t generation = 0;
 
+  MainWindowModalHost window_modal;
   MUXC::ContentDialog dialog{nullptr};
   HWND stacked_hwnd = nullptr;
   HWND stacked_island_hwnd = nullptr;
@@ -2868,20 +2913,18 @@ bool PresentAlert(HWND owner_hwnd, AlertRequest req) {
     return PresentOwnedAlertWindow(owner_hwnd, std::move(active));
   }
 
-  MUX::XamlRoot xaml_root = GetMainPageXamlRoot();
-  if (!xaml_root) {
+  if (!GetMainPageXamlRoot()) {
     return false;
   }
 
-  // WinUI allows at most one ContentDialog per XamlRoot. If a form sheet
-  // ContentDialog is open on the main window (e.g. Device Info -> Rename),
-  // present the alert in an owned WinUI modal dialog window above the sheet.
+  // Keep a stacked alert (e.g. Device Info -> Rename) in its owned window.
   if (g_sheets[static_cast<int>(SheetTarget::Main)].dialog_showing) {
     return PresentOwnedAlertWindow(owner_hwnd, std::move(active));
   }
 
   uint64_t gen = active->generation;
   try {
+    auto xaml_root = active->window_modal.Open();
     MUXC::ContentDialog dialog;
     dialog.XamlRoot(xaml_root);
     dialog.RequestedTheme(MUX::ElementTheme::Light);
@@ -3776,6 +3819,7 @@ void UpdateFormSheet(const MdJsonValue& state) {
       MUX::XamlRoot root = (target == SheetTarget::Settings)
                                ? GetSettingsXamlRoot()
                                : GetMainPageXamlRoot();
+      if (target == SheetTarget::Main) root = slot.dialog.XamlRoot();
       RebuildSheetContent(slot, target, state, root);
       return;
     }
@@ -4223,6 +4267,14 @@ bool IsMainModalDialogOpen() {
   AlertLane* main_lane = FindAlertLane(GetHostHwnd());
   return g_sheets[static_cast<int>(SheetTarget::Main)].dialog_showing ||
          (main_lane && main_lane->current != nullptr);
+}
+
+MUXH::DesktopWindowXamlSource GetMainWindowModalSource() {
+  if (auto source = SlotFor(SheetTarget::Main).window_modal.source) {
+    return source;
+  }
+  const auto* lane = FindAlertLane(GetHostHwnd());
+  return lane && lane->current ? lane->current->window_modal.source : nullptr;
 }
 
 bool IsWindowModalAlertOpen(HWND owner_hwnd) {

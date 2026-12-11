@@ -39,6 +39,7 @@ class _MdSessionBootstrap with WindowListener {
   }
 
   Future<void>? _legacy;
+  Route<void>? _flutterHomeRoute;
   final _recovery = ValueNotifier(false);
   final _windowReady = Completer<void>();
   final _routes = MdShellRouteObserver.instance;
@@ -81,8 +82,9 @@ class _MdSessionBootstrap with WindowListener {
       _hasAccount && _profileOwner == gFFI.userModel.userName.value
       ? _profileOwner
       : null;
+  bool get _usingNativeHome => _legacy == null && _flutterHomeRoute == null;
   bool get _canAct =>
-      _legacy == null && MdShell.available == true && !_routes.blocked;
+      _usingNativeHome && MdShell.available == true && !_routes.blocked;
   bool get _canUseMain => _canAct && !_lock.locked && !_incomingExpanded;
   bool get _canUseAssist =>
       _canUseMain && _profile == null && _devices.route.nav == MdNav.assist;
@@ -304,10 +306,10 @@ class _MdSessionBootstrap with WindowListener {
       ...request,
       if (sentDetail) 'detail': detail,
     });
-    if (raw == null && sentDetail && !_dirty && _legacy == null) {
+    if (raw == null && sentDetail && !_dirty && _usingNativeHome) {
       raw = await _readReport(request);
     }
-    if (_legacy != null || locked != _lock.locked || _dirty) return true;
+    if (!_usingNativeHome || locked != _lock.locked || _dirty) return true;
     if (outgoing && (route != _devices.route || scope != _devices.scope)) {
       _dirty = true;
       return true;
@@ -364,7 +366,7 @@ class _MdSessionBootstrap with WindowListener {
       raw,
     ).timeout(_startupTimeout);
     if (accepted != true || MdShell.available != true) return false;
-    if (_legacy != null) return true;
+    if (!_usingNativeHome) return true;
     _renderedLock = locked;
     _renderedIncoming = renderedIncoming;
     _renderedTools = raw['tools'] as List? ?? const [];
@@ -376,7 +378,7 @@ class _MdSessionBootstrap with WindowListener {
   }
 
   void _changed() {
-    if (_legacy != null) return;
+    if (!_usingNativeHome) return;
     _dirty = true;
     if (!_rendering) unawaited(_refresh());
   }
@@ -384,7 +386,7 @@ class _MdSessionBootstrap with WindowListener {
   Future<void> _refresh() async {
     _rendering = true;
     try {
-      while (_dirty && _legacy == null) {
+      while (_dirty && _usingNativeHome) {
         _dirty = false;
         if (!await _publish()) {
           unawaited(_recover());
@@ -434,8 +436,12 @@ class _MdSessionBootstrap with WindowListener {
       );
       await windowManager.waitUntilReadyToShow(options).timeout(_startupTimeout);
       await windowManager.setOpacity(1).timeout(_startupTimeout);
-      await restoreWindowPosition(WindowType.Main).timeout(_startupTimeout);
-      await ensureMyDeskMinSize().timeout(_startupTimeout);
+      if (isWindows) {
+        await restoreMyDeskMainWindow(timeout: _startupTimeout);
+      } else {
+        await restoreWindowPosition(WindowType.Main).timeout(_startupTimeout);
+        await ensureMyDeskMinSize().timeout(_startupTimeout);
+      }
       await windowManager
           .setResizable(!bind.isIncomingOnly())
           .timeout(_startupTimeout);
@@ -694,7 +700,10 @@ class _MdSessionBootstrap with WindowListener {
   Future<void> _runTool(BuildContext context, String id, Object? value,
       {bool Function()? stillCurrent}) async {
     if (!_showsTool(id, value)) return;
-    if (id == 'bootstrapHome') return _openLegacy();
+    if (id == 'bootstrapHome') {
+      if (isWindows && !bind.isIncomingOnly()) return _showFlutterHome(context);
+      return _openLegacy();
+    }
     if (isWindows && _canAct && !_lock.locked && _incomingExpanded) {
       _incoming.collapse();
     }
@@ -833,6 +842,38 @@ class _MdSessionBootstrap with WindowListener {
     }
   }
 
+  Future<void> _showFlutterHome(BuildContext context) async {
+    if (!_canAct || _lock.locked) return;
+    final navigator = Navigator.of(context);
+    final route = PageRouteBuilder<void>(
+      transitionDuration: Duration.zero,
+      reverseTransitionDuration: Duration.zero,
+      pageBuilder: (_, __, ___) =>
+          const Scaffold(body: MyDeskHome(useNativeShell: false)),
+    );
+    _flutterHomeRoute = route;
+    try {
+      // Flutter's Windows embedder can transpose the surface dimensions when
+      // resizing an empty frame. Build the home before resizing its HWND.
+      final closed = navigator.push(route);
+      await WidgetsBinding.instance.endOfFrame.timeout(_startupTimeout);
+      if (!route.isActive || _legacy != null || _lock.locked) return;
+      final accepted = await mdNativeCall<bool>('shellUpdate', const {
+        'on': false,
+      }).timeout(_startupTimeout);
+      if (accepted != true || MdShell.available != true) return _recover();
+      MdShell.flutterHidden.value = false;
+      MdShell.active.value = false;
+      await closed;
+    } on TimeoutException {
+      return _recover();
+    } finally {
+      if (route.isActive) navigator.removeRoute(route);
+      _flutterHomeRoute = null;
+      _changed();
+    }
+  }
+
   Future<void> _openLegacy() => _legacy ??= Future.microtask(_mountLegacy);
 
   Future<void> _mountLegacy() async {
@@ -912,6 +953,10 @@ class _MdSessionBootstrap with WindowListener {
   @override
   void onWindowClose() async {
     if (_legacy != null) return;
+    if (_flutterHomeRoute case final route?) {
+      if (route.isCurrent) route.navigator?.pop();
+      return;
+    }
     try {
       await saveWindowPosition(WindowType.Main, flush: true);
     } catch (_) {

@@ -756,6 +756,7 @@ void ResetRuntimeFunctions(WinuiRuntime& rt) {
 }
 
 constexpr ULONGLONG kNativeAttachBudgetMs = 3000;
+constexpr ULONGLONG kMainWindowAttachBudgetMs = 10000;
 
 // Why the native UI fell back to Flutter, for support: appended to
 // %APPDATA%\<app>\log\md_winui.log (rotated at 512 KB). States and timings
@@ -897,7 +898,9 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name,
   }
 
   const ULONGLONG started = attach_started.value_or(GetTickCount64());
-  if (attach_started && GetTickCount64() - started >= kNativeAttachBudgetMs) {
+  const ULONGLONG budget =
+      attach_started ? kMainWindowAttachBudgetMs : kNativeAttachBudgetMs;
+  if (attach_started && GetTickCount64() - started >= budget) {
     HostLog("attach budget used up before loading md_winui.dll");
     return false;
   }
@@ -969,9 +972,9 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name,
       rt.set_event_callback_fn && rt.call_fn && rt.free_fn &&
       rt.pretranslate_fn && rt.shutdown_fn;
   const bool early_budget_ok =
-      !attach_started || GetTickCount64() - started < kNativeAttachBudgetMs;
+      !attach_started || GetTickCount64() - started < budget;
   const bool abi_ok = exports_ok && early_budget_ok && IsCompatibleWinui(rt);
-  if (!abi_ok || GetTickCount64() - started >= kNativeAttachBudgetMs) {
+  if (!abi_ok || GetTickCount64() - started >= budget) {
     HostLog("md_winui.dll handshake failed (exports %d, abi %d, %llu ms); "
             "using Flutter UI",
             exports_ok ? 1 : 0, abi_ok ? 1 : 0,
@@ -983,7 +986,7 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name,
   }
 
   const bool initialized = rt.init_fn() != 0;
-  if (!initialized || GetTickCount64() - started >= kNativeAttachBudgetMs) {
+  if (!initialized || GetTickCount64() - started >= budget) {
     HostLog("md_winui_init %s after %llu ms; using Flutter UI",
             initialized ? "returned late" : "failed",
             static_cast<unsigned long long>(GetTickCount64() - started));
@@ -3331,7 +3334,7 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
     rt.main_hwnd = host_hwnd;
   }
 
-  if (GetTickCount64() - started >= kNativeAttachBudgetMs) {
+  if (GetTickCount64() - started >= kMainWindowAttachBudgetMs) {
     HostLog("main window: attach budget used up after loading");
     Shutdown();
     return false;
@@ -3341,7 +3344,7 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
   page_hwnd_ = rt.page_hwnd_fn();
   if (!IsWindow(sidebar_hwnd_) || !IsWindow(topbar_hwnd_) ||
       !IsWindow(page_hwnd_) ||
-      GetTickCount64() - started >= kNativeAttachBudgetMs) {
+      GetTickCount64() - started >= kMainWindowAttachBudgetMs) {
     HostLog("main window: md_winui_attach failed (sidebar %d, topbar %d, "
             "page %d, %llu ms); using Flutter UI",
             IsWindow(sidebar_hwnd_) ? 1 : 0, IsWindow(topbar_hwnd_) ? 1 : 0,
@@ -3357,7 +3360,7 @@ bool MdWinuiHost::Attach(HWND host_hwnd,
     cfg.push_back('}');
     Call("shellConfig", cfg);
   }
-  if (GetTickCount64() - started >= kNativeAttachBudgetMs) {
+  if (GetTickCount64() - started >= kMainWindowAttachBudgetMs) {
     HostLog("main window: attach budget exceeded during shell configuration");
     Shutdown();
     return false;

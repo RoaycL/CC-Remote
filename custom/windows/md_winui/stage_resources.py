@@ -20,7 +20,10 @@ RUNTIME_DLLS = (
     "MRM.dll",
 )
 ASSEMBLY_NS = "urn:schemas-microsoft-com:asm.v1"
+ASSEMBLY_V3_NS = "urn:schemas-microsoft-com:asm.v3"
 WINRT_NS = "urn:schemas-microsoft-com:winrt.v1"
+WINRT_LOAD_FROM = f"{{{ASSEMBLY_V3_NS}}}loadFrom"
+WINRT_DLL_DIR = PureWindowsPath("%CC_REMOTE_WINUI_DIR%")
 REQUIRED_WINRT_CLASSES = {
     "Microsoft.UI.Composition.CompositionEasingFunction",
     "Microsoft.UI.Xaml.Hosting.DesktopWindowXamlSource",
@@ -140,9 +143,12 @@ def framework_winrt_classes(manifest: ET.Element, output: Path) -> dict[PureWind
 
 
 def write_winrt_manifest(classes: dict[PureWindowsPath, set[tuple[str, str]]], path: Path) -> None:
+    ET.register_namespace("asmv3", ASSEMBLY_V3_NS)
     assembly = ET.Element("assembly", xmlns=ASSEMBLY_NS, manifestVersion="1.0")
     for dll, entries in sorted(classes.items()):
-        file = ET.SubElement(assembly, "file", name=str(dll))
+        file = ET.SubElement(assembly, "file", {
+            "name": str(dll), WINRT_LOAD_FROM: str(WINRT_DLL_DIR / dll),
+        })
         for name, threading in sorted(entries):
             ET.SubElement(file, "activatableClass", xmlns=WINRT_NS,
                           name=name, threadingModel=threading)
@@ -150,9 +156,15 @@ def write_winrt_manifest(classes: dict[PureWindowsPath, set[tuple[str, str]]], p
 
 
 def verify_winrt_manifest(path: Path, classes: dict[PureWindowsPath, set[tuple[str, str]]]) -> None:
+    files = ET.parse(path).getroot().findall(f"{{{ASSEMBLY_NS}}}file")
+    for file in files:
+        dll = PureWindowsPath(file.attrib["name"])
+        if dll in classes and file.get(WINRT_LOAD_FROM) != str(WINRT_DLL_DIR / dll):
+            raise ValueError(f"Invalid WinRT loadFrom path for {dll}")
+
     registered = {
         (PureWindowsPath(file.attrib["name"]), entry.attrib["name"], entry.attrib["threadingModel"].lower())
-        for file in ET.parse(path).getroot().findall(f"{{{ASSEMBLY_NS}}}file")
+        for file in files
         for entry in file.findall(f"{{{WINRT_NS}}}activatableClass")
     }
     expected = {(dll, name, threading.lower()) for dll, entries in classes.items()

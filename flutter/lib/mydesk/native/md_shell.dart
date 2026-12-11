@@ -186,9 +186,10 @@ class MdShell {
     mdNativeResetCapabilities();
   }
 
-  static void off() {
+  static void off({bool showFlutterShell = false}) {
     flutterHidden.value = false;
     update(const {'on': false});
+    if (showFlutterShell) active.value = false;
   }
 
   static final _images = <String, Uint8List>{};
@@ -259,6 +260,9 @@ class MdShellRouteObserver extends NavigatorObserver {
   /// Something sits above the home route.
   bool get blocked => _formOverlays > 0 || _routes.length > 1;
 
+  bool get hasWindowModal =>
+      _formOverlays > 0 || _routes.any((route) => route is RawDialogRoute);
+
   /// Overlay entries do not produce navigator route callbacks.
   Future<T> withFormOverlay<T>(Future<T> Function() show) async {
     if (MdShell.available == false) return show();
@@ -307,6 +311,14 @@ class MdShellRouteObserver extends NavigatorObserver {
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (isWindows && route is RawDialogRoute<dynamic>) {
+      // Keep the Flutter view full-size until the dialog's exit animation ends.
+      unawaited(route.completed.then((_) {
+        _routes.remove(route);
+        _changed();
+      }));
+      return;
+    }
     _routes.remove(route);
     _changed();
   }

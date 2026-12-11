@@ -1,5 +1,6 @@
 #include "pch.h"
 
+#include <commctrl.h>
 #include <cwchar>
 #include <delayimp.h>
 #include <iterator>
@@ -16,6 +17,7 @@
 #include "md_winui_internal.h"
 #include "resource.h"
 
+#pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "runtimeobject.lib")
 
 namespace {
@@ -24,6 +26,7 @@ using namespace md_winui_internal;
 
 namespace MUC = winrt::Microsoft::UI::Content;
 namespace MUCSB = winrt::Microsoft::UI::Composition::SystemBackdrops;
+namespace MUI = winrt::Microsoft::UI::Input;
 namespace MUXH = winrt::Microsoft::UI::Xaml::Hosting;
 namespace MUXM = winrt::Microsoft::UI::Xaml::Markup;
 namespace MUXTI = winrt::Microsoft::UI::Xaml::XamlTypeInfo;
@@ -92,6 +95,23 @@ struct IslandLayout {
   bool valid = false;
 };
 
+struct MainCaptionDrag {
+  MUX::FrameworkElement area{nullptr};
+  MUXI::Pointer pointer{nullptr};
+  HWND island = nullptr;
+  POINT cursor_origin{};
+  POINT window_origin{};
+  bool moving = false;
+};
+
+struct MainCaptionEvents {
+  MUX::UIElement::PointerPressed_revoker pressed;
+  MUX::UIElement::PointerMoved_revoker moved;
+  MUX::UIElement::PointerReleased_revoker released;
+  MUX::UIElement::PointerCanceled_revoker canceled;
+  MUX::UIElement::PointerCaptureLost_revoker capture_lost;
+};
+
 struct WinuiState {
   HMODULE dll_module = nullptr;
 
@@ -154,8 +174,9 @@ struct WinuiState {
   MUXH::DesktopWindowXamlSource::TakeFocusRequested_revoker sidebar_focus_revoker;
   MUXH::DesktopWindowXamlSource::TakeFocusRequested_revoker topbar_focus_revoker;
   MUXH::DesktopWindowXamlSource::TakeFocusRequested_revoker page_focus_revoker;
-  MUX::UIElement::PointerPressed_revoker brand_drag_revoker;
-  MUX::UIElement::PointerPressed_revoker topbar_drag_revoker;
+  MainCaptionDrag caption_drag;
+  MainCaptionEvents brand_drag;
+  MainCaptionEvents topbar_drag;
   MUXC::Button::Click_revoker peer_more_revoker;
   MUXC::Button::Click_revoker min_click_revoker;
   MUXC::Button::Click_revoker close_click_revoker;
@@ -405,6 +426,22 @@ void EmitTakeFocus(MUXH::XamlSourceFocusNavigationReason reason_enum) {
   EmitEvent("takeFocus", payload);
 }
 
+bool FocusIslandOnActivation(MUXH::DesktopWindowXamlSource const& source) {
+  if (!source) return false;
+  const auto content = source.Content();
+  const auto root = content ? content.XamlRoot() : nullptr;
+  if (!root) return false;
+
+  // NavigateFocus(First) shows keyboard cues. Programmatic can report success
+  // for a remembered element while the host HWND still receives the keys.
+  auto focused =
+      MUXI::FocusManager::GetFocusedElement(root).try_as<MUX::UIElement>();
+  if (focused && focused.Focus(MUX::FocusState::Pointer)) return true;
+  auto first = MUXI::FocusManager::FindFirstFocusableElement(content)
+                   .try_as<MUX::UIElement>();
+  return first && first.Focus(MUX::FocusState::Pointer);
+}
+
 void HandleIslandTakeFocus(int source_index,
                            MUXH::XamlSourceFocusNavigationReason reason) {
   if (!g_state.hide_flutter) {
@@ -436,20 +473,168 @@ void HandleIslandTakeFocus(int source_index,
   }
 }
 
-void BeginHostWindowDrag(MUXI::PointerRoutedEventArgs const& args) {
-  if (args.Handled() || g_state.blocked || !g_state.host_hwnd) {
+bool CaptionPointerPosition(const MainCaptionDrag& drag,
+                            MUXI::PointerRoutedEventArgs const& args,
+                            POINT* point) {
+  if (drag.pointer.PointerDeviceType() == MUI::PointerDeviceType::Mouse) {
+    return GetAsyncKeyState(VK_LBUTTON) < 0 && GetCursorPos(point);
+  }
+  const auto current = args.GetCurrentPoint(nullptr);
+  if (!current.IsInContact()) return false;
+
+  POINTER_INFO info{};
+  if (GetPointerInfo(drag.pointer.PointerId(), &info)) {
+    *point = info.ptPixelLocation;
+    return true;
+  }
+  const auto root = drag.area.XamlRoot();
+  if (!root) return false;
+  const auto position = current.Position();
+  const auto scale = root.RasterizationScale();
+  *point = {std::lround(position.X * scale), std::lround(position.Y * scale)};
+  return ClientToScreen(drag.island, point);
+}
+
+void EndMainCaptionDrag(bool notify_moved = true) {
+  auto drag = std::exchange(g_state.caption_drag, {});
+  if (!drag.pointer) return;
+  try {
+    drag.area.ReleasePointerCapture(drag.pointer);
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("Releasing caption pointer capture", e.code());
+  }
+  if (notify_moved && drag.moving && IsWindow(g_state.host_hwnd)) {
+    SendMessageW(g_state.host_hwnd, WM_EXITSIZEMOVE, 0, 0);
+  }
+}
+
+void BeginMainCaptionDrag(const MUX::FrameworkElement& area, HWND island,
+                          MUXI::PointerRoutedEventArgs const& args) try {
+  if (args.Handled() || g_state.caption_drag.pointer || IsShellBlocked() ||
+      !g_state.shell_on || !g_state.host_hwnd || IsZoomed(g_state.host_hwnd)) {
     return;
   }
-  try {
-    auto point = args.GetCurrentPoint(nullptr);
-    if (!point.Properties().IsLeftButtonPressed()) {
-      return;
-    }
-    args.Handled(true);
-    ReleaseCapture();
-    PostMessageW(g_state.host_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
-  } catch (...) {
+  for (auto source = args.OriginalSource().try_as<MUX::DependencyObject>();
+       source && source != area;
+       source = MUXMedia::VisualTreeHelper::GetParent(source)) {
+    if (source.try_as<MUXCP::ButtonBase>()) return;
   }
+
+  MainCaptionDrag drag{area, args.Pointer(), island};
+  const auto pressed = args.GetCurrentPoint(nullptr);
+  if (drag.pointer.PointerDeviceType() == MUI::PointerDeviceType::Mouse &&
+      (!pressed.Properties().IsLeftButtonPressed() ||
+       GetAsyncKeyState(VK_LBUTTON) >= 0)) {
+    return;
+  }
+  const auto root = area.XamlRoot();
+  if (!root) return;
+  const auto position = pressed.Position();
+  const auto scale = root.RasterizationScale();
+  drag.cursor_origin = {std::lround(position.X * scale),
+                        std::lround(position.Y * scale)};
+  RECT window{};
+  if (!ClientToScreen(island, &drag.cursor_origin) ||
+      !GetWindowRect(g_state.host_hwnd, &window)) {
+    return;
+  }
+  drag.window_origin = {window.left, window.top};
+  if (area.CapturePointer(drag.pointer)) {
+    g_state.caption_drag = std::move(drag);
+    args.Handled(true);
+  }
+} catch (const winrt::hresult_error& e) {
+  EndMainCaptionDrag();
+  LogHresult("Starting a main caption drag", e.code());
+}
+
+void MoveMainCaptionDrag(MUXI::PointerRoutedEventArgs const& args) try {
+  auto& drag = g_state.caption_drag;
+  if (!drag.pointer || drag.pointer.PointerId() != args.Pointer().PointerId()) return;
+
+  POINT screen{};
+  if (!g_state.shell_on || IsShellBlocked() ||
+      !CaptionPointerPosition(drag, args, &screen)) {
+    EndMainCaptionDrag();
+    return;
+  }
+  const LONG dx = screen.x - drag.cursor_origin.x;
+  const LONG dy = screen.y - drag.cursor_origin.y;
+  RECT window{};
+  const HWND host = g_state.host_hwnd;
+  if (!GetWindowRect(host, &window)) {
+    EndMainCaptionDrag();
+    return;
+  }
+  if (!drag.moving) {
+    if (std::abs(dx) < GetSystemMetrics(SM_CXDRAG) &&
+        std::abs(dy) < GetSystemMetrics(SM_CYDRAG)) return;
+    drag.moving = true;
+    SendMessageW(host, WM_ENTERSIZEMOVE, 0, 0);
+    if (!drag.pointer) return;
+  }
+  const LONG x = drag.window_origin.x + dx;
+  const LONG y = drag.window_origin.y + dy;
+  args.Handled(true);
+  if (window.left == x && window.top == y) return;
+  OffsetRect(&window, x - window.left, y - window.top);
+  // window_manager uses the move notifications to save the final window bounds.
+  SendMessageW(host, WM_MOVING, 0, reinterpret_cast<LPARAM>(&window));
+  if (!drag.pointer) return;
+  if (drag.pointer.PointerDeviceType() == MUI::PointerDeviceType::Mouse &&
+      GetAsyncKeyState(VK_LBUTTON) >= 0) {
+    EndMainCaptionDrag();
+    return;
+  }
+  if (!SetWindowPos(host, nullptr, window.left, window.top, 0, 0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)) {
+    LogHresult("Moving the main caption", HRESULT_FROM_WIN32(GetLastError()));
+    EndMainCaptionDrag();
+  }
+} catch (const winrt::hresult_error& e) {
+  EndMainCaptionDrag();
+  LogHresult("Updating a main caption drag", e.code());
+}
+
+MainCaptionEvents AttachMainCaptionDrag(const MUXC::Grid& area, HWND island) {
+  auto ended = [](auto const&, MUXI::PointerRoutedEventArgs const& args) {
+    const auto& pointer = g_state.caption_drag.pointer;
+    if (pointer && pointer.PointerId() == args.Pointer().PointerId()) {
+      args.Handled(true);
+      EndMainCaptionDrag();
+    }
+  };
+  MainCaptionEvents events;
+  events.pressed = area.PointerPressed(
+      winrt::auto_revoke, [island](auto const& sender, auto const& args) {
+        BeginMainCaptionDrag(sender.template as<MUX::FrameworkElement>(), island,
+                             args);
+      });
+  events.moved = area.PointerMoved(
+      winrt::auto_revoke, [](auto const&, auto const& args) {
+        MoveMainCaptionDrag(args);
+      });
+  events.released = area.PointerReleased(winrt::auto_revoke, ended);
+  events.canceled = area.PointerCanceled(winrt::auto_revoke, ended);
+  events.capture_lost = area.PointerCaptureLost(winrt::auto_revoke, ended);
+  return events;
+}
+
+LRESULT CALLBACK MainCaptionSubclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                     UINT_PTR id, DWORD_PTR) {
+  if (msg == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, &MainCaptionSubclass, id);
+    EndMainCaptionDrag(false);
+  } else if (msg == WM_CANCELMODE ||
+             (msg == WM_CAPTURECHANGED &&
+              GetAncestor(reinterpret_cast<HWND>(lp), GA_ROOT) != hwnd) ||
+             (msg == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE) ||
+             (msg == WM_LBUTTONUP && g_state.caption_drag.pointer &&
+              g_state.caption_drag.pointer.PointerDeviceType() ==
+                  MUI::PointerDeviceType::Mouse)) {
+    EndMainCaptionDrag();
+  }
+  return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
 void RequireActivationFactory(const wchar_t* class_name, REFIID iid) {
@@ -457,6 +642,38 @@ void RequireActivationFactory(const wchar_t* class_name, REFIID iid) {
   winrt::com_ptr<::IUnknown> factory;
   winrt::check_hresult(::RoGetActivationFactory(
       static_cast<HSTRING>(winrt::get_abi(name)), iid, factory.put_void()));
+}
+
+HMODULE LoadWinuiRuntime() {
+  wchar_t path[MAX_PATH];
+  const DWORD size = GetModuleFileNameW(g_state.dll_module, path, MAX_PATH);
+  if (!size) winrt::throw_last_error();
+  if (size >= MAX_PATH) {
+    winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER));
+  }
+  std::wstring directory(path, size);
+  directory.resize(directory.find_last_of(L"\\/"));
+  const auto runtime_path = directory + L"\\Microsoft.WindowsAppRuntime.dll";
+
+  // The SDK expands the manifest before parsing it. Its class loader uses
+  // LOAD_WITH_ALTERED_SEARCH_PATH, which needs absolute paths with the
+  // runner's DLL search policy.
+  for (size_t pos = 0; (pos = directory.find(L'&', pos)) != std::wstring::npos;
+       pos += 5) {
+    directory.replace(pos, 1, L"&amp;");
+  }
+  constexpr wchar_t kRuntimeDirectory[] = L"CC_REMOTE_WINUI_DIR";
+  winrt::check_bool(SetEnvironmentVariableW(kRuntimeDirectory, directory.c_str()));
+  const HMODULE runtime = LoadLibraryExW(
+      runtime_path.c_str(), nullptr,
+      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+  const DWORD error = runtime ? ERROR_SUCCESS : GetLastError();
+  if (!SetEnvironmentVariableW(kRuntimeDirectory, nullptr)) {
+    LogHresult("Could not clear the WinUI runtime directory",
+               HRESULT_FROM_WIN32(GetLastError()));
+  }
+  winrt::check_hresult(HRESULT_FROM_WIN32(error));
+  return runtime;
 }
 
 void RequireWinuiPri() {
@@ -1215,6 +1432,44 @@ MUX::UIElement BuildNoticeCard(const MdJsonValue& notice) {
   return card;
 }
 
+std::wstring_view SidebarSectionPath(std::string_view symbol) {
+  // The two macOS section headers use SF Symbols. Use the corresponding
+  // laptop/phone and two-person outlines from Flutter's Material Icons.
+  if (symbol == "macbook.and.iphone") {  // devices, outlined
+    return L"M4 6h18V4H4c-1.1 0-2 .9-2 2v11H0v3h14v-3H4V6zm19 2h-6c-.55 0-1 .45-1 1v10"
+           L"c0 .55.45 1 1 1h6c.55 0 1-.45 1-1V9c0-.55-.45-1-1-1zm-1 9h-4v-7h4v7z";
+  }
+  if (symbol == "person.2") {  // people_outline
+    return L"M9 13.75c-2.34 0-7 1.17-7 3.5V19h14v-1.75c0-2.33-4.66-3.5-7-3.5z"
+           L"M4.34 17c.84-.58 2.87-1.25 4.66-1.25s3.82.67 4.66 1.25H4.34z"
+           L"M9 12c1.93 0 3.5-1.57 3.5-3.5S10.93 5 9 5 5.5 6.57 5.5 8.5 7.07 12 9 12z"
+           L"m0-5c.83 0 1.5.67 1.5 1.5S9.83 10 9 10s-1.5-.67-1.5-1.5S8.17 7 9 7z"
+           L"m7.04 6.81c1.16.84 1.96 1.96 1.96 3.44V19h4v-1.75c0-2.02-3.5-3.17-5.96-3.44z"
+           L"M15 12c1.93 0 3.5-1.57 3.5-3.5S16.93 5 15 5c-.54 0-1.04.13-1.5.35.63.89 1 1.98 1 3.15"
+           L"s-.37 2.26-1 3.15c.46.22.96.35 1.5.35z";
+  }
+  return {};
+}
+
+MUXC::Viewbox MakeSidebarPathIcon(std::wstring_view data, WUI::Color color) {
+  if (data.empty()) return nullptr;
+  try {
+    std::wstring xaml = L"<Path xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
+                        L"Width=\"24\" Height=\"24\" Stretch=\"None\" Data=\"";
+    xaml.append(data);
+    xaml += L"\"/>";
+    auto path = MUXM::XamlReader::Load(xaml).as<MUXS::Path>();
+    path.Fill(Brush(color));
+    MUXC::Viewbox icon;
+    icon.Width(16.0);
+    icon.Height(16.0);
+    icon.Child(path);
+    return icon;
+  } catch (const winrt::hresult_error&) {
+    return nullptr;
+  }
+}
+
 MUX::UIElement BuildSectionHeaderRow(const MdJsonValue& section, bool first) {
   std::string section_id = section.GetString("id");
   bool open = section.GetBool("open", true);
@@ -1241,12 +1496,16 @@ MUX::UIElement BuildSectionHeaderRow(const MdJsonValue& section, bool first) {
   row.ColumnDefinitions().Append(c_title);
   row.ColumnDefinitions().Append(c_chev);
 
-  MUXC::FontIcon icon;
-  icon.FontFamily(IconFont());
-  icon.Glyph(MdMapSfSymbol(section.GetString("symbol"),
-                           section.GetString("fallback")));
-  icon.FontSize(16.0);
-  icon.Foreground(Brush(kColorTextPrimary));
+  const auto symbol = section.GetString("symbol");
+  MUX::FrameworkElement icon = MakeSidebarPathIcon(SidebarSectionPath(symbol), kColorTextPrimary);
+  if (!icon) {
+    MUXC::FontIcon glyph;
+    glyph.FontFamily(IconFont());
+    glyph.Glyph(MdMapSfSymbol(symbol, section.GetString("fallback")));
+    glyph.FontSize(16.0);
+    glyph.Foreground(Brush(kColorTextPrimary));
+    icon = glyph;
+  }
   icon.Margin(MUX::Thickness{13, 0, 9, 0});
   icon.VerticalAlignment(MUX::VerticalAlignment::Center);
   MUXC::Grid::SetColumn(icon, 0);
@@ -1328,8 +1587,7 @@ MUX::FrameworkElement BuildSidebarItemIcon(const MdJsonValue& item,
     const auto name = kind == "grid" ? "lucide-layout-grid" :
         id == "assist" ? "lucide-screen-share" :
         id == "favorites" ? "lucide-bookmark" : "";
-    if (auto icon = MakeOpenSessionIcon(name, 16.0)) {
-      icon.Foreground(Brush(kColorAccent));
+    if (auto icon = MakeSidebarPathIcon(OpenSessionPath(name), kColorAccent)) {
       icon.HorizontalAlignment(MUX::HorizontalAlignment::Center);
       icon.VerticalAlignment(MUX::VerticalAlignment::Center);
       slot.Children().Append(icon);
@@ -1868,7 +2126,9 @@ void UpdateTopBar(const MdJsonValue& state) {
 void UpdateDimOverlays() {
   bool native_modal = IsMainModalDialogOpen();
   bool blocked = g_state.blocked || native_modal;
+  if (blocked || !g_state.shell_on) EndMainCaptionDrag();
   double target_dim = native_modal ? std::max(g_state.dim, 0.25) : g_state.dim;
+  if (GetMainWindowModalSource()) target_dim = 0.0;
   bool show = g_state.shell_on && (blocked || target_dim > 0.001);
   double opacity = show ? target_dim : 0.0;
   if (opacity < 0.0) opacity = 0.0;
@@ -1931,6 +2191,10 @@ void LayoutOneSource(MUXH::DesktopWindowXamlSource const& source,
 }
 
 void DetachIslands() {
+  EndMainCaptionDrag();
+  if (g_state.host_hwnd) {
+    RemoveWindowSubclass(g_state.host_hwnd, &MainCaptionSubclass, 0);
+  }
   DetachNativeCore();
   ShutdownRemotePanels();
   ShutdownFileTransfers();
@@ -1942,8 +2206,8 @@ void DetachIslands() {
   g_state.sidebar_focus_revoker.revoke();
   g_state.topbar_focus_revoker.revoke();
   g_state.page_focus_revoker.revoke();
-  g_state.brand_drag_revoker.revoke();
-  g_state.topbar_drag_revoker.revoke();
+  g_state.brand_drag = {};
+  g_state.topbar_drag = {};
   g_state.peer_more_revoker.revoke();
   g_state.min_click_revoker.revoke();
   g_state.close_click_revoker.revoke();
@@ -2834,6 +3098,9 @@ static int InitializeWinui() {
     step = "initialize the WinRT STA";
     winrt::init_apartment(winrt::apartment_type::single_threaded);
     g_state.apartment_initialized = true;
+    step = "Windows App SDK WinRT registration";
+    static const HMODULE runtime = LoadWinuiRuntime();
+    (void)runtime;
     step = "MRT default PRI";
     RequireWinuiPri();
     // Dispatcher and XAML callbacks can outlive asynchronous queue shutdown.
@@ -2865,21 +3132,22 @@ static int InitializeWinui() {
     if (!g_state.dispatcher_queue) winrt::throw_hresult(E_UNEXPECTED);
     LogDebug("Microsoft.UI.Dispatching.DispatcherQueue ready.");
 
-    // Establish the XAML hosting context before constructing the Application.
+    // The manager creates a default Application if none exists. Register our
+    // metadata provider first so the manager uses it to load WinUI resources.
+    step = "Application";
+    LogDebug(step);
+    if (!MUX::Application::Current()) {
+      g_state.app = winrt::make_self<MdXamlApplication>();
+    }
+
     step = "WindowsXamlManager::InitializeForCurrentThread";
     LogDebug(step);
     g_state.xaml_manager = MUXH::WindowsXamlManager::InitializeForCurrentThread();
     if (!g_state.xaml_manager) winrt::throw_hresult(E_FAIL);
 
-    step = "Application";
-    LogDebug(step);
-    auto app = MUX::Application::Current();
-    if (!app) {
-      g_state.app = winrt::make_self<MdXamlApplication>();
-      app = MUX::Application::Current();
-    }
-    if (!app) winrt::throw_hresult(E_FAIL);
     step = "Application.XamlMetadataProvider";
+    auto app = MUX::Application::Current();
+    if (!app) winrt::throw_hresult(E_FAIL);
     (void)app.as<MUXM::IXamlMetadataProvider>();
     step = "Application.UnhandledException registration";
     g_state.unhandled_exception_revoker = app.UnhandledException(
@@ -2988,10 +3256,8 @@ static HWND AttachShell(HWND host) {
       sidebar_fe = BuildFallbackSidebar();
     }
 
-    BeginAttachStep("configure Sidebar root and backdrop");
+    BeginAttachStep("configure Sidebar root");
     g_state.sidebar_root = sidebar_fe.try_as<MUXC::Grid>();
-    g_state.mica_sidebar =
-        TryApplyBackdrop(sidebar_source, g_state.sidebar_root);
 
     g_state.brand_drag_area =
         sidebar_fe.FindName(L"BrandDragArea").try_as<MUXC::Grid>();
@@ -3034,15 +3300,6 @@ static HWND AttachShell(HWND host) {
       g_state.brand_title_text.FontFamily(UiFont());
       g_state.brand_title_text.FontWeight(kWeightMedium);
     }
-    if (g_state.brand_drag_area) {
-      g_state.brand_drag_revoker = g_state.brand_drag_area.PointerPressed(
-          winrt::auto_revoke,
-          [](winrt::Windows::Foundation::IInspectable const&,
-             MUXI::PointerRoutedEventArgs const& args) {
-            BeginHostWindowDrag(args);
-          });
-    }
-
     g_state.sidebar_focus_revoker = sidebar_source.TakeFocusRequested(
         winrt::auto_revoke,
         [](MUXH::DesktopWindowXamlSource const&,
@@ -3051,6 +3308,9 @@ static HWND AttachShell(HWND host) {
 
     BeginAttachStep("Sidebar DesktopWindowXamlSource::Content");
     sidebar_source.Content(sidebar_fe);
+    // SystemBackdrop needs the XamlRoot created by setting the island content.
+    g_state.mica_sidebar =
+        TryApplyBackdrop(sidebar_source, g_state.sidebar_root);
     BeginAttachStep("Sidebar SiteBridge and initial hide");
     auto sidebar_bridge = sidebar_source.SiteBridge();
     if (!sidebar_bridge) winrt::throw_hresult(E_FAIL);
@@ -3073,9 +3333,8 @@ static HWND AttachShell(HWND host) {
       topbar_fe = BuildFallbackTopBar();
     }
 
-    BeginAttachStep("configure TopBar root and backdrop");
+    BeginAttachStep("configure TopBar root");
     g_state.topbar_root = topbar_fe.try_as<MUXC::Grid>();
-    g_state.mica_topbar = TryApplyBackdrop(topbar_source, g_state.topbar_root);
 
     g_state.topbar_drag_area =
         topbar_fe.FindName(L"TopBarDragArea").try_as<MUXC::Grid>();
@@ -3104,15 +3363,6 @@ static HWND AttachShell(HWND host) {
         !g_state.tools_host || !g_state.min_button || !g_state.close_button) {
       winrt::throw_hresult(E_FAIL);
     }
-    if (g_state.topbar_drag_area) {
-      g_state.topbar_drag_revoker = g_state.topbar_drag_area.PointerPressed(
-          winrt::auto_revoke,
-          [](winrt::Windows::Foundation::IInspectable const&,
-             MUXI::PointerRoutedEventArgs const& args) {
-            BeginHostWindowDrag(args);
-          });
-    }
-
     if (g_state.peer_more_button) {
       StyleFlatButton(g_state.peer_more_button, kColorTransparent, kColorHover,
                       kColorPressed, kColorTextSecondary, kColorTextPrimary,
@@ -3176,6 +3426,7 @@ static HWND AttachShell(HWND host) {
 
     BeginAttachStep("TopBar DesktopWindowXamlSource::Content");
     topbar_source.Content(topbar_fe);
+    g_state.mica_topbar = TryApplyBackdrop(topbar_source, g_state.topbar_root);
     BeginAttachStep("TopBar SiteBridge and initial hide");
     auto topbar_bridge = topbar_source.SiteBridge();
     if (!topbar_bridge) winrt::throw_hresult(E_FAIL);
@@ -3222,6 +3473,11 @@ static HWND AttachShell(HWND host) {
     g_state.sidebar_hwnd = sidebar_hwnd;
     g_state.topbar_hwnd = topbar_hwnd;
     g_state.page_hwnd = page_hwnd;
+    if (!SetWindowSubclass(host, &MainCaptionSubclass, 0, 0)) {
+      winrt::throw_hresult(E_FAIL);
+    }
+    g_state.brand_drag = AttachMainCaptionDrag(g_state.brand_drag_area, sidebar_hwnd);
+    g_state.topbar_drag = AttachMainCaptionDrag(g_state.topbar_drag_area, topbar_hwnd);
 
     TryLoadBrandAppIcon();
     ResolveContentPreTranslate();
@@ -3377,6 +3633,7 @@ static char* CallWinui(std::string_view name, const char* json_args) {
         if (state.GetBool("layoutFailed", false)) {
           DeactivateNativeCore();
           OnMainShellDeactivated(true);
+          EndMainCaptionDrag();
         }
         return nullptr;
       }
@@ -4123,15 +4380,12 @@ static char* CallWinui(std::string_view name, const char* json_args) {
       if (!g_state.hide_flutter || !g_state.page_source) {
         return AllocUtf8("false");
       }
-      MUXH::XamlSourceFocusNavigationRequest request(
-          MUXH::XamlSourceFocusNavigationReason::First);
-      bool moved = g_state.page_source.NavigateFocus(request).WasFocusMoved();
-      if (!moved && g_state.sidebar_source) {
-        moved = g_state.sidebar_source.NavigateFocus(request).WasFocusMoved();
+      if (auto modal = GetMainWindowModalSource()) {
+        return AllocUtf8(FocusIslandOnActivation(modal) ? "true" : "false");
       }
-      if (!moved && g_state.topbar_source) {
-        moved = g_state.topbar_source.NavigateFocus(request).WasFocusMoved();
-      }
+      const bool moved = FocusIslandOnActivation(g_state.page_source) ||
+                         FocusIslandOnActivation(g_state.sidebar_source) ||
+                         FocusIslandOnActivation(g_state.topbar_source);
       return AllocUtf8(moved ? "true" : "false");
     }
 

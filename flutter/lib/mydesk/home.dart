@@ -8,7 +8,8 @@ import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show gFFI;
+import 'package:flutter_hbb/common.dart' show gFFI, restoreWindowPosition;
+import 'package:flutter_hbb/utils/multi_window_manager.dart' show WindowType;
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -42,17 +43,27 @@ import 'widgets/remote_config_guard.dart';
 final mdMainWindowSize =
     Platform.isWindows ? const Size(932, 686) : const Size(920, 680);
 
-Future<void> ensureMyDeskMinSize() async {
+Future<void> ensureMyDeskMinSize({bool keepMaximizedSize = false}) async {
   try {
     await windowManager.setMinimumSize(mdMainWindowSize);
     await windowManager.setMaximumSize(mdMainWindowSize);
-    if (await windowManager.getSize() != mdMainWindowSize) {
+    if (!keepMaximizedSize && await windowManager.getSize() != mdMainWindowSize) {
       await windowManager.setSize(mdMainWindowSize);
     }
     await windowManager.setMaximizable(false);
   } catch (error) {
     debugPrint('Unable to set MyDesk main window size: $error');
   }
+}
+
+Future<void> restoreMyDeskMainWindow({Duration? timeout}) async {
+  // The Windows plugin posts SC_MAXIMIZE, so the request can still be pending.
+  var restoreMaximized = false;
+  final restore = restoreWindowPosition(WindowType.Main,
+      onMainWindowMaximize: () => restoreMaximized = true);
+  await (timeout == null ? restore : restore.timeout(timeout));
+  final sizing = ensureMyDeskMinSize(keepMaximizedSize: restoreMaximized);
+  await (timeout == null ? sizing : sizing.timeout(timeout));
 }
 
 enum MdNav { device, allDevices, assist, favorites, account, settings }
@@ -64,7 +75,9 @@ class MdNavState {
 }
 
 class MyDeskHome extends StatefulWidget {
-  const MyDeskHome({Key? key}) : super(key: key);
+  const MyDeskHome({Key? key, this.useNativeShell = true}) : super(key: key);
+
+  final bool useNativeShell;
 
   @override
   State<MyDeskHome> createState() => _MyDeskHomeState();
@@ -90,8 +103,11 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
     final upd = MdUpdateModel.instance;
     upd.addListener(_onUpdateState);
     upd.startAutoCheck();
-    shellInit();
+    if (widget.useNativeShell) shellInit();
   }
+
+  @override
+  bool get shellOn => widget.useNativeShell && super.shellOn;
 
   @override
   MdNavState get shellNav => nav.value;

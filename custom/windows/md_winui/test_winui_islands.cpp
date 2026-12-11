@@ -46,8 +46,8 @@ int wmain(int argc, wchar_t** argv) {
     return 1;
   }
   const bool initialized = init() != 0;
-  const bool attached = initialized && IsWindow(attach(host)) &&
-                        IsWindow(topbar()) && IsWindow(page());
+  const bool attached = initialized && IsChild(host, attach(host)) &&
+                        IsChild(host, topbar()) && IsChild(host, page());
   if (initialized) shutdown();
   DestroyWindow(host);
   if (!attached) {

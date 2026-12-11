@@ -1437,6 +1437,7 @@ bool ShowSettingsWindow(const MdJsonValue& state) {
     CloseSettingsWindow(/*emit_closed=*/false);
     return false;
   }
+  const bool opening = !g_settings.open;
   g_settings.open = true;
   g_settings.hidden_for_modal = false;
 
@@ -1446,6 +1447,13 @@ bool ShowSettingsWindow(const MdJsonValue& state) {
     ShowWindow(g_settings.hwnd, SW_SHOW);
   }
   SetForegroundWindow(g_settings.hwnd);
+  if (opening) {
+    // Keep the first tab focused for accessibility without implying a Tab press.
+    if (auto first = MUX::Input::FocusManager::FindFirstFocusableElement(g_settings.root)
+                         .try_as<MUX::UIElement>()) {
+      first.Focus(MUX::FocusState::Pointer);
+    }
+  }
   return true;
 }
 
