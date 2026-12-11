@@ -509,7 +509,6 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         session,
         present: present,
         current: panelCurrent,
-        panel: panels ? presentPanel : null,
         confirmLock: panels ? (run) => confirm(ffi, run) : null,
         customQuality: panels
             ? (fallback) => mdShowRemoteCustomQuality(ffi, panelCurrent, fallback)

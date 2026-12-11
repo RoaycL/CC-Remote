@@ -7,6 +7,7 @@
 #include <flutter/method_channel.h>
 #include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
+#include <flutter_messenger.h>
 #include <flutter_plugin_registrar.h>
 #include <flutter_windows.h>
 
@@ -2246,18 +2247,22 @@ void OnSessionRegistrarDestroyed(FlutterDesktopPluginRegistrarRef registrar) {
   }
   session->registrar = nullptr;
   MarkSessionWindowDestroyed(session.get(), /*reply_pending=*/false);
-  if (session->file_transfer_channel) {
-    session->file_transfer_channel->SetMethodCallHandler(nullptr);
-    session->file_transfer_channel.reset();
+  // A view-owned engine invalidates its messenger before this callback.
+  if (FlutterDesktopMessengerIsAvailable(
+          FlutterDesktopPluginRegistrarGetMessenger(registrar))) {
+    if (session->file_transfer_channel) {
+      session->file_transfer_channel->SetMethodCallHandler(nullptr);
+    }
+    if (session->chrome_channel) {
+      session->chrome_channel->SetMethodCallHandler(nullptr);
+    }
+    if (session->channel) {
+      session->channel->SetMethodCallHandler(nullptr);
+    }
   }
-  if (session->chrome_channel) {
-    session->chrome_channel->SetMethodCallHandler(nullptr);
-    session->chrome_channel.reset();
-  }
-  if (session->channel) {
-    session->channel->SetMethodCallHandler(nullptr);
-    session->channel.reset();
-  }
+  session->file_transfer_channel.reset();
+  session->chrome_channel.reset();
+  session->channel.reset();
 }
 
 void HandleFileTransferMethodCall(

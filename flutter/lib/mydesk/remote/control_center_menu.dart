@@ -23,7 +23,6 @@ import 'session_state.dart';
 import '../i18n/i18n.dart';
 import '../theme.dart';
 import '../native/md_native.dart';
-import '../native/md_remote_panels.dart';
 
 // Windows: UU 4.50 Windows QMenu QSS (GameViewer.exe, see docs/T159):
 // #FAFFFFFF panel, 1 px black 6% border, 7 px corners, 2 px vertical
@@ -679,7 +678,6 @@ Future<void> showMdRemoteControlMenu(
   MyDeskSessionState session, {
   required Future<int?> Function(List<Map<String, Object?>>) present,
   required bool Function() current,
-  MdRemotePanelPresenter? panel,
   Future<void> Function(VoidCallback)? confirmLock,
   Future<void> Function(VoidCallback)? customQuality,
 }) async {
@@ -698,33 +696,11 @@ Future<void> showMdRemoteControlMenu(
       .load();
   if (!current()) return;
   final actions = <VoidCallback>[];
-  _Sub? selectedPanel;
-  final chosen = await present(_native([
-    for (final node in nodes)
-      if (panel != null && node is _Sub)
-        _item(
-          node.label,
-          icon: node.icon,
-          onPressed: () => selectedPanel = node,
-        )
-      else
-        node,
-  ], actions));
+  final chosen = await present(_native(nodes, actions));
   if (!current() || chosen == null || chosen < 0 || chosen >= actions.length) {
     return;
   }
   actions[chosen]();
-  final section = selectedPanel;
-  if (section != null && panel != null) {
-    final actions = <VoidCallback>[];
-    final item = await panel({
-      'title': section.label,
-      'items': _native(section.children, actions),
-    });
-    if (current() && item != null && item >= 0 && item < actions.length) {
-      actions[item]();
-    }
-  }
   await followup;
 }
 

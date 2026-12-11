@@ -480,6 +480,14 @@ MUXC::Grid BuildFallbackRemoteChromeTree() {
   logo_cell.Children().Append(brand_host);
   drag.Children().Append(logo_cell);
 
+  MUXC::Grid tab_and_signal;
+  tab_and_signal.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+  tab_and_signal.ColumnDefinitions().Append(MUXC::ColumnDefinition{});
+  MUXC::ColumnDefinition signal_col;
+  signal_col.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+  tab_and_signal.ColumnDefinitions().Append(signal_col);
+  MUXC::Grid::SetColumn(tab_and_signal, 1);
+
   MUXC::ScrollViewer scroll;
   scroll.Name(L"TabScrollViewer");
   scroll.Height(32.0);
@@ -492,7 +500,6 @@ MUXC::Grid BuildFallbackRemoteChromeTree() {
   scroll.IsTabStop(false);
   scroll.AllowFocusOnInteraction(false);
   scroll.Background(Brush(kColorTransparent));
-  MUXC::Grid::SetColumn(scroll, 1);
 
   MUXC::StackPanel tabs;
   tabs.Name(L"TabsHost");
@@ -500,13 +507,12 @@ MUXC::Grid BuildFallbackRemoteChromeTree() {
   tabs.VerticalAlignment(MUX::VerticalAlignment::Bottom);
   tabs.Spacing(2.0);
   scroll.Content(tabs);
-  drag.Children().Append(scroll);
+  tab_and_signal.Children().Append(scroll);
 
-  MUXC::StackPanel right;
-  right.Name(L"ChromeRightArea");
-  right.Orientation(MUXC::Orientation::Horizontal);
-  right.VerticalAlignment(MUX::VerticalAlignment::Stretch);
-  MUXC::Grid::SetColumn(right, 2);
+  MUXC::Grid signal_host;
+  signal_host.Name(L"SignalHost");
+  signal_host.VerticalAlignment(MUX::VerticalAlignment::Center);
+  MUXC::Grid::SetColumn(signal_host, 1);
 
   MUXC::Button signal_btn;
   signal_btn.Name(L"SignalButton");
@@ -529,7 +535,7 @@ MUXC::Grid BuildFallbackRemoteChromeTree() {
   MUXC::StackPanel bars;
   bars.Orientation(MUXC::Orientation::Horizontal);
   bars.VerticalAlignment(MUX::VerticalAlignment::Center);
-  bars.Height(15.0);
+  bars.Height(13.0);
   bars.Width(16.5);
   bars.Spacing(3.0);
   const wchar_t* bar_names[4] = {L"SignalBar0", L"SignalBar1", L"SignalBar2",
@@ -557,7 +563,15 @@ MUXC::Grid BuildFallbackRemoteChromeTree() {
   sig_txt.MinWidth(34.0);
   signal.Children().Append(sig_txt);
   signal_btn.Content(signal);
-  right.Children().Append(signal_btn);
+  signal_host.Children().Append(signal_btn);
+  tab_and_signal.Children().Append(signal_host);
+  drag.Children().Append(tab_and_signal);
+
+  MUXC::StackPanel right;
+  right.Name(L"ChromeRightArea");
+  right.Orientation(MUXC::Orientation::Horizontal);
+  right.VerticalAlignment(MUX::VerticalAlignment::Stretch);
+  MUXC::Grid::SetColumn(right, 2);
 
   MUXC::StackPanel tools;
   tools.Name(L"ToolsHost");
@@ -695,7 +709,9 @@ void RebuildTabs(RemoteChromeInstance& c) {
       select_btn.Height(32.0);
       select_btn.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
       select_btn.HorizontalContentAlignment(MUX::HorizontalAlignment::Left);
-      select_btn.Padding(MUX::Thickness{10, 0, 4, 0});
+      select_btn.VerticalContentAlignment(MUX::VerticalAlignment::Center);
+      // The 32 DIP tab sits 8 DIP below the top of the bar.
+      select_btn.Padding(MUX::Thickness{10, 0, 4, 8});
       select_btn.CornerRadius(MUX::CornerRadius{8.0, 0.0, 0.0, 0.0});
       StyleNonFocusableButton(
           select_btn, kColorTransparent,
@@ -770,7 +786,7 @@ void RebuildTabs(RemoteChromeInstance& c) {
       MUXC::Button close_btn;
       close_btn.Width(24.0);
       close_btn.Height(24.0);
-      close_btn.Margin(MUX::Thickness{0, 0, 4, 0});
+      close_btn.Margin(MUX::Thickness{0, 0, 4, 8});
       close_btn.Padding(MUX::Thickness{0, 0, 0, 0});
       close_btn.CornerRadius(UniformRadius(8.0));
       close_btn.VerticalAlignment(MUX::VerticalAlignment::Center);
@@ -812,7 +828,7 @@ void RebuildTabs(RemoteChromeInstance& c) {
         MUXC::Border sep;
         sep.Width(1.0);
         sep.Height(14.0);
-        sep.Margin(MUX::Thickness{0, 0, 0, 9});
+        sep.Margin(MUX::Thickness{0, 0, 0, 13});
         sep.VerticalAlignment(MUX::VerticalAlignment::Bottom);
         sep.Background(Brush(kTabDivider));
         c.tabs_host.Children().Append(sep);
@@ -1111,11 +1127,11 @@ bool AttachRemoteChrome(HWND owner_hwnd,
 
     if (inst->signal_btn && inst->signal_panel) {
       // Parent() can be null before the tree is attached to the island.
-      auto right = find(L"ChromeRightArea").try_as<MUXC::StackPanel>();
-      auto children = right ? right.Children() : nullptr;
+      auto signal_host = find(L"SignalHost").try_as<MUXC::Grid>();
+      auto children = signal_host ? signal_host.Children() : nullptr;
       uint32_t index = 0;
       if (!children || !children.IndexOf(inst->signal_btn, index)) {
-        LogDebug("Remote chrome signal button is missing from ChromeRightArea.");
+        LogDebug("Remote chrome signal button is missing from SignalHost.");
         source.Close();
         return false;
       }
@@ -1573,9 +1589,9 @@ bool EnableRemoteChromePanels(HWND owner_hwnd) {
     if (c.panels_enabled) return true;
     auto panel = c.signal_panel;
     auto button = c.signal_btn;
-    auto right = c.root_grid.FindName(L"ChromeRightArea").try_as<MUXC::StackPanel>();
-    if (!panel || !right) return false;
-    auto children = right.Children();
+    auto signal_host = c.root_grid.FindName(L"SignalHost").try_as<MUXC::Grid>();
+    if (!panel || !signal_host) return false;
+    auto children = signal_host.Children();
     uint32_t index = 0;
     if (!children.IndexOf(panel, index)) return false;
 
