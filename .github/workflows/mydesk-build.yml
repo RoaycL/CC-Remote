@@ -539,11 +539,36 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
 
       - name: Install Flutter
+        if: ${{ !(inputs.preview && inputs.preview_all) }}
         uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
         with:
           channel: stable
           architecture: x64
           flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Install the verified Windows Flutter SDK for preview
+        if: ${{ inputs.preview && inputs.preview_all }}
+        shell: pwsh
+        run: |
+          $expected = switch ($env:FLUTTER_VERSION) {
+            '3.24.5' { 'b8a7485acd3c6fb23a76b7ac09f89e8d93d62fbff7147c6f5f8c5686d949eeac' }
+            default { throw 'No pinned SHA-256 for this Windows Flutter SDK' }
+          }
+          $name = "flutter_windows_$env:FLUTTER_VERSION-stable.zip"
+          $archive = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/$name" `
+            -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 3
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw "$name SHA-256 mismatch"
+          }
+          & (Join-Path $env:SystemRoot 'System32/tar.exe') -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK extraction failed' }
+          Remove-Item -LiteralPath $archive
+          $root = Join-Path $env:RUNNER_TEMP 'flutter'
+          $bin = Join-Path $root 'bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $bin 'flutter.bat'))) { throw 'Flutter SDK is incomplete' }
+          "FLUTTER_ROOT=$root" >> $env:GITHUB_ENV
+          $bin >> $env:GITHUB_PATH
 
       - name: Install the upstream x64 Flutter engine
         shell: pwsh
