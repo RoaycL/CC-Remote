@@ -686,20 +686,13 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         }
         crate::common::set_server_running(true);
         if !cfg!(windows) || crate::is_server() {
+            #[cfg(windows)]
+            std::thread::spawn(start_windows_server_ipc);
+            #[cfg(not(windows))]
             std::thread::spawn(move || {
                 if let Err(err) = crate::ipc::start("") {
                     log::error!("Failed to start ipc: {}", err);
                     if crate::is_server() {
-                        #[cfg(windows)]
-                        {
-                            const MAIN_IPC_STARTUP_GRACE: Duration = Duration::from_secs(1);
-                            // Give the GUI time to arrange its replacement before forced takeover.
-                            std::thread::sleep(MAIN_IPC_STARTUP_GRACE);
-                            match crate::ipc::start("") {
-                                Ok(()) => return,
-                                Err(err) => log::error!("Failed to retry ipc startup: {err}"),
-                            }
-                        }
                         log::error!("ipc is occupied by another process, try kill it");
                         std::thread::spawn(stop_main_window_process).join().ok();
                     }
@@ -782,6 +775,19 @@ pub async fn start_server(is_server: bool, no_server: bool) {
                     std::thread::spawn(|| start_server(true, false));
                 }
             }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn start_windows_server_ipc() {
+    if let Err(err) = crate::ipc::start("") {
+        log::error!("Failed to start ipc: {}", err);
+        // A GUI may release the pipe during startup, but a busy pipe can still belong to a live GUI.
+        std::thread::sleep(Duration::from_secs(1));
+        if let Err(err) = crate::ipc::start("") {
+            log::error!("Failed to retry ipc startup: {err}");
+            std::process::exit(-1);
         }
     }
 }
@@ -1025,6 +1031,53 @@ mod windows_gui_startup_tests {
     const CHILD_TIMEOUT_MS: u32 = 10_000;
     // An unmatched test filter exits with zero without running the child assertions.
     const CHILD_SUCCESS_EXIT_CODE: i32 = 42;
+
+    #[tokio::test]
+    async fn windows_server_keeps_occupied_main_ipc_alive() {
+        const WORKER: &str = "RUSTDESK_TEST_SERVER_IPC_PARENT";
+        let app_name = |pid: u32| format!("RustDesk-server-ipc-test-{pid}");
+        if let Ok(parent) = std::env::var(WORKER) {
+            *hbb_common::config::APP_NAME.write().unwrap() = app_name(parent.parse().unwrap());
+            hbb_common::env_logger::init();
+            std::thread::spawn(start_windows_server_ipc).join().unwrap();
+            return;
+        }
+
+        let pid = std::process::id();
+        let path = format!(r"\\.\pipe\{}\query", app_name(pid));
+        let mut endpoint = Endpoint::new(path.clone());
+        let owner = crate::platform::windows::current_process_user_sid_string().unwrap();
+        endpoint.set_security_attributes(
+            SecurityAttributes::from_sddl(&format!("O:{owner}D:P(A;;GA;;;{owner})")).unwrap(),
+        );
+        let mut incoming = endpoint.incoming().unwrap();
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "server::windows_gui_startup_tests::windows_server_keeps_occupied_main_ipc_alive",
+            ])
+            .env(WORKER, pid.to_string())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let probe = async {
+            assert_eq!(child.wait().await.unwrap().code(), Some(-1));
+            let mut client =
+                crate::ipc::ConnectionTmpl::new(Endpoint::connect(path).await.unwrap());
+            client.send(&Data::Test).await.unwrap();
+            assert!(matches!(client.next().await.unwrap(), Some(Data::Test)));
+        };
+        let incumbent = async {
+            let mut peer = crate::ipc::Connection::new(incoming.next().await.unwrap().unwrap());
+            assert!(matches!(peer.next().await.unwrap(), Some(Data::Test)));
+            peer.send(&Data::Test).await.unwrap();
+        };
+        timeout(CHILD_TIMEOUT_MS.into(), async {
+            tokio::join!(probe, incumbent);
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn windows_gui_survives_ipc_bind_failure() {
