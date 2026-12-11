@@ -251,6 +251,17 @@ jobs:
             build_app
           fi
 
+      - name: Test the macOS Duet mouse capture gate
+        if: ${{ inputs.preview && inputs.preview_all }}
+        env:
+          INJECTED: ${{ steps.overlay.outputs.injected }}
+        run: |
+          if [[ "$INJECTED" == 'true' ]]; then
+            cargo test --locked --release -p enigo --lib duet_capture >/dev/null 2>&1 || { echo "::error::macOS Duet capture gate failed."; exit 1; }
+          else
+            cargo test --locked --release -p enigo --lib duet_capture
+          fi
+
       # Built-in Tailscale (custom/tailnet-go): a tsnet C library the app loads
       # only once the user turns it on. GOTOOLCHAIN fetches go.mod's Go version.
       - name: Build the built-in Tailscale library
@@ -596,6 +607,17 @@ jobs:
             build_app
           fi
           test -f "$WINDOWS_DIST/CC-Remote.exe"
+
+      - name: Test the Windows Duet mouse capture gate
+        if: ${{ inputs.preview && inputs.preview_all }}
+        env:
+          INJECTED: ${{ steps.overlay.outputs.injected }}
+        run: |
+          if [[ "$INJECTED" == 'true' ]]; then
+            cargo test --locked --release --lib --features flutter,hwcodec,vram duet_mouse_trace >/dev/null 2>&1 || { echo "::error::Windows Duet capture gate failed."; exit 1; }
+          else
+            cargo test --locked --release --lib --features flutter,hwcodec,vram duet_mouse_trace
+          fi
 
       # Built-in Tailscale (custom/tailnet-go), next to CC-Remote.exe; loaded only
       # once the user turns it on. MinGW's runtime is linked in statically.
@@ -996,7 +1018,10 @@ jobs:
           retention-days: 7
 
   preview-release:
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.preview && needs.windows-x64.result == 'success' }}
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.preview &&
+      needs.windows-x64.result == 'success' &&
+      (!inputs.preview_all || (needs.macos-arm64.result == 'success' && needs.macos-arm64.outputs.installer-stem != '')) }}
     needs: [windows-x64, macos-arm64, linux-x64]
     runs-on: ubuntu-22.04
     permissions:
@@ -1023,9 +1048,7 @@ jobs:
           INSTALLER_STEM: ${{ needs.windows-x64.outputs.installer-stem }}
         run: python3 custom/release.py preview preview-artifacts "$INSTALLER_STEM"
       - name: Download the macOS disk image
-        if: ${{ inputs.preview_all && needs.macos-arm64.result == 'success' && needs.macos-arm64.outputs.installer-stem != '' }}
-        id: download-macos
-        continue-on-error: true
+        if: ${{ inputs.preview_all }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: ${{ needs.macos-arm64.outputs.installer-stem }}
@@ -1038,13 +1061,13 @@ jobs:
         with:
           name: ${{ needs.linux-x64.outputs.installer-stem }}
           path: preview-artifacts/linux
-      - name: Publish the all-platform preview
+      - name: Stage the all-platform preview as a draft
         if: ${{ inputs.preview_all }}
         env:
           GH_TOKEN: ${{ github.token }}
           PYTHONPATH: custom
           INSTALLER_STEM: ${{ needs.windows-x64.outputs.installer-stem }}
-          MACOS_STEM: ${{ steps.download-macos.outcome == 'success' && needs.macos-arm64.outputs.installer-stem || '' }}
+          MACOS_STEM: ${{ needs.macos-arm64.outputs.installer-stem }}
           LINUX_STEM: ${{ steps.download-linux.outcome == 'success' && needs.linux-x64.outputs.installer-stem || '' }}
         run: python3 .github/scripts/publish-all-platform-preview.py preview-artifacts "$INSTALLER_STEM"
 

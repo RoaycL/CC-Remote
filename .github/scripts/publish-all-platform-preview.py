@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish a Windows preview with any available macOS and Linux installers."""
+"""Stage Windows and macOS preview installers for acceptance before publishing."""
 
 import hashlib
 import os
@@ -28,7 +28,7 @@ def windows_assets(artifacts, stem):
     return paths
 
 
-def publish(artifacts, windows_stem):
+def stage(artifacts, windows_stem):
     branch = os.environ["GITHUB_REF_NAME"]
     run_number = os.environ["GITHUB_RUN_NUMBER"]
     sha = os.environ["GITHUB_SHA"]
@@ -40,38 +40,26 @@ def publish(artifacts, windows_stem):
     if tagged.returncode == 0 and tagged.stdout.strip() != sha:
         raise ValueError(f"{tag} already points to another commit")
 
-    # Upload all assets before publishing so this also works with immutable releases.
+    macos_stem = os.environ["MACOS_STEM"]
+    macos = artifacts / "macos" / f"{macos_stem}.dmg"
+    if not macos_stem or not macos.is_file() or not 0 < macos.stat().st_size <= 1024**3:
+        raise ValueError("An all-platform preview requires the macOS disk image")
+    paths = [*windows_assets(artifacts, windows_stem), str(macos)]
+
+    notes = preview_notes(branch, sha)
+    linux_stem = os.environ["LINUX_STEM"]
+    linux = artifacts / "linux" / f"{linux_stem}.deb"
+    if linux_stem and linux.is_file() and 0 < linux.stat().st_size <= 1024**3:
+        paths.append(str(linux))
+    else:
+        notes += "\n\n缺少平台安装包（Missing installers）：Linux x64。"
+
     subprocess.run([
         "gh", "release", "create", tag, "--draft", "--prerelease", "--latest=false",
         "--target", sha, "--title", f"预览版 {branch} #{run_number}",
-        *windows_assets(artifacts, windows_stem),
-    ], check=True)
-
-    missing = []
-    for platform, directory, extension, stem_env in (
-        ("macOS ARM64", "macos", "dmg", "MACOS_STEM"),
-        ("Linux x64", "linux", "deb", "LINUX_STEM"),
-    ):
-        stem = os.environ[stem_env]
-        if stem:
-            path = artifacts / directory / f"{stem}.{extension}"
-            try:
-                if not path.is_file() or path.stat().st_size == 0:
-                    raise ValueError(f"Missing or empty installer: {path}")
-                subprocess.run(["gh", "release", "upload", tag, str(path)], check=True)
-                continue
-            except (OSError, ValueError, subprocess.CalledProcessError) as error:
-                print(f"::warning::Could not attach the {platform} installer: {error}", flush=True)
-        missing.append(platform)
-
-    notes = preview_notes(branch, sha)
-    if missing:
-        notes += f"\n\n缺少平台安装包（Missing installers）：{'、'.join(missing)}。"
-    subprocess.run([
-        "gh", "release", "edit", tag, "--draft=false", "--prerelease", "--latest=false",
-        "--notes", notes,
+        "--notes", notes, *paths,
     ], check=True)
 
 
 if __name__ == "__main__":
-    publish(Path(sys.argv[1]), sys.argv[2])
+    stage(Path(sys.argv[1]), sys.argv[2])
