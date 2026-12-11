@@ -253,10 +253,8 @@ jobs:
 
       - name: Test the macOS Duet mouse capture gate
         if: ${{ inputs.preview && inputs.preview_all }}
-        env:
-          INJECTED: ${{ steps.overlay.outputs.injected }}
         run: |
-          if [[ "$INJECTED" == 'true' ]]; then
+          if [[ -n "$MYDESK_RENDEZVOUS_SERVER" ]]; then
             cargo test --locked --release -p enigo --lib duet_capture >/dev/null 2>&1 || { echo "::error::macOS Duet capture gate failed."; exit 1; }
           else
             cargo test --locked --release -p enigo --lib duet_capture
@@ -610,10 +608,8 @@ jobs:
 
       - name: Test the Windows Duet mouse capture gate
         if: ${{ inputs.preview && inputs.preview_all }}
-        env:
-          INJECTED: ${{ steps.overlay.outputs.injected }}
         run: |
-          if [[ "$INJECTED" == 'true' ]]; then
+          if [[ -n "$MYDESK_RENDEZVOUS_SERVER" ]]; then
             cargo test --locked --release --lib --features flutter,hwcodec,vram duet_mouse_trace >/dev/null 2>&1 || { echo "::error::Windows Duet capture gate failed."; exit 1; }
           else
             cargo test --locked --release --lib --features flutter,hwcodec,vram duet_mouse_trace
