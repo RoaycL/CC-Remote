@@ -22,7 +22,12 @@ final class MdAboutPanel: NSObject {
 
     func show(in window: MainFlutterWindow?, options: [NSApplication.AboutPanelOptionKey: Any] = [:]) {
         let visible = Set(NSApp.windows.lazy.filter(\.isVisible).map(ObjectIdentifier.init))
-        NSApp.orderFrontStandardAboutPanel(options: options)
+        var panelOptions = options
+        if let previewVersion = Bundle.main.object(forInfoDictionaryKey: "CCRemotePreviewVersion") as? String {
+            panelOptions[.applicationVersion] = previewVersion
+            panelOptions[.version] = ""
+        }
+        NSApp.orderFrontStandardAboutPanel(options: panelOptions)
         // AppKit presents the standard panel without returning its window.
         if panel?.isVisible != true {
             let opened = NSApp.windows.filter { $0.isVisible && !visible.contains(ObjectIdentifier($0)) }

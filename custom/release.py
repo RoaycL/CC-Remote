@@ -60,7 +60,9 @@ def tagged_version(tag):
     return version
 
 
-def build_version(*, preview=False):
+def build_version(*, preview=False, preview_build=None):
+    if preview_build is not None and not preview:
+        raise ValueError("An explicit preview build requires --preview")
     base = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     ref = os.environ.get("GITHUB_REF", "")
     if ref.startswith("refs/tags/"):
@@ -71,6 +73,8 @@ def build_version(*, preview=False):
         if not match or match[1] != base:
             raise ValueError(f"{tag} must match v{base}-b<build>")
         version = f"{base}+{match[2]}"
+    elif preview_build is not None:
+        version = f"{base}+{preview_build}"
     elif preview:
         tag = subprocess.check_output([
             "gh", "api", "repos/{owner}/{repo}/releases/latest", "--jq", ".tag_name",
@@ -308,7 +312,9 @@ def publish_preview(artifacts, stem):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
-    subcommands.add_parser("version").add_argument("--preview", action="store_true")
+    version = subcommands.add_parser("version")
+    version.add_argument("--preview", action="store_true")
+    version.add_argument("--preview-build", type=int)
     release = subcommands.add_parser("publish")
     release.add_argument("artifacts", type=Path)
     release.add_argument("output", type=Path)
@@ -317,7 +323,8 @@ def main():
     preview.add_argument("stem")
     args = parser.parse_args()
     if args.command == "version":
-        print(f"CC_REMOTE_VERSION={build_version(preview=args.preview)}")
+        resolved = build_version(preview=args.preview, preview_build=args.preview_build)
+        print(f"CC_REMOTE_VERSION={resolved}")
     elif args.command == "preview":
         publish_preview(args.artifacts, args.stem)
     else:

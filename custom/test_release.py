@@ -30,6 +30,17 @@ class PreviewReleaseTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+    def test_all_platform_preview_uses_explicit_build(self):
+        with (
+            TemporaryDirectory() as tmp, chdir(tmp),
+            patch.dict(os.environ, {"GITHUB_REF": "refs/heads/native-core", "GITHUB_RUN_NUMBER": "78"}),
+            patch.object(release.subprocess, "check_output") as github,
+        ):
+            Path("Cargo.toml").write_text('[package]\nversion = "1.5.5"\n', encoding="utf-8")
+            self.assertEqual(release.build_version(preview=True, preview_build=118), "1.5.5+118")
+            self.assertEqual(release.build_version(), "1.5.5+78")
+        github.assert_not_called()
+
     def test_preview_publishes_only_windows_assets_with_chinese_notes(self):
         sha = "a" * 40
         env = {"GITHUB_REF_NAME": "native-core", "GITHUB_RUN_NUMBER": "120", "GITHUB_SHA": sha}

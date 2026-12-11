@@ -401,6 +401,9 @@ mod tests {
 
     #[test]
     fn gates_mouse_capture_to_an_explicit_trial_and_connection() {
+        if env::var_os("CC_DUET_MAC_CAPTURE_DIR").is_none() {
+            start(|| Some(42));
+        }
         assert!(recv(42, LEFT_DOWN).is_none());
 
         let unique = SystemTime::now()

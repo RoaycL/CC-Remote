@@ -482,6 +482,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mouse_input_is_ignored_without_capture_environment() {
+        if std::env::var_os(CAPTURE_DIR).is_none() {
+            let id = SessionID::from_u128(1);
+            start(|| Some(SessionID::from_u128(1)));
+            assert!(input(id, LEFT_DOWN, || panic!("capture ran without opt-in")).is_none());
+        }
+    }
+
+    #[test]
     fn trial_stops_at_its_deadline_or_sample_limit() {
         let mut capture = Capture::new();
         let now = Instant::now();
