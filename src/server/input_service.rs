@@ -915,6 +915,22 @@ pub fn handle_mouse(
     handle_mouse_(evt, conn, username, argb, simulate, show_cursor);
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn handle_duet_mouse(
+    evt: MouseEvent,
+    conn: i32,
+    username: String,
+    argb: u32,
+    show_cursor: bool,
+    packet: enigo::duet_capture::Packet,
+) {
+    QUEUE.exec_async(move || {
+        enigo::duet_capture::exec(packet, || {
+            handle_mouse_(&evt, conn, username, argb, true, show_cursor);
+        });
+    });
+}
+
 // to-do: merge handle_mouse and handle_pointer
 #[allow(unreachable_code)]
 pub fn handle_pointer(evt: &PointerDeviceEvent, conn: i32) {

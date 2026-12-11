@@ -303,7 +303,9 @@ impl MouseControllable for Enigo {
                 if let Some(v) = btn_value {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
                 }
+                let sample = super::duet_capture::sample(&event, event_type);
                 self.post(event, None);
+                super::duet_capture::post_called(sample);
             }
         }
         Ok(())
@@ -342,7 +344,9 @@ impl MouseControllable for Enigo {
                 if let Some(v) = btn_value {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
                 }
+                let sample = super::duet_capture::sample(&event, event_type);
                 self.post(event, None);
+                super::duet_capture::post_called(sample);
             }
         }
     }

@@ -69,9 +69,7 @@ pub use win::ENIGO_INPUT_EXTRA_VALUE;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::Enigo;
-#[cfg(target_os = "macos")]
-pub use macos::ENIGO_INPUT_EXTRA_VALUE;
+pub use macos::{duet_capture, Enigo, ENIGO_INPUT_EXTRA_VALUE};
 
 #[cfg(target_os = "linux")]
 mod linux;

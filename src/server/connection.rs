@@ -273,6 +273,8 @@ pub struct ConnInner {
 
 struct InputMouse {
     msg: MouseEvent,
+    #[cfg(target_os = "macos")]
+    duet_packet: Option<enigo::duet_capture::Packet>,
     conn_id: i32,
     username: String,
     argb: u32,
@@ -1356,6 +1358,18 @@ impl Connection<'_> {
             match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
                 Ok(v) => match v {
                     MessageInput::Mouse(mouse_input) => {
+                        #[cfg(target_os = "macos")]
+                        if let Some(packet) = mouse_input.duet_packet {
+                            input_service::handle_duet_mouse(
+                                mouse_input.msg,
+                                mouse_input.conn_id,
+                                mouse_input.username,
+                                mouse_input.argb,
+                                mouse_input.show_cursor,
+                                packet,
+                            );
+                            continue;
+                        }
                         handle_mouse(
                             &mouse_input.msg,
                             mouse_input.conn_id,
@@ -2446,6 +2460,10 @@ impl Connection<'_> {
     }
 
     fn on_remote_authorized(&self) {
+        #[cfg(target_os = "macos")]
+        if self.is_authed_remote_conn() && self.peer_keyboard_enabled() {
+            enigo::duet_capture::start(Self::duet_capture_connection);
+        }
         self.update_codec_on_login();
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         if config::option2bool(
@@ -2465,6 +2483,16 @@ impl Connection<'_> {
                 }
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn duet_capture_connection() -> Option<i32> {
+        let connections = AUTHED_CONNS.lock().unwrap();
+        let mut remote = connections
+            .iter()
+            .filter(|conn| conn.conn_type == AuthConnType::Remote);
+        let id = remote.next()?.conn_id;
+        remote.next().is_none().then_some(id)
     }
 
     fn peer_keyboard_enabled(&self) -> bool {
@@ -2601,6 +2629,12 @@ impl Connection<'_> {
     ) {
         self.tx_input
             .send(MessageInput::Mouse(InputMouse {
+                #[cfg(target_os = "macos")]
+                duet_packet: if simulate && self.is_authed_remote_conn() {
+                    enigo::duet_capture::recv(conn_id, msg.mask)
+                } else {
+                    None
+                },
                 msg,
                 conn_id,
                 username,
