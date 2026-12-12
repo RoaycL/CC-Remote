@@ -20,16 +20,41 @@ use crate::util::*;
 
 const STUN_GATHER_TIMEOUT: Duration = Duration::from_secs(5);
 
+type BoundStun = (std::net::UdpSocket, SocketAddr);
+type BindStun = Pin<Box<dyn Future<Output = Option<BoundStun>> + Send>>;
+pub type StunRoute = Arc<dyn Fn(String, SocketAddr) -> Option<BindStun> + Send + Sync>;
+static SRFLX_ROUTES: std::sync::OnceLock<fn() -> Vec<StunRoute>> = std::sync::OnceLock::new();
 
-type StunRoute = (std::net::UdpSocket, std::net::SocketAddr);
-type StunSocketHook = fn(
-    String,
-    std::net::SocketAddr,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<StunRoute>> + Send>>;
-static SRFLX_SOCKET: std::sync::OnceLock<StunSocketHook> = std::sync::OnceLock::new();
+pub fn set_srflx_routes(hook: fn() -> Vec<StunRoute>) {
+    let _ = SRFLX_ROUTES.set(hook);
+}
 
-pub fn set_srflx_socket(hook: StunSocketHook) {
-    let _ = SRFLX_SOCKET.set(hook);
+async fn mapped_candidate(
+    network: String,
+    conn: Arc<dyn Conn + Send + Sync>,
+    server: SocketAddr,
+    rank: u16,
+) -> Result<Arc<dyn Candidate + Send + Sync>> {
+    let mapped = get_xormapped_addr(&conn, server, STUN_GATHER_TIMEOUT).await?;
+    let local = conn.local_addr()?;
+    let mut candidate = CandidateServerReflexiveConfig {
+        base_config: CandidateBaseConfig {
+            network,
+            address: mapped.ip.to_string(),
+            port: mapped.port,
+            component: COMPONENT_RTP,
+            conn: Some(conn),
+            ..Default::default()
+        },
+        rel_addr: local.ip().to_string(),
+        rel_port: local.port(),
+    }
+    .new_candidate_server_reflexive()?;
+    // Adjust only the local preference. ICE still has to validate each pair.
+    if rank > 0 {
+        candidate.priority_override = candidate.priority() - (u32::from(rank) << 8);
+    }
+    Ok(Arc::new(candidate))
 }
 
 pub(crate) struct GatherCandidatesInternalParams {
@@ -622,145 +647,93 @@ impl Agent {
             agent_internal,
         } = params;
 
-        let wg = WaitGroup::new();
+        let routes = if network_types.iter().any(|t| t.is_ipv4() && !t.is_tcp())
+            && port_min == 0 && port_max == 0
+        {
+            SRFLX_ROUTES.get().map(|hook| hook()).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let mut probes = tokio::task::JoinSet::new();
         for network_type in network_types {
             if network_type.is_tcp() {
                 continue;
             }
-
+            let v4 = network_type.is_ipv4();
+            let physical = if v4 { routes.as_slice() } else { &[] };
             for url in &urls {
+                let host = format!("{}:{}", url.host, url.port);
+                let net = Arc::clone(&net);
+                let physical = physical.to_vec();
                 let network = network_type.to_string();
-                let is_ipv4 = network_type.is_ipv4();
-                let url = url.clone();
-                let net2 = Arc::clone(&net);
-                let agent_internal2 = Arc::clone(&agent_internal);
-
-                let w = wg.worker();
-                tokio::spawn(async move {
-                    let _d = w;
-
-                    let host_port = format!("{}:{}", url.host, url.port);
-                    let server_addr = match net2.resolve_addr(is_ipv4, &host_port).await {
+                let agent = Arc::clone(&agent_internal);
+                probes.spawn(async move {
+                    let server = match net.resolve_addr(v4, &host).await {
                         Ok(addr) => addr,
                         Err(err) => {
-                            log::warn!(
-                                "[{}]: failed to resolve stun host: {}: {}",
-                                agent_internal2.get_name(),
-                                host_port,
-                                err
-                            );
-                            return Ok(());
+                            log::trace!("STUN {network} resolution failed: {err}");
+                            return;
                         }
                     };
 
-                    let hooked = match SRFLX_SOCKET.get() {
-                        Some(hook) if is_ipv4 => hook(host_port, server_addr).await,
-                        _ => None,
-                    };
-                    let mut server_addr = server_addr;
-                    let conn: Arc<dyn Conn + Send + Sync> = if let Some((socket, real)) =
-                        hooked.and_then(|(socket, real)| {
-                            tokio::net::UdpSocket::from_std(socket).ok().map(|s| (s, real))
-                        })
-                    {
-                        server_addr = real;
-                        Arc::new(socket)
-                    } else {
-                        match listen_udp_in_port_range(
-                        &net2,
-                        port_max,
-                        port_min,
-                        if is_ipv4 {
-                            SocketAddr::new(Ipv4Addr::new(0, 0, 0, 0).into(), 0)
+                    // Every route has its own socket. Publish each mapping as soon as
+                    // it arrives, even when another route is still resolving or silent.
+                    let start = Instant::now();
+                    let deadline = start + STUN_GATHER_TIMEOUT;
+                    let mut attempts = tokio::task::JoinSet::new();
+                    let bindings = physical.iter().filter_map(|route| route(host.clone(), server));
+                    for (rank, bind) in bindings.enumerate() {
+                        let network = network.clone();
+                        attempts.spawn(async move {
+                            let (socket, addr) = bind.await.ok_or(Error::ErrCandidateIpNotFound)?;
+                            let conn = Arc::new(tokio::net::UdpSocket::from_std(socket)?);
+                            mapped_candidate(network, conn, addr, rank as u16).await
+                        });
+                    }
+
+                    let rank = attempts.len() as u16;
+                    attempts.spawn(async move {
+                        let local = if v4 {
+                            SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0)
                         } else {
-                            SocketAddr::new(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0).into(), 0)
-                        },
-                    )
-                    .await
-                    {
-                        Ok(conn) => conn,
-                        Err(err) => {
-                            log::warn!(
-                                "[{}]: Failed to listen for {}: {}",
-                                agent_internal2.get_name(),
-                                server_addr,
-                                err
-                            );
-                            return Ok(());
-                        }
-                    }
-                    };
+                            SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0)
+                        };
+                        let conn = listen_udp_in_port_range(&net, port_max, port_min, local).await?;
+                        mapped_candidate(network, conn, server, rank).await
+                    });
 
-                    let xoraddr =
-                        match get_xormapped_addr(&conn, server_addr, STUN_GATHER_TIMEOUT).await {
-                            Ok(xoraddr) => xoraddr,
+                    while let Ok(Some(result)) = tokio::time::timeout_at(deadline, attempts.join_next()).await {
+                        let candidate = match result {
+                            Ok(Ok(candidate)) => candidate,
+                            Ok(Err(err)) => {
+                                log::trace!("STUN route unavailable: {err}");
+                                continue;
+                            }
                             Err(err) => {
-                                log::warn!(
-                                    "[{}]: could not get server reflexive address {} {}: {}",
-                                    agent_internal2.get_name(),
-                                    network,
-                                    url,
-                                    err
-                                );
-                                return Ok(());
+                                log::warn!("STUN task failed: {err}");
+                                continue;
                             }
                         };
-
-                    let (ip, port) = (xoraddr.ip, xoraddr.port);
-
-                    let laddr = conn.local_addr()?;
-                    let srflx_config = CandidateServerReflexiveConfig {
-                        base_config: CandidateBaseConfig {
-                            network: network.clone(),
-                            address: ip.to_string(),
-                            port,
-                            component: COMPONENT_RTP,
-                            conn: Some(conn),
-                            ..CandidateBaseConfig::default()
-                        },
-                        rel_addr: laddr.ip().to_string(),
-                        rel_port: laddr.port(),
-                    };
-
-                    let candidate: Arc<dyn Candidate + Send + Sync> =
-                        match srflx_config.new_candidate_server_reflexive() {
-                            Ok(candidate) => Arc::new(candidate),
-                            Err(err) => {
-                                log::warn!(
-                                "[{}]: Failed to create server reflexive candidate: {} {} {}: {:?}",
-                                agent_internal2.get_name(),
-                                network,
-                                ip,
-                                port,
-                                err
-                            );
-                                return Ok(());
+                        log::trace!("STUN mapping after {} ms, priority {}", start.elapsed().as_millis(), candidate.priority());
+                        if let Err(err) = agent.add_candidate(&candidate).await {
+                            log::warn!("Failed to add STUN candidate: {err}");
+                            if let Err(err) = candidate.close().await {
+                                log::trace!("Failed to close STUN candidate: {err}");
                             }
-                        };
-
-                    {
-                        if let Err(err) = agent_internal2.add_candidate(&candidate).await {
-                            if let Err(close_err) = candidate.close().await {
-                                log::warn!(
-                                    "[{}]: Failed to close candidate: {}",
-                                    agent_internal2.get_name(),
-                                    close_err
-                                );
-                            }
-                            log::warn!(
-                                "[{}]: Failed to append to localCandidates and run onCandidateHdlr: {}",
-                                agent_internal2.get_name(),
-                                err
-                            );
                         }
                     }
-
-                    Result::<()>::Ok(())
+                    // Dropping the set cancels outstanding DNS and UDP work together.
+                    if !attempts.is_empty() {
+                        log::trace!("STUN deadline elapsed for {} route(s)", attempts.len());
+                    }
                 });
             }
         }
-
-        wg.wait().await;
+        while let Some(result) = probes.join_next().await {
+            if let Err(err) = result {
+                log::warn!("STUN gathering failed: {err}");
+            }
+        }
     }
 
     pub(crate) async fn gather_candidates_relay(

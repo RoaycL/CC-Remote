@@ -7,20 +7,15 @@
 // "UDP NAT test ... success=false", srflx = the proxy's exit). The system
 // resolver hands out fake addresses (198.18.0.0/15) on top.
 //
-// When the default route is such a tunnel, the sockets that discover and
-// carry a punch are pinned to the physical network card instead (macOS
-// IP_BOUND_IF, Windows IP_UNICAST_IF), as WireGuard and Tailscale do, and a
-// fake address is resolved again through that card. Measured on a Mac with
-// Surge enhanced mode: STUN through the TUN answered with the proxy's exit,
-// pinned to en0 with the real public address. A proxy whose "strict route"
-// firewalls everything outside the tunnel defeats this; the punch then fails
-// as before. Without a tunnel on the default route nothing changes.
+// ICE measures the system route alongside the eligible physical interfaces.
+// Each mapping stays on the socket that obtained it. A failed physical route
+// must not discard a working system route, including a LAN gateway with DNS
+// interception. Explicit proxy and tunnel-only policies take precedence.
 
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
-    sync::Mutex,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// 'N' turns the bypass off (a VPN whose policy must carry every packet).
@@ -43,76 +38,62 @@ pub struct Physical {
     pub index: u32,
     pub ipv4: Ipv4Addr,
     pub gateway: Option<Ipv4Addr>,
+    default_path: bool,
 }
 
-static CACHE: Mutex<Option<(Instant, Option<Physical>)>> = Mutex::new(None);
-const CACHE_FOR: Duration = Duration::from_secs(10);
+// Bound extra sockets per STUN server, even on hosts with many adapters.
+const MAX_PHYSICAL_ROUTES: usize = 2;
 
-/// The physical card to send through, when the default route is a tunnel
-/// and the bypass is on. Cached briefly: it is asked once per socket.
 #[cfg(any(target_os = "macos", windows))]
-pub fn bypass() -> Option<Physical> {
-    if crate::config::Config::get_option(OPTION) == "N" {
-        return None;
+fn physical_routes(include_gateway: bool) -> Vec<Physical> {
+    use md_netdev::interface::{get_interfaces, get_local_ipaddr, InterfaceType};
+
+    if crate::config::Config::get_option(OPTION) == "N" || crate::config::Config::is_proxy() {
+        return vec![];
     }
-    let mut cache = CACHE.lock().unwrap();
-    if let Some((at, found)) = *cache {
-        if at.elapsed() < CACHE_FOR {
-            return found;
+    // Take one snapshot per gathering round, including ICE restarts. The OS
+    // may reuse a previously selected interface index after a network change.
+    let Some(IpAddr::V4(source)) = get_local_ipaddr() else {
+        return vec![];
+    };
+    let interfaces = get_interfaces();
+    let default_index = match interfaces.iter().find(|i| i.ipv4.iter().any(|n| n.addr == source)) {
+        Some(i) if i.ipv4.iter().any(|n| matches!(n.addr.octets(), [100, 64..=127, _, _])) => return vec![],
+        Some(i) if is_physical(i) && include_gateway => Some(i.index),
+        Some(i) if is_physical(i) => return vec![],
+        Some(_) => None,
+        // Windows can omit the active TUN from adapter enumeration.
+        None if cfg!(windows) && is_fake_ip(source.into()) => None,
+        None => return vec![],
+    };
+    let mut cards = Vec::new();
+    for i in interfaces.iter().filter(|i| is_physical(i)) {
+        if default_index.is_some_and(|index| index != i.index) {
+            continue;
         }
+        let Some(ipv4) = i.ipv4.iter().map(|n| n.addr).find(|ip| ip.is_private()) else {
+            continue;
+        };
+        let gateway = i.gateway.as_ref().and_then(|g| match g.ip_addr {
+            IpAddr::V4(ip) if !ip.is_unspecified() => Some(ip),
+            _ => None,
+        });
+        let wireless = !matches!(i.if_type, InterfaceType::Ethernet | InterfaceType::Ethernet3Megabit
+            | InterfaceType::FastEthernetT | InterfaceType::FastEthernetFx | InterfaceType::GigabitEthernet);
+        cards.push(((gateway.is_none(), wireless, i.index), Physical { index: i.index, ipv4, gateway, default_path: default_index.is_some() }));
     }
-    let found = detect();
-    if let Some(found) = found {
-        log::debug!("TUN on the default route; UDP punches go through {found:?}");
-    }
-    *cache = Some((Instant::now(), found));
-    found
+    cards.sort_by_key(|(rank, _)| *rank);
+    cards.dedup_by_key(|(_, card)| card.index);
+    cards.into_iter().take(MAX_PHYSICAL_ROUTES).map(|(_, card)| card).collect()
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-pub fn bypass() -> Option<Physical> {
-    None
+fn physical_routes(_include_gateway: bool) -> Vec<Physical> {
+    vec![]
 }
 
-#[cfg(any(target_os = "macos", windows))]
-fn detect() -> Option<Physical> {
-    use md_netdev::interface::{get_default_interface, get_interfaces};
-    match get_default_interface() {
-        Ok(default) => {
-            if is_physical(&default)
-                || default.ipv4.iter().any(|n| matches!(n.addr.octets(), [100, 64..=127, _, _]))
-            {
-                return None;
-            }
-        }
-        // On Windows netdev can omit the active TUN. Only
-        // fall back when the route itself selects a known fake-IP address.
-        #[cfg(windows)]
-        Err(_) if md_netdev::interface::get_local_ipaddr().is_some_and(is_fake_ip) => {}
-        Err(_) => return None,
-    }
-    get_interfaces()
-        .into_iter()
-        // netdev fills `gateway` only for the default route's card (here the
-        // tunnel), so a physical card is not required to have one.
-        .filter(|i| is_physical(i))
-        .filter_map(|i| {
-            let ipv4 = i.ipv4.iter().map(|n| n.addr).find(|ip| ip.is_private())?;
-            let gateway = i.gateway.as_ref().and_then(|g| match g.ip_addr {
-                IpAddr::V4(ip) => Some(ip),
-                _ => None,
-            });
-            let wireless = !matches!(i.if_type, md_netdev::interface::InterfaceType::Ethernet);
-            Some(((i.gateway.is_none(), wireless, i.index), Physical {
-                index: i.index,
-                ipv4,
-                gateway,
-            }))
-        })
-        // One with a known gateway first, wired before wireless, then the
-        // lower index.
-        .min_by_key(|(key, _)| *key)
-        .map(|(_, p)| p)
+pub fn bypass() -> Option<Physical> {
+    physical_routes(false).into_iter().next()
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -213,19 +194,26 @@ pub fn udp_v4(card: &Physical) -> io::Result<UdpSocket> {
     Ok(socket)
 }
 
-/// A STUN endpoint and its socket must use the same route. A proxy's
-/// synthetic address has no meaning on the physical interface.
-pub fn srflx_socket(
-    host: String,
-    addr: SocketAddr,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<(UdpSocket, SocketAddr)>> + Send>> {
-    Box::pin(async move { punch_socket(&host, addr).await })
+#[cfg(feature = "webrtc")]
+pub fn srflx_routes() -> Vec<webrtc::ice::agent::agent_gather::StunRoute> {
+    use webrtc::ice::agent::agent_gather::StunRoute;
+    physical_routes(true)
+        .into_iter()
+        .map(|card| -> StunRoute {
+            std::sync::Arc::new(move |host, addr| {
+                if card.default_path && (!is_fake_ip(addr.ip()) || card.gateway.is_none()) {
+                    return None;
+                }
+                Some(Box::pin(async move { route_socket(card, &host, addr).await }))
+            })
+        })
+        .collect()
 }
 
 /// The NAT classification comes from TCP. A measured UDP mapping is
 /// independent, but explicit relay and proxy policies still take priority.
 pub fn relay_v4(forced: bool, symmetric: bool, tcp_disabled: bool, udp_port: i32) -> bool {
-    forced || ((symmetric || tcp_disabled) && !(1..=65535).contains(&udp_port))
+    forced || !(0..=65535).contains(&udp_port) || ((symmetric || tcp_disabled) && udp_port == 0)
 }
 
 /// The real IPv4 address of `host`, asked through `card` (the system
@@ -237,7 +225,14 @@ pub async fn resolve_v4(host: &str, card: &Physical) -> Option<Ipv4Addr> {
     if let Some(gateway) = card.gateway {
         servers.push(gateway);
     }
-    servers.extend([Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8, 8)]);
+    // On a physical default route a LAN gateway can itself supply Fake-IP.
+    // Keep this additional lookup on that gateway, including on Windows.
+    if !card.default_path {
+        servers.extend([Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8, 8)]);
+    }
+    if servers.is_empty() {
+        return None;
+    }
     let socket = tokio::net::UdpSocket::from_std(udp_v4(card).ok()?).ok()?;
     for server in &servers {
         let _ = socket.send_to(&query, (*server, 53)).await;
@@ -248,7 +243,7 @@ pub async fn resolve_v4(host: &str, card: &Physical) -> Option<Ipv4Addr> {
             let Ok((n, from)) = socket.recv_from(&mut buf).await else {
                 return None;
             };
-            if !servers.iter().any(|s| IpAddr::V4(*s) == from.ip()) {
+            if from.port() != 53 || !servers.iter().any(|s| IpAddr::V4(*s) == from.ip()) {
                 continue;
             }
             if let Some(ip) = dns_answer(&buf[..n], &query[..2]) {
@@ -267,35 +262,79 @@ pub async fn resolve_v4(host: &str, card: &Physical) -> Option<Ipv4Addr> {
     answer
 }
 
-/// `addr` resolved for `host`; a fake address is replaced by the real one
-/// when the bypass is on. Port kept.
-pub async fn real_addr(host: &str, addr: SocketAddr) -> SocketAddr {
-    if !is_fake_ip(addr.ip()) {
-        return addr;
+// Resolve and bind using exactly the same snapshot. A synthetic address is
+// still valid for the system route, never for a socket pinned past its TUN.
+async fn route_socket(
+    card: Physical,
+    target: &str,
+    resolved: SocketAddr,
+) -> Option<(UdpSocket, SocketAddr)> {
+    if !resolved.is_ipv4() {
+        return None;
     }
-    let Some(card) = bypass() else {
-        return addr;
+    let addr = if is_fake_ip(resolved.ip()) {
+        let ip = resolve_v4(host_only(target), &card).await?;
+        SocketAddr::new(ip.into(), resolved.port())
+    } else {
+        resolved
     };
-    let name = host_only(host);
-    match resolve_v4(name, &card).await {
-        Some(ip) => SocketAddr::new(IpAddr::V4(ip), addr.port()),
-        None => addr,
+    let socket = udp_v4(&card).map_err(|err| {
+        log::trace!("Could not bind UDP interface {}: {err}", card.index);
+    }).ok()?;
+    Some((socket, addr))
+}
+
+/// Native punch messages can carry only one UDP port. Keep the selected
+/// socket and address together. The caller still owns the default fallback.
+pub async fn punch_socket(target: &str, resolved: SocketAddr) -> Option<(UdpSocket, SocketAddr)> {
+    if !resolved.is_ipv4() {
+        return None;
+    }
+    let mut attempts = futures::stream::FuturesOrdered::new();
+    for card in physical_routes(false) {
+        attempts.push_back(route_socket(card, target, resolved));
+    }
+    use futures::StreamExt;
+    while let Some(attempt) = attempts.next().await {
+        if attempt.is_some() {
+            return attempt;
+        }
+    }
+    None
+}
+
+/// A successful heartbeat resets the missed count. It must not permanently
+/// disable recovery after a later network change.
+pub fn registration_retry(missed: i64) -> Option<usize> {
+    match missed {
+        2 => Some(0),
+        4 => Some(1),
+        6 => Some(MAX_PHYSICAL_ROUTES),
+        _ => None,
     }
 }
 
-/// For the NAT test and the punch: under a proxy's TUN, a socket pinned to the
-/// physical card and the real address of `target` (resolved by the caller as
-/// `resolved`). None leaves the caller to bind as upstream does.
-pub async fn punch_socket(target: &str, resolved: SocketAddr) -> Option<(UdpSocket, SocketAddr)> {
-    let card = bypass()?;
-    let real = real_addr(target, resolved).await;
-    if !real.is_ipv4() || is_fake_ip(real.ip()) {
-        return None;
+/// Retry one route at a time: parallel registrations could overwrite each
+/// other's lease. A fresh system socket also handles a changed DHCP gateway.
+pub async fn retry_registration(
+    host: &str,
+    current: &crate::TargetAddr<'_>,
+    rank: usize,
+) -> crate::ResultType<Option<(crate::udp::FramedSocket, crate::TargetAddr<'static>)>> {
+    use tokio_util::{codec::BytesCodec, udp::UdpFramed};
+
+    if let crate::TargetAddr::Ip(addr) = current {
+        if let Some(card) = physical_routes(is_fake_ip(addr.ip())).get(rank).copied() {
+            if let Some((socket, target)) = route_socket(card, host, *addr).await {
+                let socket = tokio::net::UdpSocket::from_std(socket)?;
+                return Ok(Some((
+                    crate::udp::FramedSocket::Direct(UdpFramed::new(socket, BytesCodec::new())),
+                    crate::TargetAddr::Ip(target),
+                )));
+            }
+        }
     }
-    let socket = udp_v4(&card).map_err(|err| {
-        log::trace!("Could not bind the UDP socket to the physical card: {err}");
-    }).ok()?;
-    Some((socket, real))
+    crate::socket_client::rebind_udp_for(host).await
 }
 
 fn host_only(target: &str) -> &str {
@@ -373,6 +412,17 @@ mod tests {
         assert!(!relay_v4(false, true, false, 32100));
         assert!(relay_v4(true, true, false, 32100));
         assert!(relay_v4(false, true, false, 0));
+        assert!(relay_v4(false, false, false, 65536));
+        assert!(!relay_v4(false, false, false, 0));
+    }
+
+    #[test]
+    fn registration_recovers_again_after_a_success() {
+        let retries: Vec<_> = [0, 1, 2, 0, 1, 2, 3, 4, 5, 6]
+            .iter().copied()
+            .filter_map(registration_retry)
+            .collect();
+        assert_eq!(retries, vec![0, 0, 1, MAX_PHYSICAL_ROUTES]);
     }
 
     #[test]
@@ -423,9 +473,11 @@ mod live {
         {
             assert!(card.is_some(), "missing physical interface under TUN");
         }
-        if card.is_some() {
+        if let Some(card) = card {
             let fake: std::net::SocketAddr = "198.18.51.193:21116".parse().unwrap();
-            println!("real: {}", super::real_addr("hbbs.roayc.com:21116", fake).await);
+            let (_, addr) = super::route_socket(card, "hbbs.roayc.com:21116", fake).await.unwrap();
+            assert!(!super::is_fake_ip(addr.ip()));
+            assert_eq!(addr.port(), fake.port());
         }
     }
 }
