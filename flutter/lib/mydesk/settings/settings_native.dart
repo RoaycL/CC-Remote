@@ -277,6 +277,14 @@ class MdNativeSettings {
     switch (_tab) {
       case MdSettingsTab.general:
         _general(form);
+        if (Platform.isWindows || Platform.isMacOS) {
+          final s = MdSettings.instance;
+          form.group(rows: () {
+            form.toggle('checkPreview', tr('检查测试版'), s.checkPreview,
+                (v) => s.setCheckPreview(v == true),
+                desc: tr('点击“检查更新”时，同时查找预览版。'));
+          });
+        }
       case MdSettingsTab.security:
         _security(form);
       case MdSettingsTab.keyboard:

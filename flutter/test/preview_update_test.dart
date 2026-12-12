@@ -13,6 +13,18 @@ void main() {
   const win = 'x86_64-windows-setup.exe';
   const mac = 'aarch64.dmg';
 
+  test('manual check offers a preview only above the stable update', () {
+    final releases = [release(125, win)];
+    for (final stable in ['1.5.5+125', '1.5.6+1']) {
+      expect(latestPreview(releases, '1.5.5+123', macOS: false, stable: stable),
+          isNull);
+    }
+    expect(
+        latestPreview(releases, '1.5.5+123', macOS: false, stable: '1.5.5+124')
+            ?.version,
+        '1.5.5+125');
+  });
+
   test('offers only a newer published preview for the chosen platform', () {
     final releases = [
       release(123, win),

@@ -12,6 +12,8 @@ import 'brand.dart';
 import 'native/md_sheet.dart';
 import 'native/md_native.dart' show mdNativeAlert, mdNativeAlertsAvailable;
 import 'theme.dart';
+import 'settings/settings_model.dart';
+import 'updater/preview.dart';
 import 'updater/update_model.dart';
 import 'i18n/i18n.dart';
 
@@ -24,6 +26,20 @@ bool _dialogOpen = false;
 /// Menu entry 「检查更新」: runs a visible check and shows the dialog.
 Future<void> showMdCheckUpdate(BuildContext context) async {
   final m = MdUpdateModel.instance;
+  if ((Platform.isWindows || Platform.isMacOS) &&
+      MdSettings.instance.checkPreview &&
+      m.phase != MdUpdatePhase.downloading &&
+      m.phase != MdUpdatePhase.installing) {
+    if (_dialogOpen) return;
+    _dialogOpen = true;
+    try {
+      if (await offerPreview(context, m)) return;
+    } finally {
+      _dialogOpen = false;
+    }
+    if (context.mounted) return showMdUpdateDialog(context);
+    return;
+  }
   // UU macOS: the check runs quietly; 「已是最新版本」 is a small alert
   // (HomeUpdate.Manual.Latest) and a new version opens the update dialog.
   if (Platform.isMacOS && mdNativeAlertsAvailable && !mdUpdatePending) {
