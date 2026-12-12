@@ -3,6 +3,7 @@ extension _MdHomeTopBar<T extends StatefulWidget> on MdHomeShell<T> {
       String title, Peer? peer, {String? toolAvatar}) {
     return {
       'locale': MdI18n.current.name,
+      if (MdUiStyle.instance.selected != null) 'uiStyle': MdUiStyle.instance.selected,
       if (peer != null) 'copyPeerId': formatID(peer.id),
       'title': title,
       if (isMacOS)

@@ -1,5 +1,10 @@
 // Simplified Chinese source -> Traditional Chinese (Taiwan), OpenCC s2twp + manual fixes.
 const Map<String, String> mdZhTW = {
+  '界面风格': '介面風格',
+  '经典版': '經典版',
+  '画廊版': '畫廊版',
+  '切换到经典版': '切換到經典版',
+  '切换到画廊版': '切換到畫廊版',
   '电源': '電源',
   '这台设备': '這台裝置',
   '远程桌面': '遠端桌面',

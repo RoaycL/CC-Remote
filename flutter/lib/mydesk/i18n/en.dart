@@ -1,5 +1,10 @@
 // Simplified Chinese source -> English.
 const Map<String, String> mdEn = {
+  '界面风格': 'Layout',
+  '经典版': 'Classic',
+  '画廊版': 'Gallery',
+  '切换到经典版': 'Switch to Classic',
+  '切换到画廊版': 'Switch to Gallery',
   'Key': 'Key',
   ' ({0}s)': ' ({0}s)',
   '{0} ms': '{0} ms',

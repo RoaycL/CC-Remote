@@ -22,6 +22,7 @@ import '../devices/device_actions.dart' show mdPeerOnline;
 import '../devices/device_groups.dart' show isThisDevice;
 import '../i18n/i18n.dart';
 import '../native/md_native.dart';
+import '../native/md_ui_style.dart';
 import '../native/md_shell.dart';
 import '../remote/auto_unlock.dart'
     show mdAutoUnlockEnabled, mdAutoUnlockOption, mdSetAutoUnlockEnabled;
@@ -189,6 +190,7 @@ class MdNativeSettings {
   static String? _sent;
   static Map<String, _Handler> _handlers = const {};
   static List<Listenable> get _sources => [
+        MdUiStyle.instance,
     MdSettings.instance,
     MdServerSettings.instance,
     MdWakeAgent.instance,
@@ -333,7 +335,7 @@ class MdNativeSettings {
     } catch (_) {
       if (!_macLayout &&
           !(Platform.isWindows &&
-              const ['appearance', 'defaultQuality', 'defaultFps'].contains(id))) {
+              const ['appearance', 'uiStyle', 'defaultQuality', 'defaultFps'].contains(id))) {
         rethrow;
       }
       if (_pageIsCurrent(page)) showToast(tr('设置保存失败，请重试。'));
@@ -463,9 +465,18 @@ class MdNativeSettings {
     }
   }
 
+  static void _styleSelector(_Form form) {
+    final styles = MdUiStyle.instance;
+    final selected = styles.selected;
+    if (selected == null) return;
+    form.select<String>('uiStyle', tr('界面风格'), selected,
+        styles.options.toList(), styles.select);
+  }
+
   static void _macGeneral(_Form form) {
     final settings = MdSettings.instance;
     form.group(rows: () {
+      _styleSelector(form);
       form.select('appearance', tr('外观'), settings.theme, [
         (MdThemeMode.system, _macLabel('跟随系统', '跟隨系統', 'Follow System')),
         (MdThemeMode.light, tr('浅色')),
@@ -598,6 +609,7 @@ class MdNativeSettings {
     form.groups.insert(0, form.groups.removeLast());
     form.group(rows: () {
       final mode = MdThemeMode.values.byName(MyTheme.getThemeModePreference().name);
+      _styleSelector(form);
       form.select('appearance', tr('外观'), mode, [
         (MdThemeMode.system, _macLabel('跟随系统', '跟隨系統', 'Follow System')),
         (MdThemeMode.light, tr('浅色')),

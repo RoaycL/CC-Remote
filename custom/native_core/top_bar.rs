@@ -16,6 +16,7 @@ pub(super) struct Context {
     locale: Option<Locale>,
     copy_peer_id: Option<String>,
     bootstrap_tools: Option<Vec<Value>>,
+    ui_style: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -196,6 +197,15 @@ impl Context {
         }
         menu.push(update);
         menu.push(item(5, &labels.about, "info.circle"));
+        if let (Some(selected), Some(locale)) = (self.ui_style.as_deref(), self.locale) {
+            for style in super::ui_style::DESKTOP.iter().filter(|s| s.id != selected) {
+                menu.push(item(
+                    usize::from(style.action),
+                    &locale.translate(style.switch_label, &[]),
+                    "rectangle.3.group",
+                ));
+            }
+        }
         let mut menu_tool = json!({
             "id": "menu", "symbol": "line.3.horizontal", "tooltip": labels.menu, "menu": menu,
         });

@@ -2450,7 +2450,8 @@ void UpdateDeviceGalleryChrome(const MdJsonValue& state, bool hide_flutter) {
       if (id == "assist") assist_open = section.GetBool("open", true);
     }
   }
-  const bool show = hide_flutter && IsDeviceGalleryPage(kind) &&
+  const bool use_gallery = state.GetString("uiStyle", "gallery") == "gallery";
+  const bool show = use_gallery && hide_flutter && IsDeviceGalleryPage(kind) &&
                     (!full || incoming) && !state.Find("notice") &&
                     devices_open && assist_open;
   const auto* bar = state.Find("bar");

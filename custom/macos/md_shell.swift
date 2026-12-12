@@ -474,6 +474,7 @@ final class MdShellController: NSViewController {
             var pageState = fullPage ?? (enable ? nativePage : nil)
             if #available(macOS 11, *), Self.swiftUIPages,
                let kind = pageState?["kind"] as? String,
+               kind == "portForward" || (state["uiStyle"] as? String ?? "gallery") == "gallery",
                ((kind == "allDevices" || kind == "favorites") && pageState?["swiftUI"] != nil) ||
                (kind == "assist" && pageState?["device"] is [String: Any] &&
                 pageState?["partner"] is [String: Any] && pageState?["partnerOnly"] as? Bool != true) ||

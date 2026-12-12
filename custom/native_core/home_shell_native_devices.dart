@@ -139,7 +139,7 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
       MdHomeShell._nativeCoreOptIn == true && !gFFI.userModel.isLogin;
 
   _MdNativeDevicesContext? _liveNativeDevices(_MdNativeCoreContext? assist) =>
-      assist == null ? null : _MdNativeCoreDevices.inputs(assist.locale, shellNav, _open['devices']!);
+      assist == null ? null : _MdNativeCoreDevices.inputs(assist.locale, shellNav, _sectionOpen('devices'));
 
   bool _acceptNativeCoreDevicesEvent(
     Object? revision, {

@@ -23,6 +23,7 @@ import 'session_state.dart';
 import '../i18n/i18n.dart';
 import '../theme.dart';
 import '../native/md_native.dart';
+import '../native/md_remote_panels.dart' show MdRemotePanelPresenter;
 
 part 'windows_control_center.dart';
 

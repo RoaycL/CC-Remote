@@ -19,6 +19,8 @@ import 'home.dart';
 import 'i18n/i18n.dart';
 import 'native/md_coalesced_callback.dart';
 import 'native/md_native.dart';
+import 'native/md_ui_style.dart';
+import 'package:flutter_hbb/common.dart' as ui_feedback show showToast;
 import 'native/md_shell.dart';
 import 'pages/all_devices_page.dart'
     show
@@ -120,9 +122,19 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   static int _lastNativeCoreRevision = 0;
   int _nativeCoreRevision = 0;
   _MdNativeCoreContext? _nativeCoreContext;
+  // A hidden sidebar cannot be expanded. Keep its remembered state for
+  // Classic, but allow Gallery navigation in both the view and Rust guards.
+  bool _sectionOpen(String id) =>
+      (MdUiStyle.instance.selected == 'gallery' &&
+          const {MdNav.allDevices, MdNav.assist, MdNav.favorites, MdNav.portForward}
+              .contains(shellNav.nav) &&
+          !MdServiceReload.instance.show) ||
+      _open[id]!;
+
   final _open = {'devices': true, 'assist': true};
   final _subs = <StreamSubscription<dynamic>>[];
   late final List<Listenable> _sources = [
+    MdUiStyle.instance,
     MdDevices.instance,
     MdIncomingState.instance,
     MdAppLock.instance,
@@ -195,6 +207,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
           _nativeCoreOptIn = false;
         }
       }
+      if (isWindows || MdShell.swiftUIPages) MdUiStyle.instance.load();
       MdShell.onEvent = _onEvent;
       for (final source in _sources) {
         source.addListener(shellChanged);
@@ -294,7 +307,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         MdNav.favorites => 'favorites',
         _ => 'other',
       },
-      open: _open['assist']!,
+      open: _sectionOpen('assist'),
     );
   }
 
@@ -327,6 +340,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     final routes = MdShellRouteObserver.instance;
     final deviceMenu = _windowsDeviceMenu.report(
       active: isWindows &&
+          MdUiStyle.instance.selected != 'classic' &&
           shellOn &&
           native &&
           shellNav.nav == MdNav.allDevices &&
@@ -367,7 +381,8 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     final current = mdHomePage(shellNav);
     final peer = current.peer;
     final swiftUIGrid =
-        native && current.page == MdNav.allDevices && MdShell.swiftUIPages;
+        native && current.page == MdNav.allDevices && MdShell.swiftUIPages &&
+        MdUiStyle.instance.selected != 'classic';
     _deviceGridScope = swiftUIGrid ? _liveDeviceGridScope : null;
     final barPeer = isWindows && !native ? null : peer;
     _peerItems = barPeer == null ? const [] : mdPeerMenuItems(barPeer);
@@ -413,6 +428,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
           'later': tr('稍后'),
           'busy': reload.busy,
         },
+      if (MdUiStyle.instance.selected != null) 'uiStyle': MdUiStyle.instance.selected,
       'sections': _sections(),
       // UU Windows pins 设置 at the bottom of the sidebar (Mac: ≡ menu).
       if (isWindows)
@@ -489,7 +505,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         'title': tr('我的设备'),
         'symbol': 'macbook.and.iphone',
         'fallback': 'desktopcomputer',
-        'open': _open['devices']!,
+        'open': _sectionOpen('devices'),
         'items': [
           for (final p in MdDevices.instance.sidebar.take(_maxSidebarDevices))
             {
@@ -516,7 +532,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         'id': 'assist',
         'title': tr('远程协助'),
         'symbol': 'person.2',
-        'open': _open['assist']!,
+        'open': _sectionOpen('assist'),
         'items': [
           {
             'id': 'assist',
@@ -581,7 +597,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         'symbol': 'line.3.horizontal',
         'tooltip': tr('菜单'),
         if (mdUpdatePending) 'badge': true,
-        'menu': mdSettingsMenuNative(),
+        'menu': [...mdSettingsMenuNative(), ...MdUiStyle.instance.menu],
       },
     ];
   }
@@ -651,6 +667,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         bool current() =>
             mounted &&
             shellOn &&
+            _deviceGridScope != null &&
             shellNav.nav == MdNav.allDevices &&
             shellNativePage(shellNav) &&
             !shellFullWindow &&
@@ -748,7 +765,21 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         if (value == 1) shellGo(const MdNavState(MdNav.account));
         if (value == 2) await mdConfirmLogOut(context);
       case 'menu':
-        if (value != null) mdSettingsMenuRun(context, value, shellOpenSettings);
+        if (value == null) return;
+        final style = MdUiStyle.instance.target(value);
+        if (style == null) {
+          mdSettingsMenuRun(context, value, shellOpenSettings);
+          return;
+        }
+        if (shellFullWindow || MdLockNative.showing ||
+            MdShellRouteObserver.instance.blocked || !shellOn) {
+          return;
+        }
+        try {
+          await MdUiStyle.instance.select(style);
+        } catch (_) {
+          if (mounted) ui_feedback.showToast(tr('设置保存失败，请重试。'));
+        }
     }
   }
 }
