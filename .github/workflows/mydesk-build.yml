@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       preview_build:
-        description: 'Windows preview build number for native-core-preview-82'
+        description: 'Explicit Windows preview build number'
         type: number
   push:
     tags:
@@ -526,7 +526,14 @@ jobs:
         if: ${{ !env.PREVIEW_82_SOURCE && !(inputs.preview && inputs.preview_all) }}
         env:
           GH_TOKEN: ${{ inputs.preview && github.token || '' }}
-        run: python3 custom/release.py version ${{ inputs.preview && '--preview' || '' }} >> "$GITHUB_ENV"
+          PREVIEW: ${{ inputs.preview }}
+          PREVIEW_BUILD: ${{ inputs.preview_build }}
+        run: |
+          if [[ "$PREVIEW" == 'true' && -n "$PREVIEW_BUILD" ]]; then
+            python3 custom/release.py version --preview --preview-build "$PREVIEW_BUILD" >> "$GITHUB_ENV"
+          else
+            python3 custom/release.py version ${{ inputs.preview && '--preview' || '' }} >> "$GITHUB_ENV"
+          fi
 
       - name: Set the Windows preview 82 version
         if: ${{ env.PREVIEW_82_SOURCE }}
