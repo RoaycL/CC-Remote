@@ -572,7 +572,7 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
 
       - name: Install Flutter
-        if: ${{ !env.PREVIEW_82_SOURCE && !(inputs.preview && inputs.preview_all) }}
+        if: ${{ !env.PREVIEW_82_SOURCE && !(inputs.preview && inputs.preview_all) && !(inputs.preview && inputs.preview_build) }}
         uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
         with:
           channel: stable
@@ -580,7 +580,7 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
 
       - name: Install the verified Windows Flutter SDK for preview
-        if: ${{ env.PREVIEW_82_SOURCE || (inputs.preview && inputs.preview_all) }}
+        if: ${{ env.PREVIEW_82_SOURCE || (inputs.preview && (inputs.preview_all || inputs.preview_build)) }}
         shell: pwsh
         run: |
           $expected = switch ($env:FLUTTER_VERSION) {
