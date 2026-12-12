@@ -4394,6 +4394,15 @@ def patch_updater(overlay):
     overlay.literal(macos, "reload installed launchd service after CC Remote upgrade",
                     "    if is_installed_daemon && !is_service_stopped {",
                     "    if is_installed_daemon && (cc_confirmed.is_some() || !is_service_stopped) {")
+    # install_cc_update owns the GUI restart after cleanup on both install paths.
+    overlay.literal(macos, "defer standalone relaunch to the CC update caller",
+                    "        if crate::common::is_server_running() {",
+                    "        if cc_confirmed.is_none() && crate::common::is_server_running() {")
+    open_updated = '    match Command::new("open")\n        .arg("-n")'
+    overlay.literal(macos, "skip legacy relaunch for CC in-app updates", open_updated,
+                    "    if cc_confirmed.is_some() {\n"
+                    "        return Ok(());\n"
+                    "    }\n" + open_updated)
     overlay.literal(macos, "late session guard for launchd upgrade",
                     "fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) -> ResultType<()> {",
                     "fn update_daemon_agent(\n"

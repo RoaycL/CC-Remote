@@ -363,7 +363,7 @@ const OPEN_AFTER_EXIT: &str = r#"while IFS= read -r ignored; do :; done; exec "$
 pub(crate) fn finish_gui_update() -> ResultType<()> {
     // The helper sees EOF only when this GUI releases its pipe at exit.
     let _relauncher = Command::new("/bin/sh")
-        .args(["-c", OPEN_AFTER_EXIT, "cc-update", "/usr/bin/open", "-n"])
+        .args(["-c", OPEN_AFTER_EXIT, "cc-update", "/usr/bin/open"])
         .arg(installed())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

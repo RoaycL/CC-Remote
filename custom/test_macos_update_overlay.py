@@ -96,6 +96,13 @@ class MacosUpdateOverlayTests(unittest.TestCase):
             with self.subTest(entry=entry):
                 body = macos.split(entry, 1)[1].split("\n}", 1)[0]
                 self.assertLess(body.index(f"silent_update::{silent}("), body.index(fallback))
+        gui = macos.split("pub(crate) fn install_cc_update(", 1)[1].split("\n}", 1)[0]
+        self.assertEqual(gui.count("silent_update::finish_gui_update()"), 1)
+        self.assertNotIn("open_updated_app(", gui)
+        fallback = macos.split("fn update_me_from_source_with_policy(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("if cc_confirmed.is_none() && crate::common::is_server_running()", fallback)
+        self.assertLess(fallback.index("if cc_confirmed.is_some() {\n        return Ok(());"),
+                        fallback.index('match Command::new("open")'))
         model = overlay.read("flutter/lib/mydesk/updater/update_model.dart").decode()
         self.assertIn("_silentInstall = result['silent'] == true;", model)
         installer = overlay.read("src/platform/privileges_scripts/install.scpt").decode()
