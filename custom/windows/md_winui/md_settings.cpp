@@ -83,6 +83,7 @@ struct SettingsState {
   MUXC::StackPanel tabs_host{nullptr};
   MUXC::ScrollViewer scroll{nullptr};
   MUXC::StackPanel groups_host{nullptr};
+  winrt::weak_ref<MUXC::Button> proxy_button;
 
   std::string active_tab;
   std::string last_title;
@@ -495,6 +496,11 @@ MUXC::Button MakeActionButton(const MdJsonValue& spec, bool locked, bool link = 
   btn.CornerRadius(UniformRadius(13.0));
   btn.VerticalAlignment(MUX::VerticalAlignment::Center);
   btn.IsEnabled(enabled);
+  if (id == "proxy" ||
+      (id.rfind("nativeNetwork:", 0) == 0 &&
+       id.compare(id.rfind(':') + 1, std::string::npos, "proxy") == 0)) {
+    g_settings.proxy_button = winrt::make_weak(btn);
+  }
 
   if (!symbol.empty()) {
     btn.Width(28.0);
@@ -1663,6 +1669,7 @@ void RebuildForm(const MdJsonValue& state, bool reset_scroll) {
     }
   }
 
+  g_settings.proxy_button = {};
   g_settings.groups_host.Children().Clear();
 
   const MdJsonValue* lock = state.Find("lock");
@@ -1767,6 +1774,7 @@ MUXC::Grid BuildFallbackSettingsRoot() {
 void ReleaseXamlSource() {
   BuildingScope scope;
   g_settings.focus_revoker.revoke();
+  g_settings.proxy_button = {};
 
   for (auto& kv : g_settings.fields) {
     if (kv.second.text_box) {
@@ -2180,6 +2188,21 @@ MUX::XamlRoot GetSettingsXamlRoot() {
     return g_settings.root.XamlRoot();
   } catch (...) {
     return nullptr;
+  }
+}
+
+void FocusSettingsProxyButton() {
+  if (!IsSettingsWindowOpen() || GetActiveWindow() != g_settings.hwnd ||
+      g_settings.active_tab != "network") {
+    return;
+  }
+  try {
+    if (auto button = g_settings.proxy_button.get();
+        button && button.XamlRoot() && button.IsEnabled()) {
+      button.Focus(MUX::FocusState::Programmatic);
+    }
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("FocusSettingsProxyButton failed", e.code());
   }
 }
 

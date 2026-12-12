@@ -23,7 +23,6 @@ import 'session_state.dart';
 import '../i18n/i18n.dart';
 import '../theme.dart';
 import '../native/md_native.dart';
-import '../native/md_remote_panels.dart';
 
 part 'windows_control_center.dart';
 
@@ -681,7 +680,6 @@ Future<void> showMdRemoteControlMenu(
   MyDeskSessionState session, {
   required Future<int?> Function(List<Map<String, Object?>>) present,
   required bool Function() current,
-  MdRemotePanelPresenter? panel,
   Future<void> Function(VoidCallback)? confirmLock,
   Future<void> Function(VoidCallback)? customQuality,
 }) async {
@@ -700,39 +698,16 @@ Future<void> showMdRemoteControlMenu(
       .load();
   if (!current()) return;
   final actions = <VoidCallback>[];
-  _Sub? selectedPanel;
-  final chosen = await present(_native([
-    for (final node in nodes)
-      if (panel != null && node is _Sub)
-        _item(
-          node.label,
-          icon: node.icon,
-          onPressed: () => selectedPanel = node,
-        )
-      else
-        node,
-  ], actions));
+  final chosen = await present(_native(nodes, actions));
   if (!current() || chosen == null || chosen < 0 || chosen >= actions.length) {
     return;
   }
   actions[chosen]();
-  final section = selectedPanel;
-  if (section != null && panel != null) {
-    final actions = <VoidCallback>[];
-    final item = await panel({
-      'title': section.label,
-      'items': _native(section.children, actions),
-    });
-    if (current() && item != null && item >= 0 && item < actions.length) {
-      actions[item]();
-    }
-  }
   await followup;
 }
 
-/// UU Mac title bar 控制中心 (fixed_floating_ball_image_normal): the same
-/// NSMenu as the floating ball, with 进入全屏幕 and 退出远控 after the session
-/// items. Before the first frame only those two are offered.
+/// The native title bar shares the floating ball menu. Windows also folds
+/// the former display picker and session shortcuts into this menu.
 Future<void> showMdTitleBarControlCenter(
   BuildContext context,
   FFI? ffi,
@@ -740,12 +715,25 @@ Future<void> showMdTitleBarControlCenter(
   required Future<int?> Function(List<Map<String, Object?>>) present,
   required bool Function() current,
   required FutureOr<void> Function() onExit,
+  List<(String, FutureOr<void> Function()?, bool)> screens = const [],
+  List<(String, FutureOr<void> Function()?, bool)> extra = const [],
+  Future<void> Function(VoidCallback)? customQuality,
   Future<void> Function(VoidCallback)? confirmLock,
 }) async {
   Future<void>? followup;
   final ready = ffi != null && !ffi.closed && !ffi.ffiModel.waitForFirstImage.value;
+  List<_Node> entries(List<(String, FutureOr<void> Function()?, bool)> rows) => [
+        for (final (label, run, checked) in rows)
+          _item(label, checked: checked ? true : null,
+              onPressed: run == null ? null : () => followup = Future.sync(run)),
+      ];
   final nodes = ready
       ? await _SessionMenu(context, ffi, session,
+              screens: entries(screens),
+              extra: entries(extra),
+              customQuality: customQuality == null
+                  ? null
+                  : (action) => () => followup = customQuality(action),
               confirmLock: confirmLock == null
                   ? null
                   : (action) => () => followup = confirmLock(action))
@@ -756,7 +744,8 @@ Future<void> showMdTitleBarControlCenter(
   final actions = <VoidCallback>[];
   final chosen = await present(_native([
     ...nodes,
-    if (nodes.isNotEmpty) _sep,
+    if (!ready) ...entries(extra),
+    if (nodes.isNotEmpty || extra.isNotEmpty) _sep,
     _item(
       fullscreen ? tr('退出全屏幕') : tr('进入全屏幕'),
       icon: fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
@@ -792,7 +781,13 @@ _Item _radio(String label, TRadioMenu<String> menu) => _item(
 
 class _SessionMenu {
   _SessionMenu(this.context, this.ffi, this.session,
-      {this.confirmLock, this.customQuality});
+      {this.confirmLock,
+      this.customQuality,
+      this.screens = const [],
+      this.extra = const []});
+
+  final List<_Node> screens;
+  final List<_Node> extra;
 
   final BuildContext context;
   final FFI ffi;
@@ -923,6 +918,7 @@ class _SessionMenu {
         Icons.monitor_outlined,
         // UU: resolutions live inside the display submenu, then zoom.
         [
+          if (screens.isNotEmpty) ...[...screens, _sep],
           ...resolutions,
           if (resolutions.isNotEmpty) _sep,
           _submenu(tr('缩放'), Icons.zoom_in, _scale(views, window, scale)),
@@ -975,6 +971,7 @@ class _SessionMenu {
         ),
       ]),
       _submenu(tr('更多'), Icons.more_horiz, [
+        if (extra.isNotEmpty) ...[...extra, _sep],
         if (network != null) network,
         _item(
           tr('全屏状态隐藏悬浮球'),

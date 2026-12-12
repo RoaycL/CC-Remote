@@ -201,7 +201,7 @@ struct WinuiState {
   MdJsonValue last_settings;
   struct SidebarRow {
     MdJsonValue data;
-    MUX::UIElement element{nullptr};
+    MUXC::Button element{nullptr};
   };
   std::unordered_map<std::string, SidebarRow> sidebar_rows;
   std::string last_topbar_sig;
@@ -1483,7 +1483,7 @@ MUXC::Viewbox MakeSidebarPathIcon(std::wstring_view data, WUI::Color color) {
   }
 }
 
-MUX::UIElement BuildSectionHeaderRow(const MdJsonValue& section, bool first) {
+MUXC::Button BuildSectionHeaderRow(const MdJsonValue& section, bool first) {
   std::string section_id = section.GetString("id");
   bool open = section.GetBool("open", true);
 
@@ -1495,7 +1495,7 @@ MUX::UIElement BuildSectionHeaderRow(const MdJsonValue& section, bool first) {
   btn.Padding(MUX::Thickness{0, 0, 0, 0});
   btn.Margin(MUX::Thickness{0, first ? 2.0 : 12.0, 0, 2.0});
   btn.CornerRadius(UniformRadius(4.0));
-  StyleFlatButton(btn, kColorTransparent, kColorHover, kColorPressed,
+  StyleFlatButton(btn, kColorTransparent, kColorTransparent, kColorPressed,
                   kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
 
   MUXC::Grid row;
@@ -1547,9 +1547,10 @@ MUX::UIElement BuildSectionHeaderRow(const MdJsonValue& section, bool first) {
   row.Children().Append(chev);
 
   btn.Content(row);
-  const auto revision = HasNativeCore() ? section.GetInt("nativeCoreRevision") : 0;
-  btn.Click([section_id, revision](winrt::Windows::Foundation::IInspectable const&,
-                                  MUX::RoutedEventArgs const&) {
+  btn.Click([section_id](winrt::Windows::Foundation::IInspectable const& sender,
+                         MUX::RoutedEventArgs const&) {
+    const auto revision = winrt::unbox_value_or<int64_t>(
+        sender.as<MUXC::Button>().Tag(), 0);
     if (revision) {
       SendNativeCoreAction(NativeCoreSurface::Devices, revision, section_id);
     } else {
@@ -1654,7 +1655,7 @@ MUX::FrameworkElement BuildControlledBadge(int64_t count,
   return badge;
 }
 
-MUX::UIElement BuildSidebarItemRow(const MdJsonValue& item) {
+MUXC::Button BuildSidebarItemRow(const MdJsonValue& item) {
   std::string item_id = item.GetString("id");
   std::string kind = item.GetString("kind", "device");
   bool selected = item.GetBool("selected", false);
@@ -1671,7 +1672,7 @@ MUX::UIElement BuildSidebarItemRow(const MdJsonValue& item) {
   btn.Margin(MUX::Thickness{0, 2, 0, 2});
   btn.CornerRadius(UniformRadius(4.0));
   StyleFlatButton(btn, selected ? kColorSelected : kColorTransparent,
-                  selected ? kColorSelected : kColorHover, kColorPressed,
+                  selected ? kColorSelected : kColorTransparent, kColorPressed,
                   kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
   SetTooltipIfNonEmpty(btn, item.GetString("tooltip"));
 
@@ -1696,16 +1697,15 @@ MUX::UIElement BuildSidebarItemRow(const MdJsonValue& item) {
   lead.Height(36.0);
   MUXC::Grid::SetColumn(lead, 0);
 
-  if (selected) {
-    MUXC::Border pill;
-    pill.Width(3.0);
-    pill.Height(16.0);
-    pill.CornerRadius(UniformRadius(1.5));
-    pill.Background(Brush(kColorAccent));
-    pill.HorizontalAlignment(MUX::HorizontalAlignment::Left);
-    pill.VerticalAlignment(MUX::VerticalAlignment::Center);
-    lead.Children().Append(pill);
-  }
+  MUXC::Border pill;
+  pill.Width(3.0);
+  pill.Height(16.0);
+  pill.CornerRadius(UniformRadius(1.5));
+  pill.Background(Brush(kColorAccent));
+  pill.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+  pill.VerticalAlignment(MUX::VerticalAlignment::Center);
+  pill.Visibility(selected ? MUX::Visibility::Visible : MUX::Visibility::Collapsed);
+  lead.Children().Append(pill);
   if (kind == "device" && online) {
     MUXS::Ellipse dot;
     dot.Width(6.0);
@@ -1742,12 +1742,13 @@ MUX::UIElement BuildSidebarItemRow(const MdJsonValue& item) {
   }
 
   btn.Content(row);
-  const auto revision = HasNativeCore() ? item.GetInt("nativeCoreRevision") : 0;
-  const auto surface = revision && kind == "tile" ? NativeCoreSurface::Assist
-                                                   : NativeCoreSurface::Devices;
-  btn.Click([item_id, revision, surface](
-                winrt::Windows::Foundation::IInspectable const&,
+  const auto surface = kind == "tile" ? NativeCoreSurface::Assist
+                                      : NativeCoreSurface::Devices;
+  btn.Click([item_id, surface](
+                winrt::Windows::Foundation::IInspectable const& sender,
                 MUX::RoutedEventArgs const&) {
+    const auto revision = winrt::unbox_value_or<int64_t>(
+        sender.as<MUXC::Button>().Tag(), 0);
     if (revision) {
       SendNativeCoreAction(surface, revision, item_id);
     } else {
@@ -1755,6 +1756,20 @@ MUX::UIElement BuildSidebarItemRow(const MdJsonValue& item) {
     }
   });
   return btn;
+}
+
+void UpdateSidebarItemSelection(MUXC::Button const& btn, bool selected) {
+  auto normal = btn.Background().as<MUXMedia::SolidColorBrush>();
+  const auto color = selected ? kColorSelected : kColorTransparent;
+  if (normal.Color() == color) return;
+
+  normal.Color(color);
+  btn.Resources().Lookup(winrt::box_value(L"ButtonBackgroundPointerOver"))
+      .as<MUXMedia::SolidColorBrush>().Color(color);
+  auto row = btn.Content().as<MUXC::Grid>();
+  auto lead = row.Children().GetAt(0).as<MUXC::Grid>();
+  lead.Children().GetAt(0).Visibility(
+      selected ? MUX::Visibility::Visible : MUX::Visibility::Collapsed);
 }
 
 // UU Windows: 设置 is pinned under the device list, below a full-width
@@ -1781,7 +1796,7 @@ MUX::UIElement BuildSettingsButton(const MdJsonValue& settings) {
   btn.Margin(MUX::Thickness{3, 10, 6, 8});
   btn.CornerRadius(UniformRadius(4.0));
   StyleFlatButton(btn, selected ? kColorSelected : kColorTransparent,
-                  selected ? kColorSelected : kColorHover, kColorPressed,
+                  selected ? kColorSelected : kColorTransparent, kColorPressed,
                   kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
 
   MUXC::StackPanel row;
@@ -1878,15 +1893,24 @@ void UpdateSidebar(const MdJsonValue& state) {
   auto children = g_state.sections_host.Children();
   decltype(g_state.sidebar_rows) next;
   uint32_t index = 0;
-  auto add = [&](std::string key, MdJsonValue const& data, auto build) {
+  auto add = [&](std::string key, MdJsonValue data, auto build, bool item = false) {
+    const auto revision = HasNativeCore() ? data.GetInt("nativeCoreRevision") : 0;
+    const bool selected = item && data.GetBool("selected");
+    // Keep the button's pointer and focus state across action and selection updates.
+    data.object_val.erase("nativeCoreRevision");
+    if (item) data.object_val.erase("selected");
     auto old = g_state.sidebar_rows.find(key);
-    MUX::UIElement element{nullptr};
+    MUXC::Button element{nullptr};
     const bool reuse = old != g_state.sidebar_rows.end() &&
                        old->second.data == data && next.find(key) == next.end();
     if (reuse) {
       element = old->second.element;
+      if (item) UpdateSidebarItemSelection(element, selected);
     } else {
       element = build();
+    }
+    if (revision != winrt::unbox_value_or<int64_t>(element.Tag(), 0)) {
+      element.Tag(revision ? winrt::box_value(revision) : nullptr);
     }
     if (index >= children.Size() || children.GetAt(index) != element) {
       uint32_t old_index = 0;
@@ -1900,7 +1924,8 @@ void UpdateSidebar(const MdJsonValue& state) {
         children.InsertAt(index, element);
       }
     }
-    next.insert_or_assign(std::move(key), WinuiState::SidebarRow{data, element});
+    next.insert_or_assign(std::move(key),
+                          WinuiState::SidebarRow{std::move(data), element});
     ++index;
   };
 
@@ -1913,7 +1938,7 @@ void UpdateSidebar(const MdJsonValue& state) {
     for (const auto& field : sec.object_val) {
       if (field.first != "items") header.object_val.insert(field);
     }
-    add((first ? "first:" : "header:") + key, header,
+    add((first ? "first:" : "header:") + key, std::move(header),
         [&]() { return BuildSectionHeaderRow(sec, first); });
     first = false;
     const auto* items = sec.Find("items");
@@ -1921,7 +1946,7 @@ void UpdateSidebar(const MdJsonValue& state) {
     for (const auto& item : items->array_val) {
       if (!item.IsObject()) continue;
       add("row:" + key + ":" + item.GetString("id"), item,
-          [&]() { return BuildSidebarItemRow(item); });
+          [&]() { return BuildSidebarItemRow(item); }, true);
     }
   }
   while (children.Size() > index) children.RemoveAtEnd();

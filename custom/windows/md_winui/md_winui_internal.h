@@ -229,6 +229,7 @@ bool CloseSettingsWindow(bool emit_closed);
 bool IsSettingsWindowOpen();
 HWND GetSettingsHwnd();
 MUX::XamlRoot GetSettingsXamlRoot();
+void FocusSettingsProxyButton();
 void OnMainShellBlockingChanged(bool shell_on, bool blocked);
 void ShutdownSettingsWindow();
 

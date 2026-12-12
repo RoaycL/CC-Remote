@@ -6508,9 +6508,6 @@ def patch_native_core_network(overlay):
     overlay.literal(native, "select the Rust Network form or use the existing producer", anchor,
                     "      case MdSettingsTab.network:\n"
                     "        if (!_applyNativeNetwork(form)) _network(form);")
-    anchor = "import '../widgets/md_dialog.dart' show showMdTextInput;"
-    overlay.literal(model, "use the same form presentation for SOCKS", anchor,
-                    "import '../native/md_sheet.dart' show MdSheet, mdSheetField;\n" + anchor)
     overlay.literal(model, "refresh the proxy summary without loading credentials",
                     "final (rawLanguages, socks, passwordSet) = await (\n"
                     "      bind.mainGetLangs(),\n"
@@ -14597,14 +14594,62 @@ def patch_macos_remote_chrome(overlay):
       else
       Obx(() {
 """
-    # macOS hides the native bar in fullscreen (UU Mac), so no inset there.
-    overlay.literal(tabs, "keep the canvas inset under the native toolbar", anchor, """    return Column(children: [
+    prev_tabs3 = """    return Column(children: [
       if (stateGlobal.nativeRemoteChrome && tabType == DesktopTabType.remoteScreen)
         Obx(() => SizedBox(
             height: isWindows || stateGlobal.fullscreen.isTrue ? 0 : _kTabBarHeight))
       else
       Obx(() {
-""", previous=[prev_tabs, prev_tabs2])
+"""
+    # macOS hides the native bar in fullscreen (UU Mac), so no inset there.
+    overlay.literal(tabs, "keep the canvas inset under the native toolbar", anchor, """    return Column(children: [
+      if (stateGlobal.nativeRemoteChrome && tabType == DesktopTabType.remoteScreen)
+        isWindows
+            ? const SizedBox.shrink()
+            : Obx(() => SizedBox(
+                height: stateGlobal.fullscreen.isTrue ? 0 : _kTabBarHeight))
+      else
+      Obx(() {
+""", previous=[prev_tabs, prev_tabs2, prev_tabs3])
+
+    canvas_test = """import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/main.dart' show kWindowId;
+import 'package:flutter_hbb/models/state_model.dart' show stateGlobal;
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('native Windows chrome gives the remote page the full height',
+      (tester) async {
+    stateGlobal.nativeRemoteChrome = true;
+    kWindowId = 1;
+    const window = MethodChannel('mixin.one/flutter_multi_window');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(window, (_) async => false);
+    addTearDown(() {
+      stateGlobal.nativeRemoteChrome = false;
+      kWindowId = null;
+      messenger.setMockMethodCallHandler(window, null);
+    });
+    const canvas = ValueKey('remote-canvas');
+    await tester.pumpWidget(Directionality(
+      textDirection: TextDirection.ltr,
+      child: DesktopTab(
+        controller: DesktopTabController(tabType: DesktopTabType.remoteScreen),
+        pageViewBuilder: (_) => const SizedBox.expand(key: canvas),
+      ),
+    ));
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.getSize(find.byKey(canvas)).height,
+        tester.getSize(find.byType(DesktopTab)).height);
+    expect(tester.takeException(), isNull);
+  }, skip: !isWindows);
+}
+"""
+    overlay.asset("flutter/test/windows_native_remote_canvas_test.dart",
+                  canvas_test.encode("utf-8"))
+
     anchor = """  void onWindowFocus() {
     stateGlobal.isFocused.value = true;
   }

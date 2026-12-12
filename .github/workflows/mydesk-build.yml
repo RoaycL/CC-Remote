@@ -15,6 +15,9 @@ on:
         description: 'Preview: build all platforms'
         type: boolean
         default: false
+      preview_build:
+        description: 'Explicit Windows preview build number'
+        type: number
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+-b[0-9]+'
@@ -36,6 +39,7 @@ env:
   FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   APP_PATH: flutter/build/macos/Build/Products/Release/CC-Remote.app
+  PREVIEW_82_SOURCE: ${{ github.ref == 'refs/heads/native-core-preview-82' && inputs.preview && !inputs.preview_all && inputs.preview_build && '132be7d27eb46cfebc48bf618406df2d722d7eab' || '' }}
   # Built-in servers come from repository variables (Settings → Secrets and
   # variables → Actions → Variables) so forks can point builds at their own
   # deployment. Leave them unset to ship without built-in servers.
@@ -61,18 +65,28 @@ jobs:
       - name: Resolve the version for all preview builds
         id: version
         shell: bash
-        run: python3 custom/release.py version --preview --preview-build 118 | tee -a "$GITHUB_OUTPUT"
+        run: python3 custom/release.py version --preview --preview-build 119 | tee -a "$GITHUB_OUTPUT"
 
   macos-arm64:
     needs: preview-version
     if: ${{ !cancelled() && (!inputs.preview || (inputs.preview_all && needs.preview-version.result == 'success')) }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.preview && inputs.preview_all && 'macos-15' || 'macos-26' }}
     outputs:
       installer-stem: ${{ steps.dmg.outputs.stem }}
     defaults:
       run:
         shell: bash
     steps:
+      - name: Select Xcode 26 on the macOS preview runner
+        if: ${{ inputs.preview && inputs.preview_all }}
+        run: |
+          test "$(uname -m)" = arm64
+          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -413,6 +427,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          ref: ${{ env.PREVIEW_82_SOURCE }}
           persist-credentials: false
           submodules: recursive
 
@@ -488,6 +503,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          ref: ${{ env.PREVIEW_82_SOURCE }}
           submodules: recursive
           persist-credentials: false
 
@@ -507,10 +523,27 @@ jobs:
           fi
 
       - name: Set the release version
-        if: ${{ !(inputs.preview && inputs.preview_all) }}
+        if: ${{ !env.PREVIEW_82_SOURCE && !(inputs.preview && inputs.preview_all) }}
         env:
           GH_TOKEN: ${{ inputs.preview && github.token || '' }}
-        run: python3 custom/release.py version ${{ inputs.preview && '--preview' || '' }} >> "$GITHUB_ENV"
+          PREVIEW: ${{ inputs.preview }}
+          PREVIEW_BUILD: ${{ inputs.preview_build }}
+        run: |
+          if [[ "$PREVIEW" == 'true' && -n "$PREVIEW_BUILD" ]]; then
+            python3 custom/release.py version --preview --preview-build "$PREVIEW_BUILD" >> "$GITHUB_ENV"
+          else
+            python3 custom/release.py version ${{ inputs.preview && '--preview' || '' }} >> "$GITHUB_ENV"
+          fi
+
+      - name: Set the Windows preview 82 version
+        if: ${{ env.PREVIEW_82_SOURCE }}
+        env:
+          PREVIEW_BUILD: ${{ inputs.preview_build }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$PREVIEW_82_SOURCE"
+          version=$(python3 custom/release.py version --preview --preview-build "$PREVIEW_BUILD")
+          test "$version" = 'CC_REMOTE_VERSION=1.5.5+120'
+          printf '%s\n' "$version" >> "$GITHUB_ENV"
 
       - name: Set the all-platform preview version
         if: ${{ inputs.preview && inputs.preview_all }}
@@ -539,11 +572,36 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
 
       - name: Install Flutter
+        if: ${{ !env.PREVIEW_82_SOURCE && !(inputs.preview && inputs.preview_all) && !(inputs.preview && inputs.preview_build) }}
         uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
         with:
           channel: stable
           architecture: x64
           flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Install the verified Windows Flutter SDK for preview
+        if: ${{ env.PREVIEW_82_SOURCE || (inputs.preview && (inputs.preview_all || inputs.preview_build)) }}
+        shell: pwsh
+        run: |
+          $expected = switch ($env:FLUTTER_VERSION) {
+            '3.24.5' { 'b8a7485acd3c6fb23a76b7ac09f89e8d93d62fbff7147c6f5f8c5686d949eeac' }
+            default { throw 'No pinned SHA-256 for this Windows Flutter SDK' }
+          }
+          $name = "flutter_windows_$env:FLUTTER_VERSION-stable.zip"
+          $archive = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/$name" `
+            -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 3
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw "$name SHA-256 mismatch"
+          }
+          & (Join-Path $env:SystemRoot 'System32/tar.exe') -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK extraction failed' }
+          Remove-Item -LiteralPath $archive
+          $root = Join-Path $env:RUNNER_TEMP 'flutter'
+          $bin = Join-Path $root 'bin'
+          if (-not (Test-Path -LiteralPath (Join-Path $bin 'flutter.bat'))) { throw 'Flutter SDK is incomplete' }
+          "FLUTTER_ROOT=$root" >> $env:GITHUB_ENV
+          $bin >> $env:GITHUB_PATH
 
       - name: Install the upstream x64 Flutter engine
         shell: pwsh
@@ -801,6 +859,7 @@ jobs:
           echo "stem=$stem" >> "$GITHUB_OUTPUT"
 
       - name: Package the Windows setup EXE
+        if: ${{ !env.PREVIEW_82_SOURCE }}
         env:
           STEM: ${{ steps.package.outputs.stem }}
         run: |
@@ -825,6 +884,14 @@ jobs:
           cd "$artifact"
           digest=$(sha256sum --binary "$MYDESK_SETUP_FILENAME")
           printf '%s  %s\n' "${digest%% *}" "$MYDESK_SETUP_FILENAME" > "$MYDESK_SETUP_FILENAME.sha256"
+
+      - name: Write the Windows preview 82 MSI checksum
+        if: ${{ env.PREVIEW_82_SOURCE }}
+        env:
+          STEM: ${{ steps.package.outputs.stem }}
+        run: |
+          cd "$RUNNER_TEMP/mydesk-artifact"
+          sha256sum --binary "$STEM.msi" > "$STEM.msi.sha256"
 
       - name: Upload the Windows installers
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1034,6 +1101,7 @@ jobs:
   preview-release:
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.preview &&
+      !(github.ref == 'refs/heads/native-core-preview-82' && !inputs.preview_all && inputs.preview_build) &&
       needs.windows-x64.result == 'success' &&
       (!inputs.preview_all || (needs.macos-arm64.result == 'success' && needs.macos-arm64.outputs.installer-stem != '')) }}
     needs: [windows-x64, macos-arm64, linux-x64]

@@ -174,7 +174,15 @@
         case 'sync':
           await runServer(() => srv.sync(mayCommit: allowed));
         case 'proxy':
-          await dialog((c) => s.editNativeProxy(c, window, active));
+          if (Platform.isWindows) {
+            if (rendered()) await s.editNativeProxy(context, window, active);
+            break;
+          }
+          if (Platform.isMacOS) {
+            if (rendered()) await s.editNativeProxy(context, window, active);
+          } else {
+            await dialog((c) => s.editNativeProxy(c, window, active));
+          }
         case 'copyFingerprint':
           await mdCopyIpDirectFingerprint();
         case 'tailnetOn':
@@ -204,7 +212,10 @@
     } catch (_) {
       if (active()) showToast(tr('设置保存失败，请重试。'));
     } finally {
-      if (active()) await _send('settingsUpdate', nativeReadback: true);
+      if (active()) {
+        await _send('settingsUpdate',
+            nativeReadback: !(Platform.isWindows && id == 'proxy'));
+      }
     }
   }
 

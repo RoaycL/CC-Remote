@@ -2722,6 +2722,8 @@ bool CreateAndShowSheetDialog(SheetTarget target,
     }
 
     op.Completed([target, gen, alive, dq,
+                  restore_proxy_focus = target == SheetTarget::Settings &&
+                      state.GetBool("restoreSettingsProxyFocus"),
                   report_failure = !state.GetBool("replaceExisting", true)](
                      winrt::Windows::Foundation::IAsyncOperation<
                          MUXC::ContentDialogResult> const&,
@@ -2731,7 +2733,7 @@ bool CreateAndShowSheetDialog(SheetTarget target,
       }
       const bool failed = report_failure &&
                           status == winrt::Windows::Foundation::AsyncStatus::Error;
-      dq.TryEnqueue([target, gen, alive, failed]() {
+      dq.TryEnqueue([target, gen, alive, failed, restore_proxy_focus]() {
         if (!alive->load()) {
           return;
         }
@@ -2747,6 +2749,9 @@ bool CreateAndShowSheetDialog(SheetTarget target,
         s.token.clear();
         ClearSheetControls(s);
 
+        if (restore_proxy_focus && !failed && !s.has_pending) {
+          FocusSettingsProxyButton();
+        }
         if (should_notify) {
           EmitSheetEvent(closed_token, failed ? "_failed" : "_closed");
         }
