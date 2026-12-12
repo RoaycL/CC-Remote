@@ -42,9 +42,17 @@ Future<void> showMdCheckUpdate(BuildContext context) async {
   }
   // UU macOS: the check runs quietly; 「已是最新版本」 is a small alert
   // (HomeUpdate.Manual.Latest) and a new version opens the update dialog.
-  if (Platform.isMacOS && mdNativeAlertsAvailable && !mdUpdatePending) {
+  if ((Platform.isMacOS || Platform.isWindows) &&
+      mdNativeAlertsAvailable &&
+      !mdUpdatePending &&
+      m.phase != MdUpdatePhase.installing) {
     if (_dialogOpen) return;
-    await m.check();
+    _dialogOpen = true;
+    try {
+      await m.check();
+    } finally {
+      _dialogOpen = false;
+    }
     if (!context.mounted) return;
     if (m.phase == MdUpdatePhase.upToDate) {
       await mdNativeAlert(
@@ -176,6 +184,9 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
     case MdUpdatePhase.installing:
       final ready =
           m.phase == MdUpdatePhase.ready || m.phase == MdUpdatePhase.installing;
+      if (Platform.isMacOS || Platform.isWindows) {
+        return _uuState(m, ready, version, button);
+      }
       final total = m.totalBytes;
       final done = m.downloadedBytes;
       final pct = m.progress;
@@ -192,7 +203,6 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
           ].join('  '),
         if (m.phase == MdUpdatePhase.installing) tr('正在安装更新，完成后会自动重启…'),
       ].join('\n');
-      if (Platform.isMacOS) return _uuState(m, ready, version, button);
       final String? warning = m.phase == MdUpdatePhase.ready
           ? [
               if (m.error != null) m.error!,
@@ -388,17 +398,15 @@ class MdUpdateDot extends StatelessWidget {
 // from pale blue to lavender, rocket + title at the top left, release notes in
 // a grey panel, then a divider and small grey buttons at the bottom right.
 
-// UU 4.50 updater windows: macOS 640×480 (1280×960 @2x background),
-// Windows 682×522 (login_bk_img_upgrade).
-final double _kDialogWidth = Platform.isMacOS ? 640.0 : 682.0;
-final double _kDialogHeight = Platform.isMacOS ? 480.0 : 522.0;
+final double _kDialogWidth = _win ? 682.0 : 640.0;
+final double _kDialogHeight = _win ? 522.0 : 480.0;
 const _kSide = 40.0;
 const _kText = MdColors.textPrimary;
 const _kNote = Color(0xFF4E5969);
 
-/// Windows/Linux follow UU's Windows dialog: square-ish card with a border,
+/// Other platforms retain the legacy dialog: square-ish card with a border,
 /// big centred buttons and a one-step 「下载并重启更新」.
-final bool _win = !Platform.isMacOS;
+final bool _win = !Platform.isMacOS && !Platform.isWindows;
 
 class _UpdateDialog extends StatelessWidget {
   const _UpdateDialog();
@@ -493,9 +501,10 @@ class _UpdateDialog extends StatelessWidget {
       case MdUpdatePhase.installing:
         // Both platforms: once 立即更新 is pressed the dialog becomes the
         // updater view (progress bar, then install and restart).
-        if (!_win &&
-            m.phase != MdUpdatePhase.downloading &&
-            m.phase != MdUpdatePhase.installing) {
+        if (Platform.isWindows ||
+            (!_win &&
+                m.phase != MdUpdatePhase.downloading &&
+                m.phase != MdUpdatePhase.installing)) {
           return _NewVersion(m: m, onClose: close);
         }
         return m.phase == MdUpdatePhase.downloading ||
@@ -767,7 +776,9 @@ class _NewVersion extends StatelessWidget {
           _Btn(label: tr('稍后再说'), onTap: onClose),
           _Btn(
               label: tr('立即更新'),
-              onTap: () => unawaited(_downloadAndInstall(m))),
+              onTap: () => unawaited(Platform.isWindows
+                  ? m.download()
+                  : _downloadAndInstall(m))),
         ];
       case MdUpdatePhase.downloading:
         return [

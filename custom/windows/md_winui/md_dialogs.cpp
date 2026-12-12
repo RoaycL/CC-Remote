@@ -1488,6 +1488,151 @@ MUX::UIElement BuildSheetGroup(SheetTarget target, const MdJsonValue& group) {
   return wrapper;
 }
 
+// The Mac and Windows sheets consume the same update payload. Keep the
+// notes viewer alive while only the download counters change.
+MUXC::Grid UpdateSheetButtons(SheetSlot& slot, const MdJsonValue& update,
+                              double width, double height) {
+  auto page = slot.dialog.Content().try_as<MUXC::Grid>();
+  if (!page || page == slot.container) {
+    page = MUX::Markup::XamlReader::Load(LR"XAML(
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Margin="-24" Background="White">
+  <Grid.RowDefinitions>
+    <RowDefinition Height="164"/><RowDefinition Height="*"/>
+    <RowDefinition Height="Auto"/><RowDefinition Height="64"/>
+  </Grid.RowDefinitions>
+  <Grid>
+    <Grid.Background>
+      <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="#DDEFFF" Offset="0"/><GradientStop Color="#EEF3FF" Offset="0.5"/>
+        <GradientStop Color="#EEE6FF" Offset="1"/>
+      </LinearGradientBrush>
+    </Grid.Background>
+    <Border>
+      <Border.Background>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+          <GradientStop Color="#00FFFFFF" Offset="0"/><GradientStop Color="White" Offset="1"/>
+        </LinearGradientBrush>
+      </Border.Background>
+    </Border>
+    <Canvas Width="80" Height="100" Margin="48,44,0,0" HorizontalAlignment="Left" VerticalAlignment="Top">
+      <Ellipse Canvas.Left="31" Canvas.Top="63" Width="18" Height="34">
+        <Ellipse.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+          <GradientStop Color="#CC8FC3FF" Offset="0"/><GradientStop Color="#008FC3FF" Offset="1"/>
+        </LinearGradientBrush></Ellipse.Fill>
+      </Ellipse>
+      <Path Fill="#3A7BFC" Data="M32,42 Q18,52 20,70 L31,62 Z M48,42 Q62,52 60,70 L49,62 Z"/>
+      <Path Data="M40,4 C57,16 55,48 50,66 L30,66 C25,48 23,16 40,4 Z">
+        <Path.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+          <GradientStop Color="#7DB8FF" Offset="0"/><GradientStop Color="#3B86F7" Offset="0.45"/>
+          <GradientStop Color="#2367E6" Offset="1"/>
+        </LinearGradientBrush></Path.Fill>
+      </Path>
+      <Rectangle Canvas.Left="38.4" Canvas.Top="56" Width="3.2" Height="16" RadiusX="1.6" RadiusY="2" Fill="#1F5FD6"/>
+      <Ellipse Canvas.Left="33.4" Canvas.Top="23.4" Width="13.2" Height="13.2" Fill="White"/>
+      <Ellipse Canvas.Left="36" Canvas.Top="26" Width="8" Height="8" Fill="#3A7BFC"/>
+      <Ellipse Canvas.Left="37.6" Canvas.Top="27.6" Width="2.4" Height="2.4" Fill="#B3FFFFFF"/>
+      <Path Fill="#9CC7FF" Data="M15,32 L16,35 19,36 16,37 15,40 14,37 11,36 14,35 Z M65,24 L66,26 68,27 66,28 65,30 64,28 62,27 64,26 Z"/>
+    </Canvas>
+    <StackPanel Margin="138,24,40,0" VerticalAlignment="Center" Spacing="7">
+      <TextBlock x:Name="Heading" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="Subtitle" FontSize="13.5" Foreground="#4E5969" MaxLines="2" TextWrapping="Wrap"/>
+    </StackPanel>
+  </Grid>
+  <Border Grid.Row="1" Margin="40,0" Background="#1AC1CEE8" CornerRadius="8">
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <StackPanel x:Name="Notes" Margin="18,14"/>
+    </ScrollViewer>
+  </Border>
+  <StackPanel Grid.Row="2" Margin="40,0,40,36">
+    <Grid x:Name="Download" Height="30" Padding="0,12,0,0" ColumnSpacing="12">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <ProgressBar x:Name="Bar" Maximum="1" VerticalAlignment="Center"/>
+      <TextBlock x:Name="Amount" Grid.Column="1" FontSize="12" Foreground="#4E5969"/>
+    </Grid>
+  </StackPanel>
+  <Grid Grid.Row="3" BorderBrush="#EDEEF0" BorderThickness="0,1,0,0" Padding="24,0">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <Grid Margin="0,0,8,0" VerticalAlignment="Center">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <ProgressRing x:Name="Spinner" Width="14" Height="14" Margin="0,0,8,0"/>
+      <TextBlock x:Name="Note" Grid.Column="1" FontSize="12" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"/>
+    </Grid>
+    <Grid x:Name="Actions" Grid.Column="1" VerticalAlignment="Center">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    </Grid>
+  </Grid>
+</Grid>)XAML").as<MUXC::Grid>();
+    slot.dialog.Content(page);
+    slot.dialog.CornerRadius(UniformRadius(14));
+  }
+  page.Width(std::clamp(width - 40, 320.0, 638.0));
+  page.Height(std::clamp(height - 40, 360.0, 478.0));
+  auto text = [&](const wchar_t* name, const char* key) {
+    auto label = page.FindName(name).as<MUXC::TextBlock>();
+    label.FontFamily(UiFont());
+    label.Text(Utf8ToWide(update.GetString(key)));
+    return label;
+  };
+  text(L"Heading", "title");
+  text(L"Subtitle", "subtitle");
+  auto notes = page.FindName(L"Notes").as<MUXC::StackPanel>();
+  if (const auto* lines = update.Find("notes"); lines && lines->IsArray()) {
+    const auto signature = Utf8ToWide(MdJsonStringify(*lines));
+    if (!notes.Tag() || winrt::unbox_value<winrt::hstring>(notes.Tag()) != signature) {
+      notes.Tag(winrt::box_value(winrt::hstring(signature)));
+      notes.Children().Clear();
+      for (const auto& line : lines->array_val) {
+        const auto kind = line.GetString("k");
+        const bool heading = kind == "h";
+        auto label = MakeText("", 13.5,
+                              heading ? kWeightSemiBold : kWeightNormal,
+                              heading ? kColorTextPrimary : WUI::Color{255, 78, 89, 105}, true);
+        const auto body = (kind == "b" ? "- " : "") + line.GetString("t");
+        auto append = [&](const std::string& part, bool bold, bool code) {
+          MUXD::Run run;
+          run.Text(Utf8ToWide(part));
+          if (bold) run.FontWeight(kWeightSemiBold);
+          if (code) run.FontFamily(MUXMedia::FontFamily(L"Consolas"));
+          label.Inlines().Append(run);
+        };
+        size_t pos = 0;
+        while (pos < body.size()) {
+          const auto start = std::min(body.find("**", pos), body.find('`', pos));
+          if (start == std::string::npos) break;
+          const bool bold = body[start] == '*';
+          const size_t len = bold ? 2 : 1;
+          const auto end = body.find(bold ? "**" : "`", start + len);
+          if (end == std::string::npos) break;
+          if (start > pos) append(body.substr(pos, start - pos), false, false);
+          append(body.substr(start + len, end - start - len), bold, !bold);
+          pos = end + len;
+        }
+        if (pos < body.size()) append(body.substr(pos), false, false);
+        label.IsTextSelectionEnabled(true);
+        label.LineHeight(21);
+        label.Margin(MUX::Thickness{14 * line.GetDouble("i"), heading ? 4.0 : 0.0, 0, 0});
+        if (kind == "gap") label.Height(6);
+        notes.Children().Append(label);
+      }
+    }
+  }
+  const auto* progress = update.Find("progress");
+  page.FindName(L"Download").as<MUXC::Grid>().Visibility(
+      progress || update.Find("progressText") ? MUX::Visibility::Visible : MUX::Visibility::Collapsed);
+  auto bar = page.FindName(L"Bar").as<MUXC::ProgressBar>();
+  bar.IsIndeterminate(progress && progress->IsNull());
+  if (progress && progress->IsNumber()) bar.Value(std::clamp(progress->AsDouble(), 0.0, 1.0));
+  text(L"Amount", "progressText");
+  auto spinner = page.FindName(L"Spinner").as<MUXC::ProgressRing>();
+  spinner.IsActive(update.GetBool("spinner", false));
+  spinner.Visibility(spinner.IsActive() ? MUX::Visibility::Visible : MUX::Visibility::Collapsed);
+  auto note = text(L"Note", "note");
+  note.Foreground(Brush(update.GetString("noteTone") == "warn" ? kColorStatusWarn : kColorTextSecondary));
+  MUXC::ToolTipService::SetToolTip(note, note.Text().empty() ? nullptr : winrt::box_value(note.Text()));
+  return page.FindName(L"Actions").as<MUXC::Grid>();
+}
+
 void RebuildSheetContent(SheetSlot& slot,
                          SheetTarget target,
                          const MdJsonValue& state,
@@ -1616,7 +1761,15 @@ void RebuildSheetContent(SheetSlot& slot,
   }
 
   // 5. Footer buttons (leading left, normal/primary right; UU Windows 68x32 R4).
-  slot.buttons_row.Children().Clear();
+  const auto* update = state.Find("update");
+  auto buttons_row = slot.buttons_row;
+  if (update && update->IsObject()) {
+    buttons_row = UpdateSheetButtons(slot, *update, root_w, root_h);
+  } else if (slot.dialog.Content().try_as<MUXC::Grid>() != slot.container) {
+    slot.dialog.Content(slot.container);
+    slot.dialog.CornerRadius(UniformRadius(7));
+  }
+  buttons_row.Children().Clear();
   slot.has_buttons = false;
   slot.cancel_btn_id.clear();
   slot.cancel_btn_enabled = false;
@@ -1657,10 +1810,10 @@ void RebuildSheetContent(SheetSlot& slot,
       }
 
       MUXC::Button btn;
-      btn.MinWidth(leading ? 0.0 : 68.0);
-      btn.Height(32.0);
+      btn.MinWidth(update ? 118.0 : (leading ? 0.0 : 68.0));
+      btn.Height(update ? 36.0 : 32.0);
       btn.Padding(MUX::Thickness{14, 0, 14, 0});
-      btn.CornerRadius(UniformRadius(4.0));
+      btn.CornerRadius(UniformRadius(update ? 8.0 : 4.0));
       btn.IsEnabled(enabled);
       btn.Content(MakeText(blabel, 13.0, kWeightNormal,
                            primary ? kColorWhite : kColorTextPrimary));
@@ -1687,11 +1840,11 @@ void RebuildSheetContent(SheetSlot& slot,
       }
     }
 
-    slot.buttons_row.Children().Append(left_panel);
-    slot.buttons_row.Children().Append(right_panel);
-    slot.buttons_row.Visibility(MUX::Visibility::Visible);
+    buttons_row.Children().Append(left_panel);
+    buttons_row.Children().Append(right_panel);
+    buttons_row.Visibility(MUX::Visibility::Visible);
   } else {
-    slot.buttons_row.Visibility(MUX::Visibility::Collapsed);
+    buttons_row.Visibility(MUX::Visibility::Collapsed);
   }
 
   // Restore focus & selection if a field was focused before rebuild.
