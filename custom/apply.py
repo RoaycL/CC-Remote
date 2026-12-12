@@ -10620,6 +10620,18 @@ def patch_egress(overlay):
                     anchor + "pub mod md_egress {\n"
                     '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../custom/egress.rs"));\n'
                     "}\n")
+    overlay.literal("src/rendezvous_mediator.rs", "Keep measured UDP mappings under symmetric TCP NAT",
+        """        let relay_v4 = ph.nat_type.enum_value() == Ok(NatType::SYMMETRIC)
+            || Config::get_nat_type() == NatType::SYMMETRIC as i32
+            || relay
+            || (config::is_disable_tcp_listen() && ph.udp_port <= 0);""",
+        """        let relay_v4 = hbb_common::md_egress::relay_v4(
+            relay,
+            ph.nat_type.enum_value() == Ok(NatType::SYMMETRIC)
+                || Config::get_nat_type() == NatType::SYMMETRIC as i32,
+            config::is_disable_tcp_listen(),
+            ph.udp_port,
+        );""")
     sc = "libs/hbb_common/src/socket_client.rs"
     hook = ("    // MyDesk: past a proxy's TUN (custom/egress.rs).\n"
             "    if let Some((socket, real)) = crate::md_egress::punch_socket(target, peer_addr).await {\n"

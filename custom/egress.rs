@@ -77,14 +77,19 @@ pub fn bypass() -> Option<Physical> {
 #[cfg(any(target_os = "macos", windows))]
 fn detect() -> Option<Physical> {
     use md_netdev::interface::{get_default_interface, get_interfaces};
-    let default = get_default_interface().ok()?;
-    if is_physical(&default) {
-        return None;
-    }
-    // A Tailscale exit node (or a VPN on the same range) is the user's
-    // choice of path, not a proxy to step around.
-    if default.ipv4.iter().any(|n| matches!(n.addr.octets(), [100, 64..=127, _, _])) {
-        return None;
+    match get_default_interface() {
+        Ok(default) => {
+            if is_physical(&default)
+                || default.ipv4.iter().any(|n| matches!(n.addr.octets(), [100, 64..=127, _, _]))
+            {
+                return None;
+            }
+        }
+        // On Windows netdev can omit the active TUN. Only
+        // fall back when the route itself selects a known fake-IP address.
+        #[cfg(windows)]
+        Err(_) if md_netdev::interface::get_local_ipaddr().is_some_and(is_fake_ip) => {}
+        Err(_) => return None,
     }
     get_interfaces()
         .into_iter()
@@ -208,20 +213,19 @@ pub fn udp_v4(card: &Physical) -> io::Result<UdpSocket> {
     Ok(socket)
 }
 
-/// For webrtc-ice's server-reflexive gathering (custom/vendor/webrtc-ice): a
-/// socket pinned to the physical card, or None to let ICE bind its own.
-pub fn srflx_socket(ipv4: bool) -> Option<UdpSocket> {
-    if !ipv4 {
-        return None;
-    }
-    let card = bypass()?;
-    match udp_v4(&card) {
-        Ok(socket) => Some(socket),
-        Err(err) => {
-            log::warn!("Could not pin the STUN socket to the physical card: {err}");
-            None
-        }
-    }
+/// A STUN endpoint and its socket must use the same route. A proxy's
+/// synthetic address has no meaning on the physical interface.
+pub fn srflx_socket(
+    host: String,
+    addr: SocketAddr,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<(UdpSocket, SocketAddr)>> + Send>> {
+    Box::pin(async move { punch_socket(&host, addr).await })
+}
+
+/// The NAT classification comes from TCP. A measured UDP mapping is
+/// independent, but explicit relay and proxy policies still take priority.
+pub fn relay_v4(forced: bool, symmetric: bool, tcp_disabled: bool, udp_port: i32) -> bool {
+    forced || ((symmetric || tcp_disabled) && !(1..=65535).contains(&udp_port))
 }
 
 /// The real IPv4 address of `host`, asked through `card` (the system
@@ -288,7 +292,9 @@ pub async fn punch_socket(target: &str, resolved: SocketAddr) -> Option<(UdpSock
     if !real.is_ipv4() || is_fake_ip(real.ip()) {
         return None;
     }
-    let socket = udp_v4(&card).ok()?;
+    let socket = udp_v4(&card).map_err(|err| {
+        log::trace!("Could not bind the UDP socket to the physical card: {err}");
+    }).ok()?;
     Some((socket, real))
 }
 
@@ -363,6 +369,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn udp_mapping_survives_symmetric_tcp_nat() {
+        assert!(!relay_v4(false, true, false, 32100));
+        assert!(relay_v4(true, true, false, 32100));
+        assert!(relay_v4(false, true, false, 0));
+    }
+
+    #[test]
     fn fake_ips() {
         assert!(is_fake_ip("198.18.51.193".parse().unwrap()));
         assert!(is_fake_ip("198.19.255.1".parse().unwrap()));
@@ -404,6 +417,12 @@ mod live {
     async fn on_this_machine() {
         let card = super::bypass();
         println!("bypass: {card:?}");
+        #[cfg(windows)]
+        if md_netdev::interface::get_local_ipaddr().is_some_and(super::is_fake_ip)
+            && crate::config::Config::get_option(super::OPTION) != "N"
+        {
+            assert!(card.is_some(), "missing physical interface under TUN");
+        }
         if card.is_some() {
             let fake: std::net::SocketAddr = "198.18.51.193:21116".parse().unwrap();
             println!("real: {}", super::real_addr("hbbs.roayc.com:21116", fake).await);

@@ -21,18 +21,15 @@ use crate::util::*;
 const STUN_GATHER_TIMEOUT: Duration = Duration::from_secs(5);
 
 
-/// MyDesk: where server-reflexive candidates get their socket (IPv4 when the
-/// argument is true). None from the hook, or no hook, binds as upstream does.
-static SRFLX_SOCKET: std::sync::OnceLock<fn(bool) -> Option<std::net::UdpSocket>> =
-    std::sync::OnceLock::new();
+type StunRoute = (std::net::UdpSocket, std::net::SocketAddr);
+type StunSocketHook = fn(
+    String,
+    std::net::SocketAddr,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<StunRoute>> + Send>>;
+static SRFLX_SOCKET: std::sync::OnceLock<StunSocketHook> = std::sync::OnceLock::new();
 
-/// MyDesk: install the hook once per process; later calls are ignored.
-pub fn set_srflx_socket(hook: fn(bool) -> Option<std::net::UdpSocket>) {
+pub fn set_srflx_socket(hook: StunSocketHook) {
     let _ = SRFLX_SOCKET.set(hook);
-}
-
-fn srflx_socket(ipv4: bool) -> Option<std::net::UdpSocket> {
-    SRFLX_SOCKET.get().and_then(|hook| hook(ipv4))
 }
 
 pub(crate) struct GatherCandidatesInternalParams {
@@ -656,11 +653,17 @@ impl Agent {
                         }
                     };
 
-                    // MyDesk: a socket from the app's hook (custom/egress.rs) when it
-                    // has one, pinned past a proxy's TUN so STUN sees the real mapping.
-                    let hooked = srflx_socket(is_ipv4)
-                        .and_then(|socket| tokio::net::UdpSocket::from_std(socket).ok());
-                    let conn: Arc<dyn Conn + Send + Sync> = if let Some(socket) = hooked {
+                    let hooked = match SRFLX_SOCKET.get() {
+                        Some(hook) if is_ipv4 => hook(host_port, server_addr).await,
+                        _ => None,
+                    };
+                    let mut server_addr = server_addr;
+                    let conn: Arc<dyn Conn + Send + Sync> = if let Some((socket, real)) =
+                        hooked.and_then(|(socket, real)| {
+                            tokio::net::UdpSocket::from_std(socket).ok().map(|s| (s, real))
+                        })
+                    {
+                        server_addr = real;
                         Arc::new(socket)
                     } else {
                         match listen_udp_in_port_range(
