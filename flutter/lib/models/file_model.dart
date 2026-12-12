@@ -717,7 +717,16 @@ class FileController {
         }
       }
 
+      // A dropped folder can be outside the directory displayed in the local pane.
+      final external = !isWeb && isLocal && !isAndroid && !isIOS &&
+          item.path != PathUtil.join(directory.value.path, item.name, options.value.isWindows);
       final dirs = paths.map((path) {
+        if (external) {
+          final root = PathUtil.join(toPath, item.name, isWindows);
+          if (path == item.path) return root;
+          return PathUtil.getOtherSidePath(
+              item.path, path, options.value.isWindows, root, isWindows);
+        }
         return PathUtil.getOtherSidePath(directory.value.path, path,
             options.value.isWindows, toPath, isWindows);
       });

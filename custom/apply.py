@@ -3633,6 +3633,7 @@ def patch_ui(overlay, brand):
         remote_page, "MyDesk drop files onto the remote screen",
         "    return Stack(\n      children: paints,\n    );\n",
         "    return MdRemoteDrop( // MYDESK_UI\n"
+        "      isSelected: () => _isSelectedTab,\n"
         "      ffi: _ffi,\n"
         "      id: widget.id,\n"
         "      child: Stack(\n        children: paints,\n      ),\n"

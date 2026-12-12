@@ -25,11 +25,13 @@ class MdRemoteDrop extends StatefulWidget {
   const MdRemoteDrop({
     super.key,
     required this.ffi,
+    required this.isSelected,
     required this.id,
     required this.child,
   });
 
   final FFI ffi;
+  final bool Function() isSelected;
   final String id;
   final Widget child;
 
@@ -56,6 +58,7 @@ class _MdRemoteDropState extends State<MdRemoteDrop> {
   }
 
   bool get _enabled =>
+      widget.isSelected() &&
       !widget.ffi.ffiModel.viewOnly &&
       widget.ffi.ffiModel.pi.isSet.isTrue &&
       !widget.id.contains('@'); // web / shared links have no file transfer
@@ -85,7 +88,9 @@ class _MdRemoteDropState extends State<MdRemoteDrop> {
   Widget build(BuildContext context) {
     return DropTarget(
       onDragEntered: (_) {
-        if (_enabled) setState(() => _hover = true);
+        if (_enabled && widget.ffi.ffiModel.permissions['file'] != false) {
+          setState(() => _hover = true);
+        }
       },
       onDragExited: (_) => setState(() => _hover = false),
       onDragDone: _drop,
@@ -309,6 +314,7 @@ class _DropSender {
     final windows = remote.options.value.isWindows;
     final desktop = PathUtil.join(remote.homePath, 'Desktop', windows);
     final taken = await _existingNames(ft, desktop, windows);
+    if (_closed || _ft != ft) return;
     final items = SelectedItems(isLocal: true);
     for (final path in paths) {
       final isDir = FileSystemEntity.isDirectorySync(path);
@@ -369,6 +375,7 @@ class _DropSender {
       return;
     }
     final dir = await _downloads();
+    if (_closed || _ft != ft) return;
     final items = SelectedItems(isLocal: false);
     final taken = <String>{};
     for (final f in files) {
@@ -539,7 +546,8 @@ class _DropSender {
       return;
     }
     final failed = jobs
-        .where((j) => j.state == JobState.error)
+        .where((j) =>
+            j.state == JobState.error || j.err == 'cancel' || j.err == 'skipped')
         .length;
     final ok = jobs.length - failed;
     _jobs.clear();

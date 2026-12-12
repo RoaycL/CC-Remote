@@ -196,6 +196,16 @@ final class MdFileTransferWindowController {
         case let .select(side, names):
             model.selectedSide = side
             model[side].selection = names
+        case let .drop(paths):
+            guard model.canDrop, !paths.isEmpty else { return }
+            model.sending = true
+            invoke("sendFiles", ["local": true, "entries": paths.map { ["dropPath": $0] }]) { [weak self] value in
+                guard let self = self else { return }
+                self.model.sending = false
+                if value is FlutterError {
+                    self.model.remote.error = self.model.label("sendError", fallback: self.model.label("error"))
+                }
+            }
         case let .send(side):
             send(side)
         case let .job(job):

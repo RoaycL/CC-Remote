@@ -15,6 +15,7 @@ import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:get/get.dart';
 
 import '../i18n/i18n.dart';
+import '../remote/local_drop.dart';
 import '../remote/session_state.dart' show myDeskDeviceName;
 import 'md_coalesced_callback.dart';
 import 'md_native.dart' show mdNativeAvailable;
@@ -552,10 +553,15 @@ class _FileTransferAdapter {
   Future<void> _sendFiles(Map<String, dynamic> args) async {
     if (!_allowed) throw PlatformException(code: 'disconnected');
     final local = args['local'] as bool;
+    final entries = args['entries'] as List;
+    if (local && entries.isNotEmpty && entries.first['dropPath'] is String) {
+      return uploadLocalDrop(
+          _model, entries.map((row) => row['dropPath'] as String));
+    }
     final source = local ? _model.localController : _model.remoteController;
     final target = local ? _model.remoteController : _model.localController;
     final items = SelectedItems(isLocal: local);
-    for (final row in args['entries'] as List) {
+    for (final row in entries) {
       final name = row['name'] as String;
       final type = row['entry_type'] as int;
       if (type == 3 ||

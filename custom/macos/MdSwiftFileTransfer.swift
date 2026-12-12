@@ -109,6 +109,11 @@ final class MdFileTransferViewModel: ObservableObject {
         }
     }
 
+    var canDrop: Bool {
+        allowed && !sending && remote.pending == nil && !remote.path.isEmpty &&
+            !(windows && remote.path == "/") && conflictSide == nil
+    }
+
     func canSend(_ side: MdTransferSide) -> Bool {
         allowed && !sending && local.pending == nil && remote.pending == nil &&
             !local.path.isEmpty && !remote.path.isEmpty && !(windows && remote.path == "/") &&
@@ -120,6 +125,7 @@ enum MdTransferAction {
     case browse(MdTransferSide, String), back(MdTransferSide), parent(MdTransferSide)
     case open(MdTransferSide, String), hidden(MdTransferSide, Bool)
     case select(MdTransferSide, Set<String>), send(MdTransferSide), job(MdTransferJob)
+    case drop([String])
 }
 
 @available(macOS 11, *)
@@ -228,7 +234,8 @@ struct MdSwiftFileTransfer: View {
                 headers: ["name", "modified", "size"].map(model.label),
                 locale: model.locale,
                 select: { send(.select(side, $0)) },
-                open: { send(.open(side, $0)) }
+                open: { send(.open(side, $0)) },
+                drop: side == .remote && model.canDrop ? { send(.drop($0)) } : nil
             )
         }
         .disabled(disabled)
@@ -340,6 +347,7 @@ private struct MdTransferTable: NSViewRepresentable {
     let locale: Locale?
     let select: (Set<String>) -> Void
     let open: (String) -> Void
+    let drop: (([String]) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(locale: locale) }
 
@@ -374,6 +382,12 @@ private struct MdTransferTable: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.select = select
         coordinator.open = open
+        coordinator.drop = drop
+        if drop != nil {
+            table.registerForDraggedTypes([.fileURL])
+        } else {
+            table.unregisterDraggedTypes()
+        }
         for (index, column) in table.tableColumns.enumerated() where column.title != headers[index] {
             column.title = headers[index]
         }
@@ -437,6 +451,25 @@ private struct MdTransferTable: NSViewRepresentable {
 
         private static let icons = ["internaldrive", "folder", "doc"].reduce(into: [String: NSImage]()) {
             $0[$1] = NSImage(systemSymbolName: $1, accessibilityDescription: nil)
+        }
+
+        var drop: (([String]) -> Void)?
+
+        func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
+                       proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+            guard drop != nil, info.draggingSourceOperationMask.contains(.copy),
+                  info.draggingPasteboard.availableType(from: [.fileURL]) != nil else { return [] }
+            tableView.setDropRow(-1, dropOperation: .on)
+            return .copy
+        }
+
+        func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
+                       row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
+            guard let drop = drop,
+                  let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                      options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { return false }
+            drop(urls.map(\.path))
+            return true
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }

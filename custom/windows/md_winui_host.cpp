@@ -1345,6 +1345,18 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
   }
 
   auto session = FindSession(hwnd);
+  // Both WinUI title bars post caption presses. Discard a queued press
+  // if the user released the button before the system move loop starts.
+  if (session && msg == WM_NCLBUTTONDOWN && wparam == HTCAPTION && lparam == 0 &&
+      (HasSessionRemoteChrome(*session) || HasSessionFileTransfer(*session))) {
+    POINT cursor{};
+    const int button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    if ((HasSessionRemoteChrome(*session) && session->chrome_fullscreen) ||
+        GetAsyncKeyState(button) >= 0 || !GetCursorPos(&cursor)) {
+      return 0;
+    }
+    lparam = MAKELPARAM(cursor.x, cursor.y);
+  }
   if (session && HasSessionRemoteChrome(*session)) {
     switch (msg) {
       case WM_ERASEBKGND:
@@ -1416,17 +1428,6 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
         break;
 
       case WM_NCLBUTTONDOWN:
-        // WinUI posts the caption press. The button may already be up by
-        // the time the owner thread enters the system move loop.
-        if (wparam == HTCAPTION && lparam == 0) {
-          POINT cursor{};
-          const int button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
-          if (session->chrome_fullscreen || GetAsyncKeyState(button) >= 0 ||
-              !GetCursorPos(&cursor)) {
-            return 0;
-          }
-          lparam = MAKELPARAM(cursor.x, cursor.y);
-        }
         if (!session->chrome_fullscreen && wparam == HTMAXBUTTON) {
           session->chrome_max_nc_pressed = true;
           SendRemoteChromeNcState(hwnd, true, true);

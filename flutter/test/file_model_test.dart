@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/mydesk/remote/local_drop.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
 
@@ -17,6 +19,8 @@ class _FakeFFI implements FFI {
   UuidValue get sessionId => _sessionId;
   @override
   late final FfiModel ffiModel = FfiModel(WeakReference(this));
+  @override
+  late final FileModel fileModel = FileModel(WeakReference(this));
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -52,6 +56,27 @@ class _SentRead {
 
 class _FileBinding extends Fake implements RustdeskImpl {
   int _jobId = 0;
+  final uploads = <(String, String, bool, bool)>[];
+  final created = <(String, bool)>[];
+
+  @override
+  Future<void> sessionSendFiles({required UuidValue sessionId, required int actId,
+      required String path, required String to, required int fileNum,
+      required bool includeHidden, required bool isRemote, required bool isDir,
+      dynamic hint}) async {
+    uploads.add((path, to, isRemote, isDir));
+  }
+
+  @override
+  Future<String> sessionReadLocalEmptyDirsRecursiveSync({required UuidValue sessionId,
+      required String path, required bool includeHidden, dynamic hint}) async =>
+      '[${_directoryJson(PathUtil.join(path, 'empty', Platform.isWindows))}]';
+
+  @override
+  Future<void> sessionCreateDir({required UuidValue sessionId, required int actId,
+      required String path, required bool isRemote, dynamic hint}) async {
+    created.add((path, isRemote));
+  }
   final emptyDirsDispatch = Completer<void>();
 
   @override
@@ -108,6 +133,22 @@ class _DeletingController extends FileController {
 }
 
 void main() {
+  test('a dropped folder uploads into the remote pane with empty children', () async {
+    final binding = _FileBinding();
+    platformFFI.setBindingForTesting(binding);
+    final ffi = _FakeFFI();
+    final model = ffi.fileModel;
+    final root = Directory.systemTemp.createTempSync('cc-drop-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final folder = Directory('${root.path}${Platform.pathSeparator}folder')..createSync();
+    model.localController.options.value.isWindows = Platform.isWindows;
+    model.localController.directory.value = _directory('${root.path}/elsewhere');
+    model.remoteController.directory.value = _directory('/target');
+    await uploadLocalDrop(model, [folder.path]);
+    expect(binding.uploads, [(folder.path, '/target/folder', false, true)]);
+    expect(binding.created, [('/target/folder/empty', true)]);
+  });
+
   for (final scenario in ['completion', 'reconnect', 'dispatch reconnect']) {
     testWidgets('SAF retry after $scenario', (tester) async {
       const path = '/@rustdesk/tree/grant/root';
