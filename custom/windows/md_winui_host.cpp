@@ -1345,8 +1345,8 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
   }
 
   auto session = FindSession(hwnd);
-  // Both WinUI title bars post caption presses. Discard a queued press
-  // if the user released the button before the system move loop starts.
+  // Recheck synthetic caption presses from the remote and file transfer
+  // title bars immediately before entering the system move loop.
   if (session && msg == WM_NCLBUTTONDOWN && wparam == HTCAPTION && lparam == 0 &&
       (HasSessionRemoteChrome(*session) || HasSessionFileTransfer(*session))) {
     POINT cursor{};
