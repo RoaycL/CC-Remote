@@ -483,11 +483,29 @@ mod tests {
 
     #[test]
     fn mouse_input_is_ignored_without_capture_environment() {
-        if std::env::var_os(CAPTURE_DIR).is_none() {
-            let id = SessionID::from_u128(1);
-            start(|| Some(SessionID::from_u128(1)));
-            assert!(input(id, LEFT_DOWN, || panic!("capture ran without opt-in")).is_none());
+        const CHILD: &str = "CC_DUET_WIN_DEFAULT_OFF_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let test = concat!(
+                "platform::windows::duet_mouse_trace::tests::",
+                "mouse_input_is_ignored_without_capture_environment"
+            );
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test])
+                .env_remove(CAPTURE_DIR)
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}"
+            );
+            return;
         }
+
+        let id = SessionID::from_u128(1);
+        start(|| Some(SessionID::from_u128(1)));
+        assert!(input(id, LEFT_DOWN, || panic!("capture ran without opt-in")).is_none());
     }
 
     #[test]
