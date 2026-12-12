@@ -8647,9 +8647,15 @@ def patch_native_core_sync_commands(overlay):
         return SyncReturn(crate::native_core::profile::current_scope());
     }}
 """
+    styles = f"""    #[cfg({desktop})]
+    if key == "md-native-ui-styles" {{
+        return SyncReturn(crate::native_core::desktop_styles());
+    }}
+"""
     overlay.literal("src/flutter_ffi.rs", "read native Settings and profile scope",
-                    anchor, general + keyboard + security + network + async_only + profile + anchor,
-                    previous=(general + anchor, profile + anchor, general + profile + anchor,
+                    anchor, styles + general + keyboard + security + network + async_only + profile + anchor,
+                    previous=(general + keyboard + security + network + async_only + profile + anchor,
+                              general + anchor, profile + anchor, general + profile + anchor,
                               general + keyboard + profile + anchor,
                               general + keyboard + security + profile + anchor,
                               general + keyboard + security + network + previous_async_only + profile + anchor,

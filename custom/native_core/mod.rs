@@ -30,6 +30,8 @@ pub(crate) mod profile;
 mod service_notice;
 pub(crate) mod sessions;
 mod top_bar;
+mod ui_style;
+
 pub(crate) mod update;
 pub(crate) mod wallpaper;
 
@@ -37,6 +39,18 @@ pub(crate) mod keyboard;
 pub(crate) mod network;
 pub(crate) mod security;
 pub(crate) mod settings_grant;
+
+pub(crate) fn desktop_styles() -> String {
+    use ui_style::{resolve, DESKTOP, OPTION};
+    let saved = crate::get_local_option(OPTION);
+    let choices: Vec<_> = DESKTOP.iter().map(|s| json!({
+        "id": s.id, "action": s.action, "label": s.label, "switchLabel": s.switch_label,
+    })).collect();
+    json!({
+        "option": OPTION, "selected": resolve(DESKTOP, &saved).map(|s| s.id),
+        "choices": choices,
+    }).to_string()
+}
 
 pub(crate) fn is_settings_option(key: &str) -> bool {
     security::is_server_option(key) || network::is_server_option(key)
