@@ -44,6 +44,28 @@ const MOUSE_EVENT_BUTTON_NUMBER_FORWARD: i64 = 4;
 /// The event source user data value of cgevent.
 pub const ENIGO_INPUT_EXTRA_VALUE: i64 = 100;
 
+fn set_input_marker(event: &CGEvent) {
+    // Duet highlights but does not activate rows for tagged button events.
+    // MyEventTapCallback in macos.mm already admits combined-session input.
+    // Keep the explicit remote marker for HID sources and all other events.
+    let plain_click = matches!(
+        event.get_type(),
+        CGEventType::LeftMouseDown
+            | CGEventType::LeftMouseUp
+            | CGEventType::RightMouseDown
+            | CGEventType::RightMouseUp
+    ) && event.get_integer_value_field(EventField::EVENT_SOURCE_STATE_ID)
+        == CGEventSourceStateID::CombinedSessionState as i64;
+    event.set_integer_value_field(
+        EventField::EVENT_SOURCE_USER_DATA,
+        if plain_click {
+            0
+        } else {
+            ENIGO_INPUT_EXTRA_VALUE
+        },
+    );
+}
+
 #[allow(improper_ctypes)]
 #[allow(non_snake_case)]
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -165,7 +187,7 @@ impl Enigo {
         if !self.ignore_flags && (force_flags || self.flags != CGEventFlags::CGEventFlagNull) {
             event.set_flags(self.flags);
         }
-        event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, ENIGO_INPUT_EXTRA_VALUE);
+        set_input_marker(&event);
         event.post(CGEventTapLocation::HID);
     }
 }
@@ -921,3 +943,55 @@ fn get_map(name: &str, layout: *const u8) -> Map<char, CGKeyCode> {
     map
 }
 unsafe impl Send for Enigo {}
+
+#[cfg(test)]
+mod mouse_marker_tests {
+    use super::*;
+
+    #[test]
+    fn only_combined_session_left_and_right_edges_are_untagged() {
+        use CGEventType::*;
+        let session = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).unwrap();
+        let hid = CGEventSource::new(CGEventSourceStateID::HIDSystemState).unwrap();
+        // Inspect unposted events only. No permissions or desktop input required.
+        for (kind, button, expected) in [
+            (LeftMouseDown, CGMouseButton::Left, 0),
+            (LeftMouseUp, CGMouseButton::Left, 0),
+            (RightMouseDown, CGMouseButton::Right, 0),
+            (RightMouseUp, CGMouseButton::Right, 0),
+            (
+                LeftMouseDragged,
+                CGMouseButton::Left,
+                ENIGO_INPUT_EXTRA_VALUE,
+            ),
+            (MouseMoved, CGMouseButton::Left, ENIGO_INPUT_EXTRA_VALUE),
+            (
+                OtherMouseDown,
+                CGMouseButton::Center,
+                ENIGO_INPUT_EXTRA_VALUE,
+            ),
+        ] {
+            for (source, marker) in [(&session, expected), (&hid, ENIGO_INPUT_EXTRA_VALUE)] {
+                let event =
+                    CGEvent::new_mouse_event(source.clone(), kind, CGPoint::new(0.0, 0.0), button)
+                        .unwrap();
+                event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 2);
+                set_input_marker(&event);
+                assert_eq!(
+                    event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA),
+                    marker
+                );
+                assert_eq!(
+                    event.get_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE),
+                    2
+                );
+            }
+        }
+        let key = CGEvent::new_keyboard_event(session, 0, true).unwrap();
+        set_input_marker(&key);
+        assert_eq!(
+            key.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA),
+            ENIGO_INPUT_EXTRA_VALUE
+        );
+    }
+}
