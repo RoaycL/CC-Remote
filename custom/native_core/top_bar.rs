@@ -42,6 +42,7 @@ struct Labels {
     server: String,
     lock: String,
     update: String,
+    preview_update: String,
     new_version: String,
     about: String,
     online: String,
@@ -195,6 +196,7 @@ impl Context {
             update["hint"] = json!(labels.new_version);
         }
         menu.push(update);
+        menu.push(item(6, &labels.preview_update, "arrow.down.circle"));
         menu.push(item(5, &labels.about, "info.circle"));
         let mut menu_tool = json!({
             "id": "menu", "symbol": "line.3.horizontal", "tooltip": labels.menu, "menu": menu,
@@ -277,6 +279,7 @@ mod tests {
             assert_eq!(enabled("account", Some(2)), locale == "zhCN");
             assert_eq!(enabled("menu", Some(3)), locale == "en");
             assert!(enabled("menu", Some(5)));
+            assert!(enabled("menu", Some(6)));
             assert!(!enabled("menu", None));
             assert!(!enabled("other", Some(1)));
             assert_eq!(enabled("peerMenu", Some(0)), locale != "zhTW");

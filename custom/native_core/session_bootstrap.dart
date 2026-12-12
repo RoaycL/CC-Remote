@@ -750,6 +750,8 @@ class _MdSessionBootstrap with WindowListener {
             _lock.lock();
           case 4:
             await showMdCheckUpdate(context);
+          case 6:
+            await showMdCheckPreview(context);
           case 5:
             await showMdAbout(context);
         }

@@ -24,6 +24,7 @@
         "server": "Server settings",
         "lock": "Lock",
         "update": "Check for updates",
+        "previewUpdate": "Check for preview updates",
         "newVersion": "New version",
         "about": "About",
         "online": "Online",
@@ -150,6 +151,12 @@
             },
             {
               "t": "item",
+              "id": 6,
+              "label": "Check for preview updates",
+              "symbol": "arrow.down.circle"
+            },
+            {
+              "t": "item",
               "id": 5,
               "label": "About",
               "symbol": "info.circle"
@@ -181,6 +188,7 @@
         "server": "伺服器設定",
         "lock": "安全鎖定",
         "update": "檢查更新",
+        "previewUpdate": "檢查預覽版更新",
         "newVersion": "新版本",
         "about": "關於",
         "online": "線上",
@@ -238,6 +246,12 @@
             },
             {
               "t": "item",
+              "id": 6,
+              "label": "檢查預覽版更新",
+              "symbol": "arrow.down.circle"
+            },
+            {
+              "t": "item",
               "id": 5,
               "label": "關於",
               "symbol": "info.circle"
@@ -274,6 +288,7 @@
         "server": "服务器设置",
         "lock": "安全锁定",
         "update": "检查更新",
+        "previewUpdate": "检查预览版更新",
         "newVersion": "新版本",
         "about": "关于",
         "online": "在线",
@@ -407,6 +422,12 @@
               "t": "item",
               "id": 4,
               "label": "检查更新",
+              "symbol": "arrow.down.circle"
+            },
+            {
+              "t": "item",
+              "id": 6,
+              "label": "检查预览版更新",
               "symbol": "arrow.down.circle"
             },
             {

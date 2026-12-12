@@ -12,6 +12,7 @@ import '../theme.dart';
 import '../windows_ui_font.dart';
 import '../widgets/relay_guide.dart';
 import '../update.dart';
+import '../updater/preview.dart';
 import '../widgets/popover.dart';
 import '../widgets/tool_target.dart';
 import '../brand.dart';
@@ -68,6 +69,12 @@ class MdSettingsMenu extends StatelessWidget {
                 trailing: const MdUpdateDot(),
                 onTap: () => run(() => showMdCheckUpdate(context)),
               ),
+              if (Platform.isWindows || Platform.isMacOS)
+                MdMenuItem(
+                  icon: Icons.science_outlined,
+                  label: tr('检查预览版更新'),
+                  onTap: () => run(() => showMdCheckPreview(context)),
+                ),
               MdMenuItem(
                 icon: Icons.info_outline_rounded,
                 label: tr('关于'),
@@ -98,6 +105,12 @@ List<Map<String, Object>> mdSettingsMenuNative() => [
       },
       {
         't': 'item',
+        'id': 6,
+        'label': tr('检查预览版更新'),
+        'symbol': 'arrow.down.circle',
+      },
+      {
+        't': 'item',
         'id': 5,
         'label': tr('关于'),
         'symbol': 'info.circle',
@@ -114,6 +127,8 @@ void mdSettingsMenuRun(BuildContext context, int id, VoidCallback onSettings) {
       MdAppLock.instance.lock();
     case 4:
       showMdCheckUpdate(context);
+    case 6:
+      showMdCheckPreview(context);
     case 5:
       showMdAbout(context);
   }

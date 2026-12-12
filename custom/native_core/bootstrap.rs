@@ -249,6 +249,7 @@ impl Request {
             update["hint"] = json!(tr("新版本"));
         }
         menu.push(update);
+        menu.push(item(6, "检查预览版更新", "arrow.down.circle"));
         menu.push(item(5, "关于", "info.circle"));
         let mut tool = json!({
             "id": "menu", "symbol": "line.3.horizontal", "tooltip": tr("菜单"), "menu": menu,
