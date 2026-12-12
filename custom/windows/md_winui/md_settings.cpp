@@ -25,7 +25,6 @@ constexpr WUI::Color kColorSecBtnBg{255, 0xFF, 0xFF, 0xFF};
 constexpr WUI::Color kColorSecBtnHover{255, 0xF2, 0xF4, 0xF7};
 constexpr WUI::Color kColorSecBtnPressed{255, 0xE4, 0xE8, 0xEE};
 constexpr WUI::Color kColorSecBtnBorder{255, 0xD0, 0xD4, 0xDC};
-constexpr WUI::Color kColorTabHover{255, 0xF4, 0xF7, 0xFA};
 constexpr WUI::Color kColorKeycapBg{255, 0xF2, 0xF4, 0xF7};
 constexpr WUI::Color kColorKeycapBorder{255, 0xD5, 0xDA, 0xE2};
 constexpr WUI::Color kColorStatusOk{255, 0x2E, 0x9F, 0x5B};
@@ -980,9 +979,9 @@ void RebuildTabs(const MdJsonValue& state, std::string_view active_tab) {
     btn.CornerRadius(UniformRadius(0.0));
     btn.VerticalContentAlignment(MUX::VerticalAlignment::Stretch);
     btn.Tag(winrt::box_value(winrt::to_hstring(id)));
-    StyleFlatButton(btn, kColorTransparent, kColorTabHover, kColorHover,
-                    selected ? kColorTextPrimary : kColorTextSecondary,
-                    kColorTextPrimary, kColorTextPrimary);
+    const auto foreground = selected ? kColorTextPrimary : kColorTextSecondary;
+    StyleFlatButton(btn, kColorTransparent, kColorTransparent, kColorHover,
+                    foreground, foreground, kColorTextPrimary);
 
     MUXC::Grid inner;
     MUXC::RowDefinition r0;

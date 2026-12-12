@@ -1482,7 +1482,7 @@ MUXC::Button BuildSectionHeaderRow(const MdJsonValue& section, bool first) {
   btn.Padding(MUX::Thickness{0, 0, 0, 0});
   btn.Margin(MUX::Thickness{0, first ? 2.0 : 12.0, 0, 2.0});
   btn.CornerRadius(UniformRadius(4.0));
-  StyleFlatButton(btn, kColorTransparent, kColorHover, kColorPressed,
+  StyleFlatButton(btn, kColorTransparent, kColorTransparent, kColorPressed,
                   kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
 
   MUXC::Grid row;
@@ -1659,7 +1659,7 @@ MUXC::Button BuildSidebarItemRow(const MdJsonValue& item) {
   btn.Margin(MUX::Thickness{0, 2, 0, 2});
   btn.CornerRadius(UniformRadius(4.0));
   StyleFlatButton(btn, selected ? kColorSelected : kColorTransparent,
-                  selected ? kColorSelected : kColorHover, kColorPressed,
+                  selected ? kColorSelected : kColorTransparent, kColorPressed,
                   kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
   SetTooltipIfNonEmpty(btn, item.GetString("tooltip"));
 
@@ -1752,7 +1752,7 @@ void UpdateSidebarItemSelection(MUXC::Button const& btn, bool selected) {
 
   normal.Color(color);
   btn.Resources().Lookup(winrt::box_value(L"ButtonBackgroundPointerOver"))
-      .as<MUXMedia::SolidColorBrush>().Color(selected ? kColorSelected : kColorHover);
+      .as<MUXMedia::SolidColorBrush>().Color(color);
   auto row = btn.Content().as<MUXC::Grid>();
   auto lead = row.Children().GetAt(0).as<MUXC::Grid>();
   lead.Children().GetAt(0).Visibility(
@@ -1783,7 +1783,7 @@ MUX::UIElement BuildSettingsButton(const MdJsonValue& settings) {
   btn.Margin(MUX::Thickness{3, 10, 6, 8});
   btn.CornerRadius(UniformRadius(4.0));
   StyleFlatButton(btn, selected ? kColorSelected : kColorTransparent,
-                  selected ? kColorSelected : kColorHover, kColorPressed,
+                  selected ? kColorSelected : kColorTransparent, kColorPressed,
                   kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
 
   MUXC::StackPanel row;

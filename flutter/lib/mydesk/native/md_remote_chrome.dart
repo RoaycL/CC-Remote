@@ -113,6 +113,27 @@ class MdRemoteChrome {
   }
 }
 
+// Windows reports the outer frame and the Flutter child in physical pixels.
+// The child already excludes the native title bar and non-client borders.
+Rect? mdAdaptiveRemoteFrame(Rect frame, Size viewport, Size display) {
+  if (viewport.isEmpty ||
+      display.isEmpty ||
+      viewport.width > frame.width ||
+      viewport.height > frame.height) {
+    return null;
+  }
+  final image = applyBoxFit(BoxFit.contain, display, viewport).destination;
+  final dx = (viewport.width - image.width).round();
+  final dy = (viewport.height - image.height).round();
+  if ((dx <= 1 && dy <= 1) ||
+      frame.width - dx < 300 ||
+      frame.height - dy < 300) {
+    return null;
+  }
+  return Rect.fromLTWH(frame.left + dx ~/ 2, frame.top + dy ~/ 2,
+      frame.width - dx, frame.height - dy);
+}
+
 class MdRemoteChromeHost extends StatefulWidget {
   const MdRemoteChromeHost({
     super.key,
@@ -140,6 +161,29 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
   FFI? _watched;
   VoidCallback? _detachUnlock;
   String? _nativeSnapshot;
+
+  Future<void> _fitConnectedWindow(FFI ffi) async {
+    final style = ffi.canvasModel.viewStyle;
+    if (style.style != kRemoteViewStyleAdaptive ||
+        style.displayWidth <= 0 ||
+        style.displayHeight <= 0) return;
+    final window = WindowController.fromWindowId(widget.windowId);
+    try {
+      if (await window.isMaximized() || await window.isMinimized()) return;
+      final frame = await window.getFrame();
+      if (!mounted ||
+          !identical(_watched, ffi) ||
+          ffi.closed ||
+          stateGlobal.fullscreen.value ||
+          _state.tabs.length != 1 ||
+          ffi.canvasModel.viewStyle != style) return;
+      final target = mdAdaptiveRemoteFrame(frame, View.of(context).physicalSize,
+          Size(style.displayWidth.toDouble(), style.displayHeight.toDouble()));
+      if (target != null) await window.setFrame(target);
+    } on PlatformException catch (error) {
+      debugPrint('Fit remote window: $error');
+    }
+  }
 
   @override
   void initState() {
@@ -197,6 +241,9 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                       ? null
                       : MdAutoUnlockWatcher.attach(
                           context, ffi, () => myDeskDeviceName(ffi.id, ffi));
+                  if (isWindows && ready && !fullscreen && rows.length == 1) {
+                    unawaited(_fitConnectedWindow(ffi));
+                  }
                 }
                 final pi = ready ? ffi.ffiModel.pi : null;
                 final session = page == null ? null : _session(page);
@@ -384,7 +431,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
     }
 
     if (!unblocked()) return;
-    if (panels && action == 'info' && ready) {
+    Future<void> connectionInfo(FFI ffi) async {
       final token = const Uuid().v4();
       await showMdNativeConnectionInfo(
         ffi,
@@ -403,6 +450,10 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
             showMdConnectionInfo(context, ffi, session, centered: true),
         current: panelCurrent,
       );
+    }
+
+    if (panels && action == 'info' && ready) {
+      await connectionInfo(ffi);
       return;
     }
     Future<void> confirm(FFI ffi, FutureOr<void> Function() run,
@@ -479,19 +530,9 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
       }
       return;
     }
-    if (action == 'controlCenter') {
-      await showMdTitleBarControlCenter(
-        context,
-        ffi,
-        session,
-        present: present,
-        current: unblocked,
-        onExit: () => panels ? _closeTab(target) : target.onTabCloseButton?.call(),
-        confirmLock: panels && ffi != null ? (run) => confirm(ffi, run) : null,
-      );
-      return;
-    }
-    final controls = ready && (action == 'files' || action == 'more')
+    final windowsCenter = isWindows && action == 'controlCenter';
+    final controls = ready &&
+            (windowsCenter || action == 'files' || action == 'more')
         ? toolbarControls(context, target.key, ffi)
         : const <TTextMenu>[];
     if (action == 'files') {
@@ -522,7 +563,9 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
             {bool checked = false}) =>
         options.add((label, run, checked));
 
-    switch (action) {
+    final screens = <(String, FutureOr<void> Function()?, bool)>[];
+    final menu = windowsCenter ? (ready ? 'display' : 'more') : action;
+    switch (menu) {
       case 'display' || 'plus' when ready:
         final pi = ffi.ffiModel.pi;
         final canSwitch = myDeskCanSwitchDisplay(ffi);
@@ -555,6 +598,12 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                 sessionId: ffi.sessionId, value: individual ? 'N' : 'Y');
           }, checked: individual);
         }
+        if (windowsCenter) {
+          screens.addAll(options);
+          options.clear();
+          continue more;
+        }
+      more:
       case 'more':
       case 'tabMenu':
         if (!tabMenu) {
@@ -562,15 +611,19 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
             await DesktopMultiWindow.invokeMethod(
                 kMainWindowId, kWindowMainWindowOnTop, '');
           });
-          if (ready && !panels) {
+          if (ready && (windowsCenter || !panels)) {
             add(
               tr('网络延时'),
-              () => showMdConnectionInfo(context, ffi, session, centered: true),
+              panels
+                  ? () => connectionInfo(ffi)
+                  : () => showMdConnectionInfo(context, ffi, session, centered: true),
             );
           }
-          final fullscreen = stateGlobal.fullscreen.value;
-          add(translate(fullscreen ? 'Exit Fullscreen' : 'Fullscreen'),
-              () => stateGlobal.setFullscreen(!fullscreen));
+          if (!windowsCenter) {
+            final fullscreen = stateGlobal.fullscreen.value;
+            add(translate(fullscreen ? 'Exit Fullscreen' : 'Fullscreen'),
+                () => stateGlobal.setFullscreen(!fullscreen));
+          }
           if (ffi != null) {
             add(
                 translate('Reconnect'),
@@ -589,6 +642,15 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
           });
         }
         for (final item in controls) {
+          if (windowsCenter && const {
+            kShortcutActionSendCtrlAltDel,
+            kShortcutActionSendClipboardKeystrokes,
+            kShortcutActionInsertLock,
+            kShortcutActionRefresh,
+            kShortcutActionScreenshot,
+            kShortcutActionToggleBlockInput,
+            kShortcutActionToggleRecording,
+          }.contains(item.actionId)) continue;
           final label = _text(item.child);
           if (label != null && label != translate('Transfer file')) {
             final run = item.onPressed;
@@ -629,6 +691,23 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
           add(translate('Close'),
               panels ? () => _closeTab(target) : target.onTabCloseButton);
         }
+    }
+    if (action == 'controlCenter') {
+      await showMdTitleBarControlCenter(
+        context,
+        ffi,
+        session,
+        present: present,
+        screens: screens,
+        extra: options,
+        customQuality: windowsCenter && panels && ffi != null
+            ? (fallback) => mdShowRemoteCustomQuality(ffi, panelCurrent, fallback)
+            : null,
+        current: unblocked,
+        onExit: () => panels ? _closeTab(target) : target.onTabCloseButton?.call(),
+        confirmLock: panels && ffi != null ? (run) => confirm(ffi, run) : null,
+      );
+      return;
     }
     if (options.isEmpty) return;
     final items = [

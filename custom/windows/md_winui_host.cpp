@@ -1347,6 +1347,11 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
   auto session = FindSession(hwnd);
   if (session && HasSessionRemoteChrome(*session)) {
     switch (msg) {
+      case WM_ERASEBKGND:
+        // The chrome and Flutter view cover the client. The plugin otherwise
+        // paints black over both children during the system move/size loop.
+        return 1;
+
       case WM_NCHITTEST:
         if (!session->chrome_fullscreen) {
           POINT pt{static_cast<LONG>(static_cast<SHORT>(LOWORD(lparam))),

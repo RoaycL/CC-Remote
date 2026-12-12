@@ -38,10 +38,6 @@ constexpr WUI::Color kToolFg{0xE6, 0x04, 0x0B, 0x18};
 constexpr WUI::Color kToolDisabledFg{0x59, 0x04, 0x0B, 0x18};
 constexpr WUI::Color kToolHoverBg{0x14, 0x00, 0x00, 0x00};    // black 0.08
 constexpr WUI::Color kToolPressedBg{0x24, 0x00, 0x00, 0x00};  // black 0.14
-constexpr WUI::Color kDisconnectFg{255, 0xE7, 0x10, 0x23};    // multi_screen/close_hover
-constexpr WUI::Color kDisconnectHoverBg{0x18, 0xE7, 0x10, 0x23};
-constexpr WUI::Color kDisconnectPressedBg{0x28, 0xE7, 0x10, 0x23};
-
 constexpr WUI::Color kCaptionFg{0xE6, 0x00, 0x00, 0x00};         // black 0.9
 constexpr WUI::Color kCaptionHoverBg{0x14, 0x00, 0x00, 0x00};    // black 0.08
 constexpr WUI::Color kCaptionPressedBg{0x24, 0x00, 0x00, 0x00};  // black 0.14
@@ -57,20 +53,6 @@ constexpr WUI::Color kSignalMutedText{255, 0x8A, 0x8D, 0x91};
 
 constexpr double kCaptionButtonLogicalWidth = 46.0;
 constexpr int kTopResizeLogicalPx = 5;
-
-struct ToolDef {
-  const char* action;
-  const char* symbol;
-  bool destructive;
-};
-
-constexpr ToolDef kSessionTools[] = {
-    {"display", "display", false},
-    {"control", "slider.horizontal.3", false},
-    {"files", "folder", false},
-    {"more", "ellipsis", false},
-    {"close", "power", true},
-};
 
 struct ChromeTabRow {
   std::string session_id;
@@ -119,7 +101,8 @@ struct RemoteChromeInstance {
   MUXC::FontIcon max_glyph{nullptr};
   MUXC::Button close_btn{nullptr};
 
-  std::unordered_map<std::string, MUXC::Button> tool_buttons;
+  MUXC::Button control_center{nullptr};
+  MUXC::TextBlock control_label{nullptr};
 
   MUX::UIElement::PointerPressed_revoker drag_pressed_revoker;
   MUX::UIElement::PointerWheelChanged_revoker scroll_wheel_revoker;
@@ -865,64 +848,40 @@ void BuildSessionToolButtons(RemoteChromeInstance& c) {
     return;
   }
   c.tools_host.Children().Clear();
-  c.tool_buttons.clear();
-  HWND owner = c.owner_hwnd;
+  auto btn = c.control_center = MUXC::Button();
+  btn.Height(28.0);
+  btn.Padding(MUX::Thickness{8, 0, 8, 0});
+  btn.CornerRadius(UniformRadius(4.0));
+  btn.VerticalAlignment(MUX::VerticalAlignment::Center);
+  btn.IsEnabled(false);
+  StyleNonFocusableButton(btn, kColorTransparent, kToolHoverBg, kToolPressedBg,
+                          kToolFg, kToolFg, kToolFg, kToolDisabledFg);
 
-  for (const auto& def : kSessionTools) {
-    MUXC::Button btn;
-    btn.Width(30.0);
-    btn.Height(28.0);
-    btn.Padding(MUX::Thickness{0, 0, 0, 0});
-    btn.CornerRadius(UniformRadius(4.0));
-    btn.VerticalAlignment(MUX::VerticalAlignment::Center);
-    btn.IsEnabled(false);
-    if (def.destructive) {
-      StyleNonFocusableButton(btn, kColorTransparent, kDisconnectHoverBg,
-                              kDisconnectPressedBg, kDisconnectFg,
-                              kDisconnectFg, kDisconnectFg, kToolDisabledFg);
-    } else {
-      StyleNonFocusableButton(btn, kColorTransparent, kToolHoverBg,
-                              kToolPressedBg, kToolFg, kToolFg, kToolFg,
-                              kToolDisabledFg);
-    }
-
-    MUXC::IconElement icon{nullptr};
-    const std::string_view action(def.action);
-    if (action == "display") {
-      icon = MakeOpenSessionIcon("lucide-monitor", 14.0);
-    } else if (action == "control") {
-      icon = MakeOpenSessionIcon("lucide-sliders-horizontal", 14.0);
-    } else if (action == "more") {
-      icon = MakeOpenSessionIcon("lucide-layout-grid", 14.0);
-    }
-    if (!icon) {
-      MUXC::FontIcon fallback;
-      fallback.FontFamily(IconFont());
-      fallback.Glyph(MdMapSfSymbol(def.symbol));
-      fallback.FontSize(14.0);
-      icon = fallback;
-    }
-    btn.Content(icon);
-
-    std::string action_name(def.action);
-    btn.Click([owner, action_name](
-                  winrt::Windows::Foundation::IInspectable const& sender,
-                  MUX::RoutedEventArgs const&) {
-      auto it = g_chromes.find(owner);
-      if (it == g_chromes.end() || !it->second) {
-        return;
-      }
-      RemoteChromeInstance& inst = *it->second;
-      if (inst.selected.empty()) {
-        return;
-      }
-      PerformAction(inst, action_name, inst.selected,
-                    sender.as<MUX::FrameworkElement>(), /*align_right=*/true);
-    });
-
-    c.tools_host.Children().Append(btn);
-    c.tool_buttons.emplace(action_name, btn);
+  MUXC::StackPanel content;
+  content.Orientation(MUXC::Orientation::Horizontal);
+  content.Spacing(5.0);
+  if (auto icon = MakeOpenSessionIcon("lucide-sliders-horizontal", 14.0)) {
+    icon.VerticalAlignment(MUX::VerticalAlignment::Center);
+    content.Children().Append(icon);
   }
+  c.control_label = MUXC::TextBlock();
+  c.control_label.FontFamily(UiFont());
+  c.control_label.FontSize(13.0);
+  c.control_label.VerticalAlignment(MUX::VerticalAlignment::Center);
+  content.Children().Append(c.control_label);
+  btn.Content(content);
+  btn.Click([owner = c.owner_hwnd](
+                winrt::Windows::Foundation::IInspectable const& sender,
+                MUX::RoutedEventArgs const&) {
+    auto it = g_chromes.find(owner);
+    if (it == g_chromes.end() || !it->second || it->second->selected.empty()) {
+      return;
+    }
+    auto& inst = *it->second;
+    PerformAction(inst, "controlCenter", inst.selected,
+                  sender.as<MUX::FrameworkElement>(), /*align_right=*/true);
+  });
+  c.tools_host.Children().Append(btn);
 }
 
 // Subclass on the DesktopChildSiteBridge child HWND so Win32 forwards
@@ -995,7 +954,8 @@ void TeardownChromeInstance(RemoteChromeInstance& c) {
 
   c.pending_active = false;
   c.pending_anchor = nullptr;
-  c.tool_buttons.clear();
+  c.control_center = nullptr;
+  c.control_label = nullptr;
   c.root_grid = nullptr;
   c.drag_area = nullptr;
   c.brand_icon_host = nullptr;
@@ -1475,18 +1435,15 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
   const MdJsonValue empty_labels;
   const auto& tool_labels = labels ? *labels : empty_labels;
   const bool labels_changed = !(tool_labels == c.last_tool_labels);
-  for (auto& kv : c.tool_buttons) {
-    const std::string& action = kv.first;
-    auto& btn = kv.second;
-    if (labels_changed) {
-      const auto tip = get_label(action.c_str());
-      SetTooltipIfNonEmpty(btn, tip);
-      SetAccessibilityName(btn, tip);
-    }
-    bool enabled = has_selection && (ready || action == "close" || action == "more");
-    if (btn.IsEnabled() != enabled) btn.IsEnabled(enabled);
+  if (c.control_center && c.control_center.IsEnabled() != has_selection) {
+    c.control_center.IsEnabled(has_selection);
   }
   if (labels_changed) {
+    if (c.control_center && c.control_label) {
+      const auto label = get_label("control");
+      c.control_label.Text(Utf8ToWide(label));
+      SetAccessibilityName(c.control_center, label);
+    }
     c.last_tool_labels = tool_labels;
     if (c.min_btn) {
       const auto label = get_label("minimize");
