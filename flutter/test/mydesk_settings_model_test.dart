@@ -158,6 +158,15 @@ void main() {
     await settings.load();
   });
 
+  test('preview checks default off and persist across settings reloads', () async {
+    expect(settings.checkPreview, isFalse);
+    for (final enabled in [true, false]) {
+      await settings.setCheckPreview(enabled);
+      await settings.load();
+      expect(settings.checkPreview, enabled);
+    }
+  });
+
   test('enum choices read and write the upstream option values', () async {
     expect(settings.approveMode, MdApproveMode.both);
     for (final entry in const {

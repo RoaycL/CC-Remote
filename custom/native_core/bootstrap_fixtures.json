@@ -57,12 +57,6 @@
       },
       {
         "t": "item",
-        "id": 6,
-        "label": "检查预览版更新",
-        "symbol": "arrow.down.circle"
-      },
-      {
-        "t": "item",
         "id": 5,
         "label": "关于",
         "symbol": "info.circle"
@@ -160,12 +154,6 @@
       },
       {
         "t": "item",
-        "id": 6,
-        "label": "檢查預覽版更新",
-        "symbol": "arrow.down.circle"
-      },
-      {
-        "t": "item",
         "id": 5,
         "label": "關於",
         "symbol": "info.circle"
@@ -259,12 +247,6 @@
         "t": "item",
         "id": 4,
         "label": "Check for updates",
-        "symbol": "arrow.down.circle"
-      },
-      {
-        "t": "item",
-        "id": 6,
-        "label": "Check for preview updates",
         "symbol": "arrow.down.circle"
       },
       {

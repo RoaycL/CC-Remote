@@ -6862,7 +6862,6 @@ import 'mydesk/native/md_shell.dart' show MdShell, mdRemoteBlocked;
 import 'mydesk/pages/account_page.dart' show MdAccountNative, mdAccountNative, mdAccountNativeEvent;
 import 'mydesk/pages/assist_page.dart' show mdAssistNativeEvent, mdAssistNativeInputs;
 import 'mydesk/pages/server_settings_page.dart' show showMdAbout;
-import 'mydesk/updater/preview.dart' show showMdCheckPreview;
 import 'mydesk/security/app_lock.dart' show MdAppLock;
 import 'mydesk/security/lock_native.dart' show MdLockNative;
 import 'mydesk/settings/settings_model.dart' show MdSettings;

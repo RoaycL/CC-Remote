@@ -34,7 +34,6 @@ extension _MdHomeTopBar<T extends StatefulWidget> on MdHomeShell<T> {
         'server': tr('服务器设置'),
         'lock': tr('安全锁定'),
         'update': tr('检查更新'),
-        'previewUpdate': tr('检查预览版更新'),
         'newVersion': tr('新版本'),
         'about': tr('关于'),
         'online': tr('在线'),

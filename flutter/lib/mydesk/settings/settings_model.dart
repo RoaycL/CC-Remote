@@ -164,6 +164,13 @@ class MdSettings extends ChangeNotifier {
       _boolOption(kOptionKeepAwakeDuringIncomingSessions);
   bool get keepAwakeOutgoing => _keepAwakeOutgoing;
 
+  static const _previewKey = 'md-check-preview';
+  bool get checkPreview => bind.mainGetLocalOption(key: _previewKey) == 'Y';
+
+  Future<void> setCheckPreview(bool on) => _write(_previewKey,
+      () async => await bind.mainSetLocalOption(
+          key: _previewKey, value: on ? 'Y' : 'N'));
+
   /// UU 关闭窗口时: 隐藏 (default) or 退出主程序 (macOS/Windows). Read by
   /// onActiveWindowChanged() in common.dart.
   /// UU 开机自启动: only whether the app opens (hidden) at login; the
