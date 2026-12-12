@@ -128,6 +128,30 @@ git checkout -- . && git submodule foreach git checkout -- .
 
 若 `flutter/assets/icon.png` 是定制层从无到有生成的，另行删除这个 untracked 文件。若该文件原本就有内容，请先确认其来源。
 
+## 桌面远控原生化 TODO
+
+目标是让 Windows 和 macOS 远控窗口可以脱离 Flutter Engine 独立运行。保留 Rust 的会话、认证、传输、编解码和被控端输入实现。迁移期间保留 Flutter 兼容入口，逐阶段对照验证，避免同一输入或命令执行两次。
+
+### 五阶段迁移与验收
+
+- [ ] **1. 将控制端共享逻辑迁到 Rust。** 从 Dart 提取坐标映射、自适应与 1:1 缩放、屏幕切换、按键和鼠标状态。用同一批输入对比新旧结果，覆盖混合 DPI、副屏负坐标、黑边和窗口缩放。
+- [ ] **2. 接入原生输入，暂留 Flutter 画面。** Windows 用 Win32，macOS 用 AppKit。验证单击、双击、拖动、滚轮、触控板、快捷键、失焦释放及多标签切换。回归 Windows 标题栏松键停止拖动，以及被控 Mac 的 Duet 点击和隐私模式。
+- [ ] **3. 替换 Flutter Texture。** 将现有解码输出接到 Windows Direct3D 11 和 macOS Metal。对照旧版检查首帧时间、帧率、延迟及资源占用，验证软硬解切换、全屏、多显示器和窗口重建。
+- [ ] **4. 让远控窗口独立运行。** 复用已有原生标题栏与菜单，迁移下方清单中的 Flutter 组件和 Dart 调度。让原生窗口直接调用 Rust 会话接口。验收时不为远控窗口启动 Flutter Engine，验证连接、控制、重连、切换标签和退出。
+- [ ] **5. 迁移主窗口及剩余页面。** 逐页核对设备列表、远程协助、设置和其他入口，复用已有原生组件。验证从主窗口发起连接、返回主页、托盘唤起、升级重启与兼容模式回退。
+
+### 第 4 阶段清单
+
+正常启用原生标题栏时，Windows 的 WinUI 3 和 macOS 的 AppKit 已负责顶部按钮、标签页及控制中心菜单的显示。以下项目按实际界面和调用路径验收。
+
+- [ ] 将菜单项生成、权限判断、勾选状态、快捷键和操作分发从 Dart 迁到共享接口。保留两端的原生菜单，验证打开菜单期间切换会话不会把命令发给其他设备。
+- [ ] 将 macOS 全屏悬浮球、拖动吸附、显隐快捷键迁到 AppKit。弹出的菜单可复用已有原生菜单。
+- [ ] 补齐 macOS 控制中心和全屏悬浮球的自定义码率及帧率编辑。Windows 已有原生表单，需验证原生面板不可用时的行为。
+- [ ] 按设备能力验证请求提权、切换控制方向等二级弹窗，迁移仍由 Flutter 绘制的表单和确认框。
+- [ ] 逐项验证网络详情、自定义画质、锁屏和重启确认的原生路径。原生组件不可用时，独立窗口需要能提示或恢复，不能依赖 Flutter 对话框。
+
+代码入口包括 [远控窗口适配](../flutter/lib/mydesk/native/md_remote_chrome.dart)、[控制中心菜单](../flutter/lib/mydesk/remote/control_center_menu.dart)、[原生面板适配](../flutter/lib/mydesk/native/md_remote_panels.dart)、[Windows 标题栏](windows/md_winui/md_remote_chrome.cpp) 和 [macOS 标题栏](macos/MdRemoteChrome.swift)。
+
 ## 其他平台 TODO
 
 - Android 定制层仍为空，待接入应用名、application ID、资源、Intent Filter 和签名。
