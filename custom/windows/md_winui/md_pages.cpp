@@ -7,6 +7,7 @@
 #include "md_native_core.h"
 #include "md_winui_internal.h"
 #include "md_device_gallery.h"
+#include "md_classic_palette.h"
 #include "md_incoming_card.h"
 #include "md_open_session_icon.h"
 #include "md_status_dialogs.h"
@@ -404,7 +405,7 @@ void FillCodeCells(MUXC::StackPanel const& cells, std::string const& code,
     slot.Width(cell);
     slot.Height(30.0);
     if (show && i < chars.size()) {
-      auto tb = MakeText(chars[i], size, kWeightBold, kColorTextPrimary);
+      auto tb = MakeText(chars[i], size, kWeightBold, Classic().textPrimary);
       tb.HorizontalAlignment(MUX::HorizontalAlignment::Center);
       tb.VerticalAlignment(MUX::VerticalAlignment::Center);
       tb.TextWrapping(MUX::TextWrapping::NoWrap);
@@ -413,7 +414,7 @@ void FillCodeCells(MUXC::StackPanel const& cells, std::string const& code,
       MUXS::Ellipse e;
       e.Width(dot);
       e.Height(dot);
-      e.Fill(Brush(kColorTextPrimary));
+      e.Fill(Brush(Classic().textPrimary));
       e.HorizontalAlignment(MUX::HorizontalAlignment::Center);
       e.VerticalAlignment(MUX::VerticalAlignment::Center);
       slot.Children().Append(e);
@@ -456,14 +457,14 @@ MUXC::Button MakeGreyButton(std::string_view label,
   btn.FontSize(font_size);
   btn.FontWeight(soft_border ? kWeightMedium : kWeightNormal);
   if (soft_border) {
-    StyleBorderedButton(btn, kColorPillGrey, kColorGreyBtnHover, kColorPressed,
-                        kColorOfflineChipBg, kColorTextPrimary,
-                        kColorTextPrimary, kColorTextPrimary,
-                        kColorActionDisabled, kColorSoftBorder,
-                        kColorSoftBorder, kColorSoftBorder, 1.0);
+    StyleBorderedButton(btn, Classic().pillGrey, Classic().greyBtnHover, Classic().pressed,
+                        Classic().offlineChipBg, Classic().textPrimary,
+                        Classic().textPrimary, Classic().textPrimary,
+                        Classic().actionDisabled, Classic().softBorder,
+                        Classic().softBorder, Classic().softBorder, 1.0);
   } else {
-    StyleFlatButton(btn, kColorGreyBtn, kColorGreyBtnHover, kColorPressed,
-                    kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
+    StyleFlatButton(btn, Classic().greyBtn, Classic().greyBtnHover, Classic().pressed,
+                    Classic().textPrimary, Classic().textPrimary, Classic().textPrimary);
   }
   btn.Content(winrt::box_value(winrt::hstring(Utf8ToWide(label))));
   return btn;
@@ -488,8 +489,8 @@ MUXC::Button MakeFilledBlueButton(std::string_view label,
   btn.FontSize(font_size);
   btn.FontWeight(weight);
   StyleBorderedButton(btn, kColorAccent, kColorAccentHover, kColorAccentPressed,
-                      kColorPillGrey, kColorWhite, kColorWhite, kColorWhite,
-                      kColorTextMuted, kColorTransparent, kColorTransparent,
+                      Classic().pillGrey, kColorWhite, kColorWhite, kColorWhite,
+                      Classic().textMuted, kColorTransparent, kColorTransparent,
                       kColorTransparent, 0.0);
   btn.Content(winrt::box_value(winrt::hstring(Utf8ToWide(label))));
   return btn;
@@ -512,17 +513,17 @@ MUXC::Button MakeOutlineButton(std::string_view label,
   btn.FontSize(13.0);
   btn.FontWeight(kWeightNormal);
   btn.IsEnabled(enabled);
-  StyleBorderedButton(btn, kColorWhite, kColorOutlineHoverBg, kColorSessionsBar,
-                      kColorWhite, kColorTextPrimary, kColorTextPrimary,
-                      kColorTextPrimary, kColorTextMuted, kColorOutlineBorder,
-                      kColorSessionsBorder, kColorSessionsBorder, 1.0);
+  StyleBorderedButton(btn, Classic().surface, Classic().outlineHoverBg, Classic().sessionsBar,
+                      Classic().surface, Classic().textPrimary, Classic().textPrimary,
+                      Classic().textPrimary, Classic().textMuted, Classic().outlineBorder,
+                      Classic().sessionsBorder, Classic().sessionsBorder, 1.0);
   btn.Content(winrt::box_value(winrt::hstring(Utf8ToWide(label))));
   return btn;
 }
 
 MUXC::Border MakeDivider(double margin_v = 0.0,
                          double margin_l = 0.0,
-                         WUI::Color color = kColorCardBorder) {
+                         WUI::Color color = Classic().cardBorder) {
   MUXC::Border line;
   line.Height(1.0);
   line.Background(Brush(color));
@@ -1363,8 +1364,8 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
 
   if (const MdJsonValue* tip = page.Find("tip"); tip && tip->IsObject()) {
     MUXC::Border card;
-    card.Background(Brush(kColorCardBg));
-    card.BorderBrush(Brush(kColorCardBorder));
+    card.Background(Brush(Classic().cardBg));
+    card.BorderBrush(Brush(Classic().cardBorder));
     card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
     card.CornerRadius(UniformRadius(6.0));
     card.Padding(MUX::Thickness{16, 14, 12, 14});
@@ -1389,9 +1390,9 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
     MUXC::StackPanel text_col;
     text_col.Spacing(5.0);
     auto title = MakeText(tip->GetString("title"), 14.0, kWeightSemiBold,
-                          kColorTextPrimary);
+                          Classic().textPrimary);
     auto body = MakeText(tip->GetString("body"), 12.5, kWeightNormal,
-                         kColorTextSecondary);
+                         Classic().textSecondary);
     body.TextWrapping(MUX::TextWrapping::Wrap);
     text_col.Children().Append(title);
     text_col.Children().Append(body);
@@ -1404,10 +1405,10 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
     close_btn.CornerRadius(UniformRadius(6.0));
     close_btn.VerticalAlignment(MUX::VerticalAlignment::Top);
     close_btn.Margin(MUX::Thickness{8, 0, 0, 0});
-    StyleFlatButton(close_btn, kColorTransparent, kColorHover, kColorPressed,
-                    kColorTextMuted, kColorTextPrimary, kColorTextPrimary);
+    StyleFlatButton(close_btn, kColorTransparent, Classic().hover, Classic().pressed,
+                    Classic().textMuted, Classic().textPrimary, Classic().textPrimary);
     SetTooltipIfNonEmpty(close_btn, tip->GetString("close"));
-    close_btn.Content(MakeIcon("xmark", 11.0, kColorTextMuted));
+    close_btn.Content(MakeIcon("xmark", 11.0, Classic().textMuted));
     close_btn.Click([actions](winrt::Windows::Foundation::IInspectable const&,
                               MUX::RoutedEventArgs const&) { actions.Send("tip"); });
     MUXC::Grid::SetColumn(close_btn, 2);
@@ -1433,18 +1434,18 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
       circle.Width(52.0);
       circle.Height(52.0);
       circle.CornerRadius(UniformRadius(26.0));
-      circle.Background(Brush(kColorChrome));
+      circle.Background(Brush(Classic().chrome));
       circle.HorizontalAlignment(MUX::HorizontalAlignment::Center);
       circle.Child(MakeIcon(empty->GetString("symbol", "macbook.and.iphone"),
-                            24.0, kColorTextMuted, "desktopcomputer"));
+                            24.0, Classic().textMuted, "desktopcomputer"));
 
       auto title = MakeText(empty->GetString("title"), 16.0, kWeightSemiBold,
-                            kColorTextPrimary);
+                            Classic().textPrimary);
       title.HorizontalAlignment(MUX::HorizontalAlignment::Center);
       title.Margin(MUX::Thickness{0, 6, 0, 0});
 
       auto hint = MakeText(empty->GetString("hint"), 12.5, kWeightNormal,
-                           kColorTextSecondary);
+                           Classic().textSecondary);
       hint.MaxWidth(360.0);
       hint.TextWrapping(MUX::TextWrapping::Wrap);
       hint.TextAlignment(MUX::TextAlignment::Center);
@@ -1472,8 +1473,8 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
     hdr_btn.HorizontalContentAlignment(MUX::HorizontalAlignment::Left);
     hdr_btn.Padding(MUX::Thickness{4, 0, 8, 0});
     hdr_btn.CornerRadius(UniformRadius(6.0));
-    StyleFlatButton(hdr_btn, kColorTransparent, kColorHover, kColorPressed,
-                    kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
+    StyleFlatButton(hdr_btn, kColorTransparent, Classic().hover, Classic().pressed,
+                    Classic().textPrimary, Classic().textPrimary, Classic().textPrimary);
 
     MUXC::StackPanel hdr_row;
     hdr_row.Orientation(MUXC::Orientation::Horizontal);
@@ -1481,11 +1482,11 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
     hdr_row.VerticalAlignment(MUX::VerticalAlignment::Center);
     hdr_row.Children().Append(
         MakeIcon(open ? "chevron.down" : "chevron.right", 11.0,
-                 kColorTextSecondary));
+                 Classic().textSecondary));
     hdr_row.Children().Append(MakeText(group.GetString("label"), 14.0,
-                                       kWeightMedium, kColorTextPrimary));
+                                       kWeightMedium, Classic().textPrimary));
     hdr_row.Children().Append(
-        MakeText(std::to_string(count), 14.0, kWeightNormal, kColorTextMuted));
+        MakeText(std::to_string(count), 14.0, kWeightNormal, Classic().textMuted));
     hdr_btn.Content(hdr_row);
     hdr_btn.Click([group_id, actions](winrt::Windows::Foundation::IInspectable const&,
                                       MUX::RoutedEventArgs const&) {
@@ -1512,21 +1513,21 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
           card.Height(56.0);
           card.Margin(MUX::Thickness{0, 0, 0, 8});
           card.Padding(MUX::Thickness{16, 0, 12, 0});
-          card.Background(Brush(kColorCardBg));
-          card.BorderBrush(Brush(kColorCardBorder));
+          card.Background(Brush(Classic().cardBg));
+          card.BorderBrush(Brush(Classic().cardBorder));
           card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
           card.CornerRadius(UniformRadius(6.0));
 
           card.PointerEntered([](winrt::Windows::Foundation::IInspectable const& sender,
                                  MUXI::PointerRoutedEventArgs const&) {
             if (auto b = sender.try_as<MUXC::Border>()) {
-              b.Background(Brush(kColorCardHover));
+              b.Background(Brush(Classic().cardHover));
             }
           });
           card.PointerExited([](winrt::Windows::Foundation::IInspectable const& sender,
                                 MUXI::PointerRoutedEventArgs const&) {
             if (auto b = sender.try_as<MUXC::Border>()) {
-              b.Background(Brush(kColorCardBg));
+              b.Background(Brush(Classic().cardBg));
             }
           });
 
@@ -1590,7 +1591,7 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
           name_row.ColumnDefinitions().Append(nc0);
           name_row.ColumnDefinitions().Append(nc1);
           auto name_txt = MakeText(row_val.GetString("name"), 14.0,
-                                   kWeightMedium, kColorTextPrimary);
+                                   kWeightMedium, Classic().textPrimary);
           name_txt.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
           name_txt.MaxLines(1);
           MUXC::Grid::SetColumn(name_txt, 0);
@@ -1600,7 +1601,7 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
           if (!tag.empty()) {
             MUXC::Border tag_box;
             tag_box.CornerRadius(UniformRadius(4.0));
-            tag_box.Background(Brush(kColorAccentSoft));
+            tag_box.Background(Brush(Classic().accentSoft));
             tag_box.Padding(MUX::Thickness{6, 2, 6, 2});
             tag_box.Margin(MUX::Thickness{8, 0, 0, 0});
             tag_box.VerticalAlignment(MUX::VerticalAlignment::Center);
@@ -1618,11 +1619,11 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
           info_btn.CornerRadius(UniformRadius(13.0));
           info_btn.VerticalAlignment(MUX::VerticalAlignment::Center);
           info_btn.Margin(MUX::Thickness{0, 0, 6, 0});
-          StyleFlatButton(info_btn, kColorTransparent, kColorSelected,
-                          kColorPressed, kColorTextSecondary, kColorTextPrimary,
-                          kColorTextPrimary);
+          StyleFlatButton(info_btn, kColorTransparent, Classic().selected,
+                          Classic().pressed, Classic().textSecondary, Classic().textPrimary,
+                          Classic().textPrimary);
           SetTooltipIfNonEmpty(info_btn, row_val.GetString("tooltip"));
-          info_btn.Content(MakeIcon("info.circle", 15.0, kColorTextSecondary));
+          info_btn.Content(MakeIcon("info.circle", 15.0, Classic().textSecondary));
           SuppressCardTapOnButton(info_btn);
           info_btn.Click([peer_id, actions](
                              winrt::Windows::Foundation::IInspectable const&,
@@ -1637,7 +1638,7 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
           grid.Children().Append(info_btn);
 
           if (!is_self) {
-            auto chev = MakeIcon("chevron.right", 12.0, kColorTextMuted);
+            auto chev = MakeIcon("chevron.right", 12.0, Classic().textMuted);
             MUXC::Grid::SetColumn(chev, 3);
             grid.Children().Append(chev);
           }
@@ -1845,13 +1846,13 @@ MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
       box.Margin(MUX::Thickness{0, 80, 0, 0});
       box.Spacing(8.0);
 
-      auto icon = MakeIcon("bookmark", 34.0, kColorTextMuted);
+      auto icon = MakeIcon("bookmark", 34.0, Classic().textMuted);
       auto title = MakeText(empty->GetString("title"), 14.0, kWeightMedium,
-                            kColorTextPrimary);
+                            Classic().textPrimary);
       title.HorizontalAlignment(MUX::HorizontalAlignment::Center);
       title.Margin(MUX::Thickness{0, 4, 0, 0});
       auto hint = MakeText(empty->GetString("hint"), 12.5, kWeightNormal,
-                           kColorTextMuted);
+                           Classic().textMuted);
       hint.HorizontalAlignment(MUX::HorizontalAlignment::Center);
       hint.TextWrapping(MUX::TextWrapping::Wrap);
       hint.TextAlignment(MUX::TextAlignment::Center);
@@ -1879,21 +1880,21 @@ MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
     card.Height(56.0);
     card.Margin(MUX::Thickness{0, 0, 0, 8});
     card.Padding(MUX::Thickness{15, 0, 14, 0});
-    card.Background(Brush(kColorFavRowBg));
-    card.BorderBrush(Brush(kColorFavRowBorder));
+    card.Background(Brush(Classic().favRowBg));
+    card.BorderBrush(Brush(Classic().favRowBorder));
     card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
     card.CornerRadius(UniformRadius(6.0));
 
     card.PointerEntered([](winrt::Windows::Foundation::IInspectable const& sender,
                            MUXI::PointerRoutedEventArgs const&) {
       if (auto b = sender.try_as<MUXC::Border>()) {
-        b.Background(Brush(kColorFavRowHover));
+        b.Background(Brush(Classic().favRowHover));
       }
     });
     card.PointerExited([](winrt::Windows::Foundation::IInspectable const& sender,
                           MUXI::PointerRoutedEventArgs const&) {
       if (auto b = sender.try_as<MUXC::Border>()) {
-        b.Background(Brush(kColorFavRowBg));
+        b.Background(Brush(Classic().favRowBg));
       }
     });
     card.Tapped([peer_id, actions](winrt::Windows::Foundation::IInspectable const&,
@@ -1929,7 +1930,7 @@ MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
     MUXC::Grid::SetColumn(tile, 0);
 
     auto name = MakeText(row_val.GetString("name"), 14.0, kWeightNormal,
-                         kColorTextPrimary);
+                         Classic().textPrimary);
     name.Margin(MUX::Thickness{10, 0, 12, 0});
     name.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
     MUXC::Grid::SetColumn(name, 1);
@@ -1951,9 +1952,9 @@ MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
     more_btn.CornerRadius(UniformRadius(4.0));
     more_btn.VerticalAlignment(MUX::VerticalAlignment::Center);
     StyleFlatButton(more_btn, kColorTransparent, WUI::Color{0x0F, 0, 0, 0},
-                    WUI::Color{0x1A, 0, 0, 0}, kColorTextMuted,
-                    kColorTextPrimary, kColorTextPrimary);
-    more_btn.Content(MakeIcon("ellipsis", 14.0, kColorTextMuted));
+                    WUI::Color{0x1A, 0, 0, 0}, Classic().textMuted,
+                    Classic().textPrimary, Classic().textPrimary);
+    more_btn.Content(MakeIcon("ellipsis", 14.0, Classic().textMuted));
     SuppressCardTapOnButton(more_btn);
     more_btn.Click([peer_id, menu_copy, actions](
                        winrt::Windows::Foundation::IInspectable const& sender,
@@ -2169,7 +2170,7 @@ MUX::UIElement BuildDevicePeerHeader(const MdJsonValue& bar,
     pill.Height(24.0);
     pill.CornerRadius(UniformRadius(12.0));
     pill.Padding(MUX::Thickness{online ? 9.0 : 10.0, 0, online ? 9.0 : 10.0, 0});
-    pill.Background(Brush(online ? kColorPillDark : kColorPillGrey));
+    pill.Background(Brush(online ? kColorPillDark : Classic().pillGrey));
     pill.VerticalAlignment(MUX::VerticalAlignment::Center);
     pill.Margin(MUX::Thickness{0, 0, 11, 0});
 
@@ -2187,7 +2188,7 @@ MUX::UIElement BuildDevicePeerHeader(const MdJsonValue& bar,
     }
     pill_row.Children().Append(
         MakeText(bar.GetString("statusText"), 12.0, kWeightMedium,
-                 online ? kColorWhite : kColorTextMuted));
+                 online ? kColorWhite : Classic().textMuted));
     pill.Child(pill_row);
     MUXC::Grid::SetColumn(pill, 0);
     row.Children().Append(pill);
@@ -2195,7 +2196,7 @@ MUX::UIElement BuildDevicePeerHeader(const MdJsonValue& bar,
 
   bool dimmed = bar.GetBool("dim", false);
   auto title = MakeText(bar.GetString("title"), 26.0, kWeightBold,
-                        dimmed ? kColorTextSecondary : kColorTextPrimary);
+                        dimmed ? Classic().textSecondary : Classic().textPrimary);
   title.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
   title.MaxLines(1);
   MUXC::Grid::SetColumn(title, 1);
@@ -2242,13 +2243,13 @@ MUXC::Border MakeSmallTag(std::string_view text, bool filled) {
   box.Padding(MUX::Thickness{4, 0, 4, 0});
   box.VerticalAlignment(MUX::VerticalAlignment::Center);
   if (filled) {
-    box.Background(Brush(kColorAccentSoft));
+    box.Background(Brush(Classic().accentSoft));
   } else {
     box.BorderBrush(Brush(kColorTagOutline));
     box.BorderThickness(MUX::Thickness{1, 1, 1, 1});
   }
   box.Child(MakeText(text, 11.0, kWeightNormal,
-                     filled ? kColorAccent : kColorTextSecondary));
+                     filled ? kColorAccent : Classic().textSecondary));
   return box;
 }
 
@@ -2256,8 +2257,8 @@ MUX::UIElement BuildSessionsPanel(const MdJsonValue& sessions,
                                   const DevicePageActions& actions) {
   // UU Windows: #DEF0FF bar (56px high), #D6EDFF border, radius 4.
   MUXC::Border panel;
-  panel.Background(Brush(kColorWhite));
-  panel.BorderBrush(Brush(kColorSessionsBorder));
+  panel.Background(Brush(Classic().surface));
+  panel.BorderBrush(Brush(Classic().sessionsBorder));
   panel.BorderThickness(MUX::Thickness{1, 1, 1, 1});
   panel.CornerRadius(UniformRadius(4.0));
   panel.Margin(MUX::Thickness{0, 0, 0, 16});
@@ -2266,7 +2267,7 @@ MUX::UIElement BuildSessionsPanel(const MdJsonValue& sessions,
 
   MUXC::Border bar;
   bar.Height(56.0);
-  bar.Background(Brush(kColorSessionsBar));
+  bar.Background(Brush(Classic().sessionsBar));
   bar.Padding(MUX::Thickness{16, 0, 12, 0});
   bar.Tapped([](winrt::Windows::Foundation::IInspectable const&,
                 MUXI::TappedRoutedEventArgs const& e) {
@@ -2359,7 +2360,7 @@ MUX::UIElement BuildSessionsPanel(const MdJsonValue& sessions,
           continue;
         }
         auto glabel = MakeText(grp.GetString("label"), 12.0, kWeightMedium,
-                               kColorTextMuted);
+                               Classic().textMuted);
         glabel.Margin(MUX::Thickness{0, 6, 0, 2});
         body.Children().Append(glabel);
 
@@ -2399,7 +2400,7 @@ MUX::UIElement BuildSessionsPanel(const MdJsonValue& sessions,
             line1.ColumnDefinitions().Append(l1c0);
             line1.ColumnDefinitions().Append(l1c1);
             auto rname = MakeText(r.GetString("name"), 15.0, kWeightNormal,
-                                  kColorTextPrimary);
+                                  Classic().textPrimary);
             rname.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
             rname.MaxLines(1);
             MUXC::Grid::SetColumn(rname, 0);
@@ -2419,7 +2420,7 @@ MUX::UIElement BuildSessionsPanel(const MdJsonValue& sessions,
             int64_t since_ms = r.GetInt("since", 0);
             auto elapsed_tb = MakeText(FormatElapsedText(since_ms, elapsed_tpl),
                                        12.0, kWeightNormal,
-                                       kColorTextSecondary);
+                                       Classic().textSecondary);
             line2.Children().Append(elapsed_tb);
             g_pages.elapsed_entries.push_back(
                 ElapsedEntry{elapsed_tb, since_ms, elapsed_tpl});
@@ -2681,7 +2682,7 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero,
     power_btn.HorizontalAlignment(MUX::HorizontalAlignment::Center);
     power_btn.VerticalAlignment(MUX::VerticalAlignment::Center);
     StyleBorderedButton(power_btn, WUI::Color{0xEB, 0xFF, 0xFF, 0xFF},
-                        kColorWhite, kColorChrome,
+                        kColorWhite, Classic().chrome,
                         WUI::Color{0xEB, 0xFF, 0xFF, 0xFF}, kColorAccent,
                         kColorAccentHover, kColorAccentPressed, kColorAccent,
                         kColorWhite, kColorWhite, kColorWhite, 1.5);
@@ -2697,7 +2698,7 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero,
   if (can_wake || waking) {
     bool is_err = hero.GetBool("captionError", false);
     auto cap = MakeText(hero.GetString("caption"), 12.0, kWeightNormal,
-                        is_err ? kColorErrorText : kColorTextSecondary);
+                        is_err ? kColorErrorText : Classic().textSecondary);
     cap.TextWrapping(MUX::TextWrapping::Wrap);
     cap.TextAlignment(MUX::TextAlignment::Center);
     cap.HorizontalAlignment(MUX::HorizontalAlignment::Center);
@@ -2708,7 +2709,7 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero,
 
   if (is_self) {
     auto self_txt = MakeText(hero.GetString("selfText"), 12.0, kWeightNormal,
-                             kColorTextMuted);
+                             Classic().textMuted);
     self_txt.HorizontalAlignment(MUX::HorizontalAlignment::Center);
     self_txt.VerticalAlignment(MUX::VerticalAlignment::Bottom);
     self_txt.Margin(MUX::Thickness{16, 0, 16, 30});
@@ -2750,7 +2751,7 @@ MUX::UIElement BuildDeviceToolRow(const MdJsonValue& page,
     MUXC::Border sep;
     sep.Width(1.0);
     sep.Height(18.0);
-    sep.Background(Brush(kColorToolSep));
+    sep.Background(Brush(Classic().toolSep));
     sep.VerticalAlignment(MUX::VerticalAlignment::Center);
     MUXC::Grid::SetColumn(sep, col_idx);
     grid.Children().Append(sep);
@@ -2769,7 +2770,7 @@ MUX::UIElement BuildDeviceToolRow(const MdJsonValue& page,
 
       bool enabled = t.GetBool("enabled", false);
       std::string tool_id = t.GetString("id");
-      WUI::Color fg = enabled ? kColorTextSecondary : kColorActionDisabled;
+      WUI::Color fg = enabled ? Classic().textSecondary : Classic().actionDisabled;
 
       MUXC::Button btn;
       btn.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
@@ -2777,9 +2778,9 @@ MUX::UIElement BuildDeviceToolRow(const MdJsonValue& page,
       btn.Padding(MUX::Thickness{4, 0, 4, 0});
       btn.CornerRadius(UniformRadius(0.0));
       btn.IsEnabled(enabled);
-      StyleBorderedButton(btn, kColorTransparent, kColorChrome, kColorHover,
-                          kColorTransparent, fg, kColorTextPrimary,
-                          kColorTextPrimary, kColorActionDisabled,
+      StyleBorderedButton(btn, kColorTransparent, Classic().chrome, Classic().hover,
+                          kColorTransparent, fg, Classic().textPrimary,
+                          Classic().textPrimary, Classic().actionDisabled,
                           kColorTransparent, kColorTransparent,
                           kColorTransparent, 0.0);
 
@@ -2801,14 +2802,14 @@ MUX::UIElement BuildDeviceToolRow(const MdJsonValue& page,
         btn.PointerEntered([weak_icon, weak_lbl](
                                winrt::Windows::Foundation::IInspectable const&,
                                MUXI::PointerRoutedEventArgs const&) {
-          if (auto ic = weak_icon.get()) ic.Foreground(Brush(kColorTextPrimary));
-          if (auto lb = weak_lbl.get()) lb.Foreground(Brush(kColorTextPrimary));
+          if (auto ic = weak_icon.get()) ic.Foreground(Brush(Classic().textPrimary));
+          if (auto lb = weak_lbl.get()) lb.Foreground(Brush(Classic().textPrimary));
         });
         btn.PointerExited([weak_icon, weak_lbl](
                               winrt::Windows::Foundation::IInspectable const&,
                               MUXI::PointerRoutedEventArgs const&) {
-          if (auto ic = weak_icon.get()) ic.Foreground(Brush(kColorTextSecondary));
-          if (auto lb = weak_lbl.get()) lb.Foreground(Brush(kColorTextSecondary));
+          if (auto ic = weak_icon.get()) ic.Foreground(Brush(Classic().textSecondary));
+          if (auto lb = weak_lbl.get()) lb.Foreground(Brush(Classic().textSecondary));
         });
         btn.Click([tool_id, actions](winrt::Windows::Foundation::IInspectable const&,
                             MUX::RoutedEventArgs const&) {
@@ -2837,10 +2838,10 @@ MUX::UIElement BuildDeviceToolRow(const MdJsonValue& page,
   more_btn.VerticalAlignment(MUX::VerticalAlignment::Stretch);
   more_btn.Padding(MUX::Thickness{0, 0, 0, 0});
   more_btn.CornerRadius(UniformRadius(0.0));
-  StyleFlatButton(more_btn, kColorTransparent, kColorChrome, kColorHover,
-                  kColorTextSecondary, kColorTextPrimary, kColorTextPrimary);
+  StyleFlatButton(more_btn, kColorTransparent, Classic().chrome, Classic().hover,
+                  Classic().textSecondary, Classic().textPrimary, Classic().textPrimary);
   SetTooltipIfNonEmpty(more_btn, page.GetString("more"));
-  more_btn.Content(MakeIcon("square.grid.2x2", 16.0, kColorTextSecondary));
+  more_btn.Content(MakeIcon("square.grid.2x2", 16.0, Classic().textSecondary));
 
   const MdJsonValue* more_menu = page.Find("moreMenu");
   MdJsonValue more_menu_copy =
@@ -2895,8 +2896,8 @@ MUX::UIElement BuildDevicePage(const MdJsonValue& page,
 
   // UU Windows preview card: flat white card, radius 4, 1px #E4E4E4 border.
   MUXC::Border card;
-  card.Background(Brush(kColorWhite));
-  card.BorderBrush(Brush(kColorWinCardBorder));
+  card.Background(Brush(Classic().surface));
+  card.BorderBrush(Brush(Classic().winCardBorder));
   card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
   card.CornerRadius(UniformRadius(4.0));
 
@@ -2904,7 +2905,7 @@ MUX::UIElement BuildDevicePage(const MdJsonValue& page,
   if (const MdJsonValue* hero = page.Find("hero"); hero && hero->IsObject()) {
     card_col.Children().Append(BuildHeroView(*hero, actions));
   }
-  card_col.Children().Append(MakeDivider(0.0, 0.0, kColorCardBorder));
+  card_col.Children().Append(MakeDivider(0.0, 0.0, Classic().cardBorder));
   card_col.Children().Append(BuildDeviceToolRow(page, actions));
 
   g_pages.device_card = card_col;
@@ -3096,7 +3097,7 @@ MUXC::TextBox AssistPartnerInput() {
   if (g_pages.assist_partner_box) return g_pages.assist_partner_box;
   MUXC::TextBox input;
   input.FontFamily(UiFont());
-  input.Background(Brush(kColorWhite));
+  input.Background(Brush(Classic().surface));
   input.BorderThickness(MUX::Thickness{1, 1, 1, 1});
   input.VerticalContentAlignment(MUX::VerticalAlignment::Center);
   g_pages.assist_text_revoker = input.TextChanged(
@@ -3115,8 +3116,8 @@ MUXC::TextBox AssistPartnerInput() {
 MUXC::Border MakeAssistCard(MUX::Thickness padding, double bottom_margin) {
   // UU Windows #localWidget / #remoteWidget (QSS 75-84): R4, 1px black 24/255.
   MUXC::Border card;
-  card.Background(Brush(kColorCardBg));
-  card.BorderBrush(Brush(kColorFieldBorder));
+  card.Background(Brush(Classic().cardBg));
+  card.BorderBrush(Brush(Classic().fieldBorder));
   card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
   card.CornerRadius(UniformRadius(4.0));
   card.Padding(padding);
@@ -3166,9 +3167,9 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
       txt_col.Spacing(2.0);
       txt_col.Children().Append(
           MakeText(item.GetString("title"), 14.0, kWeightMedium,
-                   kColorTextPrimary));
+                   Classic().textPrimary));
       auto desc = MakeText(item.GetString("body"), 12.0, kWeightNormal,
-                           kColorTextSecondary);
+                           Classic().textSecondary);
       desc.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
       desc.MaxLines(1);
       txt_col.Children().Append(desc);
@@ -3206,7 +3207,7 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
     hdr.ColumnDefinitions().Append(hc1);
 
     auto title =
-        MakeText(dev->GetString("title"), 16.0, kWeightSemiBold, kColorTextPrimary);
+        MakeText(dev->GetString("title"), 16.0, kWeightSemiBold, Classic().textPrimary);
     MUXC::Grid::SetColumn(title, 0);
 
     MUXC::StackPanel allow_row;
@@ -3214,7 +3215,7 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
     allow_row.VerticalAlignment(MUX::VerticalAlignment::Center);
     allow_row.Spacing(8.0);
     allow_row.Children().Append(
-        MakeText(dev->GetString("allow"), 12.0, kWeightNormal, kColorTextSecondary));
+        MakeText(dev->GetString("allow"), 12.0, kWeightNormal, Classic().textSecondary));
 
     MUXC::ToggleSwitch sw;
     sw.OnContent(winrt::box_value(L""));
@@ -3241,7 +3242,7 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
     hdr.Children().Append(title);
     hdr.Children().Append(allow_row);
     inner.Children().Append(hdr);
-    inner.Children().Append(MakeDivider(12.0, 0.0, kColorCardBorder));
+    inner.Children().Append(MakeDivider(12.0, 0.0, Classic().cardBorder));
 
     // Two columns: 4* ID | 6* verification code.
     MUXC::Grid cols;
@@ -3258,9 +3259,9 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
     MUXC::Grid id_lbl_box;
     id_lbl_box.Height(24.0);
     id_lbl_box.Children().Append(MakeText(dev->GetString("idLabel"), 12.0,
-                                          kWeightNormal, kColorTextSecondary));
+                                          kWeightNormal, Classic().textSecondary));
     auto id_val = MakeText(dev->GetString("id"), 24.0, kWeightBold,
-                           kColorTextPrimary);
+                           Classic().textPrimary);
     id_val.Margin(MUX::Thickness{0, 6, 0, 0});
     id_val.IsTextSelectionEnabled(true);
     id_col.Children().Append(id_lbl_box);
@@ -3274,23 +3275,23 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
     method_row.Height(24.0);
     method_row.VerticalAlignment(MUX::VerticalAlignment::Center);
     method_row.Children().Append(MakeText(dev->GetString("methodLabel"), 12.0,
-                                          kWeightNormal, kColorTextSecondary));
+                                          kWeightNormal, Classic().textSecondary));
 
     MUXC::Button chip;
     chip.Height(24.0);
     chip.Padding(MUX::Thickness{6, 0, 4, 0});
     chip.CornerRadius(UniformRadius(4.0));
     StyleFlatButton(chip, kColorTransparent, WUI::Color{0x0D, 0, 0, 0},
-                    WUI::Color{0x18, 0, 0, 0}, kColorTextPrimary,
-                    kColorTextPrimary, kColorTextPrimary);
+                    WUI::Color{0x18, 0, 0, 0}, Classic().textPrimary,
+                    Classic().textPrimary, Classic().textPrimary);
     MUXC::StackPanel chip_inner;
     chip_inner.Orientation(MUXC::Orientation::Horizontal);
     chip_inner.Spacing(3.0);
     chip_inner.VerticalAlignment(MUX::VerticalAlignment::Center);
     chip_inner.Children().Append(
-        MakeText(dev->GetString("method"), 12.0, kWeightMedium, kColorTextPrimary));
+        MakeText(dev->GetString("method"), 12.0, kWeightMedium, Classic().textPrimary));
     chip_inner.Children().Append(
-        MakeIcon("chevron.down", 10.0, kColorTextSecondary));
+        MakeIcon("chevron.down", 10.0, Classic().textSecondary));
     chip.Content(chip_inner);
 
     const MdJsonValue* methods_ptr = dev->Find("methods");
@@ -3343,10 +3344,10 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
       eye_btn.Padding(MUX::Thickness{0, 0, 0, 0});
       eye_btn.CornerRadius(UniformRadius(14.0));
       StyleFlatButton(eye_btn, kColorTransparent, WUI::Color{0x0F, 0, 0, 0},
-                      WUI::Color{0x1A, 0, 0, 0}, kColorTextSecondary,
-                      kColorTextPrimary, kColorTextPrimary);
+                      WUI::Color{0x1A, 0, 0, 0}, Classic().textSecondary,
+                      Classic().textPrimary, Classic().textPrimary);
       auto eye_icon = MakeIcon(g_pages.assist_show_code ? "eye" : "eye.slash",
-                               14.0, kColorTextSecondary);
+                               14.0, Classic().textSecondary);
       eye_btn.Content(eye_icon);
       SetTooltipIfNonEmpty(eye_btn,
                            g_pages.assist_show_code ? hide_tip : show_tip);
@@ -3390,10 +3391,10 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
       gear_btn.Padding(MUX::Thickness{0, 0, 0, 0});
       gear_btn.CornerRadius(UniformRadius(14.0));
       StyleFlatButton(gear_btn, kColorTransparent, WUI::Color{0x0F, 0, 0, 0},
-                      WUI::Color{0x1A, 0, 0, 0}, kColorTextSecondary,
-                      kColorTextPrimary, kColorTextPrimary);
+                      WUI::Color{0x1A, 0, 0, 0}, Classic().textSecondary,
+                      Classic().textPrimary, Classic().textPrimary);
       SetTooltipIfNonEmpty(gear_btn, dev->GetString("codeSettings"));
-      gear_btn.Content(MakeIcon("gearshape", 14.0, kColorTextSecondary));
+      gear_btn.Content(MakeIcon("gearshape", 14.0, Classic().textSecondary));
       const MdJsonValue* cm_ptr = dev->Find("codeMenu");
       MdJsonValue cm_copy =
           (cm_ptr && cm_ptr->IsArray()) ? *cm_ptr : MdJsonValue{};
@@ -3417,7 +3418,7 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
                          MUX::RoutedEventArgs const&) { actions.Send("share"); });
       val_row.Children().Append(share_btn);
     } else {
-      auto code_tb = MakeText(kMaskDots, 24.0, kWeightBold, kColorTextPrimary);
+      auto code_tb = MakeText(kMaskDots, 24.0, kWeightBold, Classic().textPrimary);
       code_tb.Margin(MUX::Thickness{0, 0, 10, 0});
       val_row.Children().Append(code_tb);
 
@@ -3442,7 +3443,7 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
     code_col.Children().Append(val_row);
 
     auto cap = MakeText(dev->GetString("caption"), 12.0, kWeightNormal,
-                        kColorTextSecondary);
+                        Classic().textSecondary);
     cap.Margin(MUX::Thickness{0, 4, 0, 0});
     code_col.Children().Append(cap);
     MUXC::Grid::SetColumn(code_col, 1);
@@ -3461,15 +3462,15 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
     MUXC::StackPanel inner;
 
     inner.Children().Append(MakeText(partner->GetString("title"), 16.0,
-                                     kWeightSemiBold, kColorTextPrimary));
+                                     kWeightSemiBold, Classic().textPrimary));
     auto sub = MakeText(partner->GetString("subtitle"), 12.0, kWeightNormal,
-                        kColorTextSecondary);
+                        Classic().textSecondary);
     sub.Margin(MUX::Thickness{0, 4, 0, 0});
     inner.Children().Append(sub);
-    inner.Children().Append(MakeDivider(12.0, 0.0, kColorCardBorder));
+    inner.Children().Append(MakeDivider(12.0, 0.0, Classic().cardBorder));
 
     inner.Children().Append(MakeText(partner->GetString("label"), 12.0,
-                                     kWeightNormal, kColorTextSecondary));
+                                     kWeightNormal, Classic().textSecondary));
 
     MUXC::StackPanel form_row;
     form_row.Orientation(MUXC::Orientation::Horizontal);
@@ -3478,11 +3479,12 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
     form_row.VerticalAlignment(MUX::VerticalAlignment::Center);
 
     auto input = AssistPartnerInput();
+    input.Background(Brush(Classic().surface));
     input.Width(220.0);
     input.Height(34.0);
     input.FontSize(14.0);
-    input.Foreground(Brush(kColorTextPrimary));
-    input.BorderBrush(Brush(kColorFieldBorder));
+    input.Foreground(Brush(Classic().textPrimary));
+    input.BorderBrush(Brush(Classic().fieldBorder));
     input.CornerRadius(UniformRadius(4.0));
     input.Padding(MUX::Thickness{10, 5, 10, 5});
     input.PlaceholderText(Utf8ToWide(partner->GetString("placeholder")));
@@ -3923,8 +3925,8 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
 
   // 1. Profile header card.
   MUXC::Border header_card;
-  header_card.Background(Brush(kColorCardBg));
-  header_card.BorderBrush(Brush(kColorCardBorder));
+  header_card.Background(Brush(Classic().cardBg));
+  header_card.BorderBrush(Brush(Classic().cardBorder));
   header_card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
   header_card.CornerRadius(UniformRadius(6.0));
   header_card.Padding(MUX::Thickness{18, 16, 16, 16});
@@ -4073,17 +4075,17 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
   name_btn.HorizontalAlignment(MUX::HorizontalAlignment::Left);
   name_btn.Padding(MUX::Thickness{0, 0, 4, 0});
   StyleFlatButton(name_btn, kColorTransparent, kColorTransparent,
-                  kColorTransparent, kColorTextPrimary, kColorTextPrimary,
-                  kColorTextPrimary);
+                  kColorTransparent, Classic().textPrimary, Classic().textPrimary,
+                  Classic().textPrimary);
   SetTooltipIfNonEmpty(name_btn, page.GetString("nameTip"));
 
   MUXC::StackPanel name_row;
   name_row.Orientation(MUXC::Orientation::Horizontal);
   name_row.Spacing(6.0);
   auto name_tb = MakeText(page.GetString("name"), 16.0, kWeightSemiBold,
-                          kColorTextPrimary);
+                          Classic().textPrimary);
   name_tb.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
-  auto pencil = MakeIcon("pencil", 13.0, kColorTextMuted);
+  auto pencil = MakeIcon("pencil", 13.0, Classic().textMuted);
   pencil.Opacity(0.45);
   name_row.Children().Append(name_tb);
   name_row.Children().Append(pencil);
@@ -4099,7 +4101,7 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
   name_btn.PointerExited([weak_pencil](winrt::Windows::Foundation::IInspectable const&,
                                        MUXI::PointerRoutedEventArgs const&) {
     if (auto p = weak_pencil.get()) {
-      p.Foreground(Brush(kColorTextMuted));
+      p.Foreground(Brush(Classic().textMuted));
       p.Opacity(0.45);
     }
   });
@@ -4111,7 +4113,7 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
   handle_row.Orientation(MUXC::Orientation::Horizontal);
   handle_row.VerticalAlignment(MUX::VerticalAlignment::Center);
   auto handle_tb = MakeText(page.GetString("handle"), 12.0, kWeightNormal,
-                            kColorTextSecondary);
+                            Classic().textSecondary);
   handle_tb.IsTextSelectionEnabled(true);
   handle_row.Children().Append(handle_tb);
 
@@ -4139,11 +4141,11 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
   signout_btn.FontFamily(UiFont());
   signout_btn.FontSize(12.5);
   signout_btn.FontWeight(kWeightMedium);
-  StyleBorderedButton(signout_btn, kColorWhite, kColorSignOutHoverBg,
-                      kColorSignOutHoverBg, kColorWhite, kColorTextSecondary,
-                      kColorDanger, kColorDanger, kColorTextMuted,
-                      kColorCardBorder, kColorSignOutHoverBorder,
-                      kColorSignOutHoverBorder, 1.0);
+  StyleBorderedButton(signout_btn, Classic().surface, Classic().signOutHoverBg,
+                      Classic().signOutHoverBg, Classic().surface, Classic().textSecondary,
+                      kColorDanger, kColorDanger, Classic().textMuted,
+                      Classic().cardBorder, Classic().signOutHoverBorder,
+                      Classic().signOutHoverBorder, 1.0);
   signout_btn.Content(
       winrt::box_value(winrt::hstring(Utf8ToWide(page.GetString("signOut")))));
   signout_btn.Click([](winrt::Windows::Foundation::IInspectable const&,
@@ -4176,21 +4178,21 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
       sec_hdr.ColumnDefinitions().Append(sh1);
 
       auto stitle = MakeText(sec.GetString("title"), 13.0, kWeightSemiBold,
-                             kColorTextSecondary);
+                             Classic().textSecondary);
       MUXC::Grid::SetColumn(stitle, 0);
       sec_hdr.Children().Append(stitle);
 
       std::string trailing = sec.GetString("trailing");
       if (!trailing.empty()) {
-        auto trail_tb = MakeText(trailing, 12.0, kWeightNormal, kColorTextMuted);
+        auto trail_tb = MakeText(trailing, 12.0, kWeightNormal, Classic().textMuted);
         MUXC::Grid::SetColumn(trail_tb, 1);
         sec_hdr.Children().Append(trail_tb);
       }
       sec_box.Children().Append(sec_hdr);
 
       MUXC::Border scard;
-      scard.Background(Brush(kColorCardBg));
-      scard.BorderBrush(Brush(kColorCardBorder));
+      scard.Background(Brush(Classic().cardBg));
+      scard.BorderBrush(Brush(Classic().cardBorder));
       scard.BorderThickness(MUX::Thickness{1, 1, 1, 1});
       scard.CornerRadius(UniformRadius(6.0));
 
@@ -4200,7 +4202,7 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
       if (!has_rows) {
         std::string empty = sec.GetString("empty");
         if (!empty.empty()) {
-          auto etb = MakeText(empty, 12.0, kWeightNormal, kColorTextSecondary);
+          auto etb = MakeText(empty, 12.0, kWeightNormal, Classic().textSecondary);
           etb.Margin(MUX::Thickness{16, 16, 16, 16});
           srows.Children().Append(etb);
         }
@@ -4211,7 +4213,7 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
             continue;
           }
           if (i > 0) {
-            srows.Children().Append(MakeDivider(0.0, 56.0, kColorDivider));
+            srows.Children().Append(MakeDivider(0.0, 56.0, Classic().divider));
           }
 
           std::string row_id = r.GetString("id");
@@ -4223,9 +4225,9 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
             btn.HorizontalContentAlignment(MUX::HorizontalAlignment::Stretch);
             btn.Padding(MUX::Thickness{14, 9, 14, 9});
             btn.CornerRadius(UniformRadius(0.0));
-            StyleFlatButton(btn, kColorTransparent, kColorCardHover,
-                            kColorHover, kColorTextPrimary, kColorTextPrimary,
-                            kColorTextPrimary);
+            StyleFlatButton(btn, kColorTransparent, Classic().cardHover,
+                            Classic().hover, Classic().textPrimary, Classic().textPrimary,
+                            Classic().textPrimary);
 
             MUXC::Grid rg;
             MUXC::ColumnDefinition rc0;
@@ -4239,12 +4241,12 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
             rg.ColumnDefinitions().Append(rc2);
 
             auto tile = MakePlatformTile(r.GetString("symbol", "lock"), 28.0,
-                                         7.0, 15.0, kColorAccentSoft,
+                                         7.0, 15.0, Classic().accentSoft,
                                          kColorAccent);
             MUXC::Grid::SetColumn(tile, 0);
 
             auto lbl = MakeText(r.GetString("label"), 14.0, kWeightMedium,
-                                kColorTextPrimary);
+                                Classic().textPrimary);
             lbl.Margin(MUX::Thickness{14, 0, 12, 0});
             MUXC::Grid::SetColumn(lbl, 1);
 
@@ -4253,8 +4255,8 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
             right_row.Spacing(4.0);
             right_row.VerticalAlignment(MUX::VerticalAlignment::Center);
             auto val_tb = MakeText(r.GetString("value"), 12.5, kWeightNormal,
-                                   kColorTextMuted);
-            auto arr_icon = MakeIcon("arrow.up.right", 12.0, kColorTextMuted);
+                                   Classic().textMuted);
+            auto arr_icon = MakeIcon("arrow.up.right", 12.0, Classic().textMuted);
             right_row.Children().Append(val_tb);
             right_row.Children().Append(arr_icon);
             MUXC::Grid::SetColumn(right_row, 2);
@@ -4275,8 +4277,8 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
             btn.PointerExited([weak_val, weak_arr](
                                   winrt::Windows::Foundation::IInspectable const&,
                                   MUXI::PointerRoutedEventArgs const&) {
-              if (auto v = weak_val.get()) v.Foreground(Brush(kColorTextMuted));
-              if (auto a = weak_arr.get()) a.Foreground(Brush(kColorTextMuted));
+              if (auto v = weak_val.get()) v.Foreground(Brush(Classic().textMuted));
+              if (auto a = weak_arr.get()) a.Foreground(Brush(Classic().textMuted));
             });
             btn.Click([row_id](winrt::Windows::Foundation::IInspectable const&,
                                MUX::RoutedEventArgs const&) {
@@ -4301,7 +4303,7 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
 
             auto tile = MakePlatformTile(
                 r.GetString("symbol", "desktopcomputer"), 28.0, 7.0, 15.0,
-                online ? kColorAccentSoft : kColorOfflineChipBg,
+                online ? Classic().accentSoft : Classic().offlineChipBg,
                 online ? kColorAccent : kColorOfflineTile);
             MUXC::Grid::SetColumn(tile, 0);
 
@@ -4319,7 +4321,7 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
             top_line.ColumnDefinitions().Append(tlc0);
             top_line.ColumnDefinitions().Append(tlc1);
             auto lbl = MakeText(r.GetString("label"), 14.0, kWeightMedium,
-                                kColorTextPrimary);
+                                Classic().textPrimary);
             lbl.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
             lbl.MaxLines(1);
             MUXC::Grid::SetColumn(lbl, 0);
@@ -4328,7 +4330,7 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
             if (!tag.empty()) {
               MUXC::Border tbox;
               tbox.CornerRadius(UniformRadius(4.0));
-              tbox.Background(Brush(kColorAccentSoft));
+              tbox.Background(Brush(Classic().accentSoft));
               tbox.Padding(MUX::Thickness{5, 1, 5, 1});
               tbox.Margin(MUX::Thickness{6, 0, 0, 0});
               tbox.VerticalAlignment(MUX::VerticalAlignment::Center);
@@ -4338,7 +4340,7 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
             }
             mid.Children().Append(top_line);
             mid.Children().Append(MakeText(r.GetString("detail"), 12.0,
-                                           kWeightNormal, kColorTextMuted));
+                                           kWeightNormal, Classic().textMuted));
             MUXC::Grid::SetColumn(mid, 1);
 
             MUXC::Border chip;
@@ -4346,7 +4348,7 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
             chip.CornerRadius(UniformRadius(11.0));
             chip.Padding(MUX::Thickness{8, 0, 8, 0});
             chip.Background(
-                Brush(online ? kColorOnlineChipBg : kColorOfflineChipBg));
+                Brush(online ? Classic().onlineChipBg : Classic().offlineChipBg));
             chip.VerticalAlignment(MUX::VerticalAlignment::Center);
             MUXC::StackPanel crow;
             crow.Orientation(MUXC::Orientation::Horizontal);
@@ -4360,7 +4362,7 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
             crow.Children().Append(dot);
             crow.Children().Append(MakeText(
                 r.GetString("status"), 11.5, kWeightMedium,
-                online ? kColorOnlineChipText : kColorTextMuted));
+                online ? kColorOnlineChipText : Classic().textMuted));
             chip.Child(crow);
             MUXC::Grid::SetColumn(chip, 2);
 
@@ -4398,7 +4400,7 @@ void RebuildCurrentPage(bool reset_scroll) {
   const auto* page = &g_pages.last_page;
   if (!page->IsObject()) {
     if (g_pages.current_kind == "portForward") {
-      g_pages.root.Background(Brush(kColorContentBg));
+      g_pages.root.Background(Brush(Classic().contentBg));
     }
     g_pages.port_forward_draft = {};
     ResetAssistPartnerBox();
@@ -4431,7 +4433,7 @@ void RebuildCurrentPage(bool reset_scroll) {
   g_pages.gallery_rendered = gallery;
   g_pages.gallery_chinese = IsDeviceGalleryChinese();
   g_pages.root.Background(Brush(g_pages.gallery_rendered ? GalleryColors().background
-                                                        : kColorContentBg));
+                                                        : Classic().contentBg));
 
   MUX::UIElement built{nullptr};
   if (kind == "allDevices") {
@@ -4454,11 +4456,11 @@ void RebuildCurrentPage(bool reset_scroll) {
   }
 
   if (built) {
-    if (g_pages.gallery_rendered && kind != "portForward") {
+    if (kind != "portForward" && kind != "lock") {
       if (auto theme_root = built.try_as<MUX::FrameworkElement>()) {
         const auto generation = g_pages.generation;
         RegisterAppearanceRoot(theme_root, [generation](bool) {
-          if (generation == g_pages.generation && IsDeviceGalleryActive()) {
+          if (generation == g_pages.generation && g_pages.root) {
             RebuildCurrentPage(false);
           }
         });
@@ -5376,7 +5378,7 @@ MUXC::Grid BuildFallbackPageHost() {
   MUXC::Grid root;
   root.Name(L"PageRoot");
   root.RequestedTheme(MUX::ElementTheme::Light);
-  root.Background(Brush(kColorContentBg));
+  root.Background(Brush(Classic().contentBg));
 
   MUXC::ScrollViewer scroll;
   scroll.Name(L"PageScroll");
@@ -5390,7 +5392,7 @@ MUXC::Grid BuildFallbackPageHost() {
 
   MUXC::Grid incoming_host;
   incoming_host.Name(L"IncomingOverlayHost");
-  incoming_host.Background(Brush(kColorContentBg));
+  incoming_host.Background(Brush(Classic().contentBg));
   incoming_host.Visibility(MUX::Visibility::Collapsed);
   incoming_host.IsHitTestVisible(false);
   root.Children().Append(incoming_host);
@@ -5399,6 +5401,7 @@ MUXC::Grid BuildFallbackPageHost() {
 
 void InitPageHost(MUX::FrameworkElement const& page_fe) {
   g_pages.root = page_fe.try_as<MUXC::Grid>();
+  if (g_pages.root) RegisterAppearanceRoot(g_pages.root);
   g_pages.scroll = page_fe.FindName(L"PageScroll").try_as<MUXC::ScrollViewer>();
   g_pages.content_host =
       page_fe.FindName(L"PageContentHost").try_as<MUXC::Grid>();

@@ -30,6 +30,9 @@
     <ClInclude Include="md_winui.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="md_classic_palette.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="md_winui_internal.h">
       <Filter>Header Files</Filter>
     </ClInclude>

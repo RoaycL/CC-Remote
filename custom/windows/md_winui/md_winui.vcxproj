@@ -112,6 +112,7 @@
     <ClInclude Include="md_caption_press.h" />
     <ClInclude Include="md_symbols.h" />
     <ClInclude Include="md_winui.h" />
+    <ClInclude Include="md_classic_palette.h" />
     <ClInclude Include="md_winui_internal.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="resource.h" />

@@ -19,6 +19,7 @@
 #include "md_winui_internal.h"
 #include "md_drag_overlay_view.h"
 #include "md_device_gallery.h"
+#include "md_classic_palette.h"
 #include "md_incoming_card.h"
 #include "resource.h"
 
@@ -175,6 +176,7 @@ struct WinuiState {
   MUXC::Button close_button{nullptr};
   MUXC::Border topbar_dim_overlay{nullptr};
   MUXC::Grid gallery_header{nullptr};
+  MUXC::TextBox gallery_connect{nullptr};
   MUXC::Button gallery_incoming_banner{nullptr};
   MdJsonValue gallery_banner_model;
   std::string gallery_kind;
@@ -977,8 +979,8 @@ MUXC::Grid BuildFallbackSidebar() {
   MUXC::Grid root;
   root.Name(L"SidebarRoot");
   root.RequestedTheme(MUX::ElementTheme::Light);
-  root.Background(Brush(kColorChrome));
-  root.BorderBrush(Brush(kColorChromeLine));
+  root.Background(Brush(Classic().chrome));
+  root.BorderBrush(Brush(Classic().chromeLine));
   root.BorderThickness(MUX::Thickness{0, 0, 1, 0});
 
   MUXC::RowDefinition r0;
@@ -1024,7 +1026,7 @@ MUXC::Grid BuildFallbackSidebar() {
   title.Text(Utf8ToWide(g_state.brand_name));
   title.FontFamily(UiFont());
   title.FontSize(12.0);
-  title.Foreground(Brush(kColorTextPrimary));
+  title.Foreground(Brush(Classic().textPrimary));
   title.VerticalAlignment(MUX::VerticalAlignment::Center);
   title.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
 
@@ -1067,8 +1069,8 @@ MUXC::Grid BuildFallbackTopBar() {
   MUXC::Grid root;
   root.Name(L"TopBarRoot");
   root.RequestedTheme(MUX::ElementTheme::Light);
-  root.Background(Brush(kColorChrome));
-  root.BorderBrush(Brush(kColorChromeLine));
+  root.Background(Brush(Classic().chrome));
+  root.BorderBrush(Brush(Classic().chromeLine));
   root.BorderThickness(MUX::Thickness{0, 0, 0, 1});
 
   MUXC::Grid drag;
@@ -1095,7 +1097,7 @@ MUXC::Grid BuildFallbackTopBar() {
   pill.Height(22.0);
   pill.CornerRadius(UniformRadius(11.0));
   pill.Padding(MUX::Thickness{9, 0, 9, 0});
-  pill.Background(Brush(kColorPillGrey));
+  pill.Background(Brush(Classic().pillGrey));
   pill.VerticalAlignment(MUX::VerticalAlignment::Center);
   pill.Visibility(MUX::Visibility::Collapsed);
 
@@ -1117,7 +1119,7 @@ MUXC::Grid BuildFallbackTopBar() {
   status_txt.FontFamily(UiFont());
   status_txt.FontSize(12.0);
   status_txt.FontWeight(kWeightMedium);
-  status_txt.Foreground(Brush(kColorTextMuted));
+  status_txt.Foreground(Brush(Classic().textMuted));
   status_txt.VerticalAlignment(MUX::VerticalAlignment::Center);
 
   pill_row.Children().Append(dot);
@@ -1129,7 +1131,7 @@ MUXC::Grid BuildFallbackTopBar() {
   title.FontFamily(UiFont());
   title.FontSize(16.0);
   title.FontWeight(kWeightSemiBold);
-  title.Foreground(Brush(kColorTextPrimary));
+  title.Foreground(Brush(Classic().textPrimary));
   title.VerticalAlignment(MUX::VerticalAlignment::Center);
   title.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
 
@@ -1145,7 +1147,7 @@ MUXC::Grid BuildFallbackTopBar() {
   more_icon.FontFamily(IconFont());
   more_icon.Glyph(L"\uE712");
   more_icon.FontSize(14.0);
-  more_icon.Foreground(Brush(kColorTextSecondary));
+  more_icon.Foreground(Brush(Classic().textSecondary));
   more.Content(more_icon);
 
   left.Children().Append(pill);
@@ -1254,7 +1256,7 @@ MUX::UIElement BuildBannerCard(const MdJsonValue& banner) {
   btn.BorderThickness(MUX::Thickness{1, 1, 1, 1});
   btn.CornerRadius(UniformRadius(4.0));
   btn.Background(grad);
-  auto normal_border = Brush(kColorSoftBorder);
+  auto normal_border = Brush(Classic().softBorder);
   auto hot_border = Brush(kColorControlledBlue);
   btn.BorderBrush(normal_border);
   auto res = btn.Resources();
@@ -1495,8 +1497,8 @@ MUXC::Button BuildSectionHeaderRow(const MdJsonValue& section, bool first) {
   btn.Padding(MUX::Thickness{0, 0, 0, 0});
   btn.Margin(MUX::Thickness{0, first ? 2.0 : 12.0, 0, 2.0});
   btn.CornerRadius(UniformRadius(4.0));
-  StyleFlatButton(btn, kColorTransparent, kColorTransparent, kColorPressed,
-                  kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
+  StyleFlatButton(btn, kColorTransparent, kColorTransparent, Classic().pressed,
+                  Classic().textPrimary, Classic().textPrimary, Classic().textPrimary);
 
   MUXC::Grid row;
   MUXC::ColumnDefinition c_icon;
@@ -1510,13 +1512,13 @@ MUXC::Button BuildSectionHeaderRow(const MdJsonValue& section, bool first) {
   row.ColumnDefinitions().Append(c_chev);
 
   const auto symbol = section.GetString("symbol");
-  MUX::FrameworkElement icon = MakeSidebarPathIcon(SidebarSectionPath(symbol), kColorTextPrimary);
+  MUX::FrameworkElement icon = MakeSidebarPathIcon(SidebarSectionPath(symbol), Classic().textPrimary);
   if (!icon) {
     MUXC::FontIcon glyph;
     glyph.FontFamily(IconFont());
     glyph.Glyph(MdMapSfSymbol(symbol, section.GetString("fallback")));
     glyph.FontSize(16.0);
-    glyph.Foreground(Brush(kColorTextPrimary));
+    glyph.Foreground(Brush(Classic().textPrimary));
     icon = glyph;
   }
   icon.Margin(MUX::Thickness{13, 0, 9, 0});
@@ -1528,7 +1530,7 @@ MUXC::Button BuildSectionHeaderRow(const MdJsonValue& section, bool first) {
   title.FontFamily(UiFont());
   title.FontSize(14.0);
   title.FontWeight(kWeightMedium);
-  title.Foreground(Brush(kColorTextPrimary));
+  title.Foreground(Brush(Classic().textPrimary));
   title.VerticalAlignment(MUX::VerticalAlignment::Center);
   title.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
   MUXC::Grid::SetColumn(title, 1);
@@ -1537,7 +1539,7 @@ MUXC::Button BuildSectionHeaderRow(const MdJsonValue& section, bool first) {
   chev.FontFamily(IconFont());
   chev.Glyph(MdMapSfSymbol(open ? "chevron.up" : "chevron.down"));
   chev.FontSize(11.0);
-  chev.Foreground(Brush(kColorTextSecondary));
+  chev.Foreground(Brush(Classic().textSecondary));
   chev.Margin(MUX::Thickness{6, 0, 8, 0});
   chev.VerticalAlignment(MUX::VerticalAlignment::Center);
   MUXC::Grid::SetColumn(chev, 2);
@@ -1671,9 +1673,9 @@ MUXC::Button BuildSidebarItemRow(const MdJsonValue& item) {
   btn.Padding(MUX::Thickness{0, 0, 8, 0});
   btn.Margin(MUX::Thickness{0, 2, 0, 2});
   btn.CornerRadius(UniformRadius(4.0));
-  StyleFlatButton(btn, selected ? kColorSelected : kColorTransparent,
-                  selected ? kColorSelected : kColorTransparent, kColorPressed,
-                  kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
+  StyleFlatButton(btn, selected ? Classic().selected : kColorTransparent,
+                  selected ? Classic().selected : kColorTransparent, Classic().pressed,
+                  Classic().textPrimary, Classic().textPrimary, Classic().textPrimary);
   SetTooltipIfNonEmpty(btn, item.GetString("tooltip"));
 
   // UU Windows layout: 38px lead slot (3x16 blue selection marker at left,
@@ -1727,7 +1729,7 @@ MUXC::Button BuildSidebarItemRow(const MdJsonValue& item) {
   label.FontFamily(UiFont());
   label.FontSize(14.0);
   label.FontWeight(kWeightMedium);
-  label.Foreground(Brush(dimmed ? kColorTextMuted : kColorTextPrimary));
+  label.Foreground(Brush(dimmed ? Classic().textMuted : Classic().textPrimary));
   label.Margin(MUX::Thickness{14, 0, 0, 0});
   label.VerticalAlignment(MUX::VerticalAlignment::Center);
   label.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
@@ -1760,7 +1762,7 @@ MUXC::Button BuildSidebarItemRow(const MdJsonValue& item) {
 
 void UpdateSidebarItemSelection(MUXC::Button const& btn, bool selected) {
   auto normal = btn.Background().as<MUXMedia::SolidColorBrush>();
-  const auto color = selected ? kColorSelected : kColorTransparent;
+  const auto color = selected ? Classic().selected : kColorTransparent;
   if (normal.Color() == color) return;
 
   normal.Color(color);
@@ -1795,9 +1797,9 @@ MUX::UIElement BuildSettingsButton(const MdJsonValue& settings) {
   btn.Padding(MUX::Thickness{0, 0, 0, 0});
   btn.Margin(MUX::Thickness{3, 10, 6, 8});
   btn.CornerRadius(UniformRadius(4.0));
-  StyleFlatButton(btn, selected ? kColorSelected : kColorTransparent,
-                  selected ? kColorSelected : kColorTransparent, kColorPressed,
-                  kColorTextPrimary, kColorTextPrimary, kColorTextPrimary);
+  StyleFlatButton(btn, selected ? Classic().selected : kColorTransparent,
+                  selected ? Classic().selected : kColorTransparent, Classic().pressed,
+                  Classic().textPrimary, Classic().textPrimary, Classic().textPrimary);
 
   MUXC::StackPanel row;
   row.Orientation(MUXC::Orientation::Horizontal);
@@ -1805,7 +1807,7 @@ MUX::UIElement BuildSettingsButton(const MdJsonValue& settings) {
   icon.FontFamily(IconFont());
   icon.Glyph(MdMapSfSymbol("gearshape"));
   icon.FontSize(16.0);
-  icon.Foreground(Brush(kColorTextPrimary));
+  icon.Foreground(Brush(Classic().textPrimary));
   icon.Margin(MUX::Thickness{13, 0, 9, 0});
   icon.VerticalAlignment(MUX::VerticalAlignment::Center);
   MUXC::TextBlock title;
@@ -1813,7 +1815,7 @@ MUX::UIElement BuildSettingsButton(const MdJsonValue& settings) {
   title.FontFamily(UiFont());
   title.FontSize(14.0);
   title.FontWeight(kWeightMedium);
-  title.Foreground(Brush(kColorTextPrimary));
+  title.Foreground(Brush(Classic().textPrimary));
   title.VerticalAlignment(MUX::VerticalAlignment::Center);
   title.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
   row.Children().Append(icon);
@@ -1989,8 +1991,8 @@ void RebuildTopBarTools(const MdJsonValue& tools) {
     btn.CornerRadius(UniformRadius(0.0));
     btn.VerticalAlignment(MUX::VerticalAlignment::Stretch);
     StyleFlatButton(btn, kColorTransparent, kColorCaptionHover,
-                    kColorCaptionPressed, kColorTextPrimary, kColorTextPrimary,
-                    kColorTextPrimary);
+                    kColorCaptionPressed, Classic().textPrimary, Classic().textPrimary,
+                    Classic().textPrimary);
     SetTooltipIfNonEmpty(btn, tooltip);
 
     MUXC::Grid inner;
@@ -2026,7 +2028,7 @@ void RebuildTopBarTools(const MdJsonValue& tools) {
       icon.FontFamily(IconFont());
       icon.Glyph(MdMapSfSymbol(symbol, fallback));
       icon.FontSize(16.0);
-      icon.Foreground(Brush(kColorTextPrimary));
+      icon.Foreground(Brush(Classic().textPrimary));
       icon.HorizontalAlignment(MUX::HorizontalAlignment::Center);
       icon.VerticalAlignment(MUX::VerticalAlignment::Center);
       inner.Children().Append(icon);
@@ -2117,7 +2119,7 @@ void UpdateTopBar(const MdJsonValue& state) {
       if (has_status) {
         bool online = (status->string_val == "online");
         g_state.status_pill.Background(
-            Brush(online ? kColorPillDark : kColorPillGrey));
+            Brush(online ? kColorPillDark : Classic().pillGrey));
         if (g_state.status_dot) {
           g_state.status_dot.Visibility(online ? MUX::Visibility::Visible
                                                : MUX::Visibility::Collapsed);
@@ -2125,7 +2127,7 @@ void UpdateTopBar(const MdJsonValue& state) {
         if (g_state.status_text) {
           g_state.status_text.Text(Utf8ToWide(bar->GetString("statusText")));
           g_state.status_text.Foreground(
-              Brush(online ? kColorWhite : kColorTextMuted));
+              Brush(online ? kColorWhite : Classic().textMuted));
         }
       }
     }
@@ -2134,7 +2136,7 @@ void UpdateTopBar(const MdJsonValue& state) {
       g_state.page_title_text.Text(Utf8ToWide(bar->GetString("title")));
       bool dimmed = bar->GetBool("dim", false);
       g_state.page_title_text.Foreground(
-          Brush(dimmed ? kColorTextSecondary : kColorTextPrimary));
+          Brush(dimmed ? Classic().textSecondary : Classic().textPrimary));
     }
 
     const MdJsonValue* peer_menu = bar->Find("peerMenu");
@@ -2158,6 +2160,44 @@ void UpdateTopBar(const MdJsonValue& state) {
     if (g_state.peer_more_button) {
       g_state.peer_more_button.Visibility(MUX::Visibility::Collapsed);
     }
+  }
+}
+
+// Only replay the chrome model. Do not restart sessions, reissue commands
+// or reattach the island when the system appearance changes.
+void RefreshClassicChrome() {
+  const auto& c = Classic();
+  if (!g_state.topbar_root || !g_state.sidebar_root) return;
+  g_state.sidebar_root.Background(Brush(g_state.mica_sidebar ? kColorTransparent : c.chrome));
+  g_state.topbar_root.Background(Brush(g_state.mica_topbar ? kColorTransparent : c.chrome));
+  g_state.sidebar_root.BorderBrush(Brush(c.chromeLine));
+  g_state.topbar_root.BorderBrush(Brush(c.chromeLine));
+  if (g_state.brand_title_text) g_state.brand_title_text.Foreground(Brush(c.textPrimary));
+  if (g_state.page_title_text) g_state.page_title_text.Foreground(Brush(c.textPrimary));
+  if (g_state.peer_more_button) {
+    StyleFlatButton(g_state.peer_more_button, kColorTransparent, c.hover,
+                    c.pressed, c.textSecondary, c.textPrimary, c.textPrimary);
+    if (auto icon = g_state.peer_more_button.Content().try_as<MUXC::FontIcon>()) {
+      icon.Foreground(Brush(c.textSecondary));
+    }
+  }
+  const auto caption = IsDarkAppearance() ? c.textPrimary : kColorCaptionFg;
+  StyleFlatButton(g_state.min_button, kColorTransparent, c.hover, c.pressed,
+                  caption, caption, caption);
+  StyleFlatButton(g_state.close_button, kColorTransparent, kColorCloseHover,
+                  kColorClosePressed, caption, kColorWhite, kColorWhite);
+  if (g_state.last_tools.IsArray()) RebuildTopBarTools(g_state.last_tools);
+  if (g_state.last_sections.IsArray()) {
+    MdJsonValue state;
+    state.type = MdJsonValue::Type::kObject;
+    state.object_val["sections"] = g_state.last_sections;
+    state.object_val["settings"] = g_state.last_settings;
+    state.object_val["banner"] = g_state.last_banner;
+    state.object_val["notice"] = g_state.last_notice;
+    g_state.sidebar_rows.clear();
+    g_state.last_sections.Clear();
+    g_state.last_settings.Clear();
+    UpdateSidebar(state);
   }
 }
 
@@ -2306,6 +2346,7 @@ MUXC::Grid BuildDeviceGalleryHeader(std::string_view kind, bool chinese,
     field_host.Width(std::min(250.0, static_cast<double>(args.NewSize().Width)));
   });
   MUXC::TextBox field;
+  g_state.gallery_connect = field;
   field.Name(L"DeviceGalleryConnect");
   field.FontFamily(UiFont());
   field.FontSize(14);
@@ -2316,12 +2357,7 @@ MUXC::Grid BuildDeviceGalleryHeader(std::string_view kind, bool chinese,
   field.CornerRadius(UniformRadius(10));
   field.VerticalContentAlignment(MUX::VerticalAlignment::Center);
   field.BorderThickness(MUX::Thickness{1, 1, 1, 1});
-  if (kind == "portForward") {
-    field.BorderBrush(Brush(kGalleryBorder));
-    field.Background(Brush(kColorWhite));
-  } else {
-    ApplyGalleryTextBoxPalette(field);
-  }
+  ApplyGalleryTextBoxPalette(field);
   const auto placeholder = chinese ? L"输入设备 ID，回车连接" : L"Enter a device ID to connect";
   field.PlaceholderText(placeholder);
   MUX::Automation::AutomationProperties::SetName(field, placeholder);
@@ -2368,6 +2404,7 @@ void RemoveDeviceGalleryHeader() {
   auto children = g_state.topbar_root.Children();
   uint32_t index = 0;
   if (children.IndexOf(g_state.gallery_header, index)) children.RemoveAt(index);
+  g_state.gallery_connect = nullptr;
   g_state.gallery_header = nullptr;
   g_state.topbar_root.BorderThickness({0, 0, 0, 1});
 }
@@ -2376,14 +2413,18 @@ void ReplaceDeviceGalleryHeader(const MdJsonValue* bar) {
   RemoveDeviceGalleryHeader();
   auto header = BuildDeviceGalleryHeader(g_state.gallery_kind, g_state.gallery_chinese,
                                          bar, g_state.gallery_port_forward_available);
-  if (g_state.gallery_kind != "portForward") {
-    g_state.topbar_root.BorderThickness({});
-    RegisterAppearanceRoot(header, [weak = winrt::make_weak(header)](bool) {
-      if (g_state.gallery_header && weak.get() == g_state.gallery_header) {
-        ReplaceDeviceGalleryHeader(nullptr);
-      }
-    });
-  }
+  g_state.topbar_root.BorderThickness({});
+  RegisterAppearanceRoot(header, [weak = winrt::make_weak(header)](bool) {
+    if (!g_state.gallery_header || weak.get() != g_state.gallery_header) return;
+    const auto field = g_state.gallery_connect;
+    const auto draft = field ? field.Text() : winrt::hstring{};
+    const bool focused = field && field.FocusState() != MUX::FocusState::Unfocused;
+    ReplaceDeviceGalleryHeader(nullptr);
+    if (auto restored = g_state.gallery_connect) {
+      restored.Text(draft);
+      if (focused) restored.Focus(MUX::FocusState::Programmatic);
+    }
+  });
   g_state.topbar_root.Children().InsertAt(1, header);
   g_state.gallery_drag = AttachMainCaptionDrag(header, g_state.topbar_hwnd);
   g_state.gallery_header = header;
@@ -2535,7 +2576,7 @@ bool TryApplyBackdrop(MUXH::DesktopWindowXamlSource const& source,
     LogDebug("MicaBackdrop unavailable; using solid chrome.");
   }
   if (root_grid) {
-    root_grid.Background(Brush(mica_active ? kColorTransparent : kColorChrome));
+    root_grid.Background(Brush(mica_active ? kColorTransparent : Classic().chrome));
   }
   return mica_active;
 }
@@ -2586,6 +2627,7 @@ void DetachIslands() {
   g_state.brand_drag = {};
   g_state.topbar_drag = {};
   g_state.gallery_drag = {};
+  g_state.gallery_connect = nullptr;
   g_state.gallery_header = nullptr;
   g_state.gallery_kind.clear();
   g_state.gallery_incoming_banner = nullptr;
@@ -3198,8 +3240,7 @@ bool IsDeviceGalleryChinese() {
 }
 
 bool IsDeviceGalleryDark() {
-  return !g_state.gallery_kind.empty() && g_state.gallery_kind != "portForward" &&
-         IsDarkAppearance();
+  return !g_state.gallery_kind.empty() && IsDarkAppearance();
 }
 
 HMODULE GetDllModule() {
@@ -3881,9 +3922,9 @@ static HWND AttachShell(HWND host) {
       winrt::throw_hresult(E_FAIL);
     }
     if (g_state.peer_more_button) {
-      StyleFlatButton(g_state.peer_more_button, kColorTransparent, kColorHover,
-                      kColorPressed, kColorTextSecondary, kColorTextPrimary,
-                      kColorTextPrimary);
+      StyleFlatButton(g_state.peer_more_button, kColorTransparent, Classic().hover,
+                      Classic().pressed, Classic().textSecondary, Classic().textPrimary,
+                      Classic().textPrimary);
       if (auto icon = g_state.peer_more_button.Content().try_as<MUX::UIElement>()) {
         MUXMedia::RotateTransform rot;
         rot.Angle(90.0);
@@ -3996,6 +4037,11 @@ static HWND AttachShell(HWND host) {
     g_state.brand_drag = AttachMainCaptionDrag(g_state.brand_drag_area, sidebar_hwnd);
     g_state.topbar_drag = AttachMainCaptionDrag(g_state.topbar_drag_area, topbar_hwnd);
 
+    RegisterAppearanceRoot(g_state.sidebar_root);
+    RegisterAppearanceRoot(g_state.topbar_root, [weak = winrt::make_weak(g_state.topbar_root)](bool) {
+      if (weak.get() == g_state.topbar_root) RefreshClassicChrome();
+    });
+    RefreshClassicChrome();
     TryLoadBrandAppIcon();
     ResolveContentPreTranslate();
     if (g_state.shell_failed) return nullptr;
