@@ -1244,7 +1244,7 @@ bool AttachRemoteChrome(HWND owner_hwnd,
               const auto pointer = args.Pointer();
               if (c.drag_area.CapturePointer(pointer)) {
                 c.drag_pointer = pointer;
-                c.caption_press.Begin(pointer.PointerId(), now, pt.x, pt.y);
+                c.caption_press.Begin(pointer.PointerId(), pt.x, pt.y);
               }
             } catch (...) {
               EndCaptionPress(c);
@@ -1282,7 +1282,7 @@ bool AttachRemoteChrome(HWND owner_hwnd,
                   args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed() &&
                   PrimaryButtonDown() && GetCursorPos(&pt);
               const auto action = c.caption_press.Update(
-                  id, GetTickCount64(), held, pt.x, pt.y,
+                  id, held, pt.x, pt.y,
                   GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG));
               if (action == CaptionPress::Action::Wait) return;
               EndCaptionPress(c);
