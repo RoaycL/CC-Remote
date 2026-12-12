@@ -358,18 +358,88 @@ pub(crate) fn try_dmg(dmg: &str, confirmed: bool) -> ResultType<bool> {
     result
 }
 
-const OPEN_AFTER_EXIT: &str = r#"while IFS= read -r ignored; do :; done; exec "$@""#;
+// Start before the service swaps the bundle: restarting the agent may
+// close the GUI before request_install returns. A normal error cancels us.
+const OPEN_AFTER_EXIT: &str = r#"
+if IFS= read -r cancel; then exit 0; fi
+app=$1
+exe=$2
+old=$3
+pid=$4
+job=$5
+for i in {1..100}; do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep .1
+done
+kill -0 "$pid" 2>/dev/null && exit 0
+# A failed update or rollback must not restart the original bundle.
+changed() {
+    current=$(/usr/bin/stat -f '%d:%i' "$exe") || return 1
+    [ "$current" != "$old" ]
+}
+running() {
+    /bin/ps -ww -U "$UID" -o command= | /usr/bin/awk -v exe="$exe" '
+        { sub(/[[:space:]]+$/, ""); if ($0 == exe) found=1 }
+        END { exit !found }'
+}
+# Give launchd time to retire the previous agent before testing readiness.
+sleep 1
+for i in {1..30}; do
+    if changed && /bin/launchctl print "$job" 2>/dev/null | /usr/bin/grep -q 'state = running'; then
+        break
+    fi
+    sleep .5
+done
+for attempt in 1 2 3; do
+    changed || exit 0
+    running && exit 0
+    if [ "$attempt" = 1 ]; then
+        /usr/bin/open "$app"
+    else
+        /usr/bin/open -n "$app"
+    fi
+    for i in {1..20}; do
+        sleep .25
+        if running; then sleep 1; running && exit 0; fi
+    done
+done
+/usr/bin/logger -t CC-Remote 'Update finished but the main GUI did not start'
+"#;
 
-pub(crate) fn finish_gui_update() -> ResultType<()> {
-    // The helper sees EOF only when this GUI releases its pipe at exit.
-    let _relauncher = Command::new("/bin/sh")
-        .args(["-c", OPEN_AFTER_EXIT, "cc-update", "/usr/bin/open", "-n"])
-        .arg(installed())
+pub(crate) struct GuiRelaunch(std::process::ChildStdin);
+
+impl Drop for GuiRelaunch {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let _ = self.0.write_all(b"cancel\n");
+    }
+}
+
+pub(crate) fn arm_gui_update() -> ResultType<GuiRelaunch> {
+    let app = installed();
+    let exe = app.join("Contents/MacOS").join(APP_NAME);
+    let old = fs::metadata(&exe)?;
+    let uid = unsafe { libc::geteuid() };
+    let mut child = Command::new("/bin/bash")
+        .args(["-c", OPEN_AFTER_EXIT, "cc-update"])
+        .arg(app)
+        .arg(exe)
+        .arg(format!("{}:{}", old.dev(), old.ino()))
+        .arg(std::process::id().to_string())
+        .arg(format!("gui/{uid}/{FULL_NAME}_server"))
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .context("Could not schedule the updated app to open")?;
+    let pipe = child.stdin.take().context("Missing update guard pipe")?;
+    std::thread::spawn(move || { let _ = child.wait(); });
+    Ok(GuiRelaunch(pipe))
+}
+
+pub(crate) fn finish_gui_update(_guard: GuiRelaunch) -> ResultType<()> {
+    // exit closes the pipe without running Drop, just like an early GUI exit.
     std::process::exit(0);
 }
 
@@ -686,40 +756,13 @@ mod gui_restart_tests {
     use super::*;
 
     #[test]
-    fn relaunch_waits_until_the_gui_closes_its_pipe() {
-        let mut relauncher = Command::new("/bin/sh")
-            .args([
-                "-c",
-                OPEN_AFTER_EXIT,
-                "cc-update",
-                "/usr/bin/printf",
-                "%s",
-                "opened",
-            ])
+    fn cancel_does_not_relaunch() {
+        let mut child = Command::new("/bin/bash")
+            .args(["-c", OPEN_AFTER_EXIT, "cc-update"])
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdout = relauncher.stdout.take().unwrap();
-        let (send, receive) = std::sync::mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            use std::io::Read;
-            let mut output = String::new();
-            stdout.read_to_string(&mut output).unwrap();
-            send.send(output).unwrap();
-        });
-        let early = receive.recv_timeout(Duration::from_millis(100));
-        drop(relauncher.stdin.take());
-        assert!(matches!(
-            early,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        ));
-        assert_eq!(
-            receive.recv_timeout(Duration::from_secs(2)).unwrap(),
-            "opened"
-        );
-        assert!(relauncher.wait().unwrap().success());
-        reader.join().unwrap();
+            .spawn().unwrap();
+        drop(GuiRelaunch(child.stdin.take().unwrap()));
+        assert!(child.wait().unwrap().success());
     }
 }
 

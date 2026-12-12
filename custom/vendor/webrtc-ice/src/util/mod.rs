@@ -76,23 +76,30 @@ pub async fn stun_request(
 
     conn.send_to(&request.raw, server_addr).await?;
     let mut bs = vec![0_u8; MAX_MESSAGE_SIZE];
-    let (n, _) = if deadline > Duration::from_secs(0) {
-        match tokio::time::timeout(deadline, conn.recv_from(&mut bs)).await {
-            Ok(result) => match result {
-                Ok((n, addr)) => (n, addr),
-                Err(err) => return Err(Error::Other(err.to_string())),
-            },
-            Err(err) => return Err(Error::Other(err.to_string())),
+    // A probe socket can receive unrelated datagrams before the matching
+    // response. They must neither select the route nor extend its deadline.
+    let receive = async {
+        loop {
+            let (n, from) = conn.recv_from(&mut bs).await?;
+            if from != server_addr || n < 20 || bs[4..20] != request.raw[4..20] {
+                continue;
+            }
+            let mut res = Message::new();
+            res.raw = bs[..n].to_vec();
+            res.decode()?;
+            if res.typ != BINDING_SUCCESS {
+                return Err(Error::Other("STUN binding failed".into()));
+            }
+            return Ok(res);
         }
-    } else {
-        conn.recv_from(&mut bs).await?
     };
-
-    let mut res = Message::new();
-    res.raw = bs[..n].to_vec();
-    res.decode()?;
-
-    Ok(res)
+    if deadline.is_zero() {
+        receive.await
+    } else {
+        tokio::time::timeout(deadline, receive)
+            .await
+            .map_err(|err| Error::Other(err.to_string()))?
+    }
 }
 
 pub async fn local_interfaces(

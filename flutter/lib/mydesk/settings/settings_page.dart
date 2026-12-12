@@ -601,6 +601,14 @@ class _TabBody extends StatelessWidget {
             onChanged: s.setLang,
           ),
         ),
+        if (Platform.isWindows || Platform.isMacOS)
+          _Row(
+            icon: Icons.science_outlined,
+            title: tr('检查测试版'),
+            desc: tr('点击“检查更新”时，同时查找预览版。'),
+            trailing: _Toggle(
+                value: s.checkPreview, onChanged: s.setCheckPreview),
+          ),
       ]),
     ]);
   }

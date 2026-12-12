@@ -625,6 +625,10 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
               (id == 'all' || id == 'assist' || id == 'favorites'):
       case 'nav':
         if (id == null) return;
+        if (isWindows && id == 'settings') {
+          await _onTool('menu', 1);
+          return;
+        }
         if (id.startsWith('device:')) {
           shellGo(MdNavState(MdNav.device, id.substring('device:'.length)));
         } else {

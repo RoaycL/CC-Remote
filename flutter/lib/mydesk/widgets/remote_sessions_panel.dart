@@ -16,6 +16,19 @@ const _kBar = Color(0xFFDEF0FF);
 const _kBarBorder = Color(0xFFD6EDFF);
 const _kBlue = MdColors.accent;
 
+String mdRemoteControllerName(MdRemoteSession session) {
+  if (!session.sameAccount) {
+    return session.controllerName.isNotEmpty
+        ? session.controllerName
+        : session.controllerId;
+  }
+  final peer = MdDevices.instance.byId(session.controllerId);
+  if (peer == null || (peer.alias.isEmpty && peer.hostname.isEmpty)) {
+    return session.controllerId;
+  }
+  return mdDisplayName(peer);
+}
+
 String mdRemoteSessionType(String type) {
   switch (type) {
     case 'file':
@@ -320,9 +333,7 @@ class _SessionRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final name = session.controllerName.isNotEmpty
-        ? session.controllerName
-        : session.controllerId;
+    final name = mdRemoteControllerName(session);
     final selfId = MdDevices.instance.selfId;
     final isMe = selfId.isNotEmpty && session.controllerId == selfId;
     // UU: 40 px solid platform tile; name with a 「本机」 tag when this

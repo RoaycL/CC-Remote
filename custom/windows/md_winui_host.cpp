@@ -1415,6 +1415,18 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
   }
 
   auto session = FindSession(hwnd);
+  // Recheck synthetic caption presses from the remote and file transfer
+  // title bars immediately before entering the system move loop.
+  if (session && msg == WM_NCLBUTTONDOWN && wparam == HTCAPTION && lparam == 0 &&
+      (HasSessionRemoteChrome(*session) || HasSessionFileTransfer(*session))) {
+    POINT cursor{};
+    const int button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    if ((HasSessionRemoteChrome(*session) && session->chrome_fullscreen) ||
+        GetAsyncKeyState(button) >= 0 || !GetCursorPos(&cursor)) {
+      return 0;
+    }
+    lparam = MAKELPARAM(cursor.x, cursor.y);
+  }
   if (session && HasSessionRemoteChrome(*session)) {
     switch (msg) {
       case WM_ERASEBKGND:

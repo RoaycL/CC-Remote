@@ -12,6 +12,43 @@ import apply
 
 @unittest.skipUnless(sys.platform == "darwin", "requires macOS AppleScript and codesign")
 class MacosUpdateOverlayTests(unittest.TestCase):
+    def test_relaunch_after_gui_exit(self):
+        source = Path(__file__).with_name("macos_silent_update.rs").read_text()
+        script = source.split('const OPEN_AFTER_EXIT: &str = r#"', 1)[1].split('"#;', 1)[0]
+        # Isolate LaunchServices, launchd and process listing from this Mac.
+        script = script.replace("/usr/bin/open ", "mock_open ").replace(
+            "/bin/launchctl ", "mock_launchctl ").replace("/bin/ps ", "mock_ps ")
+        script = script.replace("/usr/bin/logger ", "echo ")
+        script = """
+sleep() { :; }
+mock_launchctl() { echo 'state = running'; }
+mock_ps() {
+    echo "$exe --server"
+    echo "$exe --cm"
+    if [ "$opened" = yes ]; then echo "$exe "; fi
+}
+mock_open() {
+    echo "open $*"
+    if [ "$retry" != yes ] || [ "$1" = -n ]; then opened=yes; fi
+}
+""" + script
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp, "fake gui")
+            exe.touch()
+            old = f"{exe.stat().st_dev}:{exe.stat().st_ino}"
+            for state, stamp, signal, expected in [
+                ("", old, "", []),
+                ("", "0:0", "cancel\n", []),
+                ("opened=yes", "0:0", "", []),
+                ("", "0:0", "", ["open app"]),
+                ("retry=yes", "0:0", "", ["open app", "open -n app"]),
+            ]:
+                result = subprocess.run(
+                    ["/bin/bash", "-c", state + "\n" + script, "test", "app",
+                     str(exe), stamp, "99999999", "job"],
+                    input=signal, capture_output=True, text=True, timeout=4, check=True)
+                self.assertEqual(result.stdout.splitlines(), expected)
+
     def test_privileged_update_argument_contract(self):
         overlay = apply.Overlay(check=False)
         apply.patch_updater(overlay)
@@ -96,6 +133,14 @@ class MacosUpdateOverlayTests(unittest.TestCase):
             with self.subTest(entry=entry):
                 body = macos.split(entry, 1)[1].split("\n}", 1)[0]
                 self.assertLess(body.index(f"silent_update::{silent}("), body.index(fallback))
+        gui = macos.split("pub(crate) fn install_cc_update(", 1)[1].split("\n}", 1)[0]
+        self.assertLess(gui.index("silent_update::arm_gui_update()"), gui.index("silent_update::try_dmg("))
+        self.assertEqual(gui.count("silent_update::finish_gui_update(relaunch)"), 1)
+        self.assertNotIn("open_updated_app(", gui)
+        fallback = macos.split("fn update_me_from_source_with_policy(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("if cc_confirmed.is_none() && crate::common::is_server_running()", fallback)
+        self.assertLess(fallback.index("if cc_confirmed.is_some() {\n        return Ok(());"),
+                        fallback.index('match Command::new("open")'))
         model = overlay.read("flutter/lib/mydesk/updater/update_model.dart").decode()
         self.assertIn("_silentInstall = result['silent'] == true;", model)
         installer = overlay.read("src/platform/privileges_scripts/install.scpt").decode()

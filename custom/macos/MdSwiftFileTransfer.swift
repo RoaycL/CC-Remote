@@ -161,6 +161,11 @@ final class MdFileTransferViewModel: ObservableObject {
         }
     }
 
+    var canDrop: Bool {
+        allowed && !sending && remote.pending == nil && !remote.path.isEmpty &&
+            !(windows && remote.path == "/") && conflictSide == nil
+    }
+
     func canSend(_ side: MdTransferSide) -> Bool {
         let pane = self[side]
         return allowed && !sending && !pane.selection.isEmpty && local.pending == nil && remote.pending == nil &&
@@ -175,6 +180,7 @@ enum MdTransferAction {
     case open(MdTransferSide, String), hidden(MdTransferSide, Bool)
     case select(MdTransferSide, Set<String>), send(MdTransferSide)
     case job(MdTransferJobAction, Int), jobs(MdTransferJobAction)
+    case drop([String])
 }
 
 @available(macOS 11, *)
@@ -304,7 +310,8 @@ struct MdSwiftFileTransfer: View {
                     rows: pane.rows, selection: pane.selection, enabled: enabled, columns: columns,
                     format: model.format, folder: model.copy("Folder", "文件夹", "資料夾"),
                     drive: model.copy("Drive", "磁盘", "磁碟"), file: model.copy("File", "文件", "檔案"),
-                    select: { send(.select(side, $0)) }, open: { send(.open(side, $0)) }
+                    select: { send(.select(side, $0)) }, open: { send(.open(side, $0)) },
+                    drop: side == .remote && model.canDrop ? { send(.drop($0)) } : nil
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(Group {
@@ -794,6 +801,7 @@ private struct MdTransferTable: NSViewRepresentable {
     let file: String
     let select: (Set<String>) -> Void
     let open: (String) -> Void
+    let drop: (([String]) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -833,6 +841,11 @@ private struct MdTransferTable: NSViewRepresentable {
         let coordinator = context.coordinator
         let previous = coordinator.view
         coordinator.view = self
+        if drop != nil {
+            table.registerForDraggedTypes([.fileURL])
+        } else {
+            table.unregisterDraggedTypes()
+        }
         let reload = previous.rows != rows || previous.columns.scale != columns.scale || previous.enabled != enabled
         guard reload || previous.selection != selection ||
                 table.selectedRowIndexes.isEmpty != selection.isEmpty else { return }
@@ -859,6 +872,23 @@ private struct MdTransferTable: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
             MdTransferTableRowView()
+        }
+
+        func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
+                       proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+            guard view.drop != nil, info.draggingSourceOperationMask.contains(.copy),
+                  info.draggingPasteboard.availableType(from: [.fileURL]) != nil else { return [] }
+            tableView.setDropRow(-1, dropOperation: .on)
+            return .copy
+        }
+
+        func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
+                       row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
+            guard let drop = view.drop,
+                  let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                      options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { return false }
+            drop(urls.map(\.path))
+            return true
         }
 
         func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {

@@ -1,5 +1,6 @@
 #include "pch.h"
 
+#include "md_caption_press.h"
 #include "md_json.h"
 #include "md_open_session_icon.h"
 #include "md_session_palette.h"
@@ -126,6 +127,8 @@ struct RemoteChromeInstance {
   bool panels_enabled = false;
   bool last_ready = false;
 
+  CaptionPress caption_press;
+  MUXI::Pointer drag_pointer{nullptr};
   uint64_t last_drag_click_ms = 0;
   POINT last_drag_click_pt{0, 0};
 
@@ -153,6 +156,10 @@ struct RemoteChromeInstance {
   MUXC::TextBlock control_label{nullptr};
 
   MUX::UIElement::PointerPressed_revoker drag_pressed_revoker;
+  MUX::UIElement::PointerMoved_revoker drag_moved_revoker;
+  MUX::UIElement::PointerReleased_revoker drag_released_revoker;
+  MUX::UIElement::PointerCanceled_revoker drag_canceled_revoker;
+  MUX::UIElement::PointerCaptureLost_revoker drag_lost_revoker;
   MUX::UIElement::PointerWheelChanged_revoker scroll_wheel_revoker;
   MUXC::Button::Click_revoker signal_click_revoker;
   MUXC::Button::Click_revoker min_click_revoker;
@@ -1192,6 +1199,24 @@ LRESULT CALLBACK ChromeIslandSubclassProc(HWND hwnd,
   return DefSubclassProc(hwnd, msg, wparam, lparam);
 }
 
+bool PrimaryButtonDown() {
+  return GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON
+                                                          : VK_LBUTTON) < 0;
+}
+
+void EndCaptionPress(RemoteChromeInstance& c) {
+  c.caption_press.Clear();
+  auto pointer = c.drag_pointer;
+  c.drag_pointer = nullptr;
+  if (pointer && c.drag_area) {
+    try {
+      c.drag_area.ReleasePointerCapture(pointer);
+    } catch (const winrt::hresult_error&) {
+      // The island can lose capture before the release event arrives.
+    }
+  }
+}
+
 void TeardownChromeInstance(RemoteChromeInstance& c) {
   CloseRemotePanel(c.owner_hwnd);
   if (c.chrome_hwnd) {
@@ -1212,6 +1237,11 @@ void TeardownChromeInstance(RemoteChromeInstance& c) {
   }
 
   c.drag_pressed_revoker.revoke();
+  c.drag_moved_revoker.revoke();
+  c.drag_released_revoker.revoke();
+  c.drag_canceled_revoker.revoke();
+  c.drag_lost_revoker.revoke();
+  EndCaptionPress(c);
   c.scroll_wheel_revoker.revoke();
   c.signal_click_revoker.revoke();
   c.min_click_revoker.revoke();
@@ -1442,6 +1472,12 @@ bool AttachRemoteChrome(HWND owner_hwnd,
               return;
             }
             try {
+              EndCaptionPress(c);
+              for (auto source = args.OriginalSource().try_as<MUX::DependencyObject>();
+                   source && source != c.drag_area;
+                   source = MUXMedia::VisualTreeHelper::GetParent(source)) {
+                if (source.try_as<MUXCP::ButtonBase>()) return;
+              }
               auto props = args.GetCurrentPoint(nullptr).Properties();
               if (props.IsRightButtonPressed()) {
                 args.Handled(true);
@@ -1450,12 +1486,12 @@ bool AttachRemoteChrome(HWND owner_hwnd,
                 ShowSystemWindowMenu(owner_hwnd, pt);
                 return;
               }
-              if (!props.IsLeftButtonPressed() || c.fullscreen) {
+              if (!props.IsLeftButtonPressed() || c.fullscreen || !PrimaryButtonDown()) {
                 return;
               }
               args.Handled(true);
               POINT pt{};
-              GetCursorPos(&pt);
+              if (!GetCursorPos(&pt)) return;
               uint64_t now = GetTickCount64();
               uint64_t dbl_ms = GetDoubleClickTime();
               int dx = std::abs(pt.x - c.last_drag_click_pt.x);
@@ -1472,9 +1508,61 @@ bool AttachRemoteChrome(HWND owner_hwnd,
               }
               c.last_drag_click_ms = now;
               c.last_drag_click_pt = pt;
-              ReleaseCapture();
-              PostMessageW(owner_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+              const auto pointer = args.Pointer();
+              if (c.drag_area.CapturePointer(pointer)) {
+                c.drag_pointer = pointer;
+                c.caption_press.Begin(pointer.PointerId(), pt.x, pt.y);
+              }
             } catch (...) {
+              EndCaptionPress(c);
+            }
+          });
+
+      const auto ended = [owner_hwnd](auto const&, auto const& args) {
+        auto it = g_chromes.find(owner_hwnd);
+        if (it == g_chromes.end() || !it->second) return;
+        auto chrome = it->second;
+        if (chrome->caption_press.Matches(args.Pointer().PointerId())) {
+          EndCaptionPress(*chrome);
+        }
+      };
+      inst->drag_released_revoker =
+          inst->drag_area.PointerReleased(winrt::auto_revoke, ended);
+      inst->drag_canceled_revoker =
+          inst->drag_area.PointerCanceled(winrt::auto_revoke, ended);
+      inst->drag_lost_revoker =
+          inst->drag_area.PointerCaptureLost(winrt::auto_revoke, ended);
+      inst->drag_moved_revoker = inst->drag_area.PointerMoved(
+          winrt::auto_revoke,
+          [owner_hwnd](auto const&, MUXI::PointerRoutedEventArgs const& args) {
+            auto it = g_chromes.find(owner_hwnd);
+            if (it == g_chromes.end() || !it->second) return;
+            auto chrome = it->second;
+            auto& c = *chrome;
+            if (!c.drag_pointer) return;
+            try {
+              const auto id = args.Pointer().PointerId();
+              if (!c.caption_press.Matches(id)) return;
+              POINT pt{};
+              const bool held = !c.fullscreen && !IsWindowModalAlertOpen(owner_hwnd) &&
+                  !IsWindowSessionSheetOpen(owner_hwnd) &&
+                  args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed() &&
+                  PrimaryButtonDown() && GetCursorPos(&pt);
+              const auto action = c.caption_press.Update(
+                  id, held, pt.x, pt.y,
+                  GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG));
+              if (action == CaptionPress::Action::Wait) return;
+              EndCaptionPress(c);
+              if (action != CaptionPress::Action::Move) return;
+              c.last_drag_click_ms = 0;
+              args.Handled(true);
+              // Never queue a synthetic caption press past the physical up.
+              // The host checks the button again and supplies screen coordinates.
+              if (IsWindow(owner_hwnd) && !c.fullscreen && PrimaryButtonDown()) {
+                SendMessageW(owner_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+              }
+            } catch (...) {
+              EndCaptionPress(c);
             }
           });
     }
@@ -1670,6 +1758,7 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
     next_fullscreen = fs->bool_val;
   }
   if (next_fullscreen != c.fullscreen) {
+    if (next_fullscreen) EndCaptionPress(c);
     c.fullscreen = next_fullscreen;
     if (c.dock.source) {
       CloseActiveChromeMenu(c);
@@ -2167,6 +2256,7 @@ void OnRemoteChromeWindowActivate(HWND owner_hwnd,
   }
   auto chrome = it->second;
   RemoteChromeInstance& c = *chrome;
+  if (!active) EndCaptionPress(c);
   c.window_active = active;
   UpdateBarBackground(c);
 

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:extended_text/extended_text.dart';
@@ -21,6 +20,8 @@ import 'package:flutter_hbb/web/dummy.dart'
     if (dart.library.html) 'package:flutter_hbb/web/web_unique.dart';
 
 import '../../consts.dart';
+import '../../mydesk/i18n/i18n.dart' show tr;
+import '../../mydesk/remote/local_drop.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../common.dart';
 import '../../models/model.dart';
@@ -85,7 +86,7 @@ class _FileManagerPageState extends State<FileManagerPage>
     with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   final _mouseFocusScope = Rx<MouseFocusScope>(MouseFocusScope.none);
 
-  final _dropMaskVisible = false.obs; // TODO impl drop mask
+  final _dropMaskVisible = false.obs;
   final _overlayKeyState = OverlayKeyState();
   final _uniqueKey = UniqueKey();
 
@@ -186,17 +187,40 @@ class _FileManagerPageState extends State<FileManagerPage>
     ]);
   }
 
+  bool get _canDrop {
+    final state = widget.tabController?.state.value;
+    final remote = model.remoteController;
+    final path = remote.directory.value.path;
+    return (state == null ||
+            (state.selected >= 0 &&
+                state.selected < state.tabs.length &&
+                state.tabs[state.selected].key == widget.id)) &&
+        !_ffi.closed &&
+        _ffi.ffiModel.permissions['file'] != false &&
+        path.isNotEmpty &&
+        !(remote.options.value.isWindows && path == '/');
+  }
+
   Widget dropArea(FileManagerView fileView) {
+    if (fileView.controller.isLocal) return fileView;
     return DropTarget(
-        onDragDone: (detail) =>
-            handleDragDone(detail, fileView.controller.isLocal),
-        onDragEntered: (enter) {
-          _dropMaskVisible.value = true;
-        },
-        onDragExited: (exit) {
-          _dropMaskVisible.value = false;
-        },
-        child: fileView);
+      onDragDone: handleDragDone,
+      onDragEntered: (_) => _dropMaskVisible.value = _canDrop,
+      onDragExited: (_) => _dropMaskVisible.value = false,
+      child: Stack(fit: StackFit.expand, children: [
+        fileView,
+        Obx(() => !_dropMaskVisible.value
+            ? const SizedBox.shrink()
+            : IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0x183A7BFC),
+                    border: Border.all(color: const Color(0xFF3A7BFC), width: 2),
+                  ),
+                ),
+              )),
+      ]),
+    );
   }
 
   Widget generateCard(Widget child) {
@@ -402,21 +426,14 @@ class _FileManagerPageState extends State<FileManagerPage>
     );
   }
 
-  void handleDragDone(DropDoneDetails details, bool isLocal) {
-    if (isLocal) {
-      // ignore local
-      return;
+  Future<void> handleDragDone(DropDoneDetails details) async {
+    _dropMaskVisible.value = false;
+    if (!_canDrop || details.files.isEmpty) return;
+    try {
+      await uploadLocalDrop(model, details.files.map((file) => file.path));
+    } catch (_) {
+      if (mounted) showToast(tr('文件拖放失败，请重试'));
     }
-    final items = SelectedItems(isLocal: false);
-    for (var file in details.files) {
-      final f = File(file.path);
-      items.add(Entry()
-        ..path = file.path
-        ..name = file.name
-        ..size = FileSystemEntity.isDirectorySync(f.path) ? 0 : f.lengthSync());
-    }
-    final otherSideData = model.localController.directoryData();
-    model.remoteController.sendFiles(items, otherSideData);
   }
 }
 

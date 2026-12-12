@@ -15,7 +15,8 @@ import '../remote_sessions/remote_sessions.dart';
 import '../wake/wake_model.dart';
 import '../wallpaper/wallpaper_service.dart';
 import '../widgets/device_sheets.dart';
-import '../widgets/remote_sessions_panel.dart' show mdRemoteSessionType;
+import '../widgets/remote_sessions_panel.dart'
+    show mdRemoteControllerName, mdRemoteSessionType;
 
 /// Disconnects that are waiting for the device to confirm (the Flutter
 /// panel keeps these in its State).
@@ -184,7 +185,7 @@ Map<String, Object?> _sessions(
     final busy = all || pending._pending.contains(s.id);
     return {
       'id': s.id,
-      'name': s.controllerName.isNotEmpty ? s.controllerName : s.controllerId,
+      'name': mdRemoteControllerName(s),
       'symbol': _platformSymbol(s.platform),
       if (selfId.isNotEmpty && s.controllerId == selfId) 'me': tr('本机'),
       'type': mdRemoteSessionType(s.type),

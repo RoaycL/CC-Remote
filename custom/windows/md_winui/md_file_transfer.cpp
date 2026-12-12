@@ -8,6 +8,8 @@
 #include "resource.h"
 
 #include <commctrl.h>
+#include <winrt/Windows.ApplicationModel.DataTransfer.h>
+#include <winrt/Windows.Storage.h>
 
 #include <ctime>
 #include <limits>
@@ -1719,6 +1721,45 @@ winrt::Windows::Foundation::IInspectable FindFtControl(
   return it == fallback_names.end() ? nullptr : it->second;
 }
 
+namespace DT = winrt::Windows::ApplicationModel::DataTransfer;
+
+bool CanDropFiles(const FileTransferInstance& inst) {
+  const auto& remote = inst.Pane(FtSide::Remote);
+  return inst.allowed && !inst.sending && inst.conflict_id.empty() &&
+         !remote.has_pending && !remote.path.empty() &&
+         !(remote.is_windows && remote.path == "/");
+}
+
+winrt::fire_and_forget DropLocalFiles(std::shared_ptr<FileTransferInstance> inst,
+                                     MUX::DragEventArgs args) {
+  auto deferral = args.GetDeferral();
+  try {
+    const auto destination = inst->Pane(FtSide::Remote).path;
+    auto items = co_await args.DataView().GetStorageItemsAsync();
+    auto it = g_transfers.find(inst->owner_hwnd);
+    if (it != g_transfers.end() && it->second == inst && CanDropFiles(*inst) &&
+        inst->Pane(FtSide::Remote).path == destination) {
+      std::string entries = "[";
+      for (const auto& item : items) {
+        auto path = item.Path();
+        if (path.empty()) continue;
+        if (entries.size() > 1) entries += ',';
+        entries += "{\"dropPath\":\"" + MdJsonEscape(winrt::to_string(path)) + "\"}";
+      }
+      if (entries.size() > 1) {
+        entries += ']';
+        args.AcceptedOperation(DT::DataPackageOperation::Copy);
+        inst->sending = true;
+        RefreshAllChrome(*inst);
+        EmitFileTransferSendFiles(inst->owner_hwnd, inst->session_id, true, entries);
+      }
+    }
+  } catch (const winrt::hresult_error& e) {
+    LogDebug(winrt::to_string(e.message()).c_str());
+  }
+  deferral.Complete();
+}
+
 void BindPaneControls(FileTransferInstance& inst,
                       MUXC::Grid const& root,
                       const FtNamedControls& fallback_names,
@@ -1816,6 +1857,25 @@ void BindPaneControls(FileTransferInstance& inst,
   }
 
   HWND owner = inst.owner_hwnd;
+  if (side == FtSide::Remote && ui.card) {
+    ui.card.AllowDrop(true);
+    ui.card.DragOver([owner](auto const&, MUX::DragEventArgs const& args) {
+      auto it = g_transfers.find(owner);
+      const bool accept = it != g_transfers.end() && CanDropFiles(*it->second) &&
+          args.DataView().Contains(DT::StandardDataFormats::StorageItems());
+      args.AcceptedOperation(accept ? DT::DataPackageOperation::Copy
+                                    : DT::DataPackageOperation::None);
+      args.Handled(true);
+    });
+    ui.card.Drop([owner](auto const&, MUX::DragEventArgs const& args) {
+      args.Handled(true);
+      auto it = g_transfers.find(owner);
+      if (it != g_transfers.end() && CanDropFiles(*it->second) &&
+          args.DataView().Contains(DT::StandardDataFormats::StorageItems())) {
+        DropLocalFiles(it->second, args);
+      }
+    });
+  }
   if (ui.send_btn) {
     ui.send_click = ui.send_btn.Click(
         winrt::auto_revoke,

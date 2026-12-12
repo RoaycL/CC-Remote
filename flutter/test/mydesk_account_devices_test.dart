@@ -10,7 +10,9 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/mydesk/devices.dart';
 import 'package:flutter_hbb/mydesk/pages/account_page.dart';
+import 'package:flutter_hbb/mydesk/remote_sessions/remote_sessions.dart';
 import 'package:flutter_hbb/mydesk/widgets/login_dialog.dart';
+import 'package:flutter_hbb/mydesk/widgets/remote_sessions_panel.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 
@@ -132,6 +134,29 @@ class _Binding extends Fake implements RustdeskImpl {
 
 void main() {
   _registerFormTests();
+  testWidgets('Same-account controller shows the device name, not the login',
+      (tester) async {
+    isTest = true;
+    platformFFI.setBindingForTesting(_Binding());
+    await initGlobalFFI();
+    gFFI.favoritePeersModel.peers = [
+      Peer.fromJson({'id': '100', 'alias': 'Favorite', 'hostname': 'PC'}),
+      Peer.fromJson({'id': '300', 'hostname': 'Phone'}),
+    ];
+    String controller(String id) => mdRemoteControllerName(MdRemoteSession(
+          id: 'session',
+          controllerId: id,
+          controllerName: 'alice',
+          platform: 'Windows',
+          type: 'remote',
+          startedAt: DateTime.utc(2026),
+          sameAccount: true,
+        ));
+    expect(controller('100'), 'Favorite');
+    expect(controller('300'), 'Phone');
+    expect(controller('404'), '404');
+  });
+
   testWidgets('My devices merges own account peers across pages until logout',
       (tester) async {
     final binding = _Binding();

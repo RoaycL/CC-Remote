@@ -3636,6 +3636,7 @@ def patch_ui(overlay, brand):
         remote_page, "MyDesk drop files onto the remote screen",
         "    return Stack(\n      children: paints,\n    );\n",
         "    return MdRemoteDrop( // MYDESK_UI\n"
+        "      isSelected: () => _isSelectedTab,\n"
         "      ffi: _ffi,\n"
         "      id: widget.id,\n"
         "      child: Stack(\n        children: paints,\n      ),\n"
@@ -3781,6 +3782,9 @@ def patch_rendezvous_tcp_fallback(overlay):
     the built-in server's WebSocket gateway on HTTPS (wss://<api>/ws/id).
     UDP is tried again after a while."""
     med = "src/rendezvous_mediator.rs"
+    overlay.literal(med, "Report registration rejection code",
+                    'log::error!("unknown RegisterPkResponse");',
+                    'log::error!("RegisterPkResponse rejected: result={}", rpr.result.value());')
     anchor = "async fn udp_nat_listen("
     overlay.literal(med, "MyDesk TCP fallback state", anchor,
                     """/// MyDesk: how registration reaches the ID server when UDP got no reply.
@@ -3790,9 +3794,7 @@ enum MdTransport {
     WebSocket,
 }
 static MD_FALLBACK: std::sync::Mutex<Option<(MdTransport, Instant)>> = std::sync::Mutex::new(None);
-/// Whether the current TCP/WebSocket registration heard anything back.
-static MD_STREAM_ANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// UDP must stay silent this long (from the first register) before falling back.
+/// Measure silence since the last acknowledged registration, including after sleep.
 const MD_UDP_SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(30);
 const MD_FALLBACK_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
@@ -3839,13 +3841,18 @@ fn md_stream_endpoint(host: &str) -> String {
     host.to_owned()
 }
 
-/// Plain TCP fallback never heard back: try the WebSocket gateway next.
+/// Do not strand a device in a failed fallback for the full lease.
 fn md_stream_failed(host: &str) {
-    if md_fallback() == Some(MdTransport::Tcp)
-        && !MD_STREAM_ANSWERED.load(std::sync::atomic::Ordering::SeqCst)
-        && md_ws_gateway(host).is_some()
-    {
-        md_set_fallback(host, MdTransport::WebSocket);
+    match md_fallback() {
+        Some(MdTransport::Tcp) if md_ws_gateway(host).is_some() => {
+            md_set_fallback(host, MdTransport::WebSocket);
+        }
+        Some(_) => {
+            if let Ok(mut state) = MD_FALLBACK.lock() {
+                *state = None;
+            }
+        }
+        None => {}
     }
 }
 
@@ -3865,38 +3872,45 @@ fn md_stream_failed(host: &str) {
             }
 """)
     anchor = "        let mut ema_latency = 0;\n"
-    overlay.literal(med, "MyDesk TCP fallback watches UDP", anchor,
-                    anchor + "        let md_udp_started = Instant::now();\n"
-                             "        let mut md_udp_answered = false;\n")
-    anchor = "rz.handle_resp(msg.union, Sink::Framed(&mut socket, &addr), &server, &mut update_latency).await?;"
-    overlay.literal(med, "MyDesk TCP fallback sees UDP replies", anchor,
-                    "md_udp_answered = true;\n                                " + anchor)
+    overlay.literal(med, "Track the start of UDP registration", anchor,
+                    anchor + "        let md_udp_started = Instant::now();\n")
     anchor = "if fails >= MAX_FAILS2 {"
-    overlay.literal(med, "MyDesk TCP fallback when UDP is silent", anchor,
-                    """if fails >= MAX_FAILS2
-                                && !md_udp_answered
-                                && md_udp_started.elapsed() >= MD_UDP_SILENT_FOR
+    overlay.literal(med, "Retry registration after loss of heartbeats, even after earlier success", anchor,
+                    """if let Some(rank) = hbb_common::md_egress::registration_retry(fails).filter(|_| check_source) {
+                                if let Some((fresh, endpoint)) = hbb_common::md_egress::retry_registration(
+                                    &host, &addr, rank,
+                                ).await? {
+                                    socket = fresh;
+                                    rz.addr = endpoint.clone();
+                                    addr = endpoint;
+                                    last_dns_check = Instant::now();
+                                }
+                            }
+                            if fails >= MAX_FAILS2
+                                && last_register_resp.unwrap_or(md_udp_started).elapsed() >= MD_UDP_SILENT_FOR
                             {
+                                Config::update_latency(&host, -1);
                                 md_set_fallback(&host, MdTransport::Tcp);
-                                bail!("UDP to {host} got no reply");
+                                bail!("UDP registration timed out");
                             }
                             """ + anchor)
     anchor = ('        log::info!("start tcp: {}", hbb_common::websocket::check_ws(&host));\n'
               '        let mut conn = connect_tcp(host.clone(), CONNECT_TIMEOUT).await?;\n')
     overlay.literal(med, "MyDesk TCP fallback connects to its endpoint", anchor,
-                    """        MD_STREAM_ANSWERED.store(false, std::sync::atomic::Ordering::SeqCst);
-        let md_endpoint = md_stream_endpoint(&host);
+                    """        let md_endpoint = md_stream_endpoint(&host);
         log::info!("start tcp: {}", hbb_common::websocket::check_ws(&md_endpoint));
         let mut conn = connect_tcp(md_endpoint, CONNECT_TIMEOUT).await?;
 """)
     anchor = "        Config::set_host_key_confirmed(&rz.host_prefix, false);\n"
     overlay.literal(med, "MyDesk TCP fallback remembers its mode", anchor,
                     anchor + "        let md_fallback = md_tcp_fallback();\n")
-    # Only data from the server counts: a proxy (Surge) that accepts the TCP
-    # connection and then resets it must still lead to the WebSocket gateway.
-    anchor = ('                    let bytes = res.ok_or_else(|| anyhow::anyhow!("Rendezvous connection is reset by the peer"))??;\n')
-    overlay.literal(med, "MyDesk TCP fallback sees stream replies", anchor,
-                    anchor + "                    MD_STREAM_ANSWERED.store(true, std::sync::atomic::Ordering::SeqCst);\n")
+    anchor = "            Some(rendezvous_message::Union::RegisterPkResponse(rpr)) => {\n"
+    overlay.literal(med, "Unsupported registration is not a successful heartbeat", anchor,
+                    anchor + """                if rpr.result.enum_value() == Ok(register_pk_response::Result::NOT_SUPPORT) {
+                    Config::update_latency(&self.host, -1);
+                    bail!("RegisterPkResponse NOT_SUPPORT ({}): ID server rejected this transport", rpr.result.value());
+                }
+""")
     anchor = "                    // https://www.emqx.com/en/blog/mqtt-keep-alive\n"
     overlay.literal(med, "MyDesk TCP fallback tries UDP again", anchor,
                     """                    if md_fallback && !md_tcp_fallback() {
@@ -4378,8 +4392,13 @@ def patch_updater(overlay):
         '        update_me_from_source_with_policy(source, Some(confirmed))?;\n'
         '    }\n')
     assert prompt_fallback != handed_off
+    guarded = prompt_fallback.replace(
+        "    let source = verified_dmg_update_source(&verified)?;",
+        "    let relaunch = silent_update::arm_gui_update()?;\n"
+        "    let source = verified_dmg_update_source(&verified)?;",
+    ).replace("silent_update::finish_gui_update()", "silent_update::finish_gui_update(relaunch)")
     overlay.literal(macos, "explicit macOS release update", "fn update_from_verified_dmg(",
-                    prompt_fallback, previous=(handed_off, silent_only, cc_update_with_fallback, cc_update))
+                    guarded, previous=(prompt_fallback, handed_off, silent_only, cc_update_with_fallback, cc_update))
     authorization = 'extern "C" bool MacCheckAdminAuthorization() {'
     overlay.literal("src/platform/macos.mm", "remove the superseded AppKit update exit", authorization,
                     authorization, previous=(
@@ -4397,6 +4416,15 @@ def patch_updater(overlay):
     overlay.literal(macos, "reload installed launchd service after CC Remote upgrade",
                     "    if is_installed_daemon && !is_service_stopped {",
                     "    if is_installed_daemon && (cc_confirmed.is_some() || !is_service_stopped) {")
+    # install_cc_update owns the GUI restart after cleanup on both install paths.
+    overlay.literal(macos, "defer standalone relaunch to the CC update caller",
+                    "        if crate::common::is_server_running() {",
+                    "        if cc_confirmed.is_none() && crate::common::is_server_running() {")
+    open_updated = '    match Command::new("open")\n        .arg("-n")'
+    overlay.literal(macos, "skip legacy relaunch for CC in-app updates", open_updated,
+                    "    if cc_confirmed.is_some() {\n"
+                    "        return Ok(());\n"
+                    "    }\n" + open_updated)
     overlay.literal(macos, "late session guard for launchd upgrade",
                     "fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) -> ResultType<()> {",
                     "fn update_daemon_agent(\n"
@@ -9593,17 +9621,24 @@ def patch_wallpaper(overlay):
         '        return String::new();\n'
         '    } else if key == "is-support-printer-driver" {'
     )
-    overlay.literal(
-        "src/flutter_ffi.rs", "desktop wallpaper thumbnail bridge",
-        '    } else if key == "is-support-printer-driver" {',
+    ffi_wallpaper_v2 = (
         ffi_wallpaper_v1[:-len('    } else if key == "is-support-printer-driver" {')]
         + '    } else if key == "md-device-specs" {\n'
         '        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]\n'
         '        return crate::md_device_specs::json();\n'
         '        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]\n'
         '        return String::new();\n'
+        '    } else if key == "is-support-printer-driver" {'
+    )
+    revision = ffi_wallpaper_v1.split('    } else if key == "is-support-printer-driver"')[0].replace(
+        'md-wallpaper:local', 'md-wallpaper:revision'
+    ).replace('::local_thumbnail()', '::revision()')
+    specs = '    } else if key == "md-device-specs" {'
+    overlay.literal(
+        "src/flutter_ffi.rs", "desktop wallpaper thumbnail bridge",
         '    } else if key == "is-support-printer-driver" {',
-        previous=ffi_wallpaper_v1,
+        ffi_wallpaper_v2.replace(specs, revision + specs),
+        previous=(ffi_wallpaper_v1, ffi_wallpaper_v2),
     )
     model = "flutter/lib/models/user_model.dart"
     overlay.literal(
@@ -11040,6 +11075,8 @@ def patch_egress(overlay):
     address from the proxy's resolver is resolved again through that card."""
     cargo = "libs/hbb_common/Cargo.toml"
     anchor = 'default_net = { git = "https://github.com/rustdesk-org/default_net" }\n'
+    overlay.literal(cargo, "Run ICE route tests in an isolated process", "[dev-dependencies]\n",
+                    '[[test]]\nname = "cc_ice_routes"\npath = "../../custom/ice_routes_test.rs"\n\n[dev-dependencies]\n')
     overlay.literal(cargo, "netdev for picking the physical card", anchor,
                     anchor + 'md_netdev = { package = "default-net", git = "https://github.com/rustdesk-org/netdev", branch = "rustdesk-0.22" }\n')
     anchor = ' "confy",\n "default_net",\n "directories-next",\n'
@@ -11051,6 +11088,18 @@ def patch_egress(overlay):
                     anchor + "pub mod md_egress {\n"
                     '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../custom/egress.rs"));\n'
                     "}\n")
+    overlay.literal("src/rendezvous_mediator.rs", "Keep measured UDP mappings under symmetric TCP NAT",
+        """        let relay_v4 = ph.nat_type.enum_value() == Ok(NatType::SYMMETRIC)
+            || Config::get_nat_type() == NatType::SYMMETRIC as i32
+            || relay
+            || (config::is_disable_tcp_listen() && ph.udp_port <= 0);""",
+        """        let relay_v4 = hbb_common::md_egress::relay_v4(
+            relay,
+            ph.nat_type.enum_value() == Ok(NatType::SYMMETRIC)
+                || Config::get_nat_type() == NatType::SYMMETRIC as i32,
+            config::is_disable_tcp_listen(),
+            ph.udp_port,
+        );""")
     sc = "libs/hbb_common/src/socket_client.rs"
     hook = ("    // MyDesk: past a proxy's TUN (custom/egress.rs).\n"
             "    if let Some((socket, real)) = crate::md_egress::punch_socket(target, peer_addr).await {\n"
@@ -11085,9 +11134,12 @@ def patch_webrtc_srflx_hook(overlay):
                     'name = "webrtc-ice"\nversion = "0.13.0"\n')
     webrtc = "libs/hbb_common/src/webrtc.rs"
     anchor = "        // Create a SettingEngine and enable Detach\n        let mut s = SettingEngine::default();\n"
+    overlay.literal(webrtc, "Do not signal proxy addresses as ICE hosts",
+                    "            IpAddr::V4(_) => true,",
+                    "            IpAddr::V4(_) => !crate::md_egress::is_fake_ip(ip),")
     overlay.literal(webrtc, "server-reflexive sockets from custom/egress.rs", anchor,
-                    "        // MyDesk: STUN through the physical card under a proxy's TUN.\n"
-                    "        webrtc::ice::agent::agent_gather::set_srflx_socket(crate::md_egress::srflx_socket);\n"
+                    "        // MyDesk: Gather STUN on physical interfaces alongside the default route.\n"
+                    "        webrtc::ice::agent::agent_gather::set_srflx_routes(crate::md_egress::srflx_routes);\n"
                     + anchor)
 
 
@@ -13087,9 +13139,32 @@ pub(crate) mod md_quality_stats {
         }'''
     overlay.literal(
         client, "Commit the direct-first transport race winner", anchor,
-        '''        let result = race_transports_prefer_direct(
+        '''        let mut alternatives = vec![
+            async move { fallback_fut.await.map(|conn| (conn, fallback_leg)) }.boxed()
+        ];
+        if let Some((rendezvous_server, servers)) = udp_rendezvous {
+            let relay_attempt = &relay_attempt;
+            let udp_interface = interface.clone();
+            alternatives.push(async move {
+                let port = udp.1.as_ref().context("UDP socket missing")?;
+                let start = Instant::now();
+                while *port.lock().unwrap() == 0 {
+                    if start.elapsed() >= Self::UDP_NAT_TEST_GRACE {
+                        bail!("No UDP mapping");
+                    }
+                    hbb_common::sleep(0.005).await;
+                }
+                let leg = Arc::new(Mutex::new(md_quality_stats::LegMarks::default()));
+                Self::_start_inner(
+                    peer.to_owned(), leg.clone(), key.to_owned(), token.to_owned(),
+                    conn_type, udp_interface, udp, stop_udp_tx, None, identity, None,
+                    rendezvous_server, servers, contained, relay_attempt,
+                ).await.map(|conn| (conn, leg))
+            }.boxed());
+        }
+        let result = race_transports_prefer_direct(
             async move { fut.await.map(|conn| (conn, preferred_leg)) }.boxed(),
-            vec![async move { fallback_fut.await.map(|conn| (conn, fallback_leg)) }.boxed()],
+            alternatives,
             Self::relay_fallback_delay_ms(),
             |result| result.0 .0 .1,
         )
@@ -17222,6 +17297,30 @@ fn tcp_punch_allowed() -> bool {
         overlay.outputs[client] = source.replace(old, new)
     elif source.count(old) != 0 or source.count(new) != 19:
         raise PatchError(f"{client}: unexpected set of direct transport race calls")
+
+    # An SDP answer must return on authenticated TCP. The built-in server
+    # observes UDP only on an independent, offer-less punch.
+    anchor = "        let relay_attempt = AtomicBool::new(false);"
+    overlay.literal(client, "Separate measured UDP from encrypted trickle signaling", anchor,
+        anchor + """
+        let split_udp = has_webrtc_offerer && udp.0.is_some()
+            && crate::md_account_gate::configured(&rendezvous_server);
+        let udp_rendezvous = split_udp.then(|| (rendezvous_server.clone(), servers.clone()));
+        let mut stop_udp_tx = Some(stop_udp_tx);""")
+    overlay.literal(client, "Keep the NAT test alive for its own request",
+        """            udp.clone(),
+            Some(stop_udp_tx),""",
+        """            if split_udp { (None, None) } else { udp.clone() },
+            if split_udp { None } else { stop_udp_tx.take() },""")
+    overlay.literal(client, "Use only a matching NAT server response",
+        "            res = udp_socket.recv(&mut buf[..]) => {\n                match res {\n                    Ok(n) => {",
+        "            res = udp_socket.recv_from(&mut buf[..]) => {\n                match res {\n                    Ok((_, from)) if from != server_addr => continue,\n                    Ok((n, _)) => {")
+    overlay.literal(client, "Validate measured UDP ports before narrowing",
+        "                                    *udp_port.lock().unwrap() = response.port as u16;",
+        """                                    if !(1..=65535).contains(&response.port) {
+                                        continue;
+                                    }
+                                    *udp_port.lock().unwrap() = response.port as u16;""")
 
 
 def main():

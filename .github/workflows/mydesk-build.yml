@@ -121,8 +121,7 @@ jobs:
       - name: Apply MyDesk branding
         run: python3 custom/apply.py --brand custom/brand.toml
 
-      - name: Set the macOS preview bundle version
-        if: ${{ inputs.preview }}
+      - name: Set the macOS bundle version
         run: |
           sed -i '' -e "s/^version: .*/version: $CC_REMOTE_VERSION/" flutter/pubspec.yaml
           grep -Fx "version: $CC_REMOTE_VERSION" flutter/pubspec.yaml
@@ -209,7 +208,7 @@ jobs:
 
       - name: Generate Flutter Rust Bridge
         env:
-          INJECTED: ${{ steps.overlay.outputs.injected }}
+          INJECTED: ${{ env.MYDESK_RENDEZVOUS_SERVER != '' || env.MYDESK_API_SERVER != '' }}
         run: |
           generate_bridge() {
             ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs \
@@ -253,7 +252,7 @@ jobs:
 
       - name: Build MyDesk
         env:
-          INJECTED: ${{ steps.overlay.outputs.injected }}
+          INJECTED: ${{ env.MYDESK_RENDEZVOUS_SERVER != '' || env.MYDESK_API_SERVER != '' }}
         run: |
           build_app() {
             ./build.py --flutter --hwcodec --unix-file-copy-paste --screencapturekit
@@ -338,7 +337,7 @@ jobs:
         id: dmg
         timeout-minutes: 20
         env:
-          INJECTED: ${{ steps.overlay.outputs.injected }}
+          INJECTED: ${{ env.MYDESK_RENDEZVOUS_SERVER != '' || env.MYDESK_API_SERVER != '' }}
           PREVIEW: ${{ inputs.preview }}
         run: |
           stem="CC-Remote-${CC_REMOTE_VERSION/+/-}-aarch64"
@@ -554,8 +553,7 @@ jobs:
       - name: Apply MyDesk branding
         run: python3 custom/apply.py --brand custom/brand.toml
 
-      - name: Set the Windows preview executable version
-        if: ${{ inputs.preview }}
+      - name: Set the Windows executable version
         run: |
           sed -i -e "s/^version: .*/version: $CC_REMOTE_VERSION/" flutter/pubspec.yaml
           grep -Fx "version: $CC_REMOTE_VERSION" flutter/pubspec.yaml
@@ -571,16 +569,7 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
-      - name: Install Flutter
-        if: ${{ !env.PREVIEW_82_SOURCE && !(inputs.preview && inputs.preview_all) && !(inputs.preview && inputs.preview_build) }}
-        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
-        with:
-          channel: stable
-          architecture: x64
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-
-      - name: Install the verified Windows Flutter SDK for preview
-        if: ${{ env.PREVIEW_82_SOURCE || (inputs.preview && (inputs.preview_all || inputs.preview_build)) }}
+      - name: Install the verified Windows Flutter SDK
         shell: pwsh
         run: |
           $expected = switch ($env:FLUTTER_VERSION) {
@@ -669,7 +658,7 @@ jobs:
 
       - name: Build MyDesk
         env:
-          INJECTED: ${{ steps.overlay.outputs.injected }}
+          INJECTED: ${{ env.MYDESK_RENDEZVOUS_SERVER != '' || env.MYDESK_API_SERVER != '' }}
         run: |
           build_app() {
             python3 build.py --portable --flutter --skip-portable-pack --hwcodec --vram
@@ -812,7 +801,7 @@ jobs:
       - name: Package the MyDesk MSI
         id: package
         env:
-          INJECTED: ${{ steps.overlay.outputs.injected }}
+          INJECTED: ${{ env.MYDESK_RENDEZVOUS_SERVER != '' || env.MYDESK_API_SERVER != '' }}
           PREVIEW: ${{ inputs.preview }}
         run: |
           stem="CC-Remote-${CC_REMOTE_VERSION/+/-}-x86_64-windows"
@@ -954,8 +943,7 @@ jobs:
       - name: Apply MyDesk branding
         run: python3 custom/apply.py --brand custom/brand.toml
 
-      - name: Set the Linux preview build version
-        if: ${{ inputs.preview }}
+      - name: Set the Linux build version
         run: |
           sed -i -e "s/^version: .*/version: $CC_REMOTE_VERSION/" flutter/pubspec.yaml
           grep -Fx "version: $CC_REMOTE_VERSION" flutter/pubspec.yaml
@@ -1056,7 +1044,7 @@ jobs:
 
       - name: Build MyDesk and package the Debian installer
         env:
-          INJECTED: ${{ steps.overlay.outputs.injected }}
+          INJECTED: ${{ env.MYDESK_RENDEZVOUS_SERVER != '' || env.MYDESK_API_SERVER != '' }}
         run: |
           build_app() {
             python3 build.py --flutter --hwcodec --unix-file-copy-paste
@@ -1070,7 +1058,7 @@ jobs:
       - name: Validate and stage the MyDesk Debian package
         id: package
         env:
-          INJECTED: ${{ steps.overlay.outputs.injected }}
+          INJECTED: ${{ env.MYDESK_RENDEZVOUS_SERVER != '' || env.MYDESK_API_SERVER != '' }}
         run: |
           stem="CC-Remote-${CC_REMOTE_VERSION/+/-}-x86_64-linux"
           deb="cc-remote-$CC_REMOTE_VERSION.deb"

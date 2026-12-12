@@ -109,6 +109,7 @@
   <ItemGroup>
     <ClInclude Include="md_json.h" />
     <ClInclude Include="md_native_core.h" />
+    <ClInclude Include="md_caption_press.h" />
     <ClInclude Include="md_symbols.h" />
     <ClInclude Include="md_winui.h" />
     <ClInclude Include="md_winui_internal.h" />

@@ -21,6 +21,9 @@
     <ClInclude Include="md_native_core.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="md_caption_press.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="md_symbols.h">
       <Filter>Header Files</Filter>
     </ClInclude>
