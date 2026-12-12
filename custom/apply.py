@@ -4389,8 +4389,13 @@ def patch_updater(overlay):
         '        update_me_from_source_with_policy(source, Some(confirmed))?;\n'
         '    }\n')
     assert prompt_fallback != handed_off
+    guarded = prompt_fallback.replace(
+        "    let source = verified_dmg_update_source(&verified)?;",
+        "    let relaunch = silent_update::arm_gui_update()?;\n"
+        "    let source = verified_dmg_update_source(&verified)?;",
+    ).replace("silent_update::finish_gui_update()", "silent_update::finish_gui_update(relaunch)")
     overlay.literal(macos, "explicit macOS release update", "fn update_from_verified_dmg(",
-                    prompt_fallback, previous=(handed_off, silent_only, cc_update_with_fallback, cc_update))
+                    guarded, previous=(prompt_fallback, handed_off, silent_only, cc_update_with_fallback, cc_update))
     authorization = 'extern "C" bool MacCheckAdminAuthorization() {'
     overlay.literal("src/platform/macos.mm", "remove the superseded AppKit update exit", authorization,
                     authorization, previous=(
@@ -9194,17 +9199,24 @@ def patch_wallpaper(overlay):
         '        return String::new();\n'
         '    } else if key == "is-support-printer-driver" {'
     )
-    overlay.literal(
-        "src/flutter_ffi.rs", "desktop wallpaper thumbnail bridge",
-        '    } else if key == "is-support-printer-driver" {',
+    ffi_wallpaper_v2 = (
         ffi_wallpaper_v1[:-len('    } else if key == "is-support-printer-driver" {')]
         + '    } else if key == "md-device-specs" {\n'
         '        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]\n'
         '        return crate::md_device_specs::json();\n'
         '        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]\n'
         '        return String::new();\n'
+        '    } else if key == "is-support-printer-driver" {'
+    )
+    revision = ffi_wallpaper_v1.split('    } else if key == "is-support-printer-driver"')[0].replace(
+        'md-wallpaper:local', 'md-wallpaper:revision'
+    ).replace('::local_thumbnail()', '::revision()')
+    specs = '    } else if key == "md-device-specs" {'
+    overlay.literal(
+        "src/flutter_ffi.rs", "desktop wallpaper thumbnail bridge",
         '    } else if key == "is-support-printer-driver" {',
-        previous=ffi_wallpaper_v1,
+        ffi_wallpaper_v2.replace(specs, revision + specs),
+        previous=(ffi_wallpaper_v1, ffi_wallpaper_v2),
     )
     model = "flutter/lib/models/user_model.dart"
     overlay.literal(

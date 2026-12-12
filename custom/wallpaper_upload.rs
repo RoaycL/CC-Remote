@@ -162,10 +162,14 @@ pub(super) async fn run() {
     let mut host = HostConfig::default();
     let mut uploader = Uploader::default();
     let mut previous_config: Option<AgentConfig> = None;
-    let mut interval = time::interval(INTERVAL);
+    let mut changes = crate::md_wallpaper::changes::subscribe();
+    let mut interval = time::interval(Duration::from_secs(60));
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        interval.tick().await;
+        hbb_common::tokio::select! {
+            _ = interval.tick() => {}
+            result = changes.changed() => if result.is_err() { return; },
+        }
         if crate::md_presence::quitting() {
             return;
         }

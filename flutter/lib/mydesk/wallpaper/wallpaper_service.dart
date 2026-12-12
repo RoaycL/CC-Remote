@@ -7,7 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_hbb/common.dart' show isDesktop, isTest, isWeb;
-import 'package:flutter_hbb/models/platform_model.dart' show bind;
+import 'package:flutter_hbb/models/platform_model.dart' show bind, platformFFI;
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:path_provider/path_provider.dart';
@@ -17,7 +17,7 @@ import '../devices/device_actions.dart' show mdPeerOnline;
 import '../sync/account_events.dart';
 
 const _shareOption = 'mydesk-share-wallpaper';
-const _captureInterval = Duration(minutes: 2);
+const _captureInterval = Duration(minutes: 1);
 const _refreshInterval = Duration(minutes: 5);
 const _requestTimeout = Duration(seconds: 15);
 const _maxBytes = 200 * 1024;
@@ -58,6 +58,7 @@ class _RemoteWallpaper {
   String? etag;
   DateTime? refreshAt;
   bool loading = false;
+  bool pendingChange = false;
   bool checkedDisk = false;
 }
 
@@ -70,7 +71,10 @@ class _WallpaperSession {
   final String deviceId;
   final remote = <String, _RemoteWallpaper>{};
   final _clients = <http.Client>{};
-  Future<void> localWork = Future<void>.value();
+  String? revision;
+  bool capturing = false;
+  bool pendingCapture = false;
+  DateTime? changedAt;
   Future<Directory?>? _cacheDirectory;
   MemoryImage? local;
   String? localHash;
@@ -260,6 +264,10 @@ class MdWallpapers extends ChangeNotifier {
       _clearSession();
       final session = _WallpaperSession(server, token, username, id);
       _session = session;
+      platformFFI.registerEventHandler('md-wallpaper-changed', 'wallpaper',
+          (_) async {
+        await _captureLocal(session);
+      });
       _captureTimer = Timer.periodic(
         _captureInterval,
         (_) => unawaited(_captureLocal(session)),
@@ -282,16 +290,18 @@ class MdWallpapers extends ChangeNotifier {
 
   /// Revalidate the cached wallpapers of online devices (ETag: unchanged
   /// ones cost a 304).
-  void refreshRemote() {
+  void refreshRemote({bool changed = false}) {
     final session = _session;
     if (session == null || session.server == null || !_isCurrent(session)) {
       return;
     }
+    if (changed) session.changedAt = DateTime.now();
     for (final entry in session.remote.entries) {
       // An offline device cannot have changed its wallpaper; keep the
       // cached one until it is back online.
       final peer = MdDevices.instance.byId(entry.key);
-      if (peer != null && !mdPeerOnline(peer)) continue;
+      if (!changed && peer != null && !mdPeerOnline(peer)) continue;
+      if (changed) entry.value.pendingChange = true;
       _scheduleRemote(session, entry.key, entry.value);
     }
   }
@@ -304,6 +314,9 @@ class MdWallpapers extends ChangeNotifier {
   }
 
   void _clearSession() {
+    if (_session != null) {
+      platformFFI.unregisterEventHandler('md-wallpaper-changed', 'wallpaper');
+    }
     _captureTimer?.cancel();
     _refreshTimer?.cancel();
     _session?.close();
@@ -313,23 +326,39 @@ class MdWallpapers extends ChangeNotifier {
   bool _isCurrent(_WallpaperSession session) =>
       identical(_session, session) && _token() == session.token;
 
-  Future<void> _captureLocal(_WallpaperSession session) =>
-      session.localWork = session.localWork.then((_) async {
-        try {
-          if (!_isCurrent(session)) return;
-          final raw = await bind.mainGetCommon(key: 'md-wallpaper:local');
-          if (!_isCurrent(session)) return;
-          final bytes = raw.isEmpty ? null : base64Decode(raw);
-          final hash = bytes == null ? null : _hash(bytes);
-          if (hash != session.localHash) {
-            session.localHash = hash;
-            session.local = bytes == null ? null : MemoryImage(bytes);
-            notifyListeners();
-          }
-        } catch (_) {
-          debugPrint('Unable to refresh the local device wallpaper');
-        }
-      });
+  Future<void> _captureLocal(_WallpaperSession session) async {
+    if (!_isCurrent(session)) return;
+    if (session.capturing) {
+      session.pendingCapture = true;
+      return;
+    }
+    session.capturing = true;
+    try {
+      final revision = await bind.mainGetCommon(key: 'md-wallpaper:revision');
+      if (!_isCurrent(session) ||
+          (revision.isNotEmpty && revision == session.revision)) {
+        return;
+      }
+      final raw = await bind.mainGetCommon(key: 'md-wallpaper:local');
+      if (!_isCurrent(session) || raw.isEmpty) return;
+      final bytes = base64Decode(raw);
+      final hash = _hash(bytes);
+      session.revision = revision;
+      if (hash != session.localHash) {
+        session.localHash = hash;
+        session.local = MemoryImage(bytes);
+        notifyListeners();
+      }
+    } catch (_) {
+      debugPrint('Unable to refresh the local device wallpaper');
+    } finally {
+      session.capturing = false;
+      if (session.pendingCapture) {
+        session.pendingCapture = false;
+        unawaited(_captureLocal(session));
+      }
+    }
+  }
 
   void _scheduleRemote(
     _WallpaperSession session,
@@ -337,11 +366,19 @@ class MdWallpapers extends ChangeNotifier {
     _RemoteWallpaper remote,
   ) {
     final now = DateTime.now();
-    if (remote.loading || remote.refreshAt?.isAfter(now) == true) return;
+    if (remote.loading) return;
+    if (!remote.pendingChange && remote.refreshAt?.isAfter(now) == true) return;
+    if (remote.pendingChange) {
+      remote.pendingChange = false;
+      remote.checkedDisk = true;
+    }
     remote.loading = true;
     unawaited(
       _fetchRemote(session, id, remote).whenComplete(() {
         remote.loading = false;
+        if (remote.pendingChange && _isCurrent(session)) {
+          _scheduleRemote(session, id, remote);
+        }
       }),
     );
   }
@@ -368,7 +405,8 @@ class MdWallpapers extends ChangeNotifier {
             remote.etag = '"${_hash(bytes)}"';
             remote.image = MemoryImage(bytes);
             final now = DateTime.now();
-            if (!stat.modified.isAfter(now)) {
+            if (!stat.modified.isAfter(now) &&
+                !(session.changedAt?.isAfter(stat.modified) ?? false)) {
               remote.refreshAt = stat.modified.add(_refreshInterval);
             }
             notifyListeners();

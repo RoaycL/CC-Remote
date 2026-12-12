@@ -179,7 +179,7 @@ class MdAccountEvents {
           unawaited(MdDeviceInfo.instance
               .sync(MdDevices.instance.selfId, force: true));
         case 'wallpaper':
-          MdWallpapers.instance.refreshRemote();
+          MdWallpapers.instance.refreshRemote(changed: true);
         case 'config':
           unawaited(MdServerSettings.instance.sync(quiet: true));
         case 'wake':

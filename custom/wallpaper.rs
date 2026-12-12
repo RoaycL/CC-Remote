@@ -1,5 +1,9 @@
 use std::{fs, path::PathBuf, sync::Mutex, time::SystemTime};
 
+pub mod changes {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/wallpaper_watch.rs"));
+}
+
 const WIDTH: u32 = 800;
 const HEIGHT: u32 = 320;
 const TARGET_BYTES: usize = 80_000;
@@ -11,14 +15,28 @@ struct Thumbnail {
 
 static THUMBNAIL: Mutex<Option<Thumbnail>> = Mutex::new(None);
 
-pub fn local_thumbnail() -> String {
-    let source = wallpaper_path().and_then(|path| {
+// Never expose a local file path over the Flutter bridge.
+fn source_stamp() -> Option<(PathBuf, SystemTime, u64)> {
+    wallpaper_path().and_then(|path| {
         let metadata = fs::metadata(&path).ok()?;
-        if !metadata.is_file() || fs::File::open(&path).is_err() {
+        if !metadata.is_file() || metadata.len() == 0 {
             return None;
         }
         Some((path, metadata.modified().ok()?, metadata.len()))
-    });
+    })
+}
+
+pub fn revision() -> String {
+    let _ = changes::subscribe();
+    use std::hash::{Hash, Hasher};
+    let Some(source) = source_stamp() else { return String::new() };
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut hash);
+    hash.finish().to_string()
+}
+
+pub fn local_thumbnail() -> String {
+    let source = source_stamp().filter(|s| fs::File::open(&s.0).is_ok());
     let Ok(mut thumbnail) = THUMBNAIL.lock() else {
         return String::new();
     };
