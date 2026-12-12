@@ -256,6 +256,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn style_actions_only_target_other_layouts_in_the_current_menu() {
+        let cases: Value = serde_json::from_str(include_str!("top_bar_fixtures.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            for selected in super::super::ui_style::DESKTOP {
+                let mut input = case["input"].clone();
+                input["locale"] = case["locale"].clone();
+                input["uiStyle"] = json!(selected.id);
+                let bar = serde_json::from_value::<Context>(input)
+                    .unwrap()
+                    .with_account(Value::Null);
+                let choices = bar.snapshot["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|t| t["id"] == "menu")
+                    .unwrap()["menu"]
+                    .as_array()
+                    .unwrap();
+                for target in super::super::ui_style::DESKTOP {
+                    let value = u64::from(target.action);
+                    let result = bar.activate(Action {
+                        id: "menu".into(),
+                        value: Some(value),
+                    });
+                    if target == selected {
+                        assert_eq!(result, json!({"rejected": true}));
+                    } else {
+                        assert_eq!(result, json!({"id": "menu", "value": value}));
+                        let label = choices.iter().find(|t| t["id"] == value).unwrap()["label"]
+                            .as_str()
+                            .unwrap();
+                        if case["locale"] != "zhCN" {
+                            assert_ne!(label, target.switch_label);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn top_bar_matches_dart_and_actions_require_enabled_controls() {
         let cases: Value = serde_json::from_str(include_str!("top_bar_fixtures.json")).unwrap();
         for case in cases.as_array().unwrap() {

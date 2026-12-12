@@ -19,6 +19,23 @@ String catalog({int classic = 101, String selected = 'gallery'}) => jsonEncode({
 });
 
 void main() {
+  test('labels follow locale while style and command IDs stay stable', () async {
+    var locale = 'en';
+    var saved = 'gallery';
+    MdUiStyleState launch() => MdUiStyleState(
+      read: () => catalog(selected: saved),
+      save: (id) async => saved = id,
+      translate: (label) => '$locale:$label',
+    )..load();
+    final styles = launch();
+    expect(styles.menu.map((m) => m['id']), [101, 103]);
+    locale = 'zhTW';
+    expect(styles.menu.first['label'], 'zhTW:classic');
+    await styles.select('third');
+    expect(styles.options.last, ('third', 'zhTW:third'));
+    expect(launch().menu.map((m) => m['id']), [101, 102]);
+  });
+
   test('malformed and ambiguous catalogs keep the original shell', () {
     for (final raw in [
       '',
