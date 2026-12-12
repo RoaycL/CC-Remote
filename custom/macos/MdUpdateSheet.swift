@@ -156,14 +156,17 @@ final class MdUpdateSheetView: MdPaletteView {
     }
 
     static let note = MdPalette.color(0x4E5969, 0xFFFFFF, darkAlpha: 0.66)
+    static let markdownLinks = try? NSRegularExpression(
+        pattern: #"\[([^\]\n]+)\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)"#, options: .caseInsensitive)
 
     /// Headings bold, "- " bullets with a hanging indent, **bold** and `code`.
-    static func notesText(_ lines: [[String: Any]]) -> NSAttributedString {
+    static func notesText(_ lines: [[String: Any]], bullet: String = "- ",
+                          protectLinkDestinations: Bool = false) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let body = NSFont.systemFont(ofSize: 13)
         let bold = NSFont.systemFont(ofSize: 13, weight: .semibold)
         let code = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        let dash = ("- " as NSString).size(withAttributes: [.font: body]).width
+        let bulletWidth = (bullet as NSString).size(withAttributes: [.font: body]).width
         for (index, line) in lines.enumerated() {
             let kind = line["k"] as? String ?? "p"
             let paragraph = NSMutableParagraphStyle()
@@ -180,8 +183,8 @@ final class MdUpdateSheetView: MdPaletteView {
             paragraph.firstLineHeadIndent = indent
             paragraph.headIndent = indent
             if kind == "b" {
-                text = "- " + text
-                paragraph.headIndent = indent + dash
+                text = bullet + text
+                paragraph.headIndent = indent + bulletWidth
             }
             if kind == "h", index > 0 { paragraph.paragraphSpacingBefore = 4 }
             let base: [NSAttributedString.Key: Any] = [
@@ -192,8 +195,9 @@ final class MdUpdateSheetView: MdPaletteView {
             let part = NSMutableAttributedString()
             let pattern = try? NSRegularExpression(pattern: "\\*\\*(.+?)\\*\\*|`([^`]+)`")
             let ns = text as NSString
+            let inline = protectLinkDestinations ? maskLinkDestinationBold(in: text) : text
             var cursor = 0
-            for match in pattern?.matches(in: text, range: NSRange(location: 0, length: ns.length)) ?? [] {
+            for match in pattern?.matches(in: inline, range: NSRange(location: 0, length: ns.length)) ?? [] {
                 if match.range.location > cursor {
                     part.append(NSAttributedString(string: ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)),
                                                    attributes: base))
@@ -218,6 +222,19 @@ final class MdUpdateSheetView: MdPaletteView {
             out.append(part)
         }
         return out
+    }
+
+    private static func maskLinkDestinationBold(in text: String) -> String {
+        guard text.contains("**"), let links = markdownLinks else { return text }
+        let masked = NSMutableString(string: text)
+        for match in links.matches(in: text, range: NSRange(location: 0, length: masked.length)) {
+            let range = match.range(at: 2)
+            let destination = masked.substring(with: range)
+            guard destination.contains("**"), URL(string: destination)?.host != nil else { continue }
+            // The formatter reads characters from the original text at the same UTF-16 offsets.
+            masked.replaceCharacters(in: range, with: destination.replacingOccurrences(of: "**", with: "__"))
+        }
+        return masked as String
     }
 }
 

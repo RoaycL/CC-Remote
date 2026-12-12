@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "md_winui/md_winui.h"
+#include "md_winui/md_drag_overlay_view.h"
 
 namespace flutter {
 class BinaryMessenger;
@@ -63,6 +64,8 @@ class MdWinuiHost {
   // Pre-translates Win32 messages for any active WinUI island/dialog/menu in
   // the process (main shell, settings, or session-window alerts/menus).
   static bool PreTranslateGlobalMessage(MSG* msg);
+
+  static md_drag_overlay::RenderView LoadDragOverlayView();
 
   // Tears down the process-wide md_winui.dll runtime and any remaining session
   // registrations. Safe and idempotent to call on application exit.

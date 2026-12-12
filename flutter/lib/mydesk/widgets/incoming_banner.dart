@@ -208,12 +208,13 @@ class MdIncomingState extends ChangeNotifier {
     }
   }
 
-  Future<void> _disconnect([int? id]) async {
+  Future<void> _disconnect([int? id, Set<int>? targets]) async {
     final instance = _serverInstance;
     final sessions = _sessions;
     if (instance == null || sessions == null || _disconnecting != null) return;
     final ids = sessions
-        .where((session) => id == null || session.id == id)
+        .where((session) =>
+            targets?.contains(session.id) ?? (id == null || session.id == id))
         .map((session) => session.id)
         .toSet();
     if (ids.isEmpty) return;
@@ -225,10 +226,15 @@ class MdIncomingState extends ChangeNotifier {
     _disconnectError = null;
     notifyListeners();
     try {
-      await bind.mainSetCommon(
-        key: 'mydesk-disconnect-incoming',
-        value: jsonEncode([instance, id]),
-      );
+      Future<void> send(int? target) => bind.mainSetCommon(
+            key: 'mydesk-disconnect-incoming',
+            value: jsonEncode([instance, target]),
+          );
+      if (targets == null) {
+        await send(id);
+      } else {
+        await Future.wait(ids.map(send));
+      }
     } catch (error) {
       debugPrint('Could not send incoming disconnect request: $error');
       if (_disconnecting != pending) return;
@@ -768,6 +774,39 @@ class _HeroIconButtonState extends State<_HeroIconButton> {
 // BeingControlledView above, which stays the fallback.
 
 extension MdIncomingNative on MdIncomingState {
+  Map<String, Object?>? nativeDeviceGridSessions() {
+    final instance = _serverInstance;
+    final sessions = _sessions;
+    if (instance == null || sessions == null || sessions.isEmpty) return null;
+    final notice = _disconnectError?.message;
+    return {
+      'instance': instance,
+      'busy': _disconnecting != null,
+      if (notice != null) 'notice': notice,
+      'sessions': [
+        for (final session in sessions)
+          {
+            'id': session.id,
+            'name': session.name.trim().isEmpty ? session.peerId : session.name,
+            if (_since[session.id] case final DateTime since)
+              'connectedAt': since.millisecondsSinceEpoch,
+          },
+      ],
+    };
+  }
+
+  Future<void> disconnectDeviceGridSessions(
+      Object? event, Future<bool> Function() blocked) async {
+    if (event case {'instance': final String instance, 'ids': final List ids}
+        when instance == _serverInstance &&
+            _disconnecting == null &&
+            ids.isNotEmpty &&
+            ids.every((id) => id is int)) {
+      if (await blocked() || instance != _serverInstance) return;
+      await _disconnect(null, ids.cast<int>().toSet());
+    }
+  }
+
   /// Ticks every second while sessions run (for the timers).
   Listenable get ticker => _elapsed;
 

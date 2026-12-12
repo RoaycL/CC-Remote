@@ -21,12 +21,19 @@ import 'native/md_coalesced_callback.dart';
 import 'native/md_native.dart';
 import 'native/md_shell.dart';
 import 'pages/all_devices_page.dart'
-    show mdAllDevicesNative, mdAllDevicesNativeEvent;
+    show
+        mdAllDevicesNative,
+        mdAllDevicesNativeEvent,
+        mdDeviceGridEvent,
+        mdDeviceGridLocal,
+        mdDeviceGridTools,
+        mdDeviceGridWakes;
 import 'pages/account_page.dart'
     show MdAccountNative, mdAccountNative, mdAccountNativeEvent;
 import 'pages/assist_page.dart' show mdAssistNative, mdAssistNativeEvent;
 import 'pages/device_page_native.dart'
     show MdDeviceNative, mdDeviceNative, mdDeviceNativeEvent;
+import 'pages/windows_device_menu.dart';
 import 'pages/favorites_page.dart'
     show mdFavoritesNative, mdFavoritesNativeEvent;
 import 'pages/server_settings_page.dart'
@@ -34,6 +41,7 @@ import 'pages/server_settings_page.dart'
 import 'remote_sessions/remote_sessions.dart';
 import 'server_config.dart' show MdServerSettings;
 import 'settings/settings_model.dart' show MdSettings;
+import 'tools/port_forward_home.dart' show MdPortForwardHome;
 import 'widgets/setup_cards.dart' show MdSetupState;
 import 'security/app_lock.dart';
 import 'security/lock_native.dart';
@@ -66,6 +74,8 @@ typedef _MdNativeCoreContext = ({MdLang locale, String selected, bool open});
       title = tr('远程协助');
     case MdNav.favorites:
       title = tr('收藏设备');
+    case MdNav.portForward:
+      title = tr('端口映射');
     case MdNav.account:
       title = tr('我的');
     case MdNav.settings:
@@ -135,6 +145,18 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
 
   /// The native page on screen (page + account), for enter/leave work.
   String? _shown;
+  final _windowsDeviceMenu = MdWindowsDeviceMenu();
+  ({String scope, String? legacyToken})? _deviceGridScope;
+
+  ({String scope, String? legacyToken}) get _liveDeviceGridScope {
+    final scope = MdNativeAccountData.scope;
+    return scope.isNotEmpty
+        ? (scope: scope, legacyToken: null)
+        : (
+            scope: gFFI.userModel.userName.value,
+            legacyToken: bind.mainGetLocalOption(key: 'access_token'),
+          );
+  }
 
   void _showNative(MdNav? page) {
     final username = gFFI.userModel.userName.value;
@@ -303,6 +325,16 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     final native = shellNativePage(shellNav) && !shellFullWindow;
     if (shellOn) _showNative(native ? mdHomePage(shellNav).page : null);
     final routes = MdShellRouteObserver.instance;
+    final deviceMenu = _windowsDeviceMenu.report(
+      active: isWindows &&
+          shellOn &&
+          native &&
+          shellNav.nav == MdNav.allDevices &&
+          !routes.blocked &&
+          !routes.hasWindowModal &&
+          !MdLockNative.showing &&
+          !shellIncomingNative,
+    );
     if (isWindows && routes.hasWindowModal) {
       MdShell.off(showFlutterShell: true);
       return;
@@ -313,7 +345,7 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         'on': true,
         'blocked': routes.blocked,
         'dim': routes.dim,
-        'full': MdLockNative.instance.state(),
+        'full': MdLockNative.instance.state(inlinePin: MdShell.swiftUIPages),
         'hideFlutter': _hideFlutter(routes),
       });
       return;
@@ -334,6 +366,9 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
     }
     final current = mdHomePage(shellNav);
     final peer = current.peer;
+    final swiftUIGrid =
+        native && current.page == MdNav.allDevices && MdShell.swiftUIPages;
+    _deviceGridScope = swiftUIGrid ? _liveDeviceGridScope : null;
     final barPeer = isWindows && !native ? null : peer;
     _peerItems = barPeer == null ? const [] : mdPeerMenuItems(barPeer);
     if (isWindows) {
@@ -350,6 +385,8 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
       }
     }
     final incoming = MdIncomingState.instance;
+    final incomingSessions =
+        swiftUIGrid ? incoming.nativeDeviceGridSessions() : null;
     final reload = MdServiceReload.instance;
     MdShell.update({
       'on': true,
@@ -403,6 +440,15 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         },
       },
       'tools': _tools(),
+      if (native && current.page == MdNav.allDevices) ...{
+        if (MdShell.swiftUIPages || isWindows) ...{
+          'deviceGridWakes': mdDeviceGridWakes(),
+          'deviceGridLocal': mdDeviceGridLocal(),
+        },
+        if (swiftUIGrid) 'deviceGridTools': mdDeviceGridTools(),
+        if (incomingSessions != null) 'deviceGridIncoming': incomingSessions,
+      },
+      if (deviceMenu != null) 'deviceGridMenu': deviceMenu,
       if (native) 'page': _page(current.page, peer),
       'hideFlutter': _hideFlutter(routes, native: native),
     });
@@ -543,7 +589,10 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
   Future<void> _onEvent(String type, String? id, Object? value) async {
     if (!mounted) return;
     if (MdLockNative.showing) {
-      if (type == 'page') await MdLockNative.instance.onEvent(context, id);
+      if (type == 'page') {
+        await MdLockNative.instance
+            .onEvent(context, id, enteredPin: value is String ? value : null);
+      }
       return;
     }
     if (shellIncomingNative) {
@@ -560,8 +609,20 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         MdIncomingState.instance.collapse();
       }
     }
+    if (isWindows &&
+        id == 'wakeDevice' &&
+        (shellNav.nav != MdNav.allDevices ||
+            !shellOn ||
+            !shellNativePage(shellNav) ||
+            shellFullWindow ||
+            MdShellRouteObserver.instance.blocked)) {
+      return;
+    }
     switch (type) {
       case 'nativeCoreNavigate' when _acceptNativeCoreNavigation(id, value):
+      case 'homeNav'
+          when MdShell.swiftUIPages &&
+              (id == 'all' || id == 'assist' || id == 'favorites'):
       case 'nav':
         if (id == null) return;
         if (id.startsWith('device:')) {
@@ -582,6 +643,18 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         }
       case 'banner':
         MdIncomingState.instance.expand();
+      case 'deviceGridIncoming' when MdShell.swiftUIPages && id == 'disconnect':
+        bool current() =>
+            mounted &&
+            shellOn &&
+            shellNav.nav == MdNav.allDevices &&
+            shellNativePage(shellNav) &&
+            !shellFullWindow &&
+            !MdLockNative.showing &&
+            !MdShellRouteObserver.instance.blocked;
+        if (!current()) return;
+        await MdIncomingState.instance.disconnectDeviceGridSessions(
+            value, () async => await mdRemoteBlocked() || !current());
       case 'notice':
         if (id == 'reload') unawaited(MdServiceReload.instance.reload());
         if (id == 'later') MdServiceReload.instance.dismiss();
@@ -594,9 +667,48 @@ mixin MdHomeShell<T extends StatefulWidget> on State<T> {
         shellChanged();
       case 'tool':
         await _onTool(id, value is int ? value : null);
+      case 'windowsDeviceMenu' when isWindows && id == 'run':
+        final nav = shellNav;
+        await _windowsDeviceMenu.run(
+          context,
+          value,
+          () =>
+              mounted &&
+              nav.nav == MdNav.allDevices &&
+              nav == shellNav &&
+              shellOn &&
+              shellNativePage(nav) &&
+              !shellFullWindow &&
+              !MdLockNative.showing &&
+              !shellIncomingNative &&
+              !MdShellRouteObserver.instance.blocked &&
+              !MdShellRouteObserver.instance.hasWindowModal,
+          shellChanged,
+        );
       case 'page' when id == 'reloadLocal' && MdShell.swiftUIPages:
         bind.mainLoadRecentPeers();
         bind.mainLoadFavPeers();
+      case 'page'
+          when MdShell.swiftUIPages &&
+              (id == 'shareLocalDevice' || id == 'deviceGridTool'):
+        final nav = shellNav;
+        final scope = _deviceGridScope;
+        await mdDeviceGridEvent(
+          context,
+          id,
+          value,
+          () =>
+              mounted &&
+              nav.nav == MdNav.allDevices &&
+              nav == shellNav &&
+              shellOn &&
+              shellNativePage(nav) &&
+              !shellFullWindow &&
+              !MdShellRouteObserver.instance.blocked &&
+              scope != null &&
+              scope == _deviceGridScope &&
+              scope == _liveDeviceGridScope,
+        );
       case 'page' when mdHomePage(shellNav).page == MdNav.device:
         final peer = mdHomePage(shellNav).peer;
         if (peer != null) {

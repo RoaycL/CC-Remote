@@ -542,6 +542,38 @@ class MdSettings extends ChangeNotifier {
   Future<void> setTheme(MdThemeMode m) => _write(kCommConfKeyTheme,
       () => MyTheme.changeDarkMode(ThemeMode.values.byName(m.name)));
 
+  static const qualityRatioKey = 'custom_image_quality';
+  static const frameRateKey = 'custom-fps';
+
+  Future<void> setDefaultQuality(String preset, int? ratio) =>
+      _serialize(() async {
+        final oldPreset = bind.mainGetUserDefaultOption(key: kOptionImageQuality);
+        final oldRatio = bind.mainGetUserDefaultOption(key: qualityRatioKey);
+        final changePreset = preset != oldPreset;
+        final changeRatio = ratio != null && '$ratio' != oldRatio;
+        if (changePreset) _requireUnlocked(kOptionImageQuality);
+        if (changeRatio) _requireUnlocked(qualityRatioKey);
+        if (changeRatio) await _setDisplayDefault(qualityRatioKey, '$ratio');
+        try {
+          if (changePreset) await _setDisplayDefault(kOptionImageQuality, preset);
+        } catch (_) {
+          if (changeRatio) await _setDisplayDefault(qualityRatioKey, oldRatio);
+          rethrow;
+        }
+      });
+
+  Future<void> setDefaultFrameRate(int fps) => _serialize(() async {
+        _requireUnlocked(frameRateKey);
+        await _setDisplayDefault(frameRateKey, '$fps');
+      });
+
+  Future<void> _setDisplayDefault(String key, String value) async {
+    await bind.mainSetUserDefaultOption(key: key, value: value);
+    if (bind.mainGetUserDefaultOption(key: key) != value) {
+      throw StateError('Could not save display default: $key');
+    }
+  }
+
   Future<void> setApproveMode(MdApproveMode m) =>
       _write(kOptionApproveMode, () async {
         final String value =

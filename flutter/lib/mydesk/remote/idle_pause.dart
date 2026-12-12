@@ -6,6 +6,9 @@ import 'package:get/get.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../i18n/i18n.dart';
+import '../native/md_macos_session_dialog.dart';
+import '../native/md_native.dart';
+import '../native/md_windows_session_cards.dart';
 import '../theme.dart';
 import '../widgets/md_dialog.dart';
 
@@ -36,6 +39,8 @@ class MdIdlePause extends StatefulWidget {
 class _MdIdlePauseState extends State<MdIdlePause> {
   Timer? _timer;
   bool _paused = false;
+  bool _showingNative = false;
+  VoidCallback? _dismissWindowsPause;
   int _minutes = mdIdlePauseDefault;
 
   @override
@@ -47,6 +52,7 @@ class _MdIdlePauseState extends State<MdIdlePause> {
   @override
   void dispose() {
     _timer?.cancel();
+    _dismissWindowsPause?.call();
     super.dispose();
   }
 
@@ -61,12 +67,73 @@ class _MdIdlePauseState extends State<MdIdlePause> {
             '') ??
         0;
     if (idle < minutes * 60) return;
+    final owner = mdMacSessionCardsEnabled
+        ? MdMacSessionOwner.find(ffi.sessionId, ffi.dialogManager)
+        : null;
+    if (mdMacSessionCardsEnabled &&
+        (owner?.selected != true ||
+            // The video subscription belongs to the shared connection.
+            bind.peerGetSessionsCount(id: ffi.id, connType: ffi.connType.index) !=
+                1)) {
+      return;
+    }
+    if (mdWindowsSessionCardsEnabled &&
+        (!mdWindowsRemoteSessionCurrent(ffi) ||
+            bind.peerGetSessionsCount(id: ffi.id, connType: ffi.connType.index) !=
+                1)) {
+      return;
+    }
     unawaited(bind.sessionSetCommon(
         sessionId: ffi.sessionId, key: 'md-video-pause', value: 'Y'));
     setState(() {
       _paused = true;
       _minutes = minutes;
+      _showingNative = owner != null;
     });
+    if (owner != null) {
+      unawaited(_showNativePause(owner));
+    } else if (mdWindowsRemoteSessionCurrent(ffi)) {
+      unawaited(_showWindowsPause(ffi, minutes));
+    }
+  }
+
+  Future<void> _showWindowsPause(FFI ffi, int minutes) async {
+    final manager = ffi.dialogManager;
+    final generation = mdNativeDismissCount(manager);
+    setState(() => _showingNative = true);
+    final reply = await mdWindowsSessionCard(
+      ffi,
+      title: tr('已暂停远控画面'),
+      message: tr('{0} 分钟内没有操作，已暂停画面以节省流量和被控端资源。', ['$minutes']),
+      buttons: [tr('恢复画面')],
+      style: 'session-paused',
+      onDismissHandle: (dismiss) => _dismissWindowsPause = dismiss,
+    );
+    if (!mounted || !identical(widget.ffi, ffi)) return;
+    _dismissWindowsPause = null;
+    if (reply?.button == 0 &&
+        mdNativeDismissCount(manager) == generation &&
+        mdWindowsRemoteSessionCurrent(ffi)) {
+      _resume();
+    } else {
+      setState(() => _showingNative = false);
+    }
+  }
+
+  Future<void> _showNativePause(MdMacSessionOwner owner) async {
+    final reply = await owner.show(
+      layout: 'paused',
+      title: tr('已暂停远控画面'),
+      message:
+          tr('{0} 分钟内没有操作，已暂停画面以节省流量和被控端资源。', ['$_minutes']),
+      buttons: [tr('恢复画面')],
+    );
+    if (!mounted || !identical(widget.ffi, owner.ffi)) return;
+    if (reply?.button == 0) {
+      _resume();
+    } else {
+      setState(() => _showingNative = false);
+    }
   }
 
   void _resume() {
@@ -76,12 +143,16 @@ class _MdIdlePauseState extends State<MdIdlePause> {
       unawaited(bind.sessionSetCommon(
           sessionId: ffi.sessionId, key: 'md-video-pause', value: 'N'));
     }
-    setState(() => _paused = false);
+    setState(() {
+      _paused = false;
+      _showingNative = false;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     if (!_paused) return widget.child;
+    if (_showingNative) return AbsorbPointer(child: widget.child);
     return Stack(fit: StackFit.expand, children: [
       widget.child,
       // Swallow pointer input so nothing reaches the paused remote.

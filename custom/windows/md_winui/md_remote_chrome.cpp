@@ -2,8 +2,10 @@
 
 #include "md_json.h"
 #include "md_open_session_icon.h"
+#include "md_session_palette.h"
 #include "md_symbols.h"
 #include "md_winui_internal.h"
+#include "md_device_gallery.h"
 #include "resource.h"
 
 #include <commctrl.h>
@@ -57,6 +59,7 @@ constexpr WUI::Color kSignalMutedText{255, 0x8A, 0x8D, 0x91};
 
 constexpr double kCaptionButtonLogicalWidth = 46.0;
 constexpr int kTopResizeLogicalPx = 5;
+constexpr int kFullscreenDockLogicalHeight = 176;
 
 struct ToolDef {
   const char* action;
@@ -72,10 +75,45 @@ constexpr ToolDef kSessionTools[] = {
     {"close", "power", true},
 };
 
+constexpr ToolDef kFullscreenTools[] = {
+    {"display", "display", false},
+    {"keys", "keyboard", false},
+    {"files", "folder", false},
+    {"terminal", "terminal", false},
+    {"clipboard", "doc.on.clipboard", false},
+    {"screenshot", "camera", false},
+    {"quality", "slider.horizontal.3", false},
+    {"more", "ellipsis", false},
+};
+
+struct FullscreenDock {
+  MUXH::DesktopWindowXamlSource source{nullptr};
+  HWND hwnd = nullptr;
+  MUXC::Border toolbar{nullptr};
+  MUXC::Button handle{nullptr};
+  MUXC::Button peer{nullptr};
+  MUXC::TextBlock name{nullptr};
+  MUXC::StackPanel status{nullptr};
+  MUXC::TextBlock status_text{nullptr};
+  MUXC::Button disconnect{nullptr};
+  SessionPalette palette;
+  struct Tool {
+    std::string action;
+    MUXC::Button button;
+    MUXC::TextBlock label;
+    MUXC::FontIcon icon;
+  };
+  std::vector<Tool> tools;
+  std::string expand_label;
+  std::string collapse_label;
+  bool hide_floating_ball = false;
+};
+
 struct ChromeTabRow {
   std::string session_id;
   std::string name;
   int64_t unread = 0;
+  int64_t gallery_connected_at = 0;
 
   bool operator==(const ChromeTabRow& other) const {
     return session_id == other.session_id && name == other.name &&
@@ -107,6 +145,7 @@ struct RemoteChromeInstance {
   MUXC::Border brand_icon_host{nullptr};
   MUXC::ScrollViewer tab_scroll{nullptr};
   MUXC::StackPanel tabs_host{nullptr};
+  MUXC::StackPanel actions_host{nullptr};
   MUXC::Button signal_btn{nullptr};
   MUXC::StackPanel signal_panel{nullptr};
   MUXC::Border signal_bars[4]{nullptr, nullptr, nullptr, nullptr};
@@ -118,6 +157,7 @@ struct RemoteChromeInstance {
   MUXC::Button max_btn{nullptr};
   MUXC::FontIcon max_glyph{nullptr};
   MUXC::Button close_btn{nullptr};
+  FullscreenDock dock;
 
   std::unordered_map<std::string, MUXC::Button> tool_buttons;
 
@@ -422,6 +462,217 @@ void PerformAction(RemoteChromeInstance& c,
   EmitRemoteChromeAction(c.owner_hwnd, c.pending_seq, session_id, action);
 }
 
+void SetDockExpanded(FullscreenDock& dock, bool expanded) {
+  dock.toolbar.Visibility(expanded ? MUX::Visibility::Visible
+                                   : MUX::Visibility::Collapsed);
+  dock.handle.Visibility(expanded || !dock.hide_floating_ball
+      ? MUX::Visibility::Visible : MUX::Visibility::Collapsed);
+  const auto& label = expanded ? dock.collapse_label : dock.expand_label;
+  SetTooltipIfNonEmpty(dock.handle, label);
+  SetAccessibilityName(dock.handle, label);
+}
+
+constexpr SessionPaint kDockInk{{255, 0x1C, 0x23, 0x20}, session_night::text};
+constexpr SessionPaint kDockDanger{{255, 0xB3, 0x26, 0x1E}, session_night::danger};
+constexpr SessionPaint kDockHover{kToolHoverBg, session_night::raised};
+constexpr SessionPaint kDockPressed{kToolPressedBg, session_night::outline};
+
+void StyleFullscreenButton(const MUXC::Button& button,
+                           const SessionPalette& palette,
+                           SessionPaint background, SessionPaint hover,
+                           SessionPaint pressed, SessionPaint foreground) {
+  button.IsTabStop(false);
+  button.AllowFocusOnInteraction(false);
+  StyleSessionButton(button, palette, background, hover, pressed,
+                     foreground, foreground, foreground);
+  const auto resources = button.Resources();
+  const auto clear = Brush(kColorTransparent);
+  resources.Insert(winrt::box_value(L"ButtonBackgroundDisabled"), clear);
+  resources.Insert(winrt::box_value(L"ButtonBorderBrushDisabled"), clear);
+  resources.Insert(winrt::box_value(L"ButtonForegroundDisabled"),
+                   palette({kToolDisabledFg, session_night::muted}));
+}
+
+LRESULT CALLBACK FullscreenDockSubclassProc(HWND hwnd, UINT msg, WPARAM wparam,
+                                           LPARAM lparam, UINT_PTR id,
+                                           DWORD_PTR data) {
+  auto& dock = reinterpret_cast<RemoteChromeInstance*>(data)->dock;
+  if (msg == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, &FullscreenDockSubclassProc, id);
+    dock.hwnd = nullptr;
+  } else if (msg == WM_NCHITTEST) {
+    // Pass input outside the toolbar and handle to the Flutter canvas.
+    POINT point{static_cast<SHORT>(LOWORD(lparam)),
+                static_cast<SHORT>(HIWORD(lparam))};
+    ScreenToClient(hwnd, &point);
+    const double scale = QueryHwndDpi(hwnd) / 96.0;
+    auto hit = [&](const MUX::FrameworkElement& element) {
+      if (element.Visibility() != MUX::Visibility::Visible ||
+          !element.IsLoaded()) return false;
+      auto origin = element.TransformToVisual(nullptr).TransformPoint({0, 0});
+      const double x = point.x / scale - origin.X;
+      const double y = point.y / scale - origin.Y;
+      return x >= 0 && y >= 0 && x < element.ActualWidth() &&
+             y < element.ActualHeight();
+    };
+    try {
+      if (!hit(dock.toolbar) && !hit(dock.handle)) return HTTRANSPARENT;
+    } catch (const winrt::hresult_error&) {
+      return HTTRANSPARENT;
+    }
+  }
+  return DefSubclassProc(hwnd, msg, wparam, lparam);
+}
+
+bool AttachFullscreenDock(RemoteChromeInstance& c) {
+  auto resources = c.root_grid.Resources();
+  auto key = winrt::box_value(L"FullscreenDockTemplate");
+  if (!resources.HasKey(key)) return false;
+  auto root = resources.Lookup(key).as<MUX::DataTemplate>().LoadContent()
+                  .as<MUX::FrameworkElement>();
+  FullscreenDock dock;
+  dock.palette.Bind(root);
+  dock.toolbar = root.FindName(L"FullscreenToolbar").try_as<MUXC::Border>();
+  dock.handle = root.FindName(L"FullscreenHandle").try_as<MUXC::Button>();
+  dock.peer = root.FindName(L"FullscreenPeer").try_as<MUXC::Button>();
+  dock.name = root.FindName(L"FullscreenPeerName").try_as<MUXC::TextBlock>();
+  dock.status = root.FindName(L"FullscreenStatus").try_as<MUXC::StackPanel>();
+  dock.status_text = root.FindName(L"FullscreenStatusText").try_as<MUXC::TextBlock>();
+  dock.disconnect = root.FindName(L"FullscreenDisconnect").try_as<MUXC::Button>();
+  auto tools = root.FindName(L"FullscreenTools").try_as<MUXC::StackPanel>();
+  if (!dock.toolbar || !dock.handle || !dock.peer || !dock.name ||
+      !dock.status || !dock.status_text || !dock.disconnect || !tools) {
+    return false;
+  }
+  dock.toolbar.Translation({0, 0, 16});
+
+  auto add_action = [owner = c.owner_hwnd](const MUXC::Button& button,
+                                         std::string action) {
+    button.Click([owner, action = std::move(action)](
+                     auto const& sender, auto const&) {
+      auto it = g_chromes.find(owner);
+      if (it != g_chromes.end() && it->second->fullscreen &&
+          !it->second->selected.empty()) {
+        auto& chrome = *it->second;
+        PerformAction(chrome, action, chrome.selected,
+                      sender.template as<MUX::FrameworkElement>(), true);
+      }
+    });
+  };
+
+  StyleFullscreenButton(dock.peer, dock.palette, kColorTransparent, kDockHover,
+                        kDockPressed, kDockInk);
+  add_action(dock.peer, "info");
+  StyleFullscreenButton(
+      dock.disconnect, dock.palette, {{255, 0xFB, 0xE9, 0xE7}, session_night::danger_fill},
+      {kDisconnectHoverBg, {255, 0x53, 0x2A, 0x22}},
+      {kDisconnectPressedBg, {255, 0x63, 0x33, 0x28}}, kDockDanger);
+  dock.disconnect.FontFamily(UiFont());
+  dock.disconnect.FontSize(14);
+  dock.disconnect.FontWeight(kWeightBold);
+  add_action(dock.disconnect, "close");
+
+  for (const auto& tool : kFullscreenTools) {
+    MUXC::Button button;
+    button.Width(62);
+    button.Height(64);
+    button.Padding(MUX::Thickness{4, 0, 4, 0});
+    button.CornerRadius(UniformRadius(14));
+    button.HorizontalContentAlignment(MUX::HorizontalAlignment::Center);
+    button.VerticalContentAlignment(MUX::VerticalAlignment::Center);
+    StyleFullscreenButton(button, dock.palette, kColorTransparent, kDockHover,
+                          kDockPressed, kDockInk);
+    MUXC::StackPanel stack;
+    stack.Spacing(5);
+    MUXC::FontIcon icon;
+    icon.FontFamily(IconFont());
+    icon.Glyph(MdMapSfSymbol(tool.symbol));
+    icon.FontSize(20);
+    stack.Children().Append(icon);
+    MUXC::TextBlock label;
+    label.FontFamily(UiFont());
+    label.FontSize(12);
+    label.TextAlignment(MUX::TextAlignment::Center);
+    label.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+    stack.Children().Append(label);
+    button.Content(stack);
+    add_action(button, tool.action);
+    tools.Children().Append(button);
+    dock.tools.push_back({tool.action, button, label, icon});
+  }
+
+  StyleFullscreenButton(dock.handle, dock.palette, kColorTransparent, kDockHover,
+                        kDockPressed, kDockInk);
+  dock.handle.Click([owner = c.owner_hwnd](auto const&, auto const&) {
+    auto it = g_chromes.find(owner);
+    if (it == g_chromes.end() || !CanUseCanvas(*it->second)) return;
+    auto& dock = it->second->dock;
+    SetDockExpanded(dock, dock.toolbar.Visibility() != MUX::Visibility::Visible);
+    ScheduleRestoreCanvas(owner);
+  });
+
+  // Keep the Flutter view as the owner's first child for ForceChildRefresh.
+  dock.source = MUXH::DesktopWindowXamlSource();
+  dock.source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(c.view_hwnd));
+  dock.source.Content(root);
+  auto bridge = dock.source.SiteBridge();
+  if (bridge) {
+    bridge.Hide();
+    dock.hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(bridge.WindowId());
+    if (dock.hwnd && SetWindowSubclass(dock.hwnd, &FullscreenDockSubclassProc, 0,
+                                       reinterpret_cast<DWORD_PTR>(&c))) {
+      c.dock = std::move(dock);
+      return true;
+    }
+  }
+  dock.source.Close();
+  return false;
+}
+
+void UpdateFullscreenDock(RemoteChromeInstance& c, const MdJsonValue& args) {
+  const auto* fullscreen = args.Find("fullscreenDock");
+  if (!c.dock.source || !c.fullscreen || !fullscreen || !fullscreen->IsObject()) return;
+  auto& dock = c.dock;
+  auto tab = std::find_if(c.rows.begin(), c.rows.end(), [&](const ChromeTabRow& row) {
+    return row.session_id == c.selected;
+  });
+  const bool selected = tab != c.rows.end();
+  const auto name = selected ? tab->name : std::string();
+  dock.name.Text(Utf8ToWide(name));
+  SetAccessibilityName(dock.peer, name);
+  dock.peer.IsEnabled(selected && c.last_ready);
+  dock.status.Visibility(c.last_ready ? MUX::Visibility::Visible
+                                     : MUX::Visibility::Collapsed);
+  const bool viewing = fullscreen->GetBool("viewOnly", false);
+  auto status = fullscreen->GetString(viewing ? "viewing" : "connected");
+  if (const auto delay = args.GetString("delayText"); !viewing && !delay.empty()) {
+    status += " · " + delay;
+  }
+  dock.status_text.Text(Utf8ToWide(status));
+  const auto disconnect = fullscreen->GetString("disconnect");
+  dock.disconnect.Content(winrt::box_value(Utf8ToWide(disconnect)));
+  SetAccessibilityName(dock.disconnect, disconnect);
+  dock.disconnect.IsEnabled(selected);
+  dock.collapse_label = fullscreen->GetString("collapse");
+  dock.expand_label = fullscreen->GetString("expand");
+  const bool show_handle = dock.hide_floating_ball &&
+                           !fullscreen->GetBool("hideFloatingBall");
+  dock.hide_floating_ball = fullscreen->GetBool("hideFloatingBall");
+  SetDockExpanded(dock, show_handle || dock.toolbar.Visibility() == MUX::Visibility::Visible);
+  const auto* labels = fullscreen->Find("labels");
+  const auto* enabled = fullscreen->Find("enabled");
+  for (auto& tool : dock.tools) {
+    const bool hidden = viewing && (tool.action == "keys" || tool.action == "terminal");
+    tool.button.Visibility(hidden ? MUX::Visibility::Collapsed : MUX::Visibility::Visible);
+    const auto label = labels ? labels->GetString(tool.action) : std::string();
+    tool.label.Text(Utf8ToWide(label));
+    SetAccessibilityName(tool.button, label);
+    SetTooltipIfNonEmpty(tool.button, label);
+    tool.button.IsEnabled(selected && (tool.action == "more" ||
+        (c.last_ready && (!enabled || enabled->GetBool(tool.action, true)))));
+  }
+}
+
 void ApplyBrandIconToChrome(RemoteChromeInstance& c) {
   if (!c.brand_icon_host) {
     return;
@@ -503,6 +754,7 @@ MUXC::Grid BuildFallbackRemoteChromeTree() {
   drag.Children().Append(scroll);
 
   MUXC::StackPanel right;
+  right.Name(L"ChromeActionsHost");
   right.Orientation(MUXC::Orientation::Horizontal);
   right.VerticalAlignment(MUX::VerticalAlignment::Stretch);
   MUXC::Grid::SetColumn(right, 2);
@@ -968,6 +1220,17 @@ void TeardownChromeInstance(RemoteChromeInstance& c) {
     c.chrome_hwnd = nullptr;
   }
   CloseActiveChromeMenu(c);
+  if (c.dock.hwnd) {
+    RemoveWindowSubclass(c.dock.hwnd, &FullscreenDockSubclassProc, 0);
+  }
+  if (c.dock.source) {
+    try {
+      c.dock.source.Close();
+    } catch (const winrt::hresult_error& e) {
+      LogHresult("Close fullscreen dock failed", e.code());
+    }
+    c.dock = {};
+  }
 
   c.drag_pressed_revoker.revoke();
   c.scroll_wheel_revoker.revoke();
@@ -984,6 +1247,7 @@ void TeardownChromeInstance(RemoteChromeInstance& c) {
   c.brand_icon_host = nullptr;
   c.tab_scroll = nullptr;
   c.tabs_host = nullptr;
+  c.actions_host = nullptr;
   c.signal_btn = nullptr;
   c.signal_panel = nullptr;
   for (auto& b : c.signal_bars) {
@@ -1082,6 +1346,7 @@ bool AttachRemoteChrome(HWND owner_hwnd,
     inst->brand_icon_host = find(L"BrandIconHost").try_as<MUXC::Border>();
     inst->tab_scroll = find(L"TabScrollViewer").try_as<MUXC::ScrollViewer>();
     inst->tabs_host = find(L"TabsHost").try_as<MUXC::StackPanel>();
+    inst->actions_host = find(L"ChromeActionsHost").try_as<MUXC::StackPanel>();
     inst->signal_btn = find(L"SignalButton").try_as<MUXC::Button>();
     inst->signal_panel = find(L"SignalPanel").try_as<MUXC::StackPanel>();
     inst->signal_bars[0] = find(L"SignalBar0").try_as<MUXC::Border>();
@@ -1108,9 +1373,9 @@ bool AttachRemoteChrome(HWND owner_hwnd,
     ApplyBrandIconToChrome(*inst);
     BuildSessionToolButtons(*inst);
 
-    if (inst->signal_btn && inst->signal_panel) {
+    if (inst->actions_host && inst->signal_btn && inst->signal_panel) {
       // Retain the passive indicator and title-bar hit testing until opt-in.
-      auto children = inst->signal_btn.Parent().as<MUXC::StackPanel>().Children();
+      auto children = inst->actions_host.Children();
       uint32_t index = 0;
       if (!children.IndexOf(inst->signal_btn, index)) return false;
       inst->signal_btn.Content(nullptr);
@@ -1350,6 +1615,22 @@ bool LayoutRemoteChrome(HWND owner_hwnd,
     if (!bridge) {
       return false;
     }
+    if (c.dock.source) {
+      if (auto dock = c.dock.source.SiteBridge()) {
+        if (c.fullscreen && h == 0 && w > 0) {
+          RECT client{};
+          if (!GetClientRect(owner_hwnd, &client)) return false;
+          const int height = client.bottom - client.top;
+          const int dock_height = std::min(height, MulDiv(
+              kFullscreenDockLogicalHeight, QueryHwndDpi(owner_hwnd), 96));
+          dock.MoveAndResize({0, height - dock_height, w, dock_height});
+          bridge.Hide();
+          dock.Show();
+          return true;
+        }
+        dock.Hide();
+      }
+    }
     if (w <= 0 || h <= 0) {
       bridge.MoveAndResize(winrt::Windows::Graphics::RectInt32{0, 0, 0, 0});
       bridge.Hide();
@@ -1406,6 +1687,12 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
   }
   if (next_fullscreen != c.fullscreen) {
     c.fullscreen = next_fullscreen;
+    if (c.dock.source) {
+      CloseActiveChromeMenu(c);
+      CloseRemotePanel(owner_hwnd);
+      SetDockExpanded(c.dock, true);
+      ScheduleRestoreCanvas(owner_hwnd);
+    }
     UpdateFullscreenVisual(c);
   }
 
@@ -1429,9 +1716,16 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
         SetAccessibilityName(view.button, title);
       }
     }
+    for (auto& row : next_rows) {
+      const auto previous = std::find_if(c.rows.begin(), c.rows.end(), [&](const auto& old) {
+        return old.session_id == row.session_id;
+      });
+      if (previous != c.rows.end()) row.gallery_connected_at = previous->gallery_connected_at;
+    }
     c.rows = std::move(next_rows);
     c.selected = std::move(next_selected);
     c.close_label = std::move(next_close_label);
+    if (switched) DismissInactiveSessionCards(owner_hwnd, c.selected);
     if (switched ||
         (c.active_flyout &&
          std::none_of(c.rows.begin(), c.rows.end(), [&](const ChromeTabRow& row) {
@@ -1449,6 +1743,19 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
 
   bool ready = args.GetBool("ready", false);
   c.last_ready = ready;
+  // A snapshot reports readiness for the selected tab only.
+  const auto selected = std::find_if(c.rows.begin(), c.rows.end(), [&](const auto& row) {
+    return row.session_id == c.selected;
+  });
+  if (selected != c.rows.end()) {
+    if (!ready) {
+      selected->gallery_connected_at = 0;
+    } else if (!selected->gallery_connected_at) {
+      selected->gallery_connected_at = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+  }
+  RefreshGallerySessions();
   bool has_selection = !c.selected.empty();
   const MdJsonValue empty_labels;
   const auto& tool_labels = labels ? *labels : empty_labels;
@@ -1487,6 +1794,7 @@ void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args) {
       c.signal_btn.IsEnabled(has_selection && ready);
     }
   }
+  UpdateFullscreenDock(c, args);
 
   bool relative = args.GetBool("relative", false);
   bool has_delay = false;
@@ -1567,11 +1875,11 @@ bool EnableRemoteChromePanels(HWND owner_hwnd) {
     if (c.panels_enabled) return true;
     auto panel = c.signal_panel;
     auto button = c.signal_btn;
-    auto parent = panel ? panel.Parent().try_as<MUXC::StackPanel>() : nullptr;
-    if (!parent) return false;
-    auto children = parent.Children();
+    if (!c.actions_host || !panel) return false;
+    auto children = c.actions_host.Children();
     uint32_t index = 0;
     if (!children.IndexOf(panel, index)) return false;
+    if (!c.dock.source && !AttachFullscreenDock(c)) return false;
 
     StyleNonFocusableButton(button, kColorTransparent, kToolHoverBg,
                             kToolPressedBg, kToolFg, kToolFg, kToolFg,
@@ -1604,10 +1912,17 @@ bool IsRemoteChromePanelsEnabled(HWND owner_hwnd) {
          it->second->panels_enabled;
 }
 
+bool IsRemoteSessionSelected(HWND owner_hwnd, std::string_view session_id) {
+  auto it = g_chromes.find(owner_hwnd);
+  return !session_id.empty() && it != g_chromes.end() &&
+         it->second->panels_enabled && it->second->selected == session_id;
+}
+
 bool GetRemotePanelAnchor(HWND owner_hwnd,
                           std::string_view session_id,
                           MUX::FrameworkElement* out_anchor,
-                          bool* out_align_right) {
+                          bool* out_align_right,
+                          RECT* out_bounds) {
   if (out_anchor) {
     *out_anchor = nullptr;
   }
@@ -1626,6 +1941,23 @@ bool GetRemotePanelAnchor(HWND owner_hwnd,
   }
   if (out_anchor) {
     *out_anchor = c.pending_anchor;
+  }
+  if (out_bounds) {
+    const bool dock_anchor = c.fullscreen && c.dock.hwnd;
+    const auto anchor = dock_anchor ? c.dock.toolbar.as<MUX::FrameworkElement>()
+                                   : c.pending_anchor;
+    const HWND island = dock_anchor ? c.dock.hwnd : c.chrome_hwnd;
+    try {
+      const auto origin = anchor.TransformToVisual(nullptr).TransformPoint({0, 0});
+      const double scale = QueryHwndDpi(island) / 96.0;
+      *out_bounds = {std::lround(origin.X * scale), std::lround(origin.Y * scale),
+          std::lround((origin.X + anchor.ActualWidth()) * scale),
+          std::lround((origin.Y + anchor.ActualHeight()) * scale)};
+      MapWindowPoints(island, owner_hwnd, reinterpret_cast<POINT*>(out_bounds), 2);
+    } catch (const winrt::hresult_error& error) {
+      LogHresult("Get remote panel bounds failed", error.code());
+      return false;
+    }
   }
   if (out_align_right) {
     *out_align_right = c.pending_align_right;
@@ -1682,9 +2014,11 @@ bool ShowRemoteChromeMenu(HWND owner_hwnd, const MdJsonValue& args) {
 
   try {
     MUXC::MenuFlyout flyout;
-    auto placement = c.pending_align_right
-                         ? MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight
-                         : MUXCP::FlyoutPlacementMode::BottomEdgeAlignedLeft;
+    auto placement = c.fullscreen && c.dock.source
+                         ? MUXCP::FlyoutPlacementMode::TopEdgeAlignedRight
+                         : c.pending_align_right
+                               ? MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight
+                               : MUXCP::FlyoutPlacementMode::BottomEdgeAlignedLeft;
     flyout.Placement(placement);
     flyout.ShouldConstrainToRootBounds(false);
 
@@ -1809,6 +2143,30 @@ void OnRemoteChromeActionDone(HWND owner_hwnd, int64_t seq) {
   }
 }
 
+void SetFullscreenQualityOpen(HWND owner_hwnd, bool open) {
+  auto it = g_chromes.find(owner_hwnd);
+  if (it == g_chromes.end()) return;
+  auto& dock = it->second->dock;
+  for (const auto& tool : dock.tools) {
+    if (tool.action != "quality") continue;
+    constexpr SessionPaint active_fill{{255, 0xDD, 0xF0, 0xE7}, session_night::accent_fill};
+    constexpr SessionPaint active_ink{{255, 0x0E, 0x5F, 0x43}, session_night::accent_on_fill};
+    const auto background = open ? active_fill : SessionPaint{kColorTransparent};
+    const auto foreground = open ? active_ink : kDockInk;
+    StyleFullscreenButton(tool.button, dock.palette, background,
+                          open ? background : kDockHover,
+                          open ? background : kDockPressed, foreground);
+    if (open) {
+      tool.label.Foreground(dock.palette(foreground));
+      tool.icon.Foreground(dock.palette(foreground));
+    } else {
+      tool.label.ClearValue(MUXC::TextBlock::ForegroundProperty());
+      tool.icon.ClearValue(MUXC::IconElement::ForegroundProperty());
+    }
+    break;
+  }
+}
+
 void RestoreRemoteChromeCanvas(HWND owner_hwnd) {
   auto it = g_chromes.find(owner_hwnd);
   if (it == g_chromes.end() || !it->second) {
@@ -1891,6 +2249,8 @@ void DetachRemoteChrome(HWND owner_hwnd) {
   }
   auto inst = std::move(it->second);
   g_chromes.erase(it);
+  RefreshGallerySessions();
+  DismissInactiveSessionCards(owner_hwnd, {});
   CleanupWindowRemotePanels(owner_hwnd);
   if (inst) {
     TeardownChromeInstance(*inst);
@@ -1902,6 +2262,23 @@ void DetachRemoteChrome(HWND owner_hwnd) {
       if (GetFocus() == inst->view_hwnd) PublishCanvasFocus(*inst, true);
     }
   }
+}
+
+std::vector<GalleryOutgoingSession> GetGalleryOutgoingSessions() {
+  std::vector<GalleryOutgoingSession> sessions;
+  for (const auto& [owner, chrome] : g_chromes) {
+    if (!chrome || !IsWindow(owner)) continue;
+    for (const auto& row : chrome->rows) {
+      if (row.gallery_connected_at) {
+        sessions.push_back({owner, row.session_id, row.name, row.gallery_connected_at});
+      }
+    }
+  }
+  std::sort(sessions.begin(), sessions.end(), [](const auto& left, const auto& right) {
+    if (left.connected_at != right.connected_at) return left.connected_at < right.connected_at;
+    return left.id < right.id;
+  });
+  return sessions;
 }
 
 bool HasAnyRemoteChrome() {
@@ -1921,7 +2298,9 @@ bool IsRemoteChromeFlutterViewHwnd(HWND hwnd) {
       continue;
     }
     HWND view = kv.second->view_hwnd;
-    if (hwnd == view || IsChild(view, hwnd)) {
+    HWND dock = kv.second->dock.hwnd;
+    if ((hwnd == view || IsChild(view, hwnd)) &&
+        (!dock || (hwnd != dock && !IsChild(dock, hwnd)))) {
       return true;
     }
   }

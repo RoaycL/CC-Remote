@@ -162,6 +162,7 @@ Future<void> mdPowerPeer(
         : tr('设备会立即关机，未保存的内容可能丢失。之后需要在本地开机或通过远程开机才能再次连接。'),
     confirmLabel: restart ? tr('重启') : tr('关机'),
     destructive: true,
+    nativeStyle: restart && (isMacOS || isWindows) ? 'device-restart' : null,
   );
   if (!ok) return;
   _powerPending.add(p.id);

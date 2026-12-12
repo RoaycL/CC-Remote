@@ -1,5 +1,7 @@
 #include "pch.h"
 
+#include "md_session_palette.h"
+
 #include "md_json.h"
 #include "md_symbols.h"
 #include "md_winui_internal.h"
@@ -8,6 +10,7 @@
 #include <commctrl.h>
 
 #include <ctime>
+#include <limits>
 
 #pragma comment(lib, "comctl32.lib")
 
@@ -21,44 +24,46 @@ namespace MUXH = winrt::Microsoft::UI::Xaml::Hosting;
 namespace MUXM = winrt::Microsoft::UI::Xaml::Markup;
 namespace WS = winrt::Windows::System;
 
-// UU Remote Windows 4.50 file-transfer palette (GameViewer.exe QSS & ThemeColor
-// table: #TransferListMainWindowClass @0x4094ed0, #contentWidget @0x4094b70 /
-// @0x4095d30, QHeaderView @0x40a0fb3, QProgressBar @0x40873b0,
-// FileTransferTitleClass @0x4096038).
-constexpr WUI::Color kPageBg{255, 0xF2, 0xF4, 0xF8};
-constexpr WUI::Color kTitleBgActive{255, 0xE9, 0xEC, 0xF1};
-constexpr WUI::Color kTitleBgInactive{255, 0xD7, 0xDC, 0xE0};
-constexpr WUI::Color kTitleText{255, 0x04, 0x0B, 0x18};
-constexpr WUI::Color kCaptionFg{0xE6, 0x00, 0x00, 0x00};
-constexpr WUI::Color kCaptionHoverBg{0x14, 0x00, 0x00, 0x00};
-constexpr WUI::Color kCaptionPressedBg{0x24, 0x00, 0x00, 0x00};
-constexpr WUI::Color kCaptionPressedFg{0x99, 0x00, 0x00, 0x00};
-constexpr WUI::Color kCloseHoverBg{0xCC, 0xE7, 0x10, 0x23};
-constexpr WUI::Color kClosePressedBg{255, 0xF2, 0x71, 0x7B};
+constexpr SessionPaint kPageBg{{255, 0xF3, 0xF4, 0xF1}, session_night::page};
+constexpr SessionPaint kTitleBgInactive{{255, 0xEE, 0xF0, 0xEC}, session_night::page};
+constexpr SessionPaint kFileText{{255, 0x1C, 0x23, 0x20}, session_night::text};
+constexpr SessionPaint kFileMeta{{255, 0x5C, 0x66, 0x60}, session_night::secondary};
+constexpr SessionPaint kTableHeaderFg{{255, 0x6D, 0x77, 0x71}, session_night::muted};
+constexpr SessionPaint kFtAccent{{255, 0x16, 0x82, 0x5D}, session_night::accent};
+constexpr SessionPaint kFtAccentHover{{255, 0x12, 0x70, 0x50}, {255, 0x29, 0x91, 0x6A}};
+constexpr SessionPaint kFtAccentPressed{{255, 0x0E, 0x5F, 0x43}, {255, 0x24, 0x81, 0x5E}};
+constexpr SessionPaint kFtAccentSoft{{255, 0xDD, 0xF0, 0xE7}, session_night::accent_fill};
+constexpr SessionPaint kNeutralFill{{255, 0xE6, 0xE8, 0xE3}, session_night::raised};
+constexpr SessionPaint kCaptionFg{{0xE6, 0x00, 0x00, 0x00}, session_night::text};
+constexpr SessionPaint kCaptionHoverBg{{0x14, 0x00, 0x00, 0x00}, session_night::raised};
+constexpr SessionPaint kCaptionPressedBg{{0x24, 0x00, 0x00, 0x00}, session_night::outline};
+constexpr SessionPaint kCaptionPressedFg{{0x99, 0x00, 0x00, 0x00}, session_night::secondary};
+constexpr SessionPaint kCloseHoverBg{{0xCC, 0xE7, 0x10, 0x23}, session_night::danger_fill};
+constexpr SessionPaint kClosePressedBg{{255, 0xF2, 0x71, 0x7B}, {255, 0x63, 0x33, 0x28}};
 
-constexpr WUI::Color kPaneBorderNormal{255, 0xD9, 0xD9, 0xD9};  // rgb(217,217,217)
-constexpr WUI::Color kPaneBorderActive{255, 0x3A, 0x7B, 0xFC};  // rgb(58,123,252)
-constexpr WUI::Color kTableHeaderBg{255, 0xF9, 0xFB, 0xFD};     // rgb(249,251,253)
-constexpr WUI::Color kTableHeaderFg{0x9A, 0x00, 0x00, 0x00};    // rgba(0,0,0,154)
-constexpr WUI::Color kPathBorder{255, 0xDC, 0xDF, 0xE6};
-constexpr WUI::Color kToolGlyph{0xB3, 0x04, 0x0B, 0x18};        // #040B18 @ 0.7
-constexpr WUI::Color kToolDisabledGlyph{0x4D, 0x04, 0x0B, 0x18};
-constexpr WUI::Color kToolHoverBg{0x0F, 0x00, 0x00, 0x00};
-constexpr WUI::Color kToolPressedBg{0x1A, 0x00, 0x00, 0x00};
-constexpr WUI::Color kRowHoverBg{255, 0xF2, 0xF4, 0xF8};
-constexpr WUI::Color kRowSelectedBg{255, 0xE8, 0xF0, 0xFE};
-constexpr WUI::Color kRowDivider{255, 0xEF, 0xEF, 0xEF};
-constexpr WUI::Color kSendDisabledBg{255, 0xD5, 0xD8, 0xDD};
-constexpr WUI::Color kProgressTrack{255, 0xE6, 0xE8, 0xEC};
-constexpr WUI::Color kStatusDoneFg{255, 0x1C, 0x9B, 0x62};
-constexpr WUI::Color kLocalBadgeBg{255, 0xE6, 0xE8, 0xEC};
-constexpr WUI::Color kRemoteBadgeBg{255, 0xD8, 0xF3, 0xE6};
+constexpr SessionPaint kPaneBorderNormal{{255, 0xE2, 0xE5, 0xE0}, session_night::border};
+constexpr SessionPaint kPaneBorderActive{{255, 0xBF, 0xDA, 0xCE}, {255, 0x36, 0x5D, 0x4C}};
+constexpr SessionPaint kTableHeaderBg{{255, 0xFA, 0xFA, 0xF8}, {255, 0x19, 0x1D, 0x1B}};
+constexpr SessionPaint kToolDisabledGlyph{{255, 0x8A, 0x93, 0x8D}, session_night::muted};
+constexpr SessionPaint kToolPressedBg{{255, 0xDA, 0xDD, 0xD7}, session_night::outline};
+constexpr SessionPaint kRowSelectedBg{{255, 0xEE, 0xF7, 0xF2}, {255, 0x15, 0x29, 0x1F}};
+constexpr SessionPaint kRowDivider{{255, 0xEE, 0xF0, 0xEC}, session_night::divider};
+constexpr SessionPaint kFtCard{kColorWhite, session_night::card};
+constexpr SessionPaint kFtAccentText{kFtAccentPressed.light, session_night::accent_text};
+constexpr SessionPaint kFtAccentOnFill{kFtAccentPressed.light, session_night::accent_on_fill};
+constexpr SessionPaint kFtError{kColorErrorText, session_night::danger};
+constexpr SessionPaint kFtErrorFill{kColorDangerSoft, session_night::danger_fill};
+constexpr SessionPaint kFtWarning{kColorWarnAccent, {255, 0xE0, 0xA8, 0x4A}};
 
-constexpr double kTitleBarLogicalHeight = 40.0;
-constexpr double kCaptionButtonLogicalWidth = 46.0;
+constexpr double kTitleBarLogicalHeight = 64.0;
+// Match SessionWindowState::ft_titlebar_logical_height until the host adopts 64.
+constexpr int kHostCaptionHitHeight = 40;
+constexpr int kCaptionButtonLogicalWidth = 46;
 constexpr int kTopResizeLogicalPx = 5;
+constexpr double kProgressTrackWidth = 180.0;
 
 enum class FtSide { Local = 0, Remote = 1 };
+enum class FtConnection { Connecting, Connected, Disconnected };
 
 struct FtPendingRequest {
   std::string id;
@@ -72,7 +77,7 @@ struct FtRow {
   std::string name;
   std::wstring wide_name;
   int entry_type = 4;
-  uint64_t size = 0;
+  int64_t size = -1;
   uint64_t modified = 0;
 
   bool IsDirectory() const { return entry_type <= 3; }
@@ -103,7 +108,7 @@ struct FtJob {
 struct FtJobVisual {
   FtJob data;
   MUXC::TextBlock status{nullptr};
-  MUXC::Border progress{nullptr};
+  MUXC::Grid progress{nullptr};
   MUXC::Button action{nullptr};
 };
 
@@ -114,19 +119,21 @@ struct FtPaneUi {
   MUXC::TextBlock name_text{nullptr};
   MUXC::TextBlock badge_text{nullptr};
   MUXC::TextBlock selected_text{nullptr};
+  MUXC::TextBlock total_text{nullptr};
   MUXC::Button back_btn{nullptr};
   MUXC::Button up_btn{nullptr};
   MUXC::Button home_btn{nullptr};
-  MUXC::Button drives_btn{nullptr};
+  MUXC::Button path_menu_btn{nullptr};
+  MUXC::MenuFlyoutItem drives_item{nullptr};
+  MUXC::ToggleMenuFlyoutItem hidden_item{nullptr};
   MUXC::TextBox path_box{nullptr};
   MUXC::Button refresh_btn{nullptr};
-  MUXC::Button hidden_btn{nullptr};
-  MUXC::FontIcon hidden_glyph{nullptr};
   MUXC::Border error_banner{nullptr};
   MUXC::TextBlock error_text{nullptr};
   MUXC::CheckBox select_all_box{nullptr};
   MUXC::TextBlock header_name{nullptr};
   MUXC::TextBlock header_modified{nullptr};
+  MUXC::TextBlock header_type{nullptr};
   MUXC::TextBlock header_size{nullptr};
   MUXC::ScrollViewer list_scroll{nullptr};
   MUXC::ItemsRepeater rows_host{nullptr};
@@ -137,9 +144,9 @@ struct FtPaneUi {
   MUXC::Button::Click_revoker back_click;
   MUXC::Button::Click_revoker up_click;
   MUXC::Button::Click_revoker home_click;
-  MUXC::Button::Click_revoker drives_click;
+  MUXC::MenuFlyoutItem::Click_revoker drives_click;
   MUXC::Button::Click_revoker refresh_click;
-  MUXC::Button::Click_revoker hidden_click;
+  MUXC::MenuFlyoutItem::Click_revoker hidden_click;
   MUX::UIElement::KeyDown_revoker path_key_down;
   MUX::UIElement::GotFocus_revoker path_got_focus;
   MUXCP::ToggleButton::Checked_revoker select_all_checked;
@@ -176,7 +183,8 @@ struct FileTransferInstance
   std::wstring locale;
   std::unordered_map<std::string, std::string> labels;
 
-  std::string connection;
+  FtConnection connection = FtConnection::Connecting;
+  std::string job_action_error;
   bool allowed = false;
   bool sending = false;
   bool title_only = false;
@@ -201,11 +209,13 @@ struct FileTransferInstance
 
   MUXH::DesktopWindowXamlSource source{nullptr};
   MUXC::Grid root_grid{nullptr};
+  SessionPalette palette;
   MUXC::Grid title_bar_grid{nullptr};
   MUXC::Grid title_drag_area{nullptr};
-  MUXC::Border brand_icon_host{nullptr};
+  MUXC::Button title_back_btn{nullptr};
   MUXC::TextBlock title_text{nullptr};
   MUXC::Border connection_badge{nullptr};
+  MUXC::Border connection_mark{nullptr};
   MUXC::TextBlock connection_text{nullptr};
   MUXC::Button min_btn{nullptr};
   MUXC::Button max_btn{nullptr};
@@ -214,6 +224,7 @@ struct FileTransferInstance
   MUXC::Grid body_grid{nullptr};
 
   MUXC::TextBlock queue_title_text{nullptr};
+  MUXC::TextBlock queue_count_text{nullptr};
   MUXC::Button resume_all_btn{nullptr};
   MUXC::Button cancel_all_btn{nullptr};
   MUXC::Button clear_finished_btn{nullptr};
@@ -227,6 +238,7 @@ struct FileTransferInstance
   MUXC::TextBlock queue_empty_text{nullptr};
 
   MUX::UIElement::PointerPressed_revoker drag_pressed_revoker;
+  MUXC::Button::Click_revoker title_back_revoker;
   MUXC::Button::Click_revoker min_click_revoker;
   MUXC::Button::Click_revoker max_click_revoker;
   MUXC::Button::Click_revoker close_click_revoker;
@@ -287,69 +299,156 @@ void SetA11yName(MUX::DependencyObject const& target, std::string_view text) {
   }
 }
 
-void StyleToolIconButton(MUXC::Button const& btn, bool active_tint = false) {
+void StyleToolIconButton(const SessionPalette& paint, MUXC::Button const& btn, bool path_menu = false) {
   if (!btn) {
     return;
   }
-  WUI::Color bg = active_tint ? kColorAccentSoft : kColorTransparent;
-  WUI::Color hover = active_tint ? kColorAccentSoft : kToolHoverBg;
-  WUI::Color pressed = active_tint ? kColorAccentSoft : kToolPressedBg;
-  WUI::Color fg = active_tint ? kColorAccent : kToolGlyph;
-  StyleFlatButton(btn, bg, hover, pressed, fg, fg, fg);
+  StyleSessionButton(btn, paint, path_menu ? SessionPaint{kColorTransparent} : kPageBg,
+                  kNeutralFill, kToolPressedBg, kFileMeta, kFileText,
+                  kFileText);
   auto res = btn.Resources();
   res.Insert(winrt::box_value(L"ButtonBackgroundDisabled"),
-             Brush(kColorTransparent));
+             paint(path_menu ? SessionPaint{kColorTransparent} : kPageBg));
   res.Insert(winrt::box_value(L"ButtonBorderBrushDisabled"),
-             Brush(kColorTransparent));
+             paint(kColorTransparent));
   res.Insert(winrt::box_value(L"ButtonForegroundDisabled"),
-             Brush(kToolDisabledGlyph));
+             paint(kToolDisabledGlyph));
 }
 
-void StylePrimarySendButton(MUXC::Button const& btn, bool conflict_highlight) {
+void StylePrimarySendButton(const SessionPalette& paint, MUXC::Button const& btn, bool conflict_highlight) {
   if (!btn) {
     return;
   }
-  StyleFlatButton(btn, kColorAccent, kColorAccentHover, kColorAccentPressed,
+  StyleSessionButton(btn, paint, kFtAccent, kFtAccentHover, kFtAccentPressed,
                   kColorWhite, kColorWhite, kColorWhite);
   auto res = btn.Resources();
   res.Insert(winrt::box_value(L"ButtonBackgroundDisabled"),
-             Brush(kSendDisabledBg));
-  res.Insert(winrt::box_value(L"ButtonForegroundDisabled"), Brush(kColorWhite));
+             paint(kNeutralFill));
+  res.Insert(winrt::box_value(L"ButtonForegroundDisabled"),
+             paint(kTableHeaderFg));
   if (conflict_highlight) {
-    btn.BorderBrush(Brush(kColorWarnAccent));
+    btn.BorderBrush(paint(kFtWarning));
     btn.BorderThickness(MUX::Thickness{2, 2, 2, 2});
   } else {
-    btn.BorderBrush(Brush(kColorTransparent));
+    btn.BorderBrush(paint(kColorTransparent));
     btn.BorderThickness(MUX::Thickness{0, 0, 0, 0});
   }
 }
 
-void StyleCaptionButtonFt(MUXC::Button const& btn, bool is_close) {
+void StyleCaptionButtonFt(const SessionPalette& paint, MUXC::Button const& btn, bool is_close) {
   if (!btn) {
     return;
   }
   btn.IsTabStop(false);
   btn.AllowFocusOnInteraction(false);
   if (is_close) {
-    StyleFlatButton(btn, kColorTransparent, kCloseHoverBg, kClosePressedBg,
+    StyleSessionButton(btn, paint, kColorTransparent, kCloseHoverBg, kClosePressedBg,
                     kCaptionFg, kColorWhite, kColorWhite);
   } else {
-    StyleFlatButton(btn, kColorTransparent, kCaptionHoverBg, kCaptionPressedBg,
+    StyleSessionButton(btn, paint, kColorTransparent, kCaptionHoverBg, kCaptionPressedBg,
                     kCaptionFg, kCaptionFg, kCaptionPressedFg);
   }
 }
 
-void StyleQueueHeaderButton(MUXC::Button const& btn) {
+void StyleQueueHeaderButton(const SessionPalette& paint, MUXC::Button const& btn) {
   if (!btn) {
     return;
   }
-  StyleFlatButton(btn, kColorTransparent, kRowHoverBg, kColorPressed,
-                  kColorTextSecondary, kColorTextPrimary, kColorTextPrimary);
+  StyleSessionButton(btn, paint, kPageBg, kNeutralFill, kToolPressedBg,
+                  kFileMeta, kFileText, kFileText);
   auto res = btn.Resources();
   res.Insert(winrt::box_value(L"ButtonBackgroundDisabled"),
-             Brush(kColorTransparent));
+             paint(kPageBg));
   res.Insert(winrt::box_value(L"ButtonForegroundDisabled"),
-             Brush(kColorActionDisabled));
+             paint(kToolDisabledGlyph));
+}
+
+void StyleFileCheckBox(const SessionPalette& paint, MUXC::CheckBox const& box) {
+  box.MinWidth(0.0);
+  box.MinHeight(0.0);
+  box.Width(20.0);
+  box.Height(20.0);
+  box.Padding(MUX::Thickness{});
+  box.CornerRadius(UniformRadius(5.0));
+  box.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+  box.VerticalAlignment(MUX::VerticalAlignment::Center);
+  MUXMedia::ScaleTransform scale;
+  scale.ScaleX(0.8);
+  scale.ScaleY(0.8);
+  box.RenderTransformOrigin({0.5f, 0.5f});
+  box.RenderTransform(scale);
+  auto res = box.Resources();
+  res.Insert(winrt::box_value(L"CheckBoxCheckBackgroundStrokeUnchecked"),
+             paint({{255, 0xA8, 0xB1, 0xA9}, session_night::outline}));
+  res.Insert(winrt::box_value(L"CheckBoxCheckBackgroundFillUnchecked"),
+             paint(kFtCard));
+  res.Insert(winrt::box_value(L"CheckBoxCheckBackgroundStrokeChecked"),
+             paint(kFtAccent));
+  res.Insert(winrt::box_value(L"CheckBoxCheckBackgroundFillChecked"),
+             paint(kFtAccent));
+}
+
+MUX::GridLength FtPixel(double value) {
+  return {value, MUX::GridUnitType::Pixel};
+}
+
+MUX::GridLength FtStar(double value = 1.0) {
+  return {value, MUX::GridUnitType::Star};
+}
+
+void AddFtColumns(MUXC::Grid const& grid,
+                  std::initializer_list<MUX::GridLength> sizes) {
+  for (const auto size : sizes) {
+    MUXC::ColumnDefinition column;
+    column.Width(size);
+    grid.ColumnDefinitions().Append(column);
+  }
+}
+
+void SetFileColumns(MUXC::Grid const& grid) {
+  grid.Padding({16, 0, 16, 0});
+  grid.ColumnSpacing(12.0);
+  AddFtColumns(grid, {FtPixel(16), FtStar(210), FtStar(120), FtStar(56),
+                      FtStar(68)});
+}
+
+void SetQueueColumns(MUXC::Grid const& grid) {
+  grid.Padding({16, 0, 16, 0});
+  grid.ColumnSpacing(12.0);
+  AddFtColumns(grid, {FtStar(200), FtStar(422), FtStar(76), FtStar(180),
+                      FtStar(180), FtPixel(72)});
+}
+
+MUXC::TextBlock FtText(const SessionPalette& paint, double font_size, SessionPaint color) {
+  MUXC::TextBlock text;
+  text.FontFamily(UiFont());
+  text.FontSize(font_size);
+  text.Foreground(paint(color));
+  text.VerticalAlignment(MUX::VerticalAlignment::Center);
+  text.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  return text;
+}
+
+MUXC::FontIcon FtGlyph(const wchar_t* glyph, double size) {
+  MUXC::FontIcon icon;
+  icon.FontFamily(IconFont());
+  icon.Glyph(glyph);
+  icon.FontSize(size);
+  return icon;
+}
+
+std::string_view LocalizedFt(const FileTransferInstance& inst,
+                             std::string_view en, std::string_view cn,
+                             std::string_view tw) {
+  if (inst.locale == L"zh-CN") return cn;
+  if (inst.locale == L"zh-TW") return tw;
+  return en;
+}
+
+std::string FormatFtCount(std::string format, size_t count) {
+  const auto pos = format.find("{0}");
+  if (pos != std::string::npos) format.replace(pos, 3, std::to_string(count));
+  return format;
 }
 
 std::string FormatFileSize(uint64_t bytes) {
@@ -404,73 +503,23 @@ std::string FormatTimestamp(uint64_t epoch_seconds, const std::wstring& locale) 
   return buf;
 }
 
-struct FileIconStyle {
-  const wchar_t* glyph;
-  WUI::Color color;
-};
-
-FileIconStyle FileIconForRow(const FtRow& row) {
+std::string FileTypeForRow(const FileTransferInstance& inst,
+                          const FtRow& row) {
   if (row.IsDrive()) {
-    return {L"\uEDA2", WUI::Color{255, 0x6D, 0x7A, 0x8A}};
+    return inst.Label("drive", LocalizedFt(inst, "Drive", "驱动器", "磁碟機"));
   }
   if (row.IsDirectory()) {
-    // UU Windows yellow folder (#EAB03C).
-    return {L"\uE8B7", WUI::Color{255, 0xEA, 0xB0, 0x3C}};
+    return inst.Label("folder", LocalizedFt(inst, "Folder", "文件夹", "資料夾"));
   }
-  size_t dot = row.name.find_last_of('.');
-  std::string ext;
-  if (dot != std::string::npos && dot + 1 < row.name.size()) {
-    ext = row.name.substr(dot + 1);
-    for (char& c : ext) {
-      if (c >= 'A' && c <= 'Z') {
-        c = static_cast<char>(c - 'A' + 'a');
-      }
-    }
+  const auto dot = row.name.find_last_of('.');
+  if (dot == std::string::npos || dot == 0 || dot + 1 == row.name.size()) {
+    return inst.Label("file", LocalizedFt(inst, "File", "文件", "檔案"));
   }
-  auto is_one_of = [&](std::initializer_list<const char*> list) {
-    for (const char* item : list) {
-      if (ext == item) return true;
-    }
-    return false;
-  };
-  if (is_one_of({"doc", "docx", "rtf", "odt", "pages", "wps"})) {
-    return {L"\uE8A5", WUI::Color{255, 0x37, 0x70, 0xC3}};
+  auto ext = row.name.substr(dot + 1);
+  for (char& ch : ext) {
+    if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
   }
-  if (is_one_of({"xls", "xlsx", "xlsm", "csv", "ods", "numbers", "et"})) {
-    return {L"\uE9F9", WUI::Color{255, 0x3D, 0x8A, 0x58}};
-  }
-  if (is_one_of({"ppt", "pptx", "pps", "ppsx", "odp", "key", "dps"})) {
-    return {L"\uE8A5", WUI::Color{255, 0xC2, 0x5B, 0x33}};
-  }
-  if (ext == "pdf") {
-    return {L"\uEA90", WUI::Color{255, 0xA0, 0x26, 0x21}};
-  }
-  if (is_one_of({"png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "heif",
-                 "tif", "tiff", "svg", "ico", "psd"})) {
-    return {L"\uEB9F", WUI::Color{255, 0x24, 0xA5, 0xEC}};
-  }
-  if (is_one_of(
-          {"mp4", "mov", "mkv", "avi", "wmv", "flv", "webm", "m4v", "3gp"})) {
-    return {L"\uE714", WUI::Color{255, 0x53, 0x57, 0x67}};
-  }
-  if (is_one_of({"mp3", "wav", "flac", "aac", "m4a", "ogg", "wma"})) {
-    return {L"\uE8D6", WUI::Color{255, 0x3A, 0x7B, 0xFC}};
-  }
-  if (is_one_of({"zip", "rar", "7z", "tar", "gz", "bz2", "xz", "dmg", "iso"})) {
-    return {L"\uF012", WUI::Color{255, 0x8A, 0x8D, 0x91}};
-  }
-  if (is_one_of({"lnk", "url"})) {
-    return {L"\uE71B", WUI::Color{255, 0x3F, 0x60, 0x96}};
-  }
-  if (is_one_of({"exe", "msi", "dll", "bat", "ps1", "app", "apk"})) {
-    return {L"\uE756", WUI::Color{255, 0x3A, 0x7B, 0xFC}};
-  }
-  if (is_one_of({"txt", "md", "log", "ini", "cfg", "conf", "json", "xml",
-                 "yaml", "yml", "toml", "c", "h", "cpp", "rs", "py", "js",
-                 "ts", "dart", "java", "go", "sh", "html", "css"})) {
-    return {L"\uE8A5", WUI::Color{255, 0x60, 0x62, 0x66}};
-  }
-  return {L"\uE7C3", WUI::Color{255, 0x8A, 0x8D, 0x91}};
+  return ext;
 }
 
 bool CanSendSide(const FileTransferInstance& inst, FtSide side) {
@@ -508,48 +557,41 @@ std::string DisplayPathForPane(const FileTransferInstance& inst,
   return pane.path;
 }
 
-void ApplyBrandIcon(FileTransferInstance& inst) {
-  if (!inst.brand_icon_host) {
+void UpdateTitleText(FileTransferInstance& inst) {
+  if (!inst.title_text) return;
+  if (inst.remote_name.empty()) {
+    inst.title_text.Text(Utf8ToWide(inst.title.empty()
+        ? inst.Label("fileTransfer", "File transfer") : inst.title));
     return;
   }
-  EnsureBrandIconLoaded();
-  MUXImaging::BitmapImage bmp = FindCachedImage("_brand_icon");
-  if (bmp) {
-    MUXC::Image img;
-    img.Source(bmp);
-    img.Width(20.0);
-    img.Height(20.0);
-    img.Stretch(MUXMedia::Stretch::Uniform);
-    inst.brand_icon_host.Child(img);
-  } else {
-    MUXC::FontIcon icon;
-    icon.FontFamily(IconFont());
-    icon.Glyph(L"\uE8B7");
-    icon.FontSize(14.0);
-    icon.Foreground(Brush(kColorAccent));
-    inst.brand_icon_host.Child(icon);
-  }
+  std::string title = inst.Label(
+      "transferWith", LocalizedFt(inst, "Transfer files with {0}",
+                                 "和{0}传文件", "與{0}傳送檔案"));
+  const auto pos = title.find("{0}");
+  if (pos != std::string::npos) title.replace(pos, 3, inst.remote_name);
+  inst.title_text.Text(Utf8ToWide(title));
+  SetTooltipIfNonEmpty(inst.title_text, title);
 }
 
 void ApplyTitleBarColors(FileTransferInstance& inst) {
   if (inst.title_bar_grid) {
     inst.title_bar_grid.Background(
-        Brush(inst.window_active ? kTitleBgActive : kTitleBgInactive));
+        inst.palette(inst.window_active ? kPageBg : kTitleBgInactive));
   }
   if (inst.max_glyph) {
     inst.max_glyph.Glyph(inst.maximized ? L"\uE923" : L"\uE922");
   }
   if (inst.max_btn) {
-    WUI::Color bg = kColorTransparent;
-    WUI::Color fg = kCaptionFg;
+    SessionPaint bg = kColorTransparent;
+    SessionPaint fg = kCaptionFg;
     if (inst.max_nc_pressed) {
       bg = kCaptionPressedBg;
       fg = kCaptionPressedFg;
     } else if (inst.max_nc_hover) {
       bg = kCaptionHoverBg;
     }
-    inst.max_btn.Background(Brush(bg));
-    inst.max_btn.Foreground(Brush(fg));
+    inst.max_btn.Background(inst.palette(bg));
+    inst.max_btn.Foreground(inst.palette(fg));
   }
 }
 
@@ -557,12 +599,35 @@ void UpdateConnectionUi(FileTransferInstance& inst) {
   if (!inst.connection_badge || !inst.connection_text) {
     return;
   }
-  if (inst.connection.empty()) {
-    inst.connection_badge.Visibility(MUX::Visibility::Collapsed);
+  std::string label;
+  auto bg = kNeutralFill;
+  auto fg = kFileMeta;
+  auto mark = kFileMeta;
+  if (!inst.job_action_error.empty() ||
+      inst.connection == FtConnection::Disconnected) {
+    label = inst.job_action_error.empty()
+        ? inst.Label("disconnected", "Disconnected") : inst.job_action_error;
+    bg = kFtErrorFill;
+    fg = kFtError;
+    mark = {kColorDanger, session_night::danger};
+  } else if (inst.connection == FtConnection::Connecting) {
+    label = inst.Label("connecting", "Connecting...");
+  } else if (inst.allowed) {
+    label = inst.Label(
+        "connected", LocalizedFt(inst, "Connected", "已连接", "已連線"));
+    bg = kFtAccentSoft;
+    fg = kFtAccentOnFill;
+    mark = kFtAccent;
   } else {
-    inst.connection_text.Text(Utf8ToWide(inst.connection));
-    inst.connection_badge.Visibility(MUX::Visibility::Visible);
+    label = inst.Label("unavailable",
+        LocalizedFt(inst, "File transfer unavailable", "文件传输不可用",
+                    "檔案傳輸無法使用"));
   }
+  inst.connection_text.Text(Utf8ToWide(label));
+  inst.connection_text.Foreground(inst.palette(fg));
+  inst.connection_badge.Background(inst.palette(bg));
+  if (inst.connection_mark) inst.connection_mark.Background(inst.palette(mark));
+  SetTooltipIfNonEmpty(inst.connection_badge, label);
 }
 
 void RefreshPaneChrome(FileTransferInstance& inst, FtSide side) {
@@ -575,33 +640,50 @@ void RefreshPaneChrome(FileTransferInstance& inst, FtSide side) {
       is_conflict || (inst.has_selected_side && inst.selected_side == side);
 
   if (ui.card) {
-    ui.card.BorderBrush(
-        Brush(is_selected ? kPaneBorderActive : kPaneBorderNormal));
+    ui.card.BorderBrush(inst.palette(is_conflict ? kFtWarning
+        : is_selected ? kPaneBorderActive : kPaneBorderNormal));
   }
   if (ui.send_btn) {
-    bool can_send = CanSendSide(inst, side);
+    const bool can_send = CanSendSide(inst, side);
     ui.send_btn.IsEnabled(can_send);
-    StylePrimarySendButton(ui.send_btn, is_conflict);
+    StylePrimarySendButton(inst.palette, ui.send_btn, is_conflict);
+    if (ui.send_label) {
+      ui.send_label.Foreground(inst.palette(can_send ? SessionPaint{kColorWhite} : kTableHeaderFg));
+    }
+  }
+
+  size_t selectable = 0;
+  size_t selected = 0;
+  uint64_t selected_bytes = 0;
+  bool known_size = true;
+  for (const auto& row : pane.rows) {
+    if (row.IsDrive()) continue;
+    ++selectable;
+    if (pane.selection.count(row.name) == 0) continue;
+    ++selected;
+    if (row.IsDirectory() || row.size < 0 ||
+        static_cast<uint64_t>(row.size) >
+            (std::numeric_limits<uint64_t>::max)() - selected_bytes) {
+      known_size = false;
+    } else {
+      selected_bytes += static_cast<uint64_t>(row.size);
+    }
   }
   if (ui.selected_text) {
-    size_t count = 0;
-    for (const auto& row : pane.rows) {
-      if (!row.IsDrive() &&
-          pane.selection.find(row.name) != pane.selection.end()) {
-        ++count;
-      }
-    }
-    if (count > 0) {
-      const auto number = std::to_string(count);
-      auto text = inst.Label(
-          "selectedCount", inst.Label("selected", "\xE5\xB7\xB2\xE9\x80\x89") +
-                               " " + number + " " + inst.Label("items", "\xE9\xA1\xB9"));
-      const auto pos = text.find("{0}");
-      if (pos != std::string::npos) text.replace(pos, 3, number);
-      ui.selected_text.Text(Utf8ToWide(text));
-    } else {
-      ui.selected_text.Text(L"");
-    }
+    std::string text = selected > 0
+        ? FormatFtCount(inst.Label("selectedCount", "Selected {0}"), selected)
+        : inst.Label("noSelection", LocalizedFt(
+              inst, "No files selected", "没有选中文件", "未選取檔案"));
+    if (selected > 0 && known_size) text += ", " + FormatFileSize(selected_bytes);
+    ui.selected_text.Text(Utf8ToWide(text));
+    ui.selected_text.Foreground(inst.palette(selected > 0 ? kFtAccentText
+                                                   : kTableHeaderFg));
+    SetTooltipIfNonEmpty(ui.selected_text, text);
+  }
+  if (ui.total_text) {
+    auto total = FormatFtCount(inst.Label("totalCount", LocalizedFt(
+        inst, "{0} total", "共 {0} 项", "共 {0} 項")), pane.rows.size());
+    ui.total_text.Text(pane.path.empty() ? L"" : Utf8ToWide(total));
   }
 
   if (ui.back_btn) {
@@ -615,12 +697,15 @@ void RefreshPaneChrome(FileTransferInstance& inst, FtSide side) {
     bool home_ok = (side == FtSide::Remote) || !pane.home.empty();
     ui.home_btn.IsEnabled(!pane_disabled && home_ok);
   }
-  if (ui.drives_btn) {
-    ui.drives_btn.Visibility(pane.is_windows ? MUX::Visibility::Visible
+  if (ui.path_menu_btn) {
+    ui.path_menu_btn.IsEnabled(!pane_disabled &&
+                              (pane.is_windows || !pane.path.empty()));
+    ui.drives_item.Visibility(pane.is_windows ? MUX::Visibility::Visible
                                              : MUX::Visibility::Collapsed);
-    ui.drives_btn.IsEnabled(!pane_disabled);
-    StyleToolIconButton(ui.drives_btn, pane.is_windows && pane.path == "/");
+    ui.hidden_item.IsEnabled(!pane.path.empty());
+    ui.hidden_item.IsChecked(pane.has_pending ? pane.pending.hidden : pane.hidden);
   }
+  if (ui.list_scroll) ui.list_scroll.IsEnabled(!pane_disabled);
   if (ui.path_box) {
     ui.path_box.IsEnabled(!pane_disabled);
     std::wstring desired = Utf8ToWide(DisplayPathForPane(inst, pane));
@@ -631,15 +716,6 @@ void RefreshPaneChrome(FileTransferInstance& inst, FtSide side) {
   }
   if (ui.refresh_btn) {
     ui.refresh_btn.IsEnabled(!pane_disabled && !pane.path.empty());
-  }
-  if (ui.hidden_btn) {
-    bool effective_hidden =
-        pane.has_pending ? pane.pending.hidden : pane.hidden;
-    ui.hidden_btn.IsEnabled(!pane_disabled && !pane.path.empty());
-    StyleToolIconButton(ui.hidden_btn, effective_hidden);
-    if (ui.hidden_glyph) {
-      ui.hidden_glyph.Glyph(effective_hidden ? L"\uE7B3" : L"\uED1A");
-    }
   }
   if (ui.error_banner && ui.error_text) {
     if (pane.error.empty()) {
@@ -662,16 +738,6 @@ void RefreshPaneChrome(FileTransferInstance& inst, FtSide side) {
                                         : MUX::Visibility::Collapsed);
   }
   if (ui.select_all_box) {
-    size_t selectable = 0;
-    size_t selected = 0;
-    for (const auto& row : pane.rows) {
-      if (!row.IsDrive()) {
-        ++selectable;
-        if (pane.selection.find(row.name) != pane.selection.end()) {
-          ++selected;
-        }
-      }
-    }
     pane.updating_ui = true;
     ui.select_all_box.IsEnabled(!pane_disabled && selectable > 0);
     ui.select_all_box.IsChecked(selectable > 0 && selected == selectable);
@@ -699,10 +765,13 @@ void UpdateRowVisualSelection(FileTransferInstance& inst, FtSide side) {
       const auto index = winrt::unbox_value<uint32_t>(grid.Tag());
       if (index >= pane.rows.size() || pane.rows[index].IsDrive()) continue;
       bool selected = pane.selection.count(pane.rows[index].name) != 0;
-      grid.Background(Brush(selected ? kRowSelectedBg : kColorTransparent));
+      grid.Background(inst.palette(selected ? kRowSelectedBg : SessionPaint{kColorTransparent}));
       auto box = grid.Children().GetAt(0).as<MUXC::CheckBox>();
       auto checked = box.IsChecked();
       if (!checked || checked.Value() != selected) box.IsChecked(selected);
+      auto name_cell = grid.Children().GetAt(1).as<MUXC::Grid>();
+      name_cell.Children().GetAt(1).as<MUXC::TextBlock>().FontWeight(
+          selected ? kWeightBold : kWeightNormal);
     }
   }
   pane.updating_ui = false;
@@ -738,28 +807,17 @@ void BindPaneRows(FileTransferInstance& instance, FtSide side) {
 
     MUXC::Grid row_grid;
     row_grid.Tag(winrt::box_value(static_cast<uint32_t>(idx)));
-    row_grid.Height(30.0);
-    row_grid.Background(Brush(selected ? kRowSelectedBg : kColorTransparent));
-    row_grid.BorderBrush(Brush(kRowDivider));
+    row_grid.Height(40.0);
+    row_grid.Background(inst.palette(selected ? kRowSelectedBg : SessionPaint{kColorTransparent}));
+    row_grid.BorderBrush(inst.palette(kRowDivider));
     row_grid.BorderThickness(MUX::Thickness{0, 0, 0, 1});
 
-    auto add_col = [&](MUX::GridLength len) {
-      MUXC::ColumnDefinition col;
-      col.Width(len);
-      row_grid.ColumnDefinitions().Append(col);
-    };
-    add_col(MUX::GridLength{34.0, MUX::GridUnitType::Pixel});
-    add_col(MUX::GridLength{1.0, MUX::GridUnitType::Star});
-    add_col(MUX::GridLength{136.0, MUX::GridUnitType::Pixel});
-    add_col(MUX::GridLength{84.0, MUX::GridUnitType::Pixel});
+    SetFileColumns(row_grid);
 
-    MUXC::CheckBox cb{nullptr};
     if (!is_drive) {
-      cb = MUXC::CheckBox();
-      cb.MinWidth(0.0);
-      cb.Padding(MUX::Thickness{0, 0, 0, 0});
-      cb.HorizontalAlignment(MUX::HorizontalAlignment::Center);
-      cb.VerticalAlignment(MUX::VerticalAlignment::Center);
+      MUXC::CheckBox cb;
+      StyleFileCheckBox(inst.palette, cb);
+      SetA11yName(cb, row.name);
       cb.IsChecked(selected);
       MUXC::Grid::SetColumn(cb, 0);
       row_grid.Children().Append(cb);
@@ -793,59 +851,35 @@ void BindPaneRows(FileTransferInstance& instance, FtSide side) {
                       MUX::RoutedEventArgs const&) { on_toggle(false); });
     }
 
-    // Col 1: file icon + name.
-    MUXC::StackPanel name_panel;
-    name_panel.Orientation(MUXC::Orientation::Horizontal);
-    name_panel.Spacing(7.0);
-    name_panel.Padding(MUX::Thickness{7, 0, 7, 0});
-    name_panel.VerticalAlignment(MUX::VerticalAlignment::Center);
-    MUXC::Grid::SetColumn(name_panel, 1);
+    MUXC::Grid name_cell;
+    name_cell.ColumnSpacing(8.0);
+    AddFtColumns(name_cell, {FtPixel(16), FtStar()});
+    MUXC::Grid::SetColumn(name_cell, 1);
+    auto icon = FtGlyph(is_drive ? L"\uEDA2" : is_dir ? L"\uE8B7" : L"\uE7C3",
+                        16.0);
+    icon.Foreground(inst.palette(is_dir && !is_drive ? kFtAccent : kTableHeaderFg));
+    name_cell.Children().Append(icon);
 
-    FileIconStyle icon_style = FileIconForRow(row);
-    MUXC::FontIcon icon;
-    icon.FontFamily(IconFont());
-    icon.Glyph(icon_style.glyph);
-    icon.FontSize(15.0);
-    icon.Foreground(Brush(icon_style.color));
-    icon.VerticalAlignment(MUX::VerticalAlignment::Center);
-    name_panel.Children().Append(icon);
-
-    MUXC::TextBlock name_tb;
+    auto name_tb = FtText(inst.palette, 13.0, kFileText);
     name_tb.Text(row.wide_name);
-    name_tb.FontFamily(UiFont());
-    name_tb.FontSize(13.0);
-    name_tb.Foreground(Brush(kColorTextPrimary));
-    name_tb.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
-    name_tb.VerticalAlignment(MUX::VerticalAlignment::Center);
+    name_tb.FontWeight(selected ? kWeightBold : kWeightNormal);
     SetTooltipIfNonEmpty(name_tb, row.name);
-    name_panel.Children().Append(name_tb);
-    row_grid.Children().Append(name_panel);
+    MUXC::Grid::SetColumn(name_tb, 1);
+    name_cell.Children().Append(name_tb);
+    row_grid.Children().Append(name_cell);
 
-    // Col 2: modified time.
-    MUXC::TextBlock mod_tb;
-    mod_tb.Text(Utf8ToWide(FormatTimestamp(row.modified, inst.locale)));
-    mod_tb.FontFamily(UiFont());
-    mod_tb.FontSize(12.0);
-    mod_tb.Foreground(Brush(kColorTextSecondary));
-    mod_tb.Padding(MUX::Thickness{7, 0, 7, 0});
-    mod_tb.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
-    mod_tb.VerticalAlignment(MUX::VerticalAlignment::Center);
-    MUXC::Grid::SetColumn(mod_tb, 2);
-    row_grid.Children().Append(mod_tb);
-
-    // Col 3: file size (blank for directories/drives).
-    MUXC::TextBlock size_tb;
-    if (!is_dir) {
-      size_tb.Text(Utf8ToWide(FormatFileSize(row.size)));
-    }
-    size_tb.FontFamily(UiFont());
-    size_tb.FontSize(12.0);
-    size_tb.Foreground(Brush(kColorTextSecondary));
-    size_tb.Padding(MUX::Thickness{7, 0, 7, 0});
-    size_tb.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
-    size_tb.VerticalAlignment(MUX::VerticalAlignment::Center);
-    MUXC::Grid::SetColumn(size_tb, 3);
-    row_grid.Children().Append(size_tb);
+    auto add_text = [&](int col, std::string_view value) {
+      auto text = FtText(inst.palette, 12.0, kFileMeta);
+      text.Text(Utf8ToWide(value));
+      SetTooltipIfNonEmpty(text, value);
+      if (col == 4) text.TextAlignment(MUX::TextAlignment::Right);
+      MUXC::Grid::SetColumn(text, col);
+      row_grid.Children().Append(text);
+    };
+    add_text(2, FormatTimestamp(row.modified, inst.locale));
+    add_text(3, FileTypeForRow(inst, row));
+    add_text(4, is_dir || row.size < 0
+                    ? "—" : FormatFileSize(static_cast<uint64_t>(row.size)));
 
     // Hover highlight.
     std::string row_name = row.name;
@@ -858,7 +892,7 @@ void BindPaneRows(FileTransferInstance& instance, FtSide side) {
           auto& p = it->second->Pane(side);
           if (p.selection.find(row_name) != p.selection.end()) return;
           if (auto g = sender.try_as<MUXC::Grid>()) {
-            g.Background(Brush(kRowHoverBg));
+            g.Background(it->second->palette(kPageBg));
           }
         });
     row_grid.PointerExited(
@@ -870,7 +904,7 @@ void BindPaneRows(FileTransferInstance& instance, FtSide side) {
           auto& p = it->second->Pane(side);
           bool sel = p.selection.find(row_name) != p.selection.end();
           if (auto g = sender.try_as<MUXC::Grid>()) {
-            g.Background(Brush(sel ? kRowSelectedBg : kColorTransparent));
+            g.Background(it->second->palette(sel ? kRowSelectedBg : SessionPaint{kColorTransparent}));
           }
         });
 
@@ -946,6 +980,13 @@ void BindPaneRows(FileTransferInstance& instance, FtSide side) {
   ui.list_scroll.Content(ui.rows_host);
 }
 
+void UpdateJobProgress(MUXC::Grid const& track, double percent) {
+  const auto fill = std::clamp(percent, 0.0, 1.0);
+  const auto columns = track.ColumnDefinitions();
+  columns.GetAt(0).Width(FtStar(fill));
+  columns.GetAt(1).Width(FtStar(1.0 - fill));
+}
+
 void RebuildJobsUi(FileTransferInstance& inst) {
   if (!inst.queue_rows_host) {
     return;
@@ -953,24 +994,24 @@ void RebuildJobsUi(FileTransferInstance& inst) {
   auto children = inst.queue_rows_host.Children();
 
   bool has_paused = false;
-  bool has_running = false;
+  bool has_cancelable = false;
   bool has_finished = false;
   for (const auto& job : inst.jobs) {
     if (job.resume) has_paused = true;
-    if (job.cancel) has_running = true;
-    if (job.state == "done" || job.state == "error" ||
-        (!job.resume && !job.cancel)) {
-      has_finished = true;
-    }
+    if (job.cancel) has_cancelable = true;
+    if (job.state == "done" || job.state == "error") has_finished = true;
   }
   if (inst.resume_all_btn) {
     inst.resume_all_btn.IsEnabled(inst.allowed && has_paused);
   }
   if (inst.cancel_all_btn) {
-    inst.cancel_all_btn.IsEnabled(inst.allowed && has_running);
+    inst.cancel_all_btn.IsEnabled(inst.allowed && has_cancelable);
   }
   if (inst.clear_finished_btn) {
     inst.clear_finished_btn.IsEnabled(has_finished);
+  }
+  if (inst.queue_count_text) {
+    inst.queue_count_text.Text(std::to_wstring(inst.jobs.size()));
   }
   if (inst.queue_empty_text) {
     inst.queue_empty_text.Visibility(inst.jobs.empty()
@@ -994,7 +1035,7 @@ void RebuildJobsUi(FileTransferInstance& inst) {
         visual.data.status = job.status;
       }
       if (visual.progress && visual.data.percent != job.percent) {
-        visual.progress.Width(std::round(64.0 * std::clamp(job.percent, 0.0, 1.0)));
+        UpdateJobProgress(visual.progress, job.percent);
         visual.data.percent = job.percent;
       }
       if (visual.action && visual.action.IsEnabled() != inst.allowed) {
@@ -1006,162 +1047,97 @@ void RebuildJobsUi(FileTransferInstance& inst) {
     FtJobVisual visual;
     visual.data = job;
     MUXC::Grid row;
-    row.Height(34.0);
-    row.BorderBrush(Brush(kRowDivider));
-    row.BorderThickness(MUX::Thickness{0, 0, 0, 1});
+    row.Height(44.0);
+    row.BorderBrush(inst.palette(kRowDivider));
+    row.BorderThickness({0, 0, 0, 1});
+    SetQueueColumns(row);
 
-    static constexpr double kWeights[6] = {4.0, 4.0, 2.0, 4.0, 4.0, 2.0};
-    for (double w : kWeights) {
-      MUXC::ColumnDefinition col;
-      col.Width(MUX::GridLength{w, MUX::GridUnitType::Star});
-      row.ColumnDefinitions().Append(col);
-    }
-
-    // Col 0: direction icon + name.
-    MUXC::StackPanel name_cell;
-    name_cell.Orientation(MUXC::Orientation::Horizontal);
-    name_cell.Spacing(6.0);
-    name_cell.Padding(MUX::Thickness{8, 0, 8, 0});
-    name_cell.VerticalAlignment(MUX::VerticalAlignment::Center);
-    MUXC::Grid::SetColumn(name_cell, 0);
-
-    MUXC::FontIcon dir_icon;
-    dir_icon.FontFamily(IconFont());
-    dir_icon.Glyph(job.download ? L"\uE72B" : L"\uE72A");
-    dir_icon.FontSize(11.0);
-    dir_icon.Foreground(
-        Brush(job.download ? kStatusDoneFg : kColorAccent));
-    dir_icon.VerticalAlignment(MUX::VerticalAlignment::Center);
+    MUXC::Grid name_cell;
+    name_cell.ColumnSpacing(8.0);
+    AddFtColumns(name_cell, {FtPixel(16), FtStar()});
+    auto dir_icon = FtGlyph(job.download ? L"\uE72B" : L"\uE72A", 14.0);
+    dir_icon.Foreground(inst.palette(kFileMeta));
+    SetTooltipIfNonEmpty(dir_icon, job.download
+        ? inst.Label("download", LocalizedFt(inst, "Download", "下载", "下載"))
+        : inst.Label("upload", LocalizedFt(inst, "Upload", "上传", "上傳")));
     name_cell.Children().Append(dir_icon);
 
-    MUXC::TextBlock name_tb;
-    name_tb.Text(Utf8ToWide(job.name));
-    name_tb.FontFamily(UiFont());
-    name_tb.FontSize(12.0);
-    name_tb.Foreground(Brush(kColorTextPrimary));
-    name_tb.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
-    name_tb.VerticalAlignment(MUX::VerticalAlignment::Center);
-    SetTooltipIfNonEmpty(name_tb, job.name);
-    name_cell.Children().Append(name_tb);
+    auto name = FtText(inst.palette, 13.0, kFileText);
+    name.Text(Utf8ToWide(job.name));
+    SetTooltipIfNonEmpty(name, job.name);
+    MUXC::Grid::SetColumn(name, 1);
+    name_cell.Children().Append(name);
     row.Children().Append(name_cell);
 
-    // Col 1: status (+ UU 4px rounded progress bar when inProgress).
+    auto status = FtText(inst.palette, 12.0, job.state == "error" ? kFtError
+        : job.state == "done" ? SessionPaint{kFileMeta.light, session_night::accent_text}
+                              : kFileMeta);
+    status.Text(Utf8ToWide(job.status));
+    SetTooltipIfNonEmpty(status, job.status);
+    MUXC::Grid::SetColumn(status, 1);
+    visual.status = status;
     if (job.state == "inProgress") {
-      MUXC::Grid st_grid;
-      st_grid.Padding(MUX::Thickness{8, 0, 8, 0});
-      st_grid.ColumnSpacing(6.0);
-      st_grid.VerticalAlignment(MUX::VerticalAlignment::Center);
-      MUXC::ColumnDefinition c0;
-      c0.Width(MUX::GridLength{64.0, MUX::GridUnitType::Pixel});
-      MUXC::ColumnDefinition c1;
-      c1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
-      st_grid.ColumnDefinitions().Append(c0);
-      st_grid.ColumnDefinitions().Append(c1);
+      MUXC::Grid status_cell;
+      status_cell.ColumnSpacing(10.0);
+      AddFtColumns(status_cell, {FtStar(kProgressTrackWidth), FtStar(232)});
+      status_cell.ColumnDefinitions().GetAt(0).MaxWidth(kProgressTrackWidth);
 
-      double clamped = std::clamp(job.percent, 0.0, 1.0);
-      MUXC::Border track;
-      track.Width(64.0);
-      track.Height(4.0);
-      track.CornerRadius(UniformRadius(2.0));
-      track.Background(Brush(kProgressTrack));
+      MUXC::Grid track;
+      track.Height(6.0);
+      track.CornerRadius(UniformRadius(3.0));
+      track.Background(inst.palette(kNeutralFill));
       track.VerticalAlignment(MUX::VerticalAlignment::Center);
+      AddFtColumns(track, {FtStar(), FtStar()});
       MUXC::Border fill;
-      fill.Width(std::round(64.0 * clamped));
-      fill.Height(4.0);
-      fill.CornerRadius(UniformRadius(2.0));
-      fill.Background(Brush(kColorAccent));
-      fill.HorizontalAlignment(MUX::HorizontalAlignment::Left);
-      track.Child(fill);
-      visual.progress = fill;
-      MUXC::Grid::SetColumn(track, 0);
-      st_grid.Children().Append(track);
-
-      MUXC::TextBlock st_tb;
-      visual.status = st_tb;
-      st_tb.Text(Utf8ToWide(job.status));
-      st_tb.FontFamily(UiFont());
-      st_tb.FontSize(12.0);
-      st_tb.Foreground(Brush(kColorTextPrimary));
-      st_tb.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
-      st_tb.VerticalAlignment(MUX::VerticalAlignment::Center);
-      SetTooltipIfNonEmpty(st_tb, job.status);
-      MUXC::Grid::SetColumn(st_tb, 1);
-      st_grid.Children().Append(st_tb);
-
-      MUXC::Grid::SetColumn(st_grid, 1);
-      row.Children().Append(st_grid);
+      fill.CornerRadius(UniformRadius(3.0));
+      fill.Background(inst.palette(kFtAccent));
+      track.Children().Append(fill);
+      UpdateJobProgress(track, job.percent);
+      visual.progress = track;
+      status_cell.Children().Append(track);
+      status_cell.Children().Append(status);
+      MUXC::Grid::SetColumn(status_cell, 1);
+      row.Children().Append(status_cell);
     } else {
-      MUXC::TextBlock st_tb;
-      visual.status = st_tb;
-      st_tb.Text(Utf8ToWide(job.status));
-      st_tb.FontFamily(UiFont());
-      st_tb.FontSize(12.0);
-      WUI::Color st_color = kColorTextPrimary;
-      if (job.state == "done") {
-        st_color = kStatusDoneFg;
-      } else if (job.state == "error") {
-        st_color = kColorDanger;
-      } else if (job.state == "paused" || job.state == "none") {
-        st_color = kColorTextSecondary;
-      }
-      st_tb.Foreground(Brush(st_color));
-      st_tb.Padding(MUX::Thickness{8, 0, 8, 0});
-      st_tb.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
-      st_tb.VerticalAlignment(MUX::VerticalAlignment::Center);
-      SetTooltipIfNonEmpty(st_tb, job.status);
-      MUXC::Grid::SetColumn(st_tb, 1);
-      row.Children().Append(st_tb);
+      row.Children().Append(status);
     }
 
-    auto make_cell_text = [&](int col_idx, const std::string& val) {
-      MUXC::TextBlock tb;
-      std::string display = val.empty() ? "--" : val;
-      tb.Text(Utf8ToWide(display));
-      tb.FontFamily(UiFont());
-      tb.FontSize(12.0);
-      tb.Foreground(Brush(kColorTextPrimary));
-      tb.Padding(MUX::Thickness{8, 0, 8, 0});
-      tb.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
-      tb.VerticalAlignment(MUX::VerticalAlignment::Center);
-      SetTooltipIfNonEmpty(tb, val);
-      MUXC::Grid::SetColumn(tb, col_idx);
-      row.Children().Append(tb);
+    auto add_cell_text = [&](int col, const std::string& value) {
+      auto text = FtText(inst.palette, 12.0, kFileMeta);
+      text.Text(Utf8ToWide(value.empty() ? "—" : value));
+      if (col >= 3) {
+        text.FontFamily(MUXMedia::FontFamily(L"Cascadia Mono, Consolas, Microsoft YaHei UI"));
+      }
+      SetTooltipIfNonEmpty(text, value);
+      MUXC::Grid::SetColumn(text, col);
+      row.Children().Append(text);
     };
-    make_cell_text(2, job.size);
-    make_cell_text(3, job.source);
-    make_cell_text(4, job.destination);
+    add_cell_text(2, job.size);
+    add_cell_text(3, job.source);
+    add_cell_text(4, job.destination);
 
-    // Col 5: Cancel / Resume button.
     if (job.resume || job.cancel) {
-      MUXC::Button act_btn;
-      visual.action = act_btn;
-      act_btn.Height(24.0);
-      act_btn.Padding(MUX::Thickness{8, 0, 8, 0});
-      act_btn.Margin(MUX::Thickness{4, 0, 4, 0});
-      act_btn.CornerRadius(UniformRadius(4.0));
-      act_btn.BorderThickness(MUX::Thickness{0, 0, 0, 0});
-      act_btn.FontFamily(UiFont());
-      act_btn.FontSize(12.0);
-      act_btn.VerticalAlignment(MUX::VerticalAlignment::Center);
-      act_btn.HorizontalAlignment(MUX::HorizontalAlignment::Left);
-      act_btn.Content(winrt::box_value(Utf8ToWide(
-          job.resume ? inst.Label("resume", "Resume")
-                     : inst.Label("cancel", "Cancel"))));
-      act_btn.IsEnabled(inst.allowed);
-      StyleFlatButton(act_btn, kColorTransparent, kColorAccentSoft,
-                      kColorAccentSoft, kColorAccent, kColorAccentHover,
-                      kColorAccentPressed);
-      auto res = act_btn.Resources();
-      res.Insert(winrt::box_value(L"ButtonBackgroundDisabled"),
-                 Brush(kColorTransparent));
-      res.Insert(winrt::box_value(L"ButtonForegroundDisabled"),
-                 Brush(kColorActionDisabled));
+      MUXC::Button action;
+      visual.action = action;
+      action.Width(28.0);
+      action.Height(28.0);
+      action.Padding({});
+      action.CornerRadius(UniformRadius(8.0));
+      action.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+      action.VerticalAlignment(MUX::VerticalAlignment::Center);
+      action.Content(FtGlyph(job.resume ? L"\uE768" : L"\uE711", 14.0));
+      action.IsEnabled(inst.allowed);
+      StyleToolIconButton(inst.palette, action);
+      auto label = job.resume ? inst.Label("resume", "Resume")
+                              : inst.Label("cancel", "Cancel");
+      SetTooltipIfNonEmpty(action, label);
+      SetA11yName(action, label);
 
       int64_t job_id = job.id;
       bool is_resume = job.resume;
-      act_btn.Click([owner, job_id, is_resume](
-                        winrt::Windows::Foundation::IInspectable const&,
-                        MUX::RoutedEventArgs const&) {
+      action.Click([owner, job_id, is_resume](
+                       winrt::Windows::Foundation::IInspectable const&,
+                       MUX::RoutedEventArgs const&) {
         auto it = g_transfers.find(owner);
         if (it == g_transfers.end() || !it->second) return;
         auto& st = *it->second;
@@ -1169,8 +1145,8 @@ void RebuildJobsUi(FileTransferInstance& inst) {
         EmitFileTransferJobAction(st.owner_hwnd, st.session_id,
                                   is_resume ? "resume" : "cancel", &job_id);
       });
-      MUXC::Grid::SetColumn(act_btn, 5);
-      row.Children().Append(act_btn);
+      MUXC::Grid::SetColumn(action, 5);
+      row.Children().Append(action);
     }
 
     if (i < inst.job_visuals.size()) {
@@ -1350,8 +1326,7 @@ LRESULT CALLBACK FileTransferIslandSubclassProc(HWND hwnd,
     if (GetClientRect(inst->owner_hwnd, &client)) {
       UINT dpi = QueryHwndDpiFt(inst->owner_hwnd);
       int client_w = static_cast<int>(client.right - client.left);
-      int title_h = MulDiv(static_cast<int>(kTitleBarLogicalHeight),
-                           static_cast<int>(dpi), 96);
+      int title_h = MulDiv(kHostCaptionHitHeight, static_cast<int>(dpi), 96);
       int top_edge = MulDiv(kTopResizeLogicalPx, static_cast<int>(dpi), 96);
       int cap_w = MulDiv(static_cast<int>(kCaptionButtonLogicalWidth),
                          static_cast<int>(dpi), 96);
@@ -1370,516 +1345,390 @@ LRESULT CALLBACK FileTransferIslandSubclassProc(HWND hwnd,
   return DefSubclassProc(hwnd, msg, wparam, lparam);
 }
 
-// Programmatic fallback tree if FileTransferWindow.xaml fails to parse at
-// runtime. Uses identical x:Name identifiers so BindControls() works unchanged.
-MUXC::Grid BuildFallbackFileTransferTree() {
-  MUXC::Grid root;
-  root.Name(L"FileTransferRoot");
-  root.RequestedTheme(MUX::ElementTheme::Light);
-  root.Background(Brush(kPageBg));
+// Keeps the transfer view usable when the embedded XAML cannot load.
+using FtNamedControls = std::unordered_map<std::wstring, MUX::FrameworkElement>;
 
-  MUXC::RowDefinition r0;
-  r0.Height(MUX::GridLength{kTitleBarLogicalHeight, MUX::GridUnitType::Pixel});
-  MUXC::RowDefinition r1;
-  r1.Height(MUX::GridLength{1.0, MUX::GridUnitType::Star});
-  root.RowDefinitions().Append(r0);
-  root.RowDefinitions().Append(r1);
-
-  // Title bar.
-  MUXC::Grid title_bar;
-  title_bar.Name(L"TitleBarGrid");
-  title_bar.Background(Brush(kTitleBgActive));
-  MUXC::Grid::SetRow(title_bar, 0);
-
-  MUXC::Grid drag;
-  drag.Name(L"TitleDragArea");
-  drag.Background(Brush(kColorTransparent));
-  MUXC::ColumnDefinition tc0, tc1, tc2, tc3;
-  tc0.Width(MUX::GridLength{46.0, MUX::GridUnitType::Pixel});
-  tc1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
-  tc2.Width(MUX::GridLengthHelper::Auto());
-  tc3.Width(MUX::GridLengthHelper::Auto());
-  drag.ColumnDefinitions().Append(tc0);
-  drag.ColumnDefinitions().Append(tc1);
-  drag.ColumnDefinitions().Append(tc2);
-  drag.ColumnDefinitions().Append(tc3);
-
-  MUXC::Border brand;
-  brand.Name(L"BrandIconHost");
-  brand.Width(20.0);
-  brand.Height(20.0);
-  MUXC::Grid::SetColumn(brand, 0);
-  drag.Children().Append(brand);
-
-  MUXC::TextBlock title_tb;
-  title_tb.Name(L"TitleText");
-  title_tb.FontFamily(UiFont());
-  title_tb.FontSize(13.0);
-  title_tb.FontWeight(kWeightSemiBold);
-  title_tb.Foreground(Brush(kTitleText));
-  title_tb.VerticalAlignment(MUX::VerticalAlignment::Center);
-  MUXC::Grid::SetColumn(title_tb, 1);
-  drag.Children().Append(title_tb);
-
-  MUXC::Border conn_badge;
-  conn_badge.Name(L"ConnectionBadge");
-  conn_badge.Visibility(MUX::Visibility::Collapsed);
-  conn_badge.Background(Brush(kColorDangerSoft));
-  conn_badge.CornerRadius(UniformRadius(4.0));
-  conn_badge.Padding(MUX::Thickness{8, 2, 8, 2});
-  conn_badge.VerticalAlignment(MUX::VerticalAlignment::Center);
-  MUXC::TextBlock conn_tb;
-  conn_tb.Name(L"ConnectionText");
-  conn_tb.FontFamily(UiFont());
-  conn_tb.FontSize(12.0);
-  conn_tb.Foreground(Brush(kColorErrorText));
-  conn_badge.Child(conn_tb);
-  MUXC::Grid::SetColumn(conn_badge, 2);
-  drag.Children().Append(conn_badge);
-
-  MUXC::StackPanel cap_panel;
-  cap_panel.Orientation(MUXC::Orientation::Horizontal);
-  MUXC::Grid::SetColumn(cap_panel, 3);
-  auto make_cap = [&](const wchar_t* name, const wchar_t* glyph,
-                      const wchar_t* glyph_name) {
-    MUXC::Button btn;
-    btn.Name(name);
-    btn.Width(kCaptionButtonLogicalWidth);
-    btn.Height(kTitleBarLogicalHeight);
-    btn.Padding(MUX::Thickness{0, 0, 0, 0});
-    btn.BorderThickness(MUX::Thickness{0, 0, 0, 0});
-    btn.CornerRadius(UniformRadius(0.0));
-    MUXC::FontIcon fi;
-    if (glyph_name) fi.Name(glyph_name);
-    fi.FontFamily(IconFont());
-    fi.Glyph(glyph);
-    fi.FontSize(10.0);
-    btn.Content(fi);
-    cap_panel.Children().Append(btn);
+MUXC::Grid BuildFallbackFileTransferTree(FtNamedControls& names,
+                                           const SessionPalette& paint) {
+  auto add_name = [&](MUX::FrameworkElement const& element,
+                      const std::wstring& name) {
+    element.Name(name);
+    names.emplace(name, element);
   };
-  make_cap(L"MinimizeButton", L"\uE921", nullptr);
-  make_cap(L"MaximizeButton", L"\uE922", L"MaximizeGlyph");
-  make_cap(L"CloseButton", L"\uE8BB", nullptr);
-  drag.Children().Append(cap_panel);
-  title_bar.Children().Append(drag);
-  root.Children().Append(title_bar);
+  const auto auto_size = MUX::GridLengthHelper::Auto();
+  auto add_rows = [](MUXC::Grid const& grid,
+                     std::initializer_list<MUX::GridLength> sizes) {
+    for (const auto size : sizes) {
+      MUXC::RowDefinition row;
+      row.Height(size);
+      grid.RowDefinitions().Append(row);
+    }
+  };
+  auto place = [](MUXC::Grid const& grid, MUX::FrameworkElement const& child,
+                  int row = 0, int column = 0) {
+    MUXC::Grid::SetRow(child, row);
+    MUXC::Grid::SetColumn(child, column);
+    grid.Children().Append(child);
+  };
+  auto label = [&](const std::wstring& name, double size = 12.0,
+                  SessionPaint color = kFileText) {
+    auto text = FtText(paint, size, color);
+    add_name(text, name);
+    return text;
+  };
+  auto tool = [&](const std::wstring& name, const wchar_t* glyph,
+                 double size = 32.0) {
+    MUXC::Button button;
+    add_name(button, name);
+    button.Width(size);
+    button.Height(size);
+    button.Padding({});
+    button.CornerRadius(UniformRadius(8.0));
+    button.Content(FtGlyph(glyph, 16.0));
+    return button;
+  };
+  auto card = [&paint](MUXC::Grid const& content) {
+    MUXC::Border border;
+    border.Background(paint(kFtCard));
+    border.BorderBrush(paint(kPaneBorderNormal));
+    border.BorderThickness({1, 1, 1, 1});
+    border.CornerRadius(UniformRadius(16.0));
+    border.Child(content);
+    return border;
+  };
+  auto pill = [&paint](MUXC::TextBlock const& text, SessionPaint bg, double height) {
+    MUXC::Border border;
+    border.Background(paint(bg));
+    border.CornerRadius(UniformRadius(6.0));
+    border.Padding({8, 0, 8, 0});
+    border.Height(height);
+    border.VerticalAlignment(MUX::VerticalAlignment::Center);
+    border.Child(text);
+    return border;
+  };
+  auto style_table_header = [&paint](MUXC::Grid const& header) {
+    header.Background(paint(kTableHeaderBg));
+    header.BorderBrush(paint(kRowDivider));
+    header.BorderThickness({0, 1, 0, 1});
+  };
 
-  // Body.
+  MUXC::Grid root;
+  add_name(root, L"FileTransferRoot");
+  root.Background(paint(kPageBg));
+  add_rows(root, {FtPixel(kTitleBarLogicalHeight), FtStar()});
+
+  MUXC::Grid title_bar;
+  add_name(title_bar, L"TitleBarGrid");
+  place(root, title_bar);
+  MUXC::Grid drag;
+  add_name(drag, L"TitleDragArea");
+  drag.Background(Brush(kColorTransparent));
+  AddFtColumns(drag, {auto_size, FtStar(), auto_size,
+                      FtPixel(3 * kCaptionButtonLogicalWidth)});
+  place(title_bar, drag);
+
+  auto back = tool(L"TitleBackButton", L"\uE76B", 36.0);
+  back.Margin({28, 0, 14, 0});
+  back.VerticalAlignment(MUX::VerticalAlignment::Center);
+  place(drag, back);
+  auto title = label(L"TitleText", 20.0);
+  title.FontWeight(kWeightBold);
+  place(drag, title, 0, 1);
+
+  MUXC::Border badge;
+  add_name(badge, L"ConnectionBadge");
+  badge.MinWidth(126.0);
+  badge.MaxWidth(254.0);
+  badge.Height(26.0);
+  badge.CornerRadius(UniformRadius(13.0));
+  badge.Padding({12, 0, 12, 0});
+  badge.Margin({12, 0, 12, 0});
+  badge.VerticalAlignment(MUX::VerticalAlignment::Center);
+  MUXC::Grid status;
+  status.ColumnSpacing(6.0);
+  AddFtColumns(status, {FtPixel(8), FtStar()});
+  MUXC::Border mark;
+  add_name(mark, L"ConnectionMark");
+  mark.Height(8.0);
+  mark.CornerRadius(UniformRadius(4.0));
+  mark.VerticalAlignment(MUX::VerticalAlignment::Center);
+  place(status, mark);
+  auto connection = label(L"ConnectionText");
+  connection.FontWeight(kWeightSemiBold);
+  place(status, connection, 0, 1);
+  badge.Child(status);
+  place(drag, badge, 0, 2);
+
+  MUXC::Grid caption;
+  AddFtColumns(caption, {FtStar(), FtStar(), FtStar()});
+  auto add_caption = [&](int col, const wchar_t* name, const wchar_t* glyph) {
+    MUXC::Button button;
+    add_name(button, name);
+    button.Padding({});
+    button.CornerRadius(UniformRadius(0));
+    button.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+    button.VerticalAlignment(MUX::VerticalAlignment::Stretch);
+    auto icon = FtGlyph(glyph, 10.0);
+    if (col == 1) add_name(icon, L"MaximizeGlyph");
+    button.Content(icon);
+    place(caption, button, 0, col);
+  };
+  add_caption(0, L"MinimizeButton", L"\uE921");
+  add_caption(1, L"MaximizeButton", L"\uE922");
+  add_caption(2, L"CloseButton", L"\uE8BB");
+  place(drag, caption, 0, 3);
+
   MUXC::Grid body;
-  body.Name(L"BodyGrid");
-  body.Padding(MUX::Thickness{20, 12, 20, 16});
-  body.RowSpacing(14.0);
-  MUXC::Grid::SetRow(body, 1);
-  MUXC::RowDefinition br0, br1;
-  br0.Height(MUX::GridLength{1.0, MUX::GridUnitType::Star});
-  br1.Height(MUX::GridLength{196.0, MUX::GridUnitType::Pixel});
-  body.RowDefinitions().Append(br0);
-  body.RowDefinitions().Append(br1);
+  add_name(body, L"BodyGrid");
+  body.Padding({28, 0, 28, 24});
+  body.RowSpacing(12.0);
+  add_rows(body, {FtStar(), FtPixel(222)});
+  place(root, body, 1);
 
   MUXC::Grid panes;
-  panes.ColumnSpacing(20.0);
-  MUXC::RowDefinition pr0, pr1;
-  pr0.Height(MUX::GridLength{44.0, MUX::GridUnitType::Pixel});
-  pr1.Height(MUX::GridLength{1.0, MUX::GridUnitType::Star});
-  panes.RowDefinitions().Append(pr0);
-  panes.RowDefinitions().Append(pr1);
-  for (int i = 0; i < 2; ++i) {
-    MUXC::ColumnDefinition pc;
-    pc.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
-    panes.ColumnDefinitions().Append(pc);
-  }
+  panes.ColumnSpacing(12.0);
+  AddFtColumns(panes, {FtStar(), FtPixel(96), FtStar()});
+  place(body, panes);
+  MUXC::StackPanel sends;
+  sends.Spacing(10.0);
+  sends.VerticalAlignment(MUX::VerticalAlignment::Center);
+  place(panes, sends, 0, 1);
 
-  auto build_pane = [&](bool is_local) {
-    std::wstring pfx = is_local ? L"Local" : L"Remote";
-    int col = is_local ? 0 : 1;
+  auto build_pane = [&](bool local) {
+    const std::wstring prefix = local ? L"Local" : L"Remote";
+    MUXC::Grid content;
+    add_rows(content, {FtPixel(44), FtPixel(44), auto_size, FtPixel(32),
+                       FtStar(), FtPixel(35)});
+    auto pane_card = card(content);
+    add_name(pane_card, prefix + L"PaneCard");
+    place(panes, pane_card, 0, local ? 0 : 2);
 
-    // Header row.
-    MUXC::Grid hdr;
-    MUXC::Grid::SetRow(hdr, 0);
-    MUXC::Grid::SetColumn(hdr, col);
-    MUXC::ColumnDefinition hc0, hc1;
-    hc0.Width(is_local ? MUX::GridLength{1.0, MUX::GridUnitType::Star}
-                       : MUX::GridLengthHelper::Auto());
-    hc1.Width(is_local ? MUX::GridLengthHelper::Auto()
-                       : MUX::GridLength{1.0, MUX::GridUnitType::Star});
-    hdr.ColumnDefinitions().Append(hc0);
-    hdr.ColumnDefinitions().Append(hc1);
+    MUXC::Button send;
+    add_name(send, prefix + L"SendButton");
+    send.Width(88.0);
+    send.Height(34.0);
+    send.Padding({});
+    send.CornerRadius(UniformRadius(17.0));
+    send.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    send.IsEnabled(false);
+    MUXC::StackPanel send_content;
+    send_content.Orientation(MUXC::Orientation::Horizontal);
+    send_content.Spacing(5.0);
+    MUXC::TextBlock send_label;
+    add_name(send_label, prefix + L"SendLabel");
+    send_label.FontFamily(UiFont());
+    send_label.FontSize(13.0);
+    send_label.FontWeight(kWeightSemiBold);
+    auto arrow = FtGlyph(local ? L"\uE72A" : L"\uE72B", 12.0);
+    if (!local) send_content.Children().Append(arrow);
+    send_content.Children().Append(send_label);
+    if (local) send_content.Children().Append(arrow);
+    send.Content(send_content);
+    sends.Children().Append(send);
 
-    MUXC::StackPanel info;
-    info.Orientation(MUXC::Orientation::Horizontal);
-    info.Spacing(8.0);
-    info.VerticalAlignment(MUX::VerticalAlignment::Center);
-    if (!is_local) {
-      info.HorizontalAlignment(MUX::HorizontalAlignment::Right);
-    }
-    MUXC::Grid::SetColumn(info, is_local ? 0 : 1);
+    MUXC::Grid heading;
+    heading.Padding({16, 0, 16, 0});
+    heading.ColumnSpacing(8.0);
+    AddFtColumns(heading, {auto_size, FtStar()});
+    auto side = label(prefix + L"BadgeText", 12.0,
+                      local ? kFileMeta : kFtAccentOnFill);
+    side.FontWeight(kWeightSemiBold);
+    place(heading, pill(side, local ? kNeutralFill : kFtAccentSoft, 20.0));
+    auto name = label(prefix + L"NameText", 14.0);
+    name.FontWeight(kWeightSemiBold);
+    place(heading, name, 0, 1);
+    place(content, heading);
 
-    MUXC::TextBlock name_tb;
-    name_tb.Name(pfx + L"NameText");
-    name_tb.FontFamily(UiFont());
-    name_tb.FontSize(20.0);
-    name_tb.FontWeight(kWeightBold);
-    name_tb.Foreground(Brush(kColorTextPrimary));
+    MUXC::Grid toolbar;
+    toolbar.Padding({16, 0, 16, 0});
+    toolbar.ColumnSpacing(6.0);
+    toolbar.VerticalAlignment(MUX::VerticalAlignment::Top);
+    AddFtColumns(toolbar, {auto_size, FtStar()});
+    MUXC::StackPanel tools;
+    tools.Orientation(MUXC::Orientation::Horizontal);
+    tools.Spacing(6.0);
+    tools.Children().Append(tool(prefix + L"BackButton", L"\uE76B"));
+    tools.Children().Append(tool(prefix + L"UpButton", L"\uE74A"));
+    tools.Children().Append(tool(prefix + L"RefreshButton", L"\uE72C"));
+    tools.Children().Append(tool(prefix + L"HomeButton", L"\uE80F"));
+    place(toolbar, tools);
 
-    MUXC::Border badge;
-    badge.Background(Brush(is_local ? kLocalBadgeBg : kRemoteBadgeBg));
-    badge.CornerRadius(UniformRadius(3.0));
-    badge.Padding(MUX::Thickness{6, 2, 6, 2});
-    MUXC::TextBlock badge_tb;
-    badge_tb.Name(pfx + L"BadgeText");
-    badge_tb.FontFamily(UiFont());
-    badge_tb.FontSize(12.0);
-    badge_tb.Foreground(Brush(is_local ? kColorTextSecondary : kStatusDoneFg));
-    badge.Child(badge_tb);
+    MUXC::Border path_border;
+    path_border.Height(32.0);
+    path_border.Background(paint(kPageBg));
+    path_border.CornerRadius(UniformRadius(8.0));
+    MUXC::Grid path_grid;
+    AddFtColumns(path_grid, {FtPixel(32), FtStar(), FtPixel(32)});
+    auto folder = FtGlyph(L"\uE8B7", 14.0);
+    folder.Foreground(paint(kFileMeta));
+    folder.IsHitTestVisible(false);
+    place(path_grid, folder);
+    MUXC::TextBox path;
+    add_name(path, prefix + L"PathBox");
+    path.FontFamily(MUXMedia::FontFamily(L"Cascadia Mono, Consolas, Microsoft YaHei UI"));
+    path.FontSize(12.0);
+    path.Foreground(paint(kFileText));
+    path.Background(Brush(kColorTransparent));
+    path.BorderThickness({});
+    path.Padding({});
+    path.MinHeight(0.0);
+    path.MinWidth(0.0);
+    path.Height(32.0);
+    path.VerticalContentAlignment(MUX::VerticalAlignment::Center);
+    place(path_grid, path, 0, 1);
+    place(path_grid, tool(prefix + L"PathMenuButton", L"\uE70D"), 0, 2);
+    path_border.Child(path_grid);
+    place(toolbar, path_border, 0, 1);
+    place(content, toolbar, 1);
 
-    MUXC::TextBlock sel_tb;
-    sel_tb.Name(pfx + L"SelectedText");
-    sel_tb.FontFamily(UiFont());
-    sel_tb.FontSize(12.0);
-    sel_tb.Foreground(Brush(kColorTextMuted));
+    MUXC::Border error;
+    add_name(error, prefix + L"ErrorBanner");
+    error.Visibility(MUX::Visibility::Collapsed);
+    error.Background(paint(kFtErrorFill));
+    error.Padding({16, 4, 16, 4});
+    auto error_text = label(prefix + L"ErrorText", 12.0, kFtError);
+    error_text.TextWrapping(MUX::TextWrapping::Wrap);
+    error.Child(error_text);
+    place(content, error, 2);
 
-    if (is_local) {
-      info.Children().Append(name_tb);
-      info.Children().Append(badge);
-      info.Children().Append(sel_tb);
-    } else {
-      info.Children().Append(sel_tb);
-      info.Children().Append(badge);
-      info.Children().Append(name_tb);
-    }
-    hdr.Children().Append(info);
+    MUXC::Grid headers;
+    SetFileColumns(headers);
+    style_table_header(headers);
+    MUXC::CheckBox select_all;
+    add_name(select_all, prefix + L"SelectAllBox");
+    place(headers, select_all);
+    place(headers, label(prefix + L"HeaderName", 12.0, kTableHeaderFg), 0, 1);
+    place(headers, label(prefix + L"HeaderModified", 12.0, kTableHeaderFg), 0, 2);
+    place(headers, label(prefix + L"HeaderType", 12.0, kTableHeaderFg), 0, 3);
+    auto size = label(prefix + L"HeaderSize", 12.0, kTableHeaderFg);
+    size.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+    place(headers, size, 0, 4);
+    place(content, headers, 3);
 
-    MUXC::Button send_btn;
-    send_btn.Name(pfx + L"SendButton");
-    send_btn.Height(28.0);
-    send_btn.MinWidth(74.0);
-    send_btn.Padding(MUX::Thickness{12, 0, 12, 0});
-    send_btn.CornerRadius(UniformRadius(4.0));
-    send_btn.IsEnabled(false);
-    MUXC::StackPanel sp;
-    sp.Orientation(MUXC::Orientation::Horizontal);
-    sp.Spacing(5.0);
-    MUXC::TextBlock slbl;
-    slbl.Name(pfx + L"SendLabel");
-    slbl.FontFamily(UiFont());
-    slbl.FontSize(13.0);
-    MUXC::FontIcon sico;
-    sico.FontFamily(IconFont());
-    sico.Glyph(is_local ? L"\uE72A" : L"\uE72B");
-    sico.FontSize(11.0);
-    if (is_local) {
-      sp.Children().Append(slbl);
-      sp.Children().Append(sico);
-    } else {
-      sp.Children().Append(sico);
-      sp.Children().Append(slbl);
-    }
-    send_btn.Content(sp);
-    MUXC::Grid::SetColumn(send_btn, is_local ? 1 : 0);
-    hdr.Children().Append(send_btn);
-    panes.Children().Append(hdr);
-
-    // Card.
-    MUXC::Border card;
-    card.Name(pfx + L"PaneCard");
-    card.Background(Brush(kColorWhite));
-    card.BorderBrush(Brush(kPaneBorderNormal));
-    card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
-    card.CornerRadius(UniformRadius(4.0));
-    MUXC::Grid::SetRow(card, 1);
-    MUXC::Grid::SetColumn(card, col);
-
-    MUXC::Grid cg;
-    MUXC::RowDefinition cr0, cr1, cr2, cr3;
-    cr0.Height(MUX::GridLengthHelper::Auto());
-    cr1.Height(MUX::GridLengthHelper::Auto());
-    cr2.Height(MUX::GridLength{28.0, MUX::GridUnitType::Pixel});
-    cr3.Height(MUX::GridLength{1.0, MUX::GridUnitType::Star});
-    cg.RowDefinitions().Append(cr0);
-    cg.RowDefinitions().Append(cr1);
-    cg.RowDefinitions().Append(cr2);
-    cg.RowDefinitions().Append(cr3);
-
-    // Toolbar.
-    MUXC::Grid tb;
-    tb.Padding(MUX::Thickness{8, 6, 8, 6});
-    tb.ColumnSpacing(4.0);
-    MUXC::ColumnDefinition bc0, bc1, bc2;
-    bc0.Width(MUX::GridLengthHelper::Auto());
-    bc1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
-    bc2.Width(MUX::GridLengthHelper::Auto());
-    tb.ColumnDefinitions().Append(bc0);
-    tb.ColumnDefinitions().Append(bc1);
-    tb.ColumnDefinitions().Append(bc2);
-
-    auto make_icon_btn = [&](const std::wstring& n, const wchar_t* glyph,
-                             const std::wstring& gname = {}) {
-      MUXC::Button b;
-      b.Name(n);
-      b.Width(32.0);
-      b.Height(32.0);
-      b.Padding(MUX::Thickness{0, 0, 0, 0});
-      b.CornerRadius(UniformRadius(4.0));
-      MUXC::FontIcon fi;
-      if (!gname.empty()) fi.Name(gname);
-      fi.FontFamily(IconFont());
-      fi.Glyph(glyph);
-      fi.FontSize(14.0);
-      b.Content(fi);
-      return b;
-    };
-
-    MUXC::StackPanel left_btns;
-    left_btns.Orientation(MUXC::Orientation::Horizontal);
-    left_btns.Spacing(2.0);
-    left_btns.Children().Append(make_icon_btn(pfx + L"BackButton", L"\uE72B"));
-    left_btns.Children().Append(make_icon_btn(pfx + L"UpButton", L"\uE74A"));
-    left_btns.Children().Append(make_icon_btn(pfx + L"HomeButton", L"\uE80F"));
-    left_btns.Children().Append(
-        make_icon_btn(pfx + L"DrivesButton", L"\uE7F4"));
-    MUXC::Grid::SetColumn(left_btns, 0);
-    tb.Children().Append(left_btns);
-
-    MUXC::TextBox path_box;
-    path_box.Name(pfx + L"PathBox");
-    path_box.Height(32.0);
-    path_box.FontFamily(UiFont());
-    path_box.FontSize(13.0);
-    path_box.BorderBrush(Brush(kPathBorder));
-    path_box.CornerRadius(UniformRadius(4.0));
-    MUXC::Grid::SetColumn(path_box, 1);
-    tb.Children().Append(path_box);
-
-    MUXC::StackPanel right_btns;
-    right_btns.Orientation(MUXC::Orientation::Horizontal);
-    right_btns.Spacing(2.0);
-    right_btns.Children().Append(
-        make_icon_btn(pfx + L"RefreshButton", L"\uE72C"));
-    right_btns.Children().Append(
-        make_icon_btn(pfx + L"HiddenButton", L"\uE7B3", pfx + L"HiddenGlyph"));
-    MUXC::Grid::SetColumn(right_btns, 2);
-    tb.Children().Append(right_btns);
-    MUXC::Grid::SetRow(tb, 0);
-    cg.Children().Append(tb);
-
-    // Error banner.
-    MUXC::Border err_b;
-    err_b.Name(pfx + L"ErrorBanner");
-    err_b.Visibility(MUX::Visibility::Collapsed);
-    err_b.Background(Brush(kColorDangerSoft));
-    err_b.Padding(MUX::Thickness{10, 4, 10, 5});
-    MUXC::TextBlock err_t;
-    err_t.Name(pfx + L"ErrorText");
-    err_t.FontFamily(UiFont());
-    err_t.FontSize(12.0);
-    err_t.Foreground(Brush(kColorErrorText));
-    err_b.Child(err_t);
-    MUXC::Grid::SetRow(err_b, 1);
-    cg.Children().Append(err_b);
-
-    // List header.
-    MUXC::Border lh;
-    lh.Background(Brush(kTableHeaderBg));
-    lh.BorderBrush(Brush(kPaneBorderNormal));
-    lh.BorderThickness(MUX::Thickness{0, 1, 0, 1});
-    MUXC::Grid lhg;
-    MUXC::ColumnDefinition lc0, lc1, lc2, lc3;
-    lc0.Width(MUX::GridLength{34.0, MUX::GridUnitType::Pixel});
-    lc1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
-    lc2.Width(MUX::GridLength{136.0, MUX::GridUnitType::Pixel});
-    lc3.Width(MUX::GridLength{84.0, MUX::GridUnitType::Pixel});
-    lhg.ColumnDefinitions().Append(lc0);
-    lhg.ColumnDefinitions().Append(lc1);
-    lhg.ColumnDefinitions().Append(lc2);
-    lhg.ColumnDefinitions().Append(lc3);
-
-    MUXC::CheckBox sa;
-    sa.Name(pfx + L"SelectAllBox");
-    sa.MinWidth(0.0);
-    sa.Padding(MUX::Thickness{0, 0, 0, 0});
-    sa.HorizontalAlignment(MUX::HorizontalAlignment::Center);
-    sa.VerticalAlignment(MUX::VerticalAlignment::Center);
-    MUXC::Grid::SetColumn(sa, 0);
-    lhg.Children().Append(sa);
-
-    auto make_hdr_lbl = [&](int c, const std::wstring& n) {
-      MUXC::TextBlock t;
-      t.Name(n);
-      t.FontFamily(UiFont());
-      t.FontSize(12.0);
-      t.Foreground(Brush(kTableHeaderFg));
-      t.Padding(MUX::Thickness{7, 0, 7, 0});
-      t.VerticalAlignment(MUX::VerticalAlignment::Center);
-      MUXC::Grid::SetColumn(t, c);
-      lhg.Children().Append(t);
-    };
-    make_hdr_lbl(1, pfx + L"HeaderName");
-    make_hdr_lbl(2, pfx + L"HeaderModified");
-    make_hdr_lbl(3, pfx + L"HeaderSize");
-    lh.Child(lhg);
-    MUXC::Grid::SetRow(lh, 2);
-    cg.Children().Append(lh);
-
-    // List body.
-    MUXC::Grid lb;
-    MUXC::ScrollViewer sv;
-    sv.Name(pfx + L"ListScroll");
-    MUXC::StackPanel rh;
-    rh.Name(pfx + L"RowsHost");
-    sv.Content(rh);
-    lb.Children().Append(sv);
-
-    MUXC::TextBlock emp;
-    emp.Name(pfx + L"EmptyText");
-    emp.FontFamily(UiFont());
-    emp.FontSize(13.0);
-    emp.Foreground(Brush(kColorTextMuted));
-    emp.HorizontalAlignment(MUX::HorizontalAlignment::Center);
-    emp.VerticalAlignment(MUX::VerticalAlignment::Center);
-    emp.Visibility(MUX::Visibility::Collapsed);
-    lb.Children().Append(emp);
-
+    MUXC::Grid list;
+    MUXC::ScrollViewer scroll;
+    add_name(scroll, prefix + L"ListScroll");
+    scroll.VerticalScrollBarVisibility(MUXC::ScrollBarVisibility::Auto);
+    scroll.HorizontalScrollBarVisibility(MUXC::ScrollBarVisibility::Disabled);
+    place(list, scroll);
+    auto empty = label(prefix + L"EmptyText", 13.0, kTableHeaderFg);
+    empty.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    empty.Visibility(MUX::Visibility::Collapsed);
+    place(list, empty);
     MUXC::ProgressRing ring;
-    ring.Name(pfx + L"LoadingRing");
+    add_name(ring, prefix + L"LoadingRing");
     ring.Width(24.0);
     ring.Height(24.0);
     ring.IsActive(false);
     ring.Visibility(MUX::Visibility::Collapsed);
     ring.HorizontalAlignment(MUX::HorizontalAlignment::Center);
     ring.VerticalAlignment(MUX::VerticalAlignment::Center);
-    lb.Children().Append(ring);
+    ring.Foreground(paint(kFtAccent));
+    place(list, ring);
+    place(content, list, 4);
 
-    MUXC::Grid::SetRow(lb, 3);
-    cg.Children().Append(lb);
-    card.Child(cg);
-    panes.Children().Append(card);
+    MUXC::Grid footer;
+    footer.Padding({16, 0, 16, 0});
+    footer.ColumnSpacing(8.0);
+    footer.BorderBrush(paint(kRowDivider));
+    footer.BorderThickness({0, 1, 0, 0});
+    AddFtColumns(footer, {FtStar(), auto_size});
+    place(footer, label(prefix + L"SelectedText", 12.0, kTableHeaderFg));
+    place(footer, label(prefix + L"TotalText", 12.0, kTableHeaderFg), 0, 1);
+    place(content, footer, 5);
   };
   build_pane(true);
   build_pane(false);
-  MUXC::Grid::SetRow(panes, 0);
-  body.Children().Append(panes);
+  auto hint = label(L"SendHintText", 11.0, kTableHeaderFg);
+  hint.Height(26.0);
+  hint.TextAlignment(MUX::TextAlignment::Center);
+  sends.Children().Append(hint);
 
-  // Queue card.
-  MUXC::Border qcard;
-  qcard.Name(L"QueueCard");
-  qcard.Background(Brush(kColorWhite));
-  qcard.BorderBrush(Brush(kPaneBorderNormal));
-  qcard.BorderThickness(MUX::Thickness{1, 1, 1, 1});
-  qcard.CornerRadius(UniformRadius(4.0));
-  MUXC::Grid::SetRow(qcard, 1);
+  MUXC::Grid queue;
+  add_rows(queue, {FtPixel(46), FtPixel(30), FtStar()});
+  auto queue_card = card(queue);
+  add_name(queue_card, L"QueueCard");
+  place(body, queue_card, 1);
 
-  MUXC::Grid qg;
-  MUXC::RowDefinition qr0, qr1, qr2;
-  qr0.Height(MUX::GridLength{40.0, MUX::GridUnitType::Pixel});
-  qr1.Height(MUX::GridLength{28.0, MUX::GridUnitType::Pixel});
-  qr2.Height(MUX::GridLength{1.0, MUX::GridUnitType::Star});
-  qg.RowDefinitions().Append(qr0);
-  qg.RowDefinitions().Append(qr1);
-  qg.RowDefinitions().Append(qr2);
+  MUXC::Grid queue_title;
+  queue_title.Padding({16, 0, 16, 0});
+  queue_title.ColumnSpacing(8.0);
+  AddFtColumns(queue_title, {FtStar(), auto_size});
+  MUXC::StackPanel queue_info;
+  queue_info.Orientation(MUXC::Orientation::Horizontal);
+  queue_info.Spacing(8.0);
+  queue_info.VerticalAlignment(MUX::VerticalAlignment::Center);
+  auto queue_label = label(L"QueueTitleText", 15.0);
+  queue_label.FontWeight(kWeightBold);
+  queue_info.Children().Append(queue_label);
+  auto count = label(L"QueueCountText", 12.0, kFtAccentOnFill);
+  count.FontWeight(kWeightSemiBold);
+  queue_info.Children().Append(pill(count, kFtAccentSoft, 22.0));
+  place(queue_title, queue_info);
 
-  MUXC::Grid qhdr;
-  qhdr.Padding(MUX::Thickness{14, 0, 14, 0});
-  MUXC::ColumnDefinition qhc0, qhc1, qhc2;
-  qhc0.Width(MUX::GridLengthHelper::Auto());
-  qhc1.Width(MUX::GridLength{1.0, MUX::GridUnitType::Star});
-  qhc2.Width(MUX::GridLengthHelper::Auto());
-  qhdr.ColumnDefinitions().Append(qhc0);
-  qhdr.ColumnDefinitions().Append(qhc1);
-  qhdr.ColumnDefinitions().Append(qhc2);
-
-  MUXC::TextBlock qtitle;
-  qtitle.Name(L"QueueTitleText");
-  qtitle.FontFamily(UiFont());
-  qtitle.FontSize(14.0);
-  qtitle.FontWeight(kWeightSemiBold);
-  qtitle.Foreground(Brush(kColorTextPrimary));
-  qtitle.VerticalAlignment(MUX::VerticalAlignment::Center);
-  MUXC::Grid::SetColumn(qtitle, 0);
-  qhdr.Children().Append(qtitle);
-
-  MUXC::StackPanel qbtns;
-  qbtns.Orientation(MUXC::Orientation::Horizontal);
-  qbtns.Spacing(4.0);
-  qbtns.VerticalAlignment(MUX::VerticalAlignment::Center);
-  auto add_qbtn = [&](const wchar_t* n) {
-    MUXC::Button b;
-    b.Name(n);
-    b.Height(26.0);
-    b.Padding(MUX::Thickness{8, 0, 8, 0});
-    b.FontFamily(UiFont());
-    b.FontSize(12.0);
-    b.IsEnabled(false);
-    qbtns.Children().Append(b);
-  };
-  add_qbtn(L"ResumeAllButton");
-  add_qbtn(L"CancelAllButton");
-  add_qbtn(L"ClearFinishedButton");
-  MUXC::Grid::SetColumn(qbtns, 2);
-  qhdr.Children().Append(qbtns);
-  MUXC::Grid::SetRow(qhdr, 0);
-  qg.Children().Append(qhdr);
-
-  MUXC::Border qth;
-  qth.Background(Brush(kTableHeaderBg));
-  qth.BorderBrush(Brush(kPaneBorderNormal));
-  qth.BorderThickness(MUX::Thickness{0, 1, 0, 1});
-  MUXC::Grid qthg;
-  static constexpr double kQW[6] = {4.0, 4.0, 2.0, 4.0, 4.0, 2.0};
-  static constexpr const wchar_t* kQH[6] = {
-      L"QueueHeaderName",   L"QueueHeaderStatus",
-      L"QueueHeaderSize",   L"QueueHeaderSource",
-      L"QueueHeaderDestination", L"QueueHeaderAction"};
-  for (int i = 0; i < 6; ++i) {
-    MUXC::ColumnDefinition c;
-    c.Width(MUX::GridLength{kQW[i], MUX::GridUnitType::Star});
-    qthg.ColumnDefinitions().Append(c);
-    MUXC::TextBlock t;
-    t.Name(kQH[i]);
-    t.FontFamily(UiFont());
-    t.FontSize(12.0);
-    t.Foreground(Brush(kTableHeaderFg));
-    t.Padding(MUX::Thickness{8, 0, 8, 0});
-    t.VerticalAlignment(MUX::VerticalAlignment::Center);
-    MUXC::Grid::SetColumn(t, i);
-    qthg.Children().Append(t);
+  MUXC::StackPanel queue_actions;
+  queue_actions.Orientation(MUXC::Orientation::Horizontal);
+  queue_actions.Spacing(8.0);
+  queue_actions.VerticalAlignment(MUX::VerticalAlignment::Center);
+  for (auto name : {L"ResumeAllButton", L"CancelAllButton", L"ClearFinishedButton"}) {
+    MUXC::Button button;
+    add_name(button, name);
+    button.Height(24.0);
+    button.CornerRadius(UniformRadius(8.0));
+    button.Padding({10, 0, 10, 0});
+    button.FontFamily(UiFont());
+    button.FontSize(12.0);
+    queue_actions.Children().Append(button);
   }
-  qth.Child(qthg);
-  MUXC::Grid::SetRow(qth, 1);
-  qg.Children().Append(qth);
+  place(queue_title, queue_actions, 0, 1);
+  place(queue, queue_title);
 
-  MUXC::Grid qbody;
-  MUXC::ScrollViewer qsv;
-  qsv.Name(L"QueueScroll");
-  MUXC::StackPanel qrh;
-  qrh.Name(L"QueueRowsHost");
-  qsv.Content(qrh);
-  qbody.Children().Append(qsv);
-  MUXC::TextBlock qemp;
-  qemp.Name(L"QueueEmptyText");
-  qemp.FontFamily(UiFont());
-  qemp.FontSize(12.0);
-  qemp.Foreground(Brush(kColorTextMuted));
-  qemp.HorizontalAlignment(MUX::HorizontalAlignment::Center);
-  qemp.VerticalAlignment(MUX::VerticalAlignment::Center);
-  qbody.Children().Append(qemp);
-  MUXC::Grid::SetRow(qbody, 2);
-  qg.Children().Append(qbody);
+  MUXC::Grid queue_headers;
+  SetQueueColumns(queue_headers);
+  style_table_header(queue_headers);
+  const wchar_t* header_names[] = {
+      L"QueueHeaderName", L"QueueHeaderStatus", L"QueueHeaderSize",
+      L"QueueHeaderSource", L"QueueHeaderDestination", L"QueueHeaderAction"};
+  for (int col = 0; col < static_cast<int>(std::size(header_names)); ++col) {
+    auto text = label(header_names[col], 12.0, kTableHeaderFg);
+    if (col == 5) text.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+    place(queue_headers, text, 0, col);
+  }
+  place(queue, queue_headers, 1);
 
-  qcard.Child(qg);
-  body.Children().Append(qcard);
-  root.Children().Append(body);
+  MUXC::Grid queue_body;
+  MUXC::ScrollViewer queue_scroll;
+  queue_scroll.VerticalScrollBarVisibility(MUXC::ScrollBarVisibility::Auto);
+  queue_scroll.HorizontalScrollBarVisibility(MUXC::ScrollBarVisibility::Disabled);
+  MUXC::StackPanel queue_rows;
+  add_name(queue_rows, L"QueueRowsHost");
+  queue_scroll.Content(queue_rows);
+  place(queue_body, queue_scroll);
+  auto empty_queue = label(L"QueueEmptyText", 12.0, kTableHeaderFg);
+  empty_queue.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+  place(queue_body, empty_queue);
+  place(queue, queue_body, 2);
   return root;
+}
+
+winrt::Windows::Foundation::IInspectable FindFtControl(
+    MUXC::Grid const& root, const FtNamedControls& fallback_names,
+    const std::wstring& name) {
+  if (fallback_names.empty()) return root.FindName(name);
+  const auto it = fallback_names.find(name);
+  return it == fallback_names.end() ? nullptr : it->second;
 }
 
 void BindPaneControls(FileTransferInstance& inst,
                       MUXC::Grid const& root,
+                      const FtNamedControls& fallback_names,
                       FtSide side) {
   auto& pane = inst.Pane(side);
   auto& ui = pane.ui;
   std::wstring pfx = (side == FtSide::Local) ? L"Local" : L"Remote";
 
   auto find = [&](const std::wstring& suffix) {
-    return root.FindName(pfx + suffix);
+    return FindFtControl(root, fallback_names, pfx + suffix);
   };
   ui.card = find(L"PaneCard").try_as<MUXC::Border>();
   ui.send_btn = find(L"SendButton").try_as<MUXC::Button>();
@@ -1887,19 +1736,19 @@ void BindPaneControls(FileTransferInstance& inst,
   ui.name_text = find(L"NameText").try_as<MUXC::TextBlock>();
   ui.badge_text = find(L"BadgeText").try_as<MUXC::TextBlock>();
   ui.selected_text = find(L"SelectedText").try_as<MUXC::TextBlock>();
+  ui.total_text = find(L"TotalText").try_as<MUXC::TextBlock>();
   ui.back_btn = find(L"BackButton").try_as<MUXC::Button>();
   ui.up_btn = find(L"UpButton").try_as<MUXC::Button>();
   ui.home_btn = find(L"HomeButton").try_as<MUXC::Button>();
-  ui.drives_btn = find(L"DrivesButton").try_as<MUXC::Button>();
+  ui.path_menu_btn = find(L"PathMenuButton").try_as<MUXC::Button>();
   ui.path_box = find(L"PathBox").try_as<MUXC::TextBox>();
   ui.refresh_btn = find(L"RefreshButton").try_as<MUXC::Button>();
-  ui.hidden_btn = find(L"HiddenButton").try_as<MUXC::Button>();
-  ui.hidden_glyph = find(L"HiddenGlyph").try_as<MUXC::FontIcon>();
   ui.error_banner = find(L"ErrorBanner").try_as<MUXC::Border>();
   ui.error_text = find(L"ErrorText").try_as<MUXC::TextBlock>();
   ui.select_all_box = find(L"SelectAllBox").try_as<MUXC::CheckBox>();
   ui.header_name = find(L"HeaderName").try_as<MUXC::TextBlock>();
   ui.header_modified = find(L"HeaderModified").try_as<MUXC::TextBlock>();
+  ui.header_type = find(L"HeaderType").try_as<MUXC::TextBlock>();
   ui.header_size = find(L"HeaderSize").try_as<MUXC::TextBlock>();
   ui.list_scroll = find(L"ListScroll").try_as<MUXC::ScrollViewer>();
   BindPaneRows(inst, side);
@@ -1923,7 +1772,7 @@ void BindPaneControls(FileTransferInstance& inst,
     ui.send_label.Text(Utf8ToWide(inst.Label("send", "\xE5\x8F\x91\xE9\x80\x81")));
   }
   if (ui.send_btn) {
-    StylePrimarySendButton(ui.send_btn, false);
+    StylePrimarySendButton(inst.palette, ui.send_btn, false);
     SetTooltipIfNonEmpty(ui.send_btn, inst.Label("send"));
     SetA11yName(ui.send_btn, inst.Label("send"));
   }
@@ -1933,6 +1782,10 @@ void BindPaneControls(FileTransferInstance& inst,
   if (ui.header_modified) {
     ui.header_modified.Text(Utf8ToWide(inst.Label("modified")));
   }
+  if (ui.header_type) {
+    ui.header_type.Text(Utf8ToWide(
+        inst.Label("type", LocalizedFt(inst, "Type", "类型", "類型"))));
+  }
   if (ui.header_size) {
     ui.header_size.Text(Utf8ToWide(inst.Label("size")));
   }
@@ -1941,27 +1794,23 @@ void BindPaneControls(FileTransferInstance& inst,
         Utf8ToWide(inst.Label("empty", "\xE6\x9A\x82\xE6\x97\xA0\xE6\x96\x87\xE4\xBB\xB6")));
   }
 
-  StyleToolIconButton(ui.back_btn);
-  StyleToolIconButton(ui.up_btn);
-  StyleToolIconButton(ui.home_btn);
-  StyleToolIconButton(ui.drives_btn);
-  StyleToolIconButton(ui.refresh_btn);
-  StyleToolIconButton(ui.hidden_btn);
+  StyleToolIconButton(inst.palette, ui.back_btn);
+  StyleToolIconButton(inst.palette, ui.up_btn);
+  StyleToolIconButton(inst.palette, ui.home_btn);
+  StyleToolIconButton(inst.palette, ui.refresh_btn);
+  StyleToolIconButton(inst.palette, ui.path_menu_btn, true);
 
   SetTooltipIfNonEmpty(ui.back_btn, inst.Label("back"));
   SetTooltipIfNonEmpty(ui.up_btn, inst.Label("up"));
   SetTooltipIfNonEmpty(ui.home_btn, inst.Label("home"));
-  SetTooltipIfNonEmpty(ui.drives_btn, inst.Label("drives", "This PC"));
   SetTooltipIfNonEmpty(ui.refresh_btn, inst.Label("refresh"));
-  SetTooltipIfNonEmpty(ui.hidden_btn, inst.Label("hidden"));
   SetA11yName(ui.back_btn, inst.Label("back"));
   SetA11yName(ui.up_btn, inst.Label("up"));
   SetA11yName(ui.home_btn, inst.Label("home"));
-  SetA11yName(ui.drives_btn, inst.Label("drives", "This PC"));
   SetA11yName(ui.refresh_btn, inst.Label("refresh"));
-  SetA11yName(ui.hidden_btn, inst.Label("hidden"));
-  if (ui.select_all_box && inst.labels.count("selectAll")) {
-    const auto label = inst.Label("selectAll");
+  if (ui.select_all_box) {
+    StyleFileCheckBox(inst.palette, ui.select_all_box);
+    const auto label = inst.Label("selectAll", "Select all");
     SetTooltipIfNonEmpty(ui.select_all_box, label);
     SetA11yName(ui.select_all_box, label);
   }
@@ -2015,14 +1864,40 @@ void BindPaneControls(FileTransferInstance& inst,
           }
         });
   }
-  if (ui.drives_btn) {
-    ui.drives_click = ui.drives_btn.Click(
+  if (ui.path_menu_btn) {
+    const auto label = inst.Label("pathMenu", LocalizedFt(
+        inst, "Folder options", "目录选项", "目錄選項"));
+    SetTooltipIfNonEmpty(ui.path_menu_btn, label);
+    SetA11yName(ui.path_menu_btn, label);
+    MUXC::MenuFlyout menu;
+    ui.drives_item = MUXC::MenuFlyoutItem();
+    ui.drives_item.Text(Utf8ToWide(inst.Label("drives", "This PC")));
+    ui.hidden_item = MUXC::ToggleMenuFlyoutItem();
+    ui.hidden_item.Text(Utf8ToWide(inst.Label("hidden", "Show hidden files")));
+    menu.Items().Append(ui.drives_item);
+    menu.Items().Append(ui.hidden_item);
+    ui.path_menu_btn.Flyout(menu);
+    ui.drives_click = ui.drives_item.Click(
         winrt::auto_revoke,
         [owner, side](winrt::Windows::Foundation::IInspectable const&,
                       MUX::RoutedEventArgs const&) {
           auto it = g_transfers.find(owner);
           if (it != g_transfers.end() && it->second) {
             BrowsePane(*it->second, side, "/", "path");
+          }
+        });
+    ui.hidden_click = ui.hidden_item.Click(
+        winrt::auto_revoke,
+        [owner, side](winrt::Windows::Foundation::IInspectable const&,
+                      MUX::RoutedEventArgs const&) {
+          auto it = g_transfers.find(owner);
+          if (it != g_transfers.end() && it->second) {
+            auto& st = *it->second;
+            auto& p = st.Pane(side);
+            if (!p.path.empty()) {
+              bool next = !(p.has_pending ? p.pending.hidden : p.hidden);
+              BrowsePane(st, side, p.path, "path", &next);
+            }
           }
         });
   }
@@ -2037,22 +1912,6 @@ void BindPaneControls(FileTransferInstance& inst,
             auto& p = st.Pane(side);
             if (!p.path.empty()) {
               BrowsePane(st, side, p.path, "path");
-            }
-          }
-        });
-  }
-  if (ui.hidden_btn) {
-    ui.hidden_click = ui.hidden_btn.Click(
-        winrt::auto_revoke,
-        [owner, side](winrt::Windows::Foundation::IInspectable const&,
-                      MUX::RoutedEventArgs const&) {
-          auto it = g_transfers.find(owner);
-          if (it != g_transfers.end() && it->second) {
-            auto& st = *it->second;
-            auto& p = st.Pane(side);
-            if (!p.path.empty()) {
-              bool next = !(p.has_pending ? p.pending.hidden : p.hidden);
-              BrowsePane(st, side, p.path, "path", &next);
             }
           }
         });
@@ -2128,58 +1987,70 @@ void BindPaneControls(FileTransferInstance& inst,
   }
 }
 
-void BindControls(FileTransferInstance& inst, MUXC::Grid const& root) {
+void BindControls(FileTransferInstance& inst,
+                  MUXC::Grid const& root,
+                  const FtNamedControls& fallback_names) {
+  auto find = [&](const std::wstring& name) {
+    return FindFtControl(root, fallback_names, name);
+  };
   inst.root_grid = root;
-  inst.title_bar_grid = root.FindName(L"TitleBarGrid").try_as<MUXC::Grid>();
-  inst.title_drag_area = root.FindName(L"TitleDragArea").try_as<MUXC::Grid>();
-  inst.brand_icon_host =
-      root.FindName(L"BrandIconHost").try_as<MUXC::Border>();
-  inst.title_text = root.FindName(L"TitleText").try_as<MUXC::TextBlock>();
+  inst.title_bar_grid = find(L"TitleBarGrid").try_as<MUXC::Grid>();
+  inst.title_drag_area = find(L"TitleDragArea").try_as<MUXC::Grid>();
+  inst.title_back_btn = find(L"TitleBackButton").try_as<MUXC::Button>();
+  inst.title_text = find(L"TitleText").try_as<MUXC::TextBlock>();
   inst.connection_badge =
-      root.FindName(L"ConnectionBadge").try_as<MUXC::Border>();
+      find(L"ConnectionBadge").try_as<MUXC::Border>();
+  inst.connection_mark = find(L"ConnectionMark").try_as<MUXC::Border>();
   inst.connection_text =
-      root.FindName(L"ConnectionText").try_as<MUXC::TextBlock>();
-  inst.min_btn = root.FindName(L"MinimizeButton").try_as<MUXC::Button>();
-  inst.max_btn = root.FindName(L"MaximizeButton").try_as<MUXC::Button>();
-  inst.max_glyph = root.FindName(L"MaximizeGlyph").try_as<MUXC::FontIcon>();
-  inst.close_btn = root.FindName(L"CloseButton").try_as<MUXC::Button>();
-  inst.body_grid = root.FindName(L"BodyGrid").try_as<MUXC::Grid>();
+      find(L"ConnectionText").try_as<MUXC::TextBlock>();
+  inst.min_btn = find(L"MinimizeButton").try_as<MUXC::Button>();
+  inst.max_btn = find(L"MaximizeButton").try_as<MUXC::Button>();
+  inst.max_glyph = find(L"MaximizeGlyph").try_as<MUXC::FontIcon>();
+  inst.close_btn = find(L"CloseButton").try_as<MUXC::Button>();
+  inst.body_grid = find(L"BodyGrid").try_as<MUXC::Grid>();
 
   inst.queue_title_text =
-      root.FindName(L"QueueTitleText").try_as<MUXC::TextBlock>();
+      find(L"QueueTitleText").try_as<MUXC::TextBlock>();
+  inst.queue_count_text =
+      find(L"QueueCountText").try_as<MUXC::TextBlock>();
   inst.resume_all_btn =
-      root.FindName(L"ResumeAllButton").try_as<MUXC::Button>();
+      find(L"ResumeAllButton").try_as<MUXC::Button>();
   inst.cancel_all_btn =
-      root.FindName(L"CancelAllButton").try_as<MUXC::Button>();
+      find(L"CancelAllButton").try_as<MUXC::Button>();
   inst.clear_finished_btn =
-      root.FindName(L"ClearFinishedButton").try_as<MUXC::Button>();
+      find(L"ClearFinishedButton").try_as<MUXC::Button>();
   inst.queue_header_name =
-      root.FindName(L"QueueHeaderName").try_as<MUXC::TextBlock>();
+      find(L"QueueHeaderName").try_as<MUXC::TextBlock>();
   inst.queue_header_status =
-      root.FindName(L"QueueHeaderStatus").try_as<MUXC::TextBlock>();
+      find(L"QueueHeaderStatus").try_as<MUXC::TextBlock>();
   inst.queue_header_size =
-      root.FindName(L"QueueHeaderSize").try_as<MUXC::TextBlock>();
+      find(L"QueueHeaderSize").try_as<MUXC::TextBlock>();
   inst.queue_header_source =
-      root.FindName(L"QueueHeaderSource").try_as<MUXC::TextBlock>();
+      find(L"QueueHeaderSource").try_as<MUXC::TextBlock>();
   inst.queue_header_dest =
-      root.FindName(L"QueueHeaderDestination").try_as<MUXC::TextBlock>();
+      find(L"QueueHeaderDestination").try_as<MUXC::TextBlock>();
   inst.queue_header_action =
-      root.FindName(L"QueueHeaderAction").try_as<MUXC::TextBlock>();
+      find(L"QueueHeaderAction").try_as<MUXC::TextBlock>();
   inst.queue_rows_host =
-      root.FindName(L"QueueRowsHost").try_as<MUXC::StackPanel>();
+      find(L"QueueRowsHost").try_as<MUXC::StackPanel>();
   inst.queue_empty_text =
-      root.FindName(L"QueueEmptyText").try_as<MUXC::TextBlock>();
+      find(L"QueueEmptyText").try_as<MUXC::TextBlock>();
 
-  ApplyBrandIcon(inst);
-  if (inst.title_text) {
-    inst.title_text.Text(Utf8ToWide(
-        inst.title.empty()
-            ? inst.Label("fileTransfer", "\xE6\x96\x87\xE4\xBB\xB6\xE4\xBC\xA0\xE8\xBE\x93")
-            : inst.title));
+  UpdateTitleText(inst);
+  if (auto hint = find(L"SendHintText").try_as<MUXC::TextBlock>()) {
+    hint.Text(Utf8ToWide(LocalizedFt(inst, "Select files\nto send",
+                                       "选中文件后\n点发送", "選取檔案後\n點傳送")));
   }
-  StyleCaptionButtonFt(inst.min_btn, false);
-  StyleCaptionButtonFt(inst.max_btn, false);
-  StyleCaptionButtonFt(inst.close_btn, true);
+  if (inst.title_back_btn) {
+    auto back = inst.Label("back", "Back");
+    StyleToolIconButton(inst.palette, inst.title_back_btn);
+    inst.title_back_btn.Background(inst.palette(kNeutralFill));
+    SetTooltipIfNonEmpty(inst.title_back_btn, back);
+    SetA11yName(inst.title_back_btn, back);
+  }
+  StyleCaptionButtonFt(inst.palette, inst.min_btn, false);
+  StyleCaptionButtonFt(inst.palette, inst.max_btn, false);
+  StyleCaptionButtonFt(inst.palette, inst.close_btn, true);
   SetTooltipIfNonEmpty(inst.min_btn, inst.Label("minimize", "Minimize"));
   SetTooltipIfNonEmpty(inst.max_btn, inst.Label("maximize", "Maximize"));
   SetTooltipIfNonEmpty(inst.close_btn, inst.Label("close", "Close"));
@@ -2194,17 +2065,17 @@ void BindControls(FileTransferInstance& inst, MUXC::Grid const& root) {
   if (inst.resume_all_btn) {
     inst.resume_all_btn.Content(winrt::box_value(
         Utf8ToWide(inst.Label("resumeAll", "\xE5\x85\xA8\xE9\x83\xA8\xE5\xBC\x80\xE5\xA7\x8B"))));
-    StyleQueueHeaderButton(inst.resume_all_btn);
+    StyleQueueHeaderButton(inst.palette, inst.resume_all_btn);
   }
   if (inst.cancel_all_btn) {
     inst.cancel_all_btn.Content(winrt::box_value(
         Utf8ToWide(inst.Label("cancelAll", "\xE5\x85\xA8\xE9\x83\xA8\xE5\x8F\x96\xE6\xB6\x88"))));
-    StyleQueueHeaderButton(inst.cancel_all_btn);
+    StyleQueueHeaderButton(inst.palette, inst.cancel_all_btn);
   }
   if (inst.clear_finished_btn) {
     inst.clear_finished_btn.Content(winrt::box_value(Utf8ToWide(
         inst.Label("clearFinished", "\xE6\xB8\x85\xE9\x99\xA4\xE5\xAE\x8C\xE7\xBB\x93\xE4\xBB\xBB\xE5\x8A\xA1"))));
-    StyleQueueHeaderButton(inst.clear_finished_btn);
+    StyleQueueHeaderButton(inst.palette, inst.clear_finished_btn);
   }
   if (inst.queue_header_name) {
     inst.queue_header_name.Text(Utf8ToWide(inst.Label("name")));
@@ -2292,15 +2163,17 @@ void BindControls(FileTransferInstance& inst, MUXC::Grid const& root) {
           }
         });
   }
+  auto close_owner = [owner](winrt::Windows::Foundation::IInspectable const&,
+                             MUX::RoutedEventArgs const&) {
+    if (IsWindow(owner)) PostMessageW(owner, WM_CLOSE, 0, 0);
+  };
+  if (inst.title_back_btn) {
+    inst.title_back_revoker = inst.title_back_btn.Click(winrt::auto_revoke,
+                                                       close_owner);
+  }
   if (inst.close_btn) {
-    inst.close_click_revoker = inst.close_btn.Click(
-        winrt::auto_revoke,
-        [owner](winrt::Windows::Foundation::IInspectable const&,
-                MUX::RoutedEventArgs const&) {
-          if (IsWindow(owner)) {
-            PostMessageW(owner, WM_CLOSE, 0, 0);
-          }
-        });
+    inst.close_click_revoker = inst.close_btn.Click(winrt::auto_revoke,
+                                                   close_owner);
   }
   if (inst.resume_all_btn) {
     inst.resume_all_revoker = inst.resume_all_btn.Click(
@@ -2353,8 +2226,8 @@ void BindControls(FileTransferInstance& inst, MUXC::Grid const& root) {
         });
   }
 
-  BindPaneControls(inst, root, FtSide::Local);
-  BindPaneControls(inst, root, FtSide::Remote);
+  BindPaneControls(inst, root, fallback_names, FtSide::Local);
+  BindPaneControls(inst, root, fallback_names, FtSide::Remote);
 }
 
 }  // namespace
@@ -2395,7 +2268,6 @@ bool AttachFileTransfer(HWND owner_hwnd,
       }
     }
   }
-  inst->connection = inst->Label("connecting", "Connecting...");
   inst->panes[0].is_windows = true;
 
   MUXH::DesktopWindowXamlSource source{nullptr};
@@ -2411,12 +2283,16 @@ bool AttachFileTransfer(HWND owner_hwnd,
       } catch (const winrt::hresult_error& e) {
         LogHresult("FileTransferWindow.xaml parse failed; using fallback",
                    e.code());
+      } catch (...) {
+        LogDebug("FileTransferWindow.xaml load failed; using fallback.");
       }
     }
+    FtNamedControls fallback_names;
     if (!root) {
-      root = BuildFallbackFileTransferTree();
+      root = BuildFallbackFileTransferTree(fallback_names, inst->palette);
     }
 
+    inst->palette.Bind(root);
     source.Content(root);
     auto bridge = source.SiteBridge();
     HWND island_hwnd =
@@ -2429,15 +2305,16 @@ bool AttachFileTransfer(HWND owner_hwnd,
 
     inst->source = source;
     inst->island_hwnd = island_hwnd;
-    BindControls(*inst, root);
-    if (!inst->body_grid || !inst->min_btn || !inst->max_btn ||
-        !inst->close_btn || !inst->queue_rows_host ||
+    BindControls(*inst, root, fallback_names);
+    if (!inst->body_grid || !inst->title_back_btn || !inst->min_btn ||
+        !inst->max_btn || !inst->close_btn || !inst->queue_rows_host ||
         !inst->panes[0].ui.rows_host || !inst->panes[1].ui.rows_host) {
       source.Close();
       return false;
     }
     ApplyTitleBarColors(*inst);
     RefreshAllChrome(*inst);
+    RebuildJobsUi(*inst);
 
     if (!inst->title.empty()) {
       SetWindowTextW(owner_hwnd, Utf8ToWide(inst->title).c_str());
@@ -2506,6 +2383,15 @@ bool LayoutFileTransfer(HWND owner_hwnd,
     return false;
   }
   try {
+    // The host sets the available strip height while a Flutter dialog is open.
+    const double title_height = title_only
+        ? std::clamp(h * 96.0 / QueryHwndDpiFt(owner_hwnd), 0.0,
+                     kTitleBarLogicalHeight)
+        : kTitleBarLogicalHeight;
+    auto title_row = inst.root_grid.RowDefinitions().GetAt(0);
+    if (title_row.Height().Value != title_height) {
+      title_row.Height(FtPixel(title_height));
+    }
     auto bridge = inst.source.SiteBridge();
     if (!bridge) return false;
     if (w > 0 && h > 0) {
@@ -2550,8 +2436,10 @@ void OnFileTransferReady(HWND owner_hwnd, const MdJsonValue& args) {
     if (inst.panes[1].ui.name_text) {
       inst.panes[1].ui.name_text.Text(Utf8ToWide(rname));
     }
+    UpdateTitleText(inst);
   }
-  inst.connection.clear();
+  inst.connection = FtConnection::Connected;
+  inst.job_action_error.clear();
   inst.allowed = args.GetBool("allowed", false);
   RefreshAllChrome(inst);
 
@@ -2568,8 +2456,9 @@ void OnFileTransferState(HWND owner_hwnd, const MdJsonValue& args) {
   bool was_allowed = inst.allowed;
   bool connected = args.GetBool("connected", false);
   inst.allowed = args.GetBool("allowed", false);
-  inst.connection =
-      connected ? std::string() : inst.Label("disconnected", "Disconnected");
+  inst.connection = connected ? FtConnection::Connected
+                              : FtConnection::Disconnected;
+  inst.job_action_error.clear();
 
   if (!inst.allowed) {
     auto& remote = inst.Pane(FtSide::Remote);
@@ -2674,8 +2563,7 @@ void OnFileTransferDirResult(HWND owner_hwnd, const MdJsonValue& args) {
       if (r.name.empty()) continue;
       r.wide_name = Utf8ToWide(r.name);
       r.entry_type = static_cast<int>(ev.GetInt("entry_type", 4));
-      int64_t sz = ev.GetInt("size", 0);
-      r.size = sz > 0 ? static_cast<uint64_t>(sz) : 0;
+      r.size = ev.GetInt("size", -1);
       int64_t mt = ev.GetInt("modified_time", 0);
       r.modified = mt > 0 ? static_cast<uint64_t>(mt) : 0;
       valid_names.insert(r.name);
@@ -2753,7 +2641,7 @@ void OnFileTransferActionError(HWND owner_hwnd, const MdJsonValue& args) {
   auto& inst = *transfer;
   std::string msg = args.GetString("message");
   if (!msg.empty()) LogDebug(msg.c_str());
-  inst.connection = inst.Label(
+  inst.job_action_error = inst.Label(
       "jobActionError", msg.empty() ? inst.Label("error", "Error") : msg);
   UpdateConnectionUi(inst);
 }
@@ -2853,13 +2741,8 @@ void OnFileTransferNcState(HWND owner_hwnd, bool max_hover, bool max_pressed) {
   ApplyTitleBarColors(*it->second);
 }
 
-void OnFileTransferBrandIconUpdated() {
-  for (auto& kv : g_transfers) {
-    if (kv.second) {
-      ApplyBrandIcon(*kv.second);
-    }
-  }
-}
+// Kept for the shared brand-icon refresh callback.
+void OnFileTransferBrandIconUpdated() {}
 
 void DetachFileTransfer(HWND owner_hwnd) {
   auto it = g_transfers.find(owner_hwnd);
@@ -2879,6 +2762,7 @@ void DetachFileTransfer(HWND owner_hwnd) {
   DismissActiveConflict(*inst);
 
   inst->drag_pressed_revoker.revoke();
+  inst->title_back_revoker.revoke();
   inst->min_click_revoker.revoke();
   inst->max_click_revoker.revoke();
   inst->close_click_revoker.revoke();

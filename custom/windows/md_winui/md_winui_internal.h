@@ -238,6 +238,7 @@ void UpdateFormSheet(const MdJsonValue& state);
 bool CloseFormSheet(const MdJsonValue& args);
 bool ShowNativeAlert(HWND owner_hwnd, const MdJsonValue& args);
 void DismissNativeAlerts(HWND owner_hwnd, const MdJsonValue& args);
+void DismissInactiveSessionCards(HWND owner_hwnd, std::string_view selected);
 bool ShowNativePopUpMenu(HWND owner_hwnd, const MdJsonValue& args);
 bool ShowNativeToast(HWND owner_hwnd, const MdJsonValue& args);
 bool IsMainModalDialogOpen();
@@ -256,10 +257,12 @@ bool AttachRemoteChrome(HWND owner_hwnd,
                         HWND* out_chrome_hwnd);
 bool EnableRemoteChromePanels(HWND owner_hwnd);
 bool IsRemoteChromePanelsEnabled(HWND owner_hwnd);
+bool IsRemoteSessionSelected(HWND owner_hwnd, std::string_view session_id);
 bool GetRemotePanelAnchor(HWND owner_hwnd,
                           std::string_view session_id,
                           MUX::FrameworkElement* out_anchor,
-                          bool* out_align_right);
+                          bool* out_align_right,
+                          RECT* out_bounds);
 bool CanShowRemoteFormSheet(HWND owner_hwnd, std::string_view session_id);
 bool LayoutRemoteChrome(HWND owner_hwnd,
                         int x,
@@ -270,6 +273,7 @@ bool LayoutRemoteChrome(HWND owner_hwnd,
 void UpdateRemoteChromeSnapshot(HWND owner_hwnd, const MdJsonValue& args);
 bool ShowRemoteChromeMenu(HWND owner_hwnd, const MdJsonValue& args);
 void OnRemoteChromeActionDone(HWND owner_hwnd, int64_t seq);
+void SetFullscreenQualityOpen(HWND owner_hwnd, bool open);
 void RestoreRemoteChromeCanvas(HWND owner_hwnd);
 void OnRemoteChromeWindowActivate(HWND owner_hwnd,
                                   bool active,
@@ -332,5 +336,14 @@ bool HasAnyFileTransfer();
 size_t GetFileTransferCount();
 bool IsFileTransferFlutterViewHwnd(HWND hwnd);
 void ShutdownFileTransfers();
+
+bool AttachTerminal(HWND owner, HWND view, const MdJsonValue& snapshot);
+bool UpdateTerminal(HWND owner, const MdJsonValue& snapshot);
+void DetachTerminal(HWND owner, bool restore_view);
+bool HasAnyTerminal();
+bool IsTerminalFlutterViewHwnd(HWND hwnd);
+void ShutdownTerminals();
+void EmitTerminalAction(HWND owner, std::string_view tab_key,
+                        std::string_view action, std::string_view command);
 
 }  // namespace md_winui_internal

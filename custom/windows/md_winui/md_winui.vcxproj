@@ -124,6 +124,7 @@
     <ClCompile Include="md_remote_chrome.cpp" />
     <ClCompile Include="md_remote_panels.cpp" />
     <ClCompile Include="md_settings.cpp" />
+    <ClCompile Include="md_terminal.cpp" />
     <ClCompile Include="md_winui.cpp" />
   </ItemGroup>
 
@@ -137,6 +138,7 @@
     <None Include="RemoteChrome.xaml" />
     <None Include="SettingsWindow.xaml" />
     <None Include="Sidebar.xaml" />
+    <None Include="TerminalWindow.xaml" />
     <None Include="TopBar.xaml" />
     <None Include="packages.config" />
   </ItemGroup>

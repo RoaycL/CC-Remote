@@ -187,13 +187,14 @@ Future<bool> showMdConfirm(
   String? confirmLabel,
   bool destructive = false,
   bool tryNative = true,
+  String? nativeStyle,
 }) async {
   if (tryNative) {
     final native = await mdNativeAlert(
       title: title,
       message: message,
       buttons: [confirmLabel ?? tr('确定'), tr('取消')],
-      style: destructive ? 'warning' : 'info',
+      style: nativeStyle ?? (destructive ? 'warning' : 'info'),
       cancel: 1,
       destructive: destructive ? 0 : null,
     );

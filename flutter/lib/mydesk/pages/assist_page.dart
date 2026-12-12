@@ -8,6 +8,7 @@ import 'package:flutter_hbb/models/server_model.dart';
 import 'package:provider/provider.dart';
 
 import '../connect.dart';
+import '../native/md_shell.dart' show MdShell;
 import '../theme.dart';
 import '../settings/settings_model.dart';
 import '../widgets/md_dialog.dart';
@@ -48,6 +49,15 @@ void _copyId(String id) {
   showToast(tr('已复制'));
 }
 
+void mdCopyLocalDevice({required bool withCode}) {
+  final model = gFFI.serverModel;
+  if (withCode) {
+    _copyShare(model.serverId.text, model.serverPasswd.text);
+  } else {
+    _copyId(model.serverId.text);
+  }
+}
+
 /// macOS native shell: the 开始协助 page (MdAssistPage in
 /// custom/macos/md_shell.swift). [MdSetupState] must be attached while it
 /// shows; ServerModel, MdSettings and MdServerSettings drive updates.
@@ -55,10 +65,11 @@ Map<String, Object?> mdAssistNative() {
   final model = gFFI.serverModel;
   final method = MdSettings.instance.verifyMethod;
   final showsTemp = method != MdVerifyMethod.permanent;
+  final setup = MdSetupState.instance.items();
   return {
     'kind': 'assist',
     'setup': [
-      for (final item in MdSetupState.instance.items())
+      for (final item in setup)
         {
           'symbol': item.symbol,
           'title': item.title,
@@ -66,6 +77,8 @@ Map<String, Object?> mdAssistNative() {
           'action': item.actionLabel,
         },
     ],
+    if (MdShell.swiftUIPages)
+      'remoteSetup': MdSetupState.instance.macChecklist(setup),
     'device': {
       'title': tr('本设备'),
       'allow': tr('允许他人远程协助'),
@@ -129,9 +142,21 @@ Future<void> mdAssistNativeEvent(
   switch (id) {
     case 'setup':
       final items = MdSetupState.instance.items();
-      if (value is int && value >= 0 && value < items.length) {
-        items[value].onAction();
+      final swiftChecklist = isMacOS && MdShell.swiftUIPages;
+      final selected = switch (value) {
+        int index when index >= 0 && index < items.length => items[index],
+        String kind when swiftChecklist => items
+            .where((item) => (item.nativeSetup ?? 'account') == kind)
+            .firstOrNull,
+        _ => null,
+      };
+      if (selected == null) return;
+      if (swiftChecklist) {
+        if (await blocked() || !context.mounted) return;
+        if (!MdSetupState.instance.items().any(
+            (item) => item.nativeSetup == selected.nativeSetup)) return;
       }
+      selected.onAction();
       return;
     case 'connect':
       final peer = '$value'.replaceAll(' ', '');

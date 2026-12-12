@@ -227,3 +227,11 @@ pub fn send_action(action: &str) {
         hbb_common::log::warn!("Tray action {action} failed: {err}");
     }
 }
+
+#[cfg(feature = "flutter")]
+pub(crate) mod winui_menu {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/custom/windows_tray_menu.rs"
+    ));
+}

@@ -9,9 +9,14 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart' show showToast;
+import 'package:flutter_hbb/common.dart' show gFFI, showToast;
+import 'package:flutter_hbb/models/platform_model.dart' show bind;
+import 'package:get/get.dart' show Obx;
 
+import '../account/md_login_sheet.dart';
 import '../brand.dart';
+import '../devices.dart';
+import '../pages/account_page.dart';
 import '../server_config.dart';
 import '../wake/wake_model.dart';
 import '../theme.dart';
@@ -27,15 +32,33 @@ import '../i18n/i18n.dart';
 import '../wallpaper/wallpaper_service.dart';
 import '../widgets/remote_config_guard.dart';
 
-enum MdSettingsTab { general, security, keyboard, network }
+enum MdSettingsTab {
+  general,
+  security,
+  keyboard,
+  network,
+  account;
+
+  String get label => switch (this) {
+        general => tr('常规'),
+        security => tr('安全'),
+        keyboard => tr('键盘'),
+        network => tr('网络'),
+        account => switch (MdI18n.current) {
+            MdLang.zhCN => '账号',
+            MdLang.zhTW => '帳號',
+            MdLang.en => 'Account',
+          },
+      };
+}
 
 extension on MdSettingsTab {
-  String get label => [tr('常规'), tr('安全'), tr('键盘'), tr('网络')][index];
   IconData get icon => const [
         Icons.settings_outlined,
         Icons.lock_outline_rounded,
         Icons.keyboard_alt_outlined,
         Icons.language_rounded,
+        Icons.person_outline_rounded,
       ][index];
 }
 
@@ -50,6 +73,9 @@ Future<void> showMdSettings(BuildContext context,
     return;
   }
   if (!context.mounted) return;
+  if (tab == MdSettingsTab.account && (!_mac || bind.isDisableAccount())) {
+    tab = MdSettingsTab.general;
+  }
   MdSettings.instance.load();
   MdServerSettings.instance.reload();
   await showGeneralDialog(
@@ -160,10 +186,12 @@ class _MacSettingsWindowState extends State<_MacSettingsWindow> {
           children: [
             _MacToolbar(tab: _tab, onTab: (t) => setState(() => _tab = t)),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-                child: _TabBody(tab: _tab),
-              ),
+              child: _tab == MdSettingsTab.account
+                  ? _TabBody(tab: _tab)
+                  : SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                      child: _TabBody(tab: _tab),
+                    ),
             ),
           ],
         ),
@@ -212,6 +240,8 @@ class _MacToolbar extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 for (final t in MdSettingsTab.values)
+                  if (t != MdSettingsTab.account ||
+                      (_mac && !bind.isDisableAccount()))
                   _MacTabButton(
                       tab: t, selected: t == tab, onTap: () => onTab(t)),
               ],
@@ -332,7 +362,9 @@ class MdSettingsPage extends StatefulWidget {
 }
 
 class _MdSettingsPageState extends State<MdSettingsPage> {
-  late MdSettingsTab _tab = widget.initial;
+  late MdSettingsTab _tab = widget.initial == MdSettingsTab.account
+      ? MdSettingsTab.general
+      : widget.initial;
 
   @override
   void initState() {
@@ -365,6 +397,7 @@ class _MdSettingsPageState extends State<MdSettingsPage> {
             Row(
               children: [
                 for (final t in MdSettingsTab.values)
+                  if (t != MdSettingsTab.account)
                   _WinTab(
                       tab: t,
                       selected: t == _tab,
@@ -459,6 +492,24 @@ class _TabBody extends StatelessWidget {
             return _keyboard(context, s);
           case MdSettingsTab.network:
             return const _NetworkTab();
+          case MdSettingsTab.account:
+            return Obx(() {
+              final username = gFFI.userModel.userName.value;
+              if (bind.isDisableAccount()) return const SizedBox.shrink();
+              if (username.isEmpty) {
+                return Center(
+                  child: _Button(label: tr('登录'), primary: true, onTap: mdLogin),
+                );
+              }
+              return AnimatedBuilder(
+                animation: MdDevices.instance,
+                builder: (_, __) => MdAccountPage(
+                  key: ValueKey(username),
+                  username: username,
+                  devices: MdDevices.instance.accountPeers,
+                ),
+              );
+            });
         }
       },
     );

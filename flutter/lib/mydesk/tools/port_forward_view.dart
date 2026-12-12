@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart' show SessionID;
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -27,6 +28,11 @@ class _Rule {
   final int remotePort;
 }
 
+class MdPortForwardRefresh extends InheritedNotifier<ValueNotifier<int>> {
+  const MdPortForwardRefresh(
+      {super.key, required super.notifier, required super.child});
+}
+
 class MdPortForwardView extends StatefulWidget {
   const MdPortForwardView({super.key, required this.ffi, required this.id});
 
@@ -40,6 +46,7 @@ class MdPortForwardView extends StatefulWidget {
 class _MdPortForwardViewState extends State<MdPortForwardView> {
   List<_Rule> _rules = [];
   Map<String, String> _names = {};
+  String? _editError;
 
   @override
   void initState() {
@@ -53,42 +60,83 @@ class _MdPortForwardViewState extends State<MdPortForwardView> {
       type.setSecure(model.secure!);
       type.setDirect(model.direct!);
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    context.dependOnInheritedWidgetOfExactType<MdPortForwardRefresh>();
     _reload();
   }
 
-  void _reload() {
-    final rules = <_Rule>[];
+  ({List<_Rule> rules, Map<String, String>? names})? _readConfig() {
     try {
       final config = jsonDecode(bind.mainGetPeerSync(id: widget.id));
-      for (final e in (config['port_forwards'] as List? ?? const [])) {
-        rules.add(_Rule(e[0] as int, e[1] as String, e[2] as int));
-      }
-    } catch (_) {}
-    var names = <String, String>{};
-    try {
-      final raw = bind.mainGetPeerOptionSync(id: widget.id, key: _kNames);
-      if (raw.isNotEmpty) names = Map<String, String>.from(jsonDecode(raw));
-    } catch (_) {}
-    if (mounted) {
-      setState(() {
-        _rules = rules;
-        _names = names;
-      });
+      final rules = [
+        for (final e in (config['port_forwards'] as List? ?? const []))
+          _Rule(e[0] as int, e[1] as String, e[2] as int),
+      ];
+      final options = config['options'] as Map?;
+      return (rules: rules, names: _readNames(options?[_kNames]));
+    } catch (_) {
+      return null;
     }
   }
 
-  Future<void> _saveName(int port, String? name) async {
-    final names = Map<String, String>.from(_names);
-    if (name == null || name.isEmpty) {
-      names.remove('$port');
-    } else {
-      names['$port'] = name;
+  Map<String, String>? _readNames(Object? raw) {
+    if (raw == null || raw == '') return {};
+    try {
+      return Map<String, String>.from(jsonDecode(raw as String));
+    } catch (_) {
+      return null;
     }
-    await bind.mainSetPeerOption(
-        id: widget.id, key: _kNames, value: jsonEncode(names));
+  }
+
+  void _reload() {
+    final current = _readConfig();
+    if (current == null) return;
+    _rules = current.rules;
+    _names = current.names ?? {};
+  }
+
+  bool _isCurrentSession(SessionID sessionId) =>
+      mounted && widget.ffi.sessionId == sessionId;
+
+  Future<void> _edit(SessionID sessionId, String op, _Rule rule,
+      {String? name}) async {
+    if (!_isCurrentSession(sessionId)) return;
+    final failed = tr('操作失败');
+    String? error = failed;
+    try {
+      if (!widget.ffi.closed) {
+        final command = jsonEncode({
+          'sessionId': sessionId.toString(),
+          'op': op,
+          'localPort': rule.localPort,
+          'remoteHost': rule.host,
+          'remotePort': rule.remotePort,
+          if (name != null) 'name': name,
+        });
+        final reply = await bind.mainGetCommon(
+            key: 'md-native-port-forward-session:$command');
+        error = switch (jsonDecode(reply)) {
+          {'ok': true} => null,
+          {'error': 'duplicate' || 'bind'} => tr('本地端口已被占用'),
+          _ => failed,
+        };
+      }
+    } catch (_) {
+      error = failed;
+    }
+    if (!_isCurrentSession(sessionId)) return;
+    setState(() {
+      _editError = error;
+      _reload();
+    });
   }
 
   Future<void> _add() async {
+    final sessionId = widget.ffi.sessionId;
     final taken = {for (final r in _rules) r.localPort};
     (String, _Rule)? rule;
     // macOS: a native sheet on this window.
@@ -144,33 +192,21 @@ class _MdPortForwardViewState extends State<MdPortForwardView> {
         sheet.close();
       },
     );
-    if (!native && mounted) {
+    if (!native && _isCurrentSession(sessionId)) {
       rule = await showMdDialog<(String, _Rule)>(
         context,
         builder: (_) => _AddRuleDialog(taken: taken),
       );
     }
     final added = rule;
-    if (added == null || !mounted) return;
-    await bind.sessionAddPortForward(
-      sessionId: widget.ffi.sessionId,
-      localPort: added.$2.localPort,
-      remoteHost: added.$2.host,
-      remotePort: added.$2.remotePort,
-    );
-    await _saveName(added.$2.localPort, added.$1);
-    _reload();
-  }
-
-  Future<void> _remove(_Rule rule) async {
-    await bind.sessionRemovePortForward(
-        sessionId: widget.ffi.sessionId, localPort: rule.localPort);
-    await _saveName(rule.localPort, null);
-    _reload();
+    if (added != null) {
+      await _edit(sessionId, 'create', added.$2, name: added.$1);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final sessionId = widget.ffi.sessionId;
     return ColoredBox(
       color: _pageBg,
       child: Padding(
@@ -213,6 +249,13 @@ class _MdPortForwardViewState extends State<MdPortForwardView> {
                 ),
             ]),
             const SizedBox(height: 18),
+            if (_editError case final error?)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(error,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error)),
+              ),
             Expanded(
               child: Container(
                 decoration: BoxDecoration(
@@ -254,8 +297,10 @@ class _MdPortForwardViewState extends State<MdPortForwardView> {
                                     '${rule.remotePort}',
                                     tr('映射中'),
                                   ],
-                                  action:
-                                      _RemoveLink(onTap: () => _remove(rule)),
+                                  action: _RemoveLink(
+                                    onTap: () =>
+                                        _edit(sessionId, 'delete', rule),
+                                  ),
                                 ),
                             ]),
                     ),

@@ -22,6 +22,7 @@ extension<T extends StatefulWidget> on MdHomeShell<T> {
             true) {
       return;
     }
-    await lock.onEvent(context, id);
+    final pin = event['value'];
+    await lock.onEvent(context, id, enteredPin: pin is String ? pin : null);
   }
 }

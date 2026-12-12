@@ -7,14 +7,19 @@
 #include <roapi.h>
 #include <winrt/Microsoft.UI.Composition.h>
 #include <winrt/Microsoft.Windows.ApplicationModel.Resources.h>
+#include <winrt/Windows.UI.ViewManagement.h>
 
 #define MD_WINUI_EXPORTS
+#include "md_appearance.h"
 #include "md_json.h"
 #include "md_native_core.h"
 #include "md_open_session_icon.h"
 #include "md_symbols.h"
 #include "md_winui.h"
 #include "md_winui_internal.h"
+#include "md_drag_overlay_view.h"
+#include "md_device_gallery.h"
+#include "md_incoming_card.h"
 #include "resource.h"
 
 #pragma comment(lib, "comctl32.lib")
@@ -169,6 +174,12 @@ struct WinuiState {
   MUXC::Button min_button{nullptr};
   MUXC::Button close_button{nullptr};
   MUXC::Border topbar_dim_overlay{nullptr};
+  MUXC::Grid gallery_header{nullptr};
+  MUXC::Button gallery_incoming_banner{nullptr};
+  MdJsonValue gallery_banner_model;
+  std::string gallery_kind;
+  bool gallery_chinese = true;
+  bool gallery_port_forward_available = false;
 
   // Event revokers for persistent controls.
   MUXH::DesktopWindowXamlSource::TakeFocusRequested_revoker sidebar_focus_revoker;
@@ -177,6 +188,7 @@ struct WinuiState {
   MainCaptionDrag caption_drag;
   MainCaptionEvents brand_drag;
   MainCaptionEvents topbar_drag;
+  MainCaptionEvents gallery_drag;
   MUXC::Button::Click_revoker peer_more_revoker;
   MUXC::Button::Click_revoker min_click_revoker;
   MUXC::Button::Click_revoker close_click_revoker;
@@ -336,6 +348,7 @@ int GuardShellLayout(const Layout& layout) {
 
 bool WindowReady(HWND session_owner) {
   if (session_owner) {
+    if (md_drag_overlay::winui::IsVisible(session_owner)) return true;
     return !g_state.host_hwnd && IsSessionWindowRegistered(session_owner) &&
            IsWindowVisible(session_owner);
   }
@@ -460,7 +473,7 @@ void HandleIslandTakeFocus(int source_index,
                              : MUXH::XamlSourceFocusNavigationReason::First;
   for (int step = 0; step < 3; ++step) {
     int idx = (next_index + (backward ? (3 - step) : step)) % 3;
-    if (!targets[idx]) {
+    if (!targets[idx] || (g_state.gallery_header && idx == 0)) {
       continue;
     }
     try {
@@ -517,7 +530,7 @@ void BeginMainCaptionDrag(const MUX::FrameworkElement& area, HWND island,
   for (auto source = args.OriginalSource().try_as<MUX::DependencyObject>();
        source && source != area;
        source = MUXMedia::VisualTreeHelper::GetParent(source)) {
-    if (source.try_as<MUXCP::ButtonBase>()) return;
+    if (source.try_as<MUXCP::ButtonBase>() || source.try_as<MUXC::TextBox>()) return;
   }
 
   MainCaptionDrag drag{area, args.Pointer(), island};
@@ -2123,6 +2136,343 @@ void UpdateTopBar(const MdJsonValue& state) {
   }
 }
 
+bool GalleryCommandAvailable() {
+  return g_state.gallery_header && g_state.hide_flutter && !IsShellBlocked() &&
+         IsWindowVisible(g_state.host_hwnd);
+}
+
+void ShowGalleryAccountMenu(const MUX::FrameworkElement& anchor) {
+  if (!GalleryCommandAvailable()) return;
+  MUXC::MenuFlyout flyout;
+  flyout.Placement(MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight);
+  flyout.ShouldConstrainToRootBounds(false);
+  for (const auto& tool : g_state.last_tools.array_val) {
+    const auto id = tool.GetString("id");
+    const auto label = tool.GetString("tooltip");
+    if (id.empty() || label.empty()) continue;
+    const auto revision = tool.GetInt("nativeCoreRevision");
+    if (const auto* menu = tool.Find("menu"); menu && !menu->array_val.empty()) {
+      MUXC::MenuFlyoutSubItem sub;
+      sub.Text(Utf8ToWide(label));
+      PopulateMenuItems(sub.Items(), *menu, [id, revision](int64_t choice) {
+        if (GalleryCommandAvailable()) DispatchTopBarAction(revision, id, &choice);
+      });
+      flyout.Items().Append(sub);
+    } else {
+      MUXC::MenuFlyoutItem item;
+      item.Text(Utf8ToWide(label));
+      item.Click([id, revision](auto const&, auto const&) {
+        if (GalleryCommandAvailable()) DispatchTopBarAction(revision, id);
+      });
+      flyout.Items().Append(item);
+    }
+  }
+  if (!g_state.last_settings.IsNull()) {
+    const std::string id = "settings";
+    MUXC::MenuFlyoutItem settings;
+    settings.Text(Utf8ToWide(g_state.last_settings.GetString("label")));
+    settings.Click([id](auto const&, auto const&) {
+      if (GalleryCommandAvailable()) EmitShellEvent("nav", &id);
+    });
+    flyout.Items().Append(settings);
+  }
+  if (flyout.Items().Size()) flyout.ShowAt(anchor);
+}
+
+MUXC::Grid BuildDeviceGalleryHeader(std::string_view kind, bool chinese,
+                                   const MdJsonValue* bar, bool port_forward_available) {
+  const auto& palette = GalleryColors();
+  MUXC::Grid header;
+  header.Name(L"DeviceGalleryHeader");
+  header.Background(Brush(palette.background));
+  header.Padding(MUX::Thickness{22.5, 0, 28, 0});
+  for (const auto unit : {MUX::GridUnitType::Auto, MUX::GridUnitType::Star,
+                         MUX::GridUnitType::Auto}) {
+    MUXC::ColumnDefinition col;
+    col.Width({1, unit});
+    header.ColumnDefinitions().Append(col);
+  }
+
+  MUXC::StackPanel left;
+  left.Orientation(MUXC::Orientation::Horizontal);
+  left.VerticalAlignment(MUX::VerticalAlignment::Center);
+  MUXC::StackPanel caption;
+  caption.Orientation(MUXC::Orientation::Horizontal);
+  const auto add_caption = [&](std::string_view label, WUI::Color color, WPARAM command) {
+    auto button = MakeGalleryButton("", 30, kColorTransparent, 7);
+    button.Width(18);
+    button.Padding(MUX::Thickness{0, 0, 0, 0});
+    MUXS::Ellipse dot;
+    dot.Width(11);
+    dot.Height(11);
+    dot.Fill(Brush(color));
+    button.Content(dot);
+    SetGalleryButtonLabel(button, label);
+    button.Click([command](auto const&, auto const&) {
+      if (!GalleryCommandAvailable()) return;
+      const auto host = g_state.host_hwnd;
+      if (command == SC_CLOSE) {
+        PostMessageW(host, WM_CLOSE, 0, 0);
+      } else {
+        PostMessageW(host, WM_SYSCOMMAND,
+                     command == SC_MAXIMIZE && IsZoomed(host) ? SC_RESTORE : command, 0);
+      }
+    });
+    caption.Children().Append(button);
+  };
+  add_caption(bar ? bar->GetString("close", chinese ? "关闭" : "Close")
+                  : (chinese ? "关闭" : "Close"),
+              WUI::Color{255, 0xff, 0x5f, 0x57}, SC_CLOSE);
+  add_caption(bar ? bar->GetString("minimize", chinese ? "最小化" : "Minimize")
+                  : (chinese ? "最小化" : "Minimize"),
+              WUI::Color{255, 0xfe, 0xbc, 0x2e}, SC_MINIMIZE);
+  add_caption(chinese ? "最大化或还原" : "Maximize or restore",
+              WUI::Color{255, 0x28, 0xc8, 0x40}, SC_MAXIMIZE);
+  left.Children().Append(caption);
+
+  MUXC::TextBlock brand;
+  brand.Text(Utf8ToWide(g_state.brand_name));
+  brand.FontFamily(UiFont());
+  brand.FontSize(16);
+  brand.FontWeight(kWeightBold);
+  brand.Foreground(Brush(palette.ink));
+  brand.VerticalAlignment(MUX::VerticalAlignment::Center);
+  brand.Margin(MUX::Thickness{26, 0, 44, 0});
+  left.Children().Append(brand);
+
+  MUXC::StackPanel tabs;
+  tabs.Orientation(MUXC::Orientation::Horizontal);
+  tabs.Padding(MUX::Thickness{3, 3, 3, 3});
+  tabs.CornerRadius(UniformRadius(10));
+  tabs.Background(Brush(palette.surface));
+  const auto add_tab = [&](std::string_view label, std::string id, bool selected = false) {
+    auto tab = MakeGalleryButton(label, 32, selected ? palette.card : kColorTransparent);
+    tab.Padding(MUX::Thickness{16, 0, 16, 0});
+    tab.FontWeight(selected ? kWeightBold : kWeightNormal);
+    tab.Foreground(Brush(selected ? palette.ink : palette.muted));
+    tab.IsEnabled(!id.empty());
+    if (selected) {
+      MUX::Automation::AutomationProperties::SetItemStatus(
+          tab, chinese ? L"已选中" : L"Selected");
+    } else if (!id.empty()) {
+      tab.Click([id = std::move(id)](auto const&, auto const&) {
+        if (GalleryCommandAvailable()) EmitShellEvent("nav", &id);
+      });
+    }
+    tabs.Children().Append(tab);
+  };
+  add_tab(chinese ? "我的设备" : "My devices", "all", kind == "allDevices");
+  add_tab(chinese ? "远程协助" : "Remote assistance", "assist", kind == "assist");
+  add_tab(chinese ? "收藏" : "Favorites", "favorites", kind == "favorites");
+  add_tab(chinese ? "端口映射" : "Port forwarding",
+          port_forward_available ? "portForward" : "", kind == "portForward");
+  left.Children().Append(tabs);
+  header.Children().Append(left);
+
+  MUXC::Grid right;
+  right.Height(36);
+  right.Margin(MUX::Thickness{20, 0, 20, 0});
+  right.VerticalAlignment(MUX::VerticalAlignment::Center);
+  MUXC::Grid field_host;
+  field_host.Width(250);
+  field_host.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+  right.Children().Append(field_host);
+  right.SizeChanged([field_host](auto const&, const MUX::SizeChangedEventArgs& args) {
+    field_host.Width(std::min(250.0, static_cast<double>(args.NewSize().Width)));
+  });
+  MUXC::TextBox field;
+  field.Name(L"DeviceGalleryConnect");
+  field.FontFamily(UiFont());
+  field.FontSize(14);
+  field.Height(36);
+  field.MinWidth(0);
+  field.MinHeight(0);
+  field.Padding(MUX::Thickness{34, 5, 8, 3});
+  field.CornerRadius(UniformRadius(10));
+  field.VerticalContentAlignment(MUX::VerticalAlignment::Center);
+  field.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  if (kind == "portForward") {
+    field.BorderBrush(Brush(kGalleryBorder));
+    field.Background(Brush(kColorWhite));
+  } else {
+    ApplyGalleryTextBoxPalette(field);
+  }
+  const auto placeholder = chinese ? L"输入设备 ID，回车连接" : L"Enter a device ID to connect";
+  field.PlaceholderText(placeholder);
+  MUX::Automation::AutomationProperties::SetName(field, placeholder);
+  field.KeyDown([](auto const& sender, MUXI::KeyRoutedEventArgs const& args) {
+    if (args.Key() != winrt::Windows::System::VirtualKey::Enter) return;
+    args.Handled(true);
+    if (!GalleryCommandAvailable()) return;
+    const auto text = sender.template as<MUXC::TextBox>().Text();
+    BeginDeviceGalleryAssist(WideToUtf8(std::wstring_view(text)));
+  });
+  field_host.Children().Append(field);
+  auto search = MakeGalleryIcon(15,
+      L"M11.25 6.875a4.375 4.375 0 1 1 -8.75 0a4.375 4.375 0 1 1 8.75 0"
+      L"M12.5 12.5L10 10", palette.muted, 1.25);
+  search.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+  search.Margin(MUX::Thickness{13, 0, 0, 0});
+  search.IsHitTestVisible(false);
+  field_host.Children().Append(search);
+  MUXC::Grid::SetColumn(right, 1);
+  header.Children().Append(right);
+
+  auto account = MakeGalleryButton("", 36, palette.mint, 18);
+  account.Width(36);
+  account.Padding(MUX::Thickness{0, 0, 0, 0});
+  MUXC::FontIcon person;
+  person.FontFamily(IconFont());
+  person.Glyph(MdMapSfSymbol("person.crop.circle"));
+  person.FontSize(14);
+  person.Foreground(Brush(palette.green));
+  account.Content(person);
+  SetGalleryButtonLabel(account, chinese ? "账号与菜单" : "Account and menu");
+  account.Click([](auto const& sender, auto const&) {
+    ShowGalleryAccountMenu(sender.template as<MUXC::Button>());
+  });
+  MUXC::Grid::SetColumn(account, 2);
+  header.Children().Append(account);
+  return header;
+}
+
+void RemoveDeviceGalleryHeader() {
+  if (!g_state.gallery_header) return;
+  EndMainCaptionDrag();
+  g_state.gallery_drag = {};
+  auto children = g_state.topbar_root.Children();
+  uint32_t index = 0;
+  if (children.IndexOf(g_state.gallery_header, index)) children.RemoveAt(index);
+  g_state.gallery_header = nullptr;
+  g_state.topbar_root.BorderThickness({0, 0, 0, 1});
+}
+
+void ReplaceDeviceGalleryHeader(const MdJsonValue* bar) {
+  RemoveDeviceGalleryHeader();
+  auto header = BuildDeviceGalleryHeader(g_state.gallery_kind, g_state.gallery_chinese,
+                                         bar, g_state.gallery_port_forward_available);
+  if (g_state.gallery_kind != "portForward") {
+    g_state.topbar_root.BorderThickness({});
+    RegisterAppearanceRoot(header, [weak = winrt::make_weak(header)](bool) {
+      if (g_state.gallery_header && weak.get() == g_state.gallery_header) {
+        ReplaceDeviceGalleryHeader(nullptr);
+      }
+    });
+  }
+  g_state.topbar_root.Children().InsertAt(1, header);
+  g_state.gallery_drag = AttachMainCaptionDrag(header, g_state.topbar_hwnd);
+  g_state.gallery_header = header;
+}
+
+void UpdateGalleryIncomingBanner(const MdJsonValue& state) {
+  if (!g_state.topbar_root) return;
+  const auto* full = state.Find("full");
+  const auto* banner = state.Find("banner");
+  if (g_state.gallery_header && !banner && full &&
+      full->GetString("kind") == "incoming") return;
+  MdJsonValue model;
+  if (g_state.gallery_header && banner && banner->IsObject()) {
+    model = *banner;
+    if (full && full->GetString("kind") == "incoming") {
+      if (const auto* collapse = full->Find("collapse")) {
+        model.object_val["tooltip"] = *collapse;
+      }
+    }
+  }
+  if (model == g_state.gallery_banner_model) return;
+  auto children = g_state.topbar_root.Children();
+  uint32_t index = 0;
+  if (g_state.gallery_incoming_banner &&
+      children.IndexOf(g_state.gallery_incoming_banner, index)) {
+    children.RemoveAt(index);
+  }
+  g_state.gallery_incoming_banner = nullptr;
+  g_state.gallery_banner_model = std::move(model);
+  const auto& shown = g_state.gallery_banner_model;
+  if (!shown.IsObject()) return;
+
+  auto button = BuildIncomingBannerPill(shown, shown.GetString("tooltip"));
+  const auto revision = shown.GetInt("nativeCoreInputRevision");
+  const bool rust = revision > 0 && shown.GetInt("nativeCoreRevision") == revision;
+  const bool bootstrap = shown.GetBool("bootstrapIncoming");
+  button.Click([revision, rust, bootstrap](auto const&, auto const&) {
+    if (!GalleryCommandAvailable()) return;
+    if (bootstrap) {
+      SendBootstrapIncomingAction(revision, "banner");
+    } else if (revision > 0) {
+      SendNativeCoreIncomingAction(revision, rust, "banner");
+    } else {
+      EmitShellEvent("banner");
+    }
+  });
+  children.InsertAt(children.Size() - 1, button);
+  g_state.gallery_incoming_banner = button;
+}
+
+void UpdateDeviceGalleryChrome(const MdJsonValue& state, bool hide_flutter) {
+  const auto* page = state.Find("page");
+  const auto* sections = state.Find("sections");
+  const auto* full = state.Find("full");
+  const bool incoming = full && full->GetString("kind") == "incoming";
+  if (hide_flutter && incoming && !page && g_state.gallery_header) return;
+  const auto kind = page ? page->GetString("kind") : std::string{};
+  bool devices_open = false;
+  bool assist_open = false;
+  if (sections && sections->IsArray()) {
+    for (const auto& section : sections->array_val) {
+      const auto id = section.GetString("id");
+      if (id == "devices") devices_open = section.GetBool("open", true);
+      if (id == "assist") assist_open = section.GetBool("open", true);
+    }
+  }
+  const bool show = hide_flutter && IsDeviceGalleryPage(kind) &&
+                    (!full || incoming) && !state.Find("notice") &&
+                    devices_open && assist_open;
+  const auto* bar = state.Find("bar");
+  const auto* context = state.Find("nativeCore");
+  const bool port_forward_available = state.GetBool("portForwardAvailable");
+  const bool chinese = context ? context->GetString("locale", "zhCN") == "zhCN"
+                               : !bar || bar->GetString("close") != "Close";
+  const bool was_shown = g_state.gallery_header != nullptr;
+  if (was_shown == show &&
+      (!show || (g_state.gallery_chinese == chinese && g_state.gallery_kind == kind &&
+                 g_state.gallery_port_forward_available == port_forward_available))) {
+    return;
+  }
+  if (!g_state.topbar_root || !g_state.topbar_drag_area) return;
+
+  if (show) {
+    g_state.gallery_chinese = chinese;
+    g_state.gallery_kind = kind;
+    g_state.gallery_port_forward_available = port_forward_available;
+    ReplaceDeviceGalleryHeader(bar);
+  } else {
+    RemoveDeviceGalleryHeader();
+    g_state.gallery_kind.clear();
+  }
+  g_state.topbar_drag_area.Visibility(show ? MUX::Visibility::Collapsed
+                                          : MUX::Visibility::Visible);
+  if (!show) UpdateGalleryIncomingBanner(MdJsonValue{});
+
+  // The runner skips a layout when the native page's visibility is unchanged.
+  if (was_shown == show) return;
+  const auto host = g_state.host_hwnd;
+  RECT client{};
+  if (host && GetClientRect(host, &client)) {
+    const WPARAM size = IsIconic(host) ? SIZE_MINIMIZED
+                        : IsZoomed(host) ? SIZE_MAXIMIZED : SIZE_RESTORED;
+    if (!PostMessageW(host, WM_SIZE, size, MAKELPARAM(client.right, client.bottom))) {
+      winrt::throw_last_error();
+    }
+  }
+}
+
+int DeviceGalleryHeaderPixels(int client_height) {
+  const UINT dpi = GetDpiForWindow(g_state.host_hwnd);
+  return std::min(client_height, MulDiv(static_cast<int>(kGalleryHeaderHeight),
+                                        static_cast<int>(dpi ? dpi : 96), 96));
+}
+
 void UpdateDimOverlays() {
   bool native_modal = IsMainModalDialogOpen();
   bool blocked = g_state.blocked || native_modal;
@@ -2198,6 +2548,7 @@ void DetachIslands() {
   DetachNativeCore();
   ShutdownRemotePanels();
   ShutdownFileTransfers();
+  ShutdownTerminals();
   ShutdownRemoteChromes();
   ShutdownDialogs();
   ShutdownSettingsWindow();
@@ -2208,6 +2559,11 @@ void DetachIslands() {
   g_state.page_focus_revoker.revoke();
   g_state.brand_drag = {};
   g_state.topbar_drag = {};
+  g_state.gallery_drag = {};
+  g_state.gallery_header = nullptr;
+  g_state.gallery_kind.clear();
+  g_state.gallery_incoming_banner = nullptr;
+  g_state.gallery_banner_model.Clear();
   g_state.peer_more_revoker.revoke();
   g_state.min_click_revoker.revoke();
   g_state.close_click_revoker.revoke();
@@ -2292,6 +2648,116 @@ void DetachIslands() {
 }  // namespace
 
 namespace md_winui_internal {
+
+namespace {
+
+namespace WUVM = winrt::Windows::UI::ViewManagement;
+
+struct AppearanceRoot {
+  winrt::weak_ref<MUX::FrameworkElement> root;
+  std::function<void(bool)> on_changed;
+};
+
+struct AppearanceState {
+  MUX::ElementTheme preference = MUX::ElementTheme::Default;
+  bool dark = false;
+  WUVM::UISettings settings{nullptr};
+  WUVM::UISettings::ColorValuesChanged_revoker colors_changed;
+  std::vector<AppearanceRoot> roots;
+};
+
+AppearanceState g_appearance;
+
+MUX::ElementTheme EffectiveElementTheme() {
+  return g_appearance.dark ? MUX::ElementTheme::Dark : MUX::ElementTheme::Light;
+}
+
+void RefreshAppearance() {
+  bool dark = g_appearance.preference == MUX::ElementTheme::Dark;
+  if (g_appearance.preference == MUX::ElementTheme::Default && g_appearance.settings) {
+    const auto fg = g_appearance.settings.GetColorValue(WUVM::UIColorType::Foreground);
+    dark = 2 * fg.R + 5 * fg.G + fg.B > 8 * 128;
+  }
+  if (g_appearance.dark == dark) return;
+  g_appearance.dark = dark;
+  auto& roots = g_appearance.roots;
+  roots.erase(std::remove_if(roots.begin(), roots.end(),
+                             [](auto const& entry) { return !entry.root.get(); }), roots.end());
+  const auto registered = roots;
+  for (const auto& entry : registered) {
+    if (auto root = entry.root.get()) {
+      try {
+        root.RequestedTheme(EffectiveElementTheme());
+        if (entry.on_changed) entry.on_changed(dark);
+      } catch (const winrt::hresult_error& e) {
+        LogHresult("Apply WinUI appearance to root", e.code());
+      }
+    }
+  }
+}
+
+void StartAppearance() {
+  try {
+    g_appearance.settings = WUVM::UISettings();
+    g_appearance.colors_changed = g_appearance.settings.ColorValuesChanged(
+        winrt::auto_revoke, [queue = GetDispatcherQueue(), lifetime = GetLifetime()]
+        (auto const&, auto const&) {
+          if (!lifetime || !lifetime->load() || !queue) return;
+          try {
+            queue.TryEnqueue([lifetime] {
+              if (!lifetime->load()) return;
+              try {
+                RefreshAppearance();
+              } catch (const winrt::hresult_error& e) {
+                LogHresult("Read Windows appearance", e.code());
+              }
+            });
+          } catch (const winrt::hresult_error& e) {
+            LogHresult("Dispatch Windows appearance change", e.code());
+          }
+        });
+    RefreshAppearance();
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("Initialize Windows appearance", e.code());
+  }
+}
+
+void SetAppearance(std::string_view mode) {
+  if (mode == "dark") g_appearance.preference = MUX::ElementTheme::Dark;
+  else if (mode == "light") g_appearance.preference = MUX::ElementTheme::Light;
+  else g_appearance.preference = MUX::ElementTheme::Default;
+  RefreshAppearance();
+}
+
+void StopAppearance() {
+  g_appearance.colors_changed.revoke();
+  g_appearance.settings = nullptr;
+  g_appearance.roots.clear();
+  g_appearance.preference = MUX::ElementTheme::Default;
+  g_appearance.dark = false;
+}
+
+}  // namespace
+
+bool IsDarkAppearance() {
+  return g_appearance.dark;
+}
+
+void RegisterAppearanceRoot(MUX::FrameworkElement const& root,
+                            std::function<void(bool)> on_changed) {
+  if (!root) return;
+  root.RequestedTheme(EffectiveElementTheme());
+  auto& roots = g_appearance.roots;
+  roots.erase(std::remove_if(roots.begin(), roots.end(),
+                             [](auto const& entry) { return !entry.root.get(); }), roots.end());
+  const auto found = std::find_if(roots.begin(), roots.end(),
+                                 [&](auto const& entry) { return entry.root.get() == root; });
+  if (found == roots.end()) {
+    roots.push_back({winrt::make_weak(root), std::move(on_changed)});
+  } else if (on_changed) {
+    found->on_changed = std::move(on_changed);
+  }
+}
 
 // Also appended to the host's %APPDATA%\<exe name>\log\md_winui.log, so a
 // failure reason (e.g. the HRESULT of md_winui_init) reaches the user's log.
@@ -2697,6 +3163,19 @@ bool IsShellBlocked() {
   return g_state.blocked || IsMainModalDialogOpen();
 }
 
+bool IsDeviceGalleryActive() {
+  return g_state.gallery_header != nullptr;
+}
+
+bool IsDeviceGalleryChinese() {
+  return g_state.gallery_chinese;
+}
+
+bool IsDeviceGalleryDark() {
+  return !g_state.gallery_kind.empty() && g_state.gallery_kind != "portForward" &&
+         IsDarkAppearance();
+}
+
 HMODULE GetDllModule() {
   return g_state.dll_module;
 }
@@ -2865,6 +3344,17 @@ void EmitRemoteChromeAction(HWND owner_hwnd,
   json += MdJsonEscape(action);
   json += "\"}";
   EmitEvent("remoteChromeAction", json);
+}
+
+void EmitTerminalAction(HWND owner, std::string_view tab_key,
+                        std::string_view action, std::string_view command) {
+  std::string json = "{\"ownerHwnd\":";
+  json += std::to_string(reinterpret_cast<uintptr_t>(owner));
+  json += ",\"tabKey\":\"" + MdJsonEscape(tab_key) + "\"";
+  json += ",\"action\":\"" + MdJsonEscape(action) + "\"";
+  if (!command.empty()) json += ",\"commandId\":\"" + MdJsonEscape(command) + "\"";
+  json.push_back('}');
+  EmitEvent("terminalAction", json);
 }
 
 void EmitRemoteChromeMenuResult(HWND owner_hwnd,
@@ -3166,8 +3656,8 @@ static int InitializeWinui() {
     step = "AcrylicBrush activation factory";
     (void)winrt::get_activation_factory<MUXMedia::AcrylicBrush>();
     // Setting this before WindowsXamlManager exists crashes inside
-    // Microsoft.UI.Xaml.dll on some builds (26300). Every root also sets
-    // ElementTheme::Light, so a refusal here is harmless.
+    // Microsoft.UI.Xaml.dll on some builds (26300). Islands set their own
+    // RequestedTheme so it can change after the Application starts.
     step = "Application.RequestedTheme";
     try {
       app.RequestedTheme(MUX::ApplicationTheme::Light);
@@ -3200,6 +3690,7 @@ static int InitializeWinui() {
     RequireActivationFactory(
         L"Microsoft.UI.Xaml.Hosting.DesktopWindowXamlSource",
         __uuidof(IActivationFactory));
+    StartAppearance();
     g_state.initialized = true;
     LogDebug("Initialized WinUI 3 runtime (W1).");
     return 1;
@@ -3524,6 +4015,14 @@ MD_WINUI_API int md_winui_layout_shell(int sidebar_x,
                                         int topbar_w,
                                         int topbar_h) {
   return GuardShellLayout([&] {
+    if (g_state.gallery_header) {
+      g_state.shell_step = "device gallery header layout";
+      LayoutOneSource(g_state.sidebar_source, g_state.sidebar_layout, 0, 0, 0, 0);
+      LayoutOneSource(g_state.topbar_source, g_state.topbar_layout,
+                      sidebar_x, topbar_y, sidebar_w + topbar_w,
+                      DeviceGalleryHeaderPixels(sidebar_h));
+      return;
+    }
     g_state.shell_step = "Sidebar layout";
     LayoutOneSource(g_state.sidebar_source, g_state.sidebar_layout, sidebar_x,
                     sidebar_y, sidebar_w, sidebar_h);
@@ -3536,6 +4035,14 @@ MD_WINUI_API int md_winui_layout_shell(int sidebar_x,
 
 MD_WINUI_API int md_winui_layout_page(int x, int y, int w, int h, int visible) {
   return GuardShellLayout([&] {
+    if (visible && g_state.gallery_header) {
+      RECT client{};
+      if (!GetClientRect(g_state.host_hwnd, &client)) winrt::throw_last_error();
+      x = client.left;
+      y = DeviceGalleryHeaderPixels(client.bottom - client.top);
+      w = client.right - client.left;
+      h = client.bottom - y;
+    }
     g_state.shell_step = "PageHost layout";
     LayoutOneSource(g_state.page_source, g_state.page_layout,
                     x, y, w, h, visible != 0);
@@ -3568,6 +4075,18 @@ static char* CallWinui(std::string_view name, const char* json_args) {
       return AllocUtf8(
           "{\"sheet\":true,\"alert\":true,\"menu\":true,\"toast\":true,"
           "\"incoming\":true}");
+    }
+
+    if (name == "appearanceUpdate") {
+      MdJsonValue args;
+      if (!g_state.initialized || !json_args || !MdJsonParse(json_args, &args) ||
+          !args.IsObject()) return AllocUtf8("false");
+      auto mode = args.GetString("mode");
+      if (mode != "system" && mode != "light" && mode != "dark") {
+        return AllocUtf8("false");
+      }
+      SetAppearance(mode);
+      return AllocUtf8("true");
     }
 
     if (name == "shellConfig") {
@@ -3669,7 +4188,9 @@ static char* CallWinui(std::string_view name, const char* json_args) {
             g_state.brand_title_text.Text(Utf8ToWide(g_state.brand_name));
           }
         }
+        UpdateDeviceGalleryChrome(state, hide_flutter);
         auto render = [&](const MdJsonValue& content) {
+          UpdateGalleryIncomingBanner(content);
           if (!has_incoming || content.Find("sections") || content.Find("banner")) {
             UpdateSidebar(content);
           } else if (g_state.banner_subtitle_text) {
@@ -3693,6 +4214,7 @@ static char* CallWinui(std::string_view name, const char* json_args) {
           render(state);
         }
       } else {
+        UpdateDeviceGalleryChrome(state, false);
         DeactivateNativeCore();
         OnMainShellDeactivated(state.GetBool("layoutFailed", false));
         UpdateNativePage(MdJsonValue{});
@@ -3827,11 +4349,38 @@ static char* CallWinui(std::string_view name, const char* json_args) {
         if (owner) {
           g_state.session_windows.erase(owner);
           DetachFileTransfer(owner);
+          DetachTerminal(owner, false);
           DetachRemoteChrome(owner);
           CleanupWindowDialogs(owner);
         }
       }
       return AllocUtf8("{\"ok\":true}");
+    }
+
+    if (name == "terminalAttach" || name == "terminalUpdate" ||
+        name == "terminalDetach") {
+      MdJsonValue args;
+      if (!json_args || !MdJsonParse(json_args, &args) || !args.IsObject()) {
+        return AllocUtf8("{\"ok\":false}");
+      }
+      HWND owner = parse_owner_hwnd(args);
+      if (!IsSessionWindowRegistered(owner)) return AllocUtf8("{\"ok\":false}");
+      if (name == "terminalDetach") {
+        DetachTerminal(owner, true);
+        return AllocUtf8("{\"ok\":true}");
+      }
+      const auto* snapshot = args.Find("snapshot");
+      if (!snapshot) return AllocUtf8("{\"ok\":false}");
+      if (name == "terminalUpdate") {
+        return AllocUtf8(UpdateTerminal(owner, *snapshot)
+                             ? "{\"ok\":true}" : "{\"ok\":false}");
+      }
+      HWND view = reinterpret_cast<HWND>(static_cast<uintptr_t>(
+          args.GetInt("viewHwnd", 0)));
+      const bool attached = !g_state.shell_failed &&
+          AttachTerminal(owner, view, *snapshot);
+      if (attached) QueueWindowReady(owner);
+      return AllocUtf8(attached ? "{\"ok\":true}" : "{\"ok\":false}");
     }
 
     if (name == "remoteChromeAttach") {
@@ -4254,7 +4803,8 @@ static char* CallWinui(std::string_view name, const char* json_args) {
         return AllocUtf8("{}");
       }
       return AllocUtf8(
-          "{\"alert\":true,\"menu\":true,\"toast\":true}");
+          "{\"alert\":true,\"menu\":true,\"toast\":true,"
+          "\"remoteConnecting\":true,\"sessionCards\":true}");
     }
 
     if (name == "alert") {
@@ -4390,7 +4940,9 @@ static char* CallWinui(std::string_view name, const char* json_args) {
     }
 
     if (name == "focus") {
-      if (!g_state.sidebar_source) {
+      const auto& source = g_state.gallery_header ? g_state.topbar_source
+                                                   : g_state.sidebar_source;
+      if (!source) {
         return AllocUtf8("{\"ok\":false,\"error\":\"not_attached\"}");
       }
       auto reason = MUXH::XamlSourceFocusNavigationReason::First;
@@ -4398,7 +4950,7 @@ static char* CallWinui(std::string_view name, const char* json_args) {
         reason = MUXH::XamlSourceFocusNavigationReason::Last;
       }
       MUXH::XamlSourceFocusNavigationRequest request(reason);
-      auto result = g_state.sidebar_source.NavigateFocus(request);
+      auto result = source.NavigateFocus(request);
       return AllocUtf8(result.WasFocusMoved() ? "{\"ok\":true,\"moved\":true}"
                                               : "{\"ok\":true,\"moved\":false}");
     }
@@ -4434,6 +4986,27 @@ MD_WINUI_API void md_winui_free(void* ptr) {
   std::free(ptr);
 }
 
+MD_WINUI_API int md_winui_drag_overlay_view_v1(
+    HWND hwnd, const md_drag_overlay::ViewContent* content) {
+  if (!content) {
+    md_drag_overlay::winui::Close(hwnd);
+    return 1;
+  }
+  if (!g_state.initialized || g_state.shell_failed) return 0;
+  return GuardWinuiSeh([&] {
+    try {
+      md_drag_overlay::winui::Update(hwnd, *content);
+      QueueWindowReady(hwnd);
+      return 1;
+    } catch (const winrt::hresult_error& e) {
+      LogHresult("WinUI drag overlay presentation failed", e.code());
+    } catch (...) {
+      LogHresult("WinUI drag overlay presentation failed", E_FAIL);
+    }
+    return 0;
+  });
+}
+
 MD_WINUI_API int md_winui_pretranslate(MSG* msg) {
   if (!msg || !g_state.initialized || g_state.shell_failed ||
       !g_state.content_pretranslate) {
@@ -4442,11 +5015,13 @@ MD_WINUI_API int md_winui_pretranslate(MSG* msg) {
   try {
     if (!g_state.shell_on && !IsSettingsWindowOpen() &&
         !IsAnyDialogWindowOpen() && !HasAnyRemoteChrome() &&
-        !HasAnyFileTransfer() && !HasAnySessionSheet()) {
+        !HasAnyFileTransfer() && !HasAnySessionSheet() && !HasAnyTerminal() &&
+        !md_drag_overlay::winui::IsVisible()) {
       return 0;
     }
     if (IsRemoteChromeFlutterViewHwnd(msg->hwnd) ||
-        IsFileTransferFlutterViewHwnd(msg->hwnd)) {
+        IsFileTransferFlutterViewHwnd(msg->hwnd) ||
+        IsTerminalFlutterViewHwnd(msg->hwnd)) {
       return 0;
     }
     return GuardWinuiSeh([&] { return g_state.content_pretranslate(msg) ? 1 : 0; });
@@ -4460,6 +5035,7 @@ static int ShutdownWinui() {
     g_state.lifetime->store(false);
     g_state.lifetime.reset();
   }
+  StopAppearance();
 
   g_state.event_cb = nullptr;
   g_state.event_ctx = nullptr;
@@ -4470,6 +5046,7 @@ static int ShutdownWinui() {
     LogDebug("WinUI island cleanup failed.");
   }
   g_state.session_windows.clear();
+  md_drag_overlay::winui::Close();
 
   if (g_state.xaml_manager) {
     try {

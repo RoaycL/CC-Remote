@@ -9,6 +9,7 @@ import 'package:flutter_hbb/common/widgets/dialog.dart'
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../native/md_shell.dart' show MdShellRouteObserver;
+import 'md_password_forms.dart' show MdCheckPinForm;
 import 'md_password_sheets.dart';
 
 class MdAppLock extends ChangeNotifier {
@@ -61,6 +62,7 @@ class MdAppLock extends ChangeNotifier {
   }
 
   bool get available => _unlockPin().isNotEmpty || _canUseSystemAuth;
+  bool get usesPin => _unlockPin().isNotEmpty;
 
   bool get locked {
     _ensureLoaded();
@@ -75,7 +77,8 @@ class MdAppLock extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> unlock(BuildContext ctx) async {
+  Future<bool> unlock(BuildContext ctx,
+      {String? enteredPin, ValueChanged<String>? onPinError}) async {
     _ensureLoaded();
     if (!locked) return true;
     if (!ctx.mounted || _unlocking) return false;
@@ -83,7 +86,16 @@ class MdAppLock extends ChangeNotifier {
     try {
       final pin = _unlockPin();
       var accepted = false;
-      if (pin.isNotEmpty) {
+      if (pin.isNotEmpty && enteredPin != null) {
+        final form = MdCheckPinForm(expectedPin: pin);
+        try {
+          form.setField(MdCheckPinForm.fieldPin, enteredPin);
+          accepted = await form.submit();
+          if (form.error case final String error) onPinError?.call(error);
+        } finally {
+          form.dispose();
+        }
+      } else if (pin.isNotEmpty) {
         final native = await mdNativeCheckPin(pin, parentSettings: false);
         if (native != null) {
           accepted = native;

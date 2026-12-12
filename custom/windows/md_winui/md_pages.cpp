@@ -1,11 +1,21 @@
 #include "pch.h"
 
+#include "md_session_palette.h"
+#include <winrt/Microsoft.UI.Xaml.Data.h>
+
+#include "md_appearance.h"
 #include "md_native_core.h"
 #include "md_winui_internal.h"
+#include "md_device_gallery.h"
+#include "md_incoming_card.h"
 #include "md_open_session_icon.h"
+#include "md_status_dialogs.h"
+#include "md_tray_menu.h"
 
 namespace md_winui_internal {
 namespace {
+
+namespace MUXM = winrt::Microsoft::UI::Xaml::Markup;
 
 struct ElapsedEntry {
   MUXC::TextBlock label{nullptr};
@@ -19,6 +29,21 @@ struct IncomingDurationRef {
   std::string cached_text;
 };
 
+struct GalleryRequest {
+  enum class Kind { Connect, Share, Tool };
+  Kind kind;
+  std::string peer_id;
+  int64_t tool = -1;
+};
+
+struct PortForwardDraft {
+  int64_t id = 0;
+  std::string peer;
+  std::string local;
+  std::string remote;
+  std::string name;
+};
+
 struct PageState {
   MUXC::Grid root{nullptr};
   MUXC::ScrollViewer scroll{nullptr};
@@ -26,6 +51,12 @@ struct PageState {
   MUXC::Grid incoming_host{nullptr};
 
   std::string current_kind;
+  bool gallery_rendered = false;
+  bool gallery_chinese = false;
+  MUXC::Border gallery_sessions{nullptr};
+  std::vector<GalleryOutgoingSession> gallery_outgoing;
+  std::optional<GalleryRequest> gallery_request;
+  PortForwardDraft port_forward_draft;
   MdJsonValue last_page;
   MdJsonValue last_device_bar;
   MUXC::StackPanel device_card{nullptr};
@@ -60,6 +91,7 @@ struct PageState {
   double incoming_anim_to_scale = 0.96;
   bool incoming_anim_expanding = false;
   bool incoming_expanded = false;
+  bool incoming_compact = false;
   std::string incoming_title_cached;
   std::string incoming_subtitle_cached;
   std::string incoming_collapse_tip_cached;
@@ -161,6 +193,13 @@ struct ListPageActions {
     }
   }
 };
+
+bool GalleryPageCanAct(uint64_t generation) {
+  return generation == g_pages.generation && g_pages.gallery_rendered &&
+         IsDeviceGalleryActive() &&
+         !g_pages.incoming_expanded && !IsShellBlocked() &&
+         IsWindowVisible(GetHostHwnd());
+}
 
 void StopClickTimer() {
   g_pages.click_timer_revoker.revoke();
@@ -545,6 +584,774 @@ void RebuildCurrentPage(bool reset_scroll);
 // Page 1: AllDevices (全部设备)
 // ---------------------------------------------------------------------------
 
+MUXC::Grid BuildWakeWaitingIndicator(std::string_view status);
+
+MUXC::Border GalleryCard(const MUX::UIElement& content) {
+  const auto& colors = GalleryColors();
+  MUXC::Border card;
+  card.Padding(MUX::Thickness{9, 9, 9, 9});
+  card.CornerRadius(UniformRadius(16));
+  card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  card.BorderBrush(Brush(colors.card_border));
+  card.Background(Brush(colors.card));
+  card.VerticalAlignment(MUX::VerticalAlignment::Top);
+  card.Child(content);
+  return card;
+}
+
+MUXC::Button MakeGalleryPrimaryButton(std::string_view label, double height) {
+  const auto& colors = GalleryColors();
+  auto button = MakeGalleryButton(label, height, colors.accent, height / 2);
+  button.FontWeight(kWeightSemiBold);
+  StyleFlatButton(button, colors.accent,
+                  IsDeviceGalleryDark() ? GalleryRgb(0x278e67) : kGalleryGreen,
+                  IsDeviceGalleryDark() ? GalleryRgb(0x217656) : GalleryRgb(0x0a5139),
+                  kColorWhite, kColorWhite, kColorWhite);
+  auto resources = button.Resources();
+  resources.Insert(winrt::box_value(L"ButtonBackgroundDisabled"), Brush(colors.surface));
+  resources.Insert(winrt::box_value(L"ButtonForegroundDisabled"),
+                   Brush(IsDeviceGalleryDark() ? colors.weak : colors.muted));
+  return button;
+}
+
+#include "md_gallery_sessions.h"
+
+MUXC::Grid GalleryFooter() {
+  MUXC::Grid footer;
+  footer.Height(38);
+  footer.Padding(MUX::Thickness{6, 2, 6, 4});
+  footer.ColumnSpacing(10);
+  for (auto unit : {MUX::GridUnitType::Auto, MUX::GridUnitType::Star,
+                    MUX::GridUnitType::Auto}) {
+    MUXC::ColumnDefinition col;
+    col.Width({1, unit});
+    footer.ColumnDefinitions().Append(col);
+  }
+  return footer;
+}
+
+void SendGalleryDeviceMenuAction(int64_t revision, std::string_view id,
+                                 std::string_view action) {
+  const auto value = "{\"revision\":" + std::to_string(revision) +
+                     ",\"peer\":\"" + MdJsonEscape(id) +
+                     "\",\"action\":\"" + MdJsonEscape(action) + "\"}";
+  EmitShellEventRawValue("windowsDeviceMenu", "run", value);
+}
+
+bool ShowGalleryToolMenu(const MUX::FrameworkElement& anchor, const std::string& id,
+                         bool mobile, const ListPageActions& actions, bool chinese,
+                         const MdJsonValue* nodes = nullptr, int64_t revision = 0) {
+  if (!GalleryPageCanAct(actions.generation)) return false;
+  const auto& colors = GalleryColors();
+  MUXC::MenuFlyout menu;
+  menu.ShouldConstrainToRootBounds(false);
+  menu.Placement(MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight);
+  auto presenter = MUXM::XamlReader::Load(LR"(
+    <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+           TargetType="MenuFlyoutPresenter">
+      <Setter Property="Width" Value="202"/>
+      <Setter Property="Padding" Value="6"/>
+      <Setter Property="CornerRadius" Value="12"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>)").as<MUX::Style>();
+  presenter.Setters().Append(MUX::Setter(MUXC::Control::BackgroundProperty(), Brush(colors.card)));
+  presenter.Setters().Append(MUX::Setter(MUX::FrameworkElement::RequestedThemeProperty(),
+      winrt::box_value(IsDeviceGalleryDark() ? MUX::ElementTheme::Dark : MUX::ElementTheme::Light)));
+  menu.MenuFlyoutPresenterStyle(presenter);
+  std::wstring item_xaml = LR"(
+    <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                     TargetType="MenuFlyoutItem">
+      <Grid x:Name="Root" Background="Transparent" Padding="{TemplateBinding Padding}"
+            CornerRadius="{TemplateBinding CornerRadius}">
+        <VisualStateManager.VisualStateGroups>
+          <VisualStateGroup x:Name="CommonStates">
+            <VisualState x:Name="Normal"/>
+            <VisualState x:Name="PointerOver">
+              <VisualState.Setters>
+                <Setter Target="Root.Background" Value="#FFF3F4F1"/>
+              </VisualState.Setters>
+            </VisualState>
+            <VisualState x:Name="Pressed">
+              <VisualState.Setters>
+                <Setter Target="Root.Background" Value="#FFE6E8E3"/>
+              </VisualState.Setters>
+            </VisualState>
+          </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+        <TextBlock Text="{TemplateBinding Text}" FontFamily="{TemplateBinding FontFamily}"
+                   FontSize="{TemplateBinding FontSize}" Foreground="{TemplateBinding Foreground}"
+                   VerticalAlignment="Center"/>
+      </Grid>
+    </ControlTemplate>)";
+  if (IsDeviceGalleryDark()) {
+    item_xaml.replace(item_xaml.find(L"#FFF3F4F1"), 9, L"#FF2A302D");
+    item_xaml.replace(item_xaml.find(L"#FFE6E8E3"), 9, L"#FF343B37");
+  }
+  const auto item_template = MUXM::XamlReader::Load(item_xaml).as<MUXC::ControlTemplate>();
+
+  // The existing device-detail moreMenu uses the indices of Dart's MdTool.
+  const std::pair<const char*, const char*> labels[] = {
+      {"文件传输", "File transfer"}, {"观看模式", "View only"},
+      {"远程终端", "Remote terminal"}, {"端口映射", "Port forwarding"}};
+  constexpr const char* ids[] = {"fileTransfer", "viewOnly", "terminal", "portForward"};
+  const int64_t count = !nodes && mobile ? 3 : 4;
+  for (int64_t tool = 0; tool < count; ++tool) {
+    const MdJsonValue* node = nullptr;
+    if (nodes) {
+      const auto found = std::find_if(nodes->array_val.begin(), nodes->array_val.end(),
+          [&](const auto& value) { return value.GetString("id") == ids[tool]; });
+      if (found == nodes->array_val.end()) continue;
+      node = &*found;
+    }
+    const bool enabled = !node || node->GetBool("enabled", true);
+    MUXC::MenuFlyoutItem item;
+    item.Text(Utf8ToWide(chinese ? labels[tool].first : labels[tool].second));
+    item.FontFamily(UiFont());
+    item.FontSize(14);
+    item.Foreground(Brush(enabled ? colors.ink : colors.weak));
+    item.Template(item_template);
+    item.IsEnabled(enabled);
+    if (node) SetTooltipIfNonEmpty(item, node->GetString("subtitle"));
+    item.Width(190);
+    item.Height(36);
+    item.Margin(MUX::Thickness{0, 0, 0, 0});
+    item.Padding(MUX::Thickness{12, 0, 12, 0});
+    item.CornerRadius(UniformRadius(8));
+    item.Click([actions, id, tool, revision, action = ids[tool]](auto const&, auto const&) {
+      if (!GalleryPageCanAct(actions.generation)) return;
+      if (revision) {
+        SendGalleryDeviceMenuAction(revision, id, action);
+        return;
+      }
+      g_pages.gallery_request = GalleryRequest{GalleryRequest::Kind::Tool, id, tool};
+      actions.Send("open", id);
+    });
+    menu.Items().Append(item);
+  }
+  if (!menu.Items().Size()) return false;
+  menu.ShowAt(anchor);
+  return true;
+}
+
+void ShowGalleryDeviceMenu(const MUX::FrameworkElement& anchor, const std::string& id,
+                           const MdJsonValue& nodes, int64_t revision,
+                           const ListPageActions& actions) {
+  if (!GalleryPageCanAct(actions.generation)) return;
+
+  try {
+    const auto& colors = GalleryColors();
+    MUXC::MenuFlyout menu;
+    menu.Placement(MUXCP::FlyoutPlacementMode::RightEdgeAlignedTop);
+    menu.ShouldConstrainToRootBounds(false);
+    auto presenter = MUXM::XamlReader::Load(LR"(
+      <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             TargetType="MenuFlyoutPresenter">
+        <Setter Property="Width" Value="240"/>
+        <Setter Property="Padding" Value="6"/>
+        <Setter Property="UseLayoutRounding" Value="False"/>
+        <Setter Property="CornerRadius" Value="12"/>
+        <Setter Property="BorderThickness" Value="0"/>
+      </Style>)").as<MUX::Style>();
+    presenter.Setters().Append(MUX::Setter(MUXC::Control::BackgroundProperty(), Brush(colors.card)));
+    std::wstring item_xaml = LR"(
+      <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                       TargetType="MenuFlyoutItem">
+        <Grid x:Name="Root" Background="Transparent" Padding="{TemplateBinding Padding}"
+              CornerRadius="{TemplateBinding CornerRadius}">
+          <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="CommonStates">
+              <VisualState x:Name="Normal"/>
+              <VisualState x:Name="PointerOver">
+                <VisualState.Setters>
+                  <Setter Target="Root.Background" Value="#FFDDF0E7"/>
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Pressed">
+                <VisualState.Setters>
+                  <Setter Target="Root.Background" Value="#FFCDE8DB"/>
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Disabled"/>
+            </VisualStateGroup>
+          </VisualStateManager.VisualStateGroups>
+          <TextBlock Text="{TemplateBinding Text}" FontFamily="{TemplateBinding FontFamily}"
+                     FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}"
+                     Foreground="{TemplateBinding Foreground}" TextTrimming="CharacterEllipsis"
+                     VerticalAlignment="Center"/>
+        </Grid>
+      </ControlTemplate>)";
+    if (IsDeviceGalleryDark()) {
+      item_xaml.replace(item_xaml.find(L"#FFDDF0E7"), 9, L"#FF173A2C");
+      item_xaml.replace(item_xaml.find(L"#FFCDE8DB"), 9, L"#FF2A302D");
+    }
+    const auto item_template = MUXM::XamlReader::Load(item_xaml).as<MUXC::ControlTemplate>();
+    std::wstring separator_xaml = LR"(
+      <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                       TargetType="MenuFlyoutSeparator">
+        <Border Background="#FFE2E5E0"/>
+      </ControlTemplate>)";
+    if (IsDeviceGalleryDark()) {
+      separator_xaml.replace(separator_xaml.find(L"#FFE2E5E0"), 9, L"#FF262C29");
+    }
+    const auto separator_template = MUXM::XamlReader::Load(separator_xaml).as<MUXC::ControlTemplate>();
+
+    for (const auto& node : nodes.array_val) {
+      const auto type = node.GetString("t");
+      if (type == "sep") {
+        MUXC::MenuFlyoutSeparator line;
+        line.Template(separator_template);
+        line.UseLayoutRounding(false);
+        line.MinHeight(0);
+        line.Width(228);
+        line.Height(1);
+        line.Margin(MUX::Thickness{0, 0, 0, 1});
+        menu.Items().Append(line);
+        continue;
+      }
+      const bool heading = type == "heading";
+      const auto action = node.GetString("id");
+      const bool enabled = !heading && !action.empty() && node.GetBool("enabled", true);
+      MUXC::MenuFlyoutItem item;
+      item.Template(item_template);
+      item.UseLayoutRounding(false);
+      item.MinHeight(0);
+      item.Width(228);
+      item.Height(heading ? 23 : 28);
+      item.Margin(MUX::Thickness{0, 0, 0, &node == &nodes.array_val.back() ? 0.0 : 1.0});
+      item.Padding(MUX::Thickness{12, heading ? 5.0 : 0.0, 12, 0});
+      item.CornerRadius(UniformRadius(6));
+      item.Text(Utf8ToWide(node.GetString("label")));
+      item.FontFamily(UiFont());
+      item.FontSize(heading ? 11 : 13);
+      item.FontWeight(heading ? kWeightSemiBold : kWeightNormal);
+      item.Foreground(Brush(!enabled ? colors.weak : node.GetBool("danger") ? colors.danger : colors.ink));
+      item.IsEnabled(enabled);
+      SetTooltipIfNonEmpty(item, node.GetString("subtitle"));
+      if (enabled) {
+        item.Click([actions, id, revision, action](auto const&, auto const&) {
+          if (!GalleryPageCanAct(actions.generation)) return;
+          SendGalleryDeviceMenuAction(revision, id, action);
+        });
+      }
+      menu.Items().Append(item);
+    }
+    menu.ShowAt(anchor);
+  } catch (const winrt::hresult_error& error) {
+    LogHresult("Showing the gallery device menu", error.code());
+  }
+}
+
+MUX::UIElement BuildGalleryDevicePreview(bool mobile, bool online, bool desktop) {
+  if (mobile) {
+    MUXC::Border phone;
+    phone.Width(50);
+    phone.Height(88);
+    phone.CornerRadius(UniformRadius(10));
+    phone.BorderThickness({2, 2, 2, 2});
+    phone.BorderBrush(Brush(GalleryRgb(0xb5bbb5)));
+    phone.Background(Brush(GalleryRgb(0x5e86b0)));
+    phone.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    phone.VerticalAlignment(MUX::VerticalAlignment::Center);
+    return phone;
+  }
+
+  const bool terminal = online && desktop;
+  const double width = terminal ? 250 : online ? 210 : 183;
+  const double height = terminal ? 140 : online ? 126 : 110;
+  MUXC::Border panel;
+  panel.Width(width);
+  panel.Height(height);
+  panel.CornerRadius(UniformRadius(4));
+  panel.Background(Brush(terminal ? GalleryRgb(0x1e1e1e) :
+                         online ? kColorWhite : GalleryRgb(0x828884)));
+  MUXC::Canvas drawing;
+  auto rectangle = [&](double x, double y, double w, double h, WUI::Color color) {
+    MUXS::Rectangle shape;
+    shape.Width(w);
+    shape.Height(h);
+    shape.Fill(Brush(color));
+    MUXC::Canvas::SetLeft(shape, x);
+    MUXC::Canvas::SetTop(shape, y);
+    drawing.Children().Append(shape);
+  };
+  if (terminal) {
+    rectangle(0, 0, width, 12, GalleryRgb(0x2d2d2d));
+    rectangle(10, 22, 126.5, 4, GalleryRgb(0x569cd6));
+    rectangle(10, 33, 172.5, 4, GalleryRgb(0x9cdcfe));
+    rectangle(10, 44, 103.5, 4, GalleryRgb(0xce9178));
+    rectangle(10, 55, 149.5, 4, GalleryRgb(0xdcdcaa));
+    rectangle(10, 66, 87.4, 4, GalleryRgb(0x6a9955));
+  } else if (online) {
+    rectangle(0, 0, width, 12, GalleryRgb(0xe8eaed));
+    rectangle(10, 22, 133, 6, GalleryRgb(0xc9ced6));
+    rectangle(10, 34, 171, 34, GalleryRgb(0xeef1f4));
+    rectangle(10, 74, 95, 6, GalleryRgb(0xc9ced6));
+  } else {
+    rectangle(10, 22, 110, 6, GalleryRgb(0x737975));
+    rectangle(10, 34, 146, 6, GalleryRgb(0x7b817d));
+    rectangle(10, 46, 82, 6, GalleryRgb(0x737975));
+  }
+  panel.Child(drawing);
+  MUXC::Viewbox art;
+  art.Child(panel);
+  art.MaxWidth(width);
+  art.MaxHeight(height);
+  art.StretchDirection(MUXC::StretchDirection::DownOnly);
+  art.VerticalAlignment(MUX::VerticalAlignment::Top);
+  art.HorizontalAlignment(terminal ? MUX::HorizontalAlignment::Left
+                                   : MUX::HorizontalAlignment::Center);
+  art.Margin({terminal ? 34.0 : 0.0, terminal ? 24.0 : online ? 30.0 : 40.0,
+              online ? 36.0 : 0.0, 0.0});
+  return art;
+}
+
+MUX::FrameworkElement BuildGalleryPeerCard(const MdJsonValue& peer, bool mobile,
+                                           bool can_wake, bool waking,
+                                           const ListPageActions& actions, bool chinese,
+                                           const MdJsonValue* menu, int64_t menu_revision) {
+  const auto id = peer.GetString("id");
+  const auto name = peer.GetString("name", id);
+  const auto symbol = peer.GetString("symbol", "desktopcomputer");
+  const bool connect = peer.GetBool("canConnect");
+  const bool waiting = !connect && waking;
+  const auto& colors = GalleryColors();
+  const auto* status = waiting ? (chinese ? "正在开机" : "Starting up")
+      : connect ? (chinese ? "在线" : "Online") : (chinese ? "离线" : "Offline");
+
+  MUXC::StackPanel content;
+  content.Spacing(8);
+  auto card = GalleryCard(content);
+  const bool desktop = symbol == "pc" || symbol == "desktopcomputer";
+  auto preview_color = IsDeviceGalleryDark() ? GalleryRgb(0x303632) : GalleryRgb(0x7e8480);
+  if (connect) {
+    preview_color = desktop ? WUI::Color{255, 0x2b, 0x5f, 0x8a}
+                            : WUI::Color{255, 0x6e, 0x8f, 0x72};
+  } else if (!mobile) {
+    preview_color = GalleryRgb(0x4d4c50);
+  }
+  auto preview = MakeGalleryButton("", mobile ? 120 : 200, preview_color, 10);
+  auto hover = preview_color;
+  hover.R -= 12;
+  hover.G -= 12;
+  hover.B -= 12;
+  StyleFlatButton(preview, preview_color, hover, hover, kColorWhite, kColorWhite,
+                  kColorWhite);
+  preview.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+  preview.HorizontalContentAlignment(MUX::HorizontalAlignment::Stretch);
+  preview.VerticalContentAlignment(MUX::VerticalAlignment::Stretch);
+  preview.Padding({});
+  preview.Content(BuildGalleryDevicePreview(mobile, connect, desktop));
+  const auto open_label = connect ? (chinese ? "连接" : "Connect to ")
+                                  : (chinese ? "打开" : "Open ");
+  SetGalleryButtonLabel(preview, open_label + name);
+  preview.Click([actions, id, connect](auto const&, auto const&) {
+    if (GalleryPageCanAct(actions.generation)) {
+      g_pages.gallery_request.reset();
+      actions.Send(connect ? "connect" : "open", id);
+    }
+  });
+  if (waiting) {
+    MUXC::Grid preview_host;
+    preview_host.Children().Append(preview);
+    preview_host.Children().Append(BuildWakeWaitingIndicator(status));
+    content.Children().Append(preview_host);
+  } else if (!connect && can_wake && !waking) {
+    auto wake = MakeGalleryButton("", 52, kColorWhite, 26);
+    wake.Width(52);
+    wake.Padding(MUX::Thickness{0, 0, 0, 0});
+    wake.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    wake.VerticalAlignment(MUX::VerticalAlignment::Center);
+    wake.Content(MakeIcon("power", 24, kGalleryGreen));
+    SetGalleryButtonLabel(wake, (chinese ? "远程开机 · " : "Wake up · ") + name);
+    wake.Click([actions, id](auto const&, auto const&) {
+      if (GalleryPageCanAct(actions.generation)) EmitPageEventString("wakeDevice", id);
+    });
+    MUXC::Grid preview_host;
+    preview_host.Children().Append(preview);
+    preview_host.Children().Append(wake);
+    content.Children().Append(preview_host);
+  } else {
+    content.Children().Append(preview);
+  }
+
+  auto footer = GalleryFooter();
+  MUXS::Ellipse dot;
+  dot.Width(8);
+  dot.Height(8);
+  dot.Fill(Brush(connect ? colors.accent : colors.offline));
+  footer.Children().Append(dot);
+
+  auto label = MakeText(name, 14, kWeightSemiBold, mobile && !connect ? colors.muted : colors.ink);
+  label.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  auto open = MakeGalleryButton("", 32, kColorTransparent);
+  open.Padding(MUX::Thickness{0, 0, 0, 0});
+  open.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+  open.HorizontalContentAlignment(MUX::HorizontalAlignment::Left);
+  open.Content(label);
+  SetTooltipIfNonEmpty(open, (chinese ? "打开" : "Open ") + name);
+  open.Click([actions, id](auto const&, auto const&) {
+    if (GalleryPageCanAct(actions.generation)) {
+      g_pages.gallery_request.reset();
+      actions.Send("open", id);
+    }
+  });
+  MUXC::Grid::SetColumn(open, 1);
+  footer.Children().Append(open);
+
+  MUXC::StackPanel end;
+  end.Orientation(MUXC::Orientation::Horizontal);
+  end.Spacing(10);
+  end.Children().Append(MakeText(status, 13, kWeightNormal, colors.muted));
+  const bool has_menu = menu_revision > 0 && menu && menu->IsArray() && !menu->array_val.empty();
+  if (connect || has_menu) {
+    auto more = MakeGalleryButton("", 32, colors.background);
+    more.Width(32);
+    more.Padding(MUX::Thickness{0, 0, 0, 0});
+    more.Content(MakeGalleryIcon(16,
+        L"M2.133 8a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0 -2.4 0z"
+        L"M6.8 8a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0 -2.4 0z"
+        L"M11.467 8a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0 -2.4 0z",
+        colors.muted));
+    SetGalleryButtonLabel(more, chinese ? "更多工具" : "More tools");
+    if (has_menu) {
+      const auto nodes = std::make_shared<const MdJsonValue>(*menu);
+      more.Click([actions, id, nodes, menu_revision, mobile, chinese,
+                  anchor = winrt::make_weak(content)](auto const& sender, auto const&) {
+        const auto button = sender.template as<MUXC::Button>();
+        try {
+          if (auto target = anchor.get()) {
+            if (ShowGalleryToolMenu(target, id, mobile, actions, chinese,
+                                    nodes.get(), menu_revision)) return;
+          }
+        } catch (const winrt::hresult_error& error) {
+          LogHresult("Showing device tools", error.code());
+        }
+        ShowGalleryDeviceMenu(button, id, *nodes, menu_revision, actions);
+      });
+      card.ContextRequested([actions, id, nodes, menu_revision, anchor = winrt::make_weak(more)](
+                                auto const&, const MUXI::ContextRequestedEventArgs& args) {
+        if (auto button = anchor.get()) {
+          args.Handled(true);
+          ShowGalleryDeviceMenu(button, id, *nodes, menu_revision, actions);
+        }
+      });
+    } else {
+      more.Click([actions, id, mobile, chinese, anchor = winrt::make_weak(content)]
+                     (auto const&, auto const&) {
+        try {
+          if (auto target = anchor.get()) {
+            ShowGalleryToolMenu(target, id, mobile, actions, chinese);
+          }
+        } catch (const winrt::hresult_error& error) {
+          LogHresult("Showing device tools", error.code());
+        }
+      });
+    }
+    end.Children().Append(more);
+  }
+  MUXC::Grid::SetColumn(end, 2);
+  footer.Children().Append(end);
+  content.Children().Append(footer);
+  return card;
+}
+
+std::string GalleryDeviceId(std::string_view id) {
+  if (id.find_first_not_of("0123456789") != std::string_view::npos) {
+    return std::string(id);
+  }
+  std::string grouped;
+  for (size_t index = 0; index < id.size(); ++index) {
+    if (index && (id.size() - index) % 3 == 0) grouped += ' ';
+    grouped += id[index];
+  }
+  return grouped;
+}
+
+MUX::FrameworkElement BuildGalleryLocalCard(const MdJsonValue& peer,
+                                            const MdJsonValue& local,
+                                            const ListPageActions& actions, bool chinese) {
+  const auto& colors = GalleryColors();
+  const auto peer_id = peer.GetString("id");
+  const auto id_without_spaces = StripSpaces(peer_id);
+  const bool local_matches = !id_without_spaces.empty() &&
+                             StripSpaces(local.GetString("id")) == id_without_spaces;
+  const bool has_code = local_matches && local.GetBool("hasTemporaryCode");
+  const bool copy_id =
+      local_matches && local.GetString("verificationMethod") == "use-permanent-password";
+  MUXC::StackPanel content;
+  content.Spacing(8);
+  MUXC::Border panel;
+  panel.Height(120);
+  panel.CornerRadius(UniformRadius(10));
+  panel.Background(Brush(colors.mint));
+  panel.Padding(MUX::Thickness{18, 16, 18, 16});
+
+  MUXC::Grid labels;
+  auto subtitle = MakeText(chinese ? "本机，别人可以用这些连你"
+                                   : "Others can use these details to connect",
+                           13, kWeightBold, colors.green);
+  subtitle.VerticalAlignment(MUX::VerticalAlignment::Top);
+  subtitle.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  labels.Children().Append(subtitle);
+  MUXC::StackPanel device_id;
+  device_id.VerticalAlignment(MUX::VerticalAlignment::Bottom);
+  device_id.Children().Append(MakeText(chinese ? "设备 ID" : "Device ID",
+                                       12, kWeightNormal, GalleryRgb(0x3e5a4d)));
+  auto id = MakeText(GalleryDeviceId(peer_id), 20, kWeightBold, colors.ink);
+  id.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  device_id.Children().Append(id);
+  labels.Children().Append(device_id);
+  if (has_code) {
+    MUXC::ColumnDefinition id_column;
+    id_column.Width({1.0, MUX::GridUnitType::Star});
+    id_column.MaxWidth(124);
+    labels.ColumnDefinitions().Append(id_column);
+    labels.ColumnDefinitions().Append(MUXC::ColumnDefinition());
+    labels.ColumnSpacing(16);
+    MUXC::Grid::SetColumnSpan(subtitle, 2);
+    MUXC::StackPanel code;
+    code.VerticalAlignment(MUX::VerticalAlignment::Bottom);
+    auto code_label = MakeText(chinese ? "验证码" : "Verification code",
+                               12, kWeightNormal, GalleryRgb(0x3e5a4d));
+    code_label.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+    code.Children().Append(code_label);
+    auto mask = MakeText("••••••", 20, kWeightBold, colors.ink);
+    mask.CharacterSpacing(200);
+    MUX::Automation::AutomationProperties::SetName(
+        mask, Utf8ToWide(chinese ? "验证码已隐藏" : "Verification code hidden"));
+    code.Children().Append(mask);
+    MUXC::Grid::SetColumn(code, 1);
+    labels.Children().Append(code);
+  }
+  panel.Child(labels);
+  content.Children().Append(panel);
+
+  auto footer = GalleryFooter();
+  auto name = MakeGalleryButton(peer.GetString("name"), 32, kColorTransparent);
+  name.Padding(MUX::Thickness{0, 0, 0, 0});
+  name.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+  name.HorizontalContentAlignment(MUX::HorizontalAlignment::Left);
+  SetTooltipIfNonEmpty(name, peer.GetString("tooltip"));
+  name.Click([actions, peer_id](auto const&, auto const&) {
+    if (GalleryPageCanAct(actions.generation)) actions.Send("info", peer_id);
+  });
+  MUXC::Grid::SetColumnSpan(name, 2);
+  footer.Children().Append(name);
+  const auto* copy_label = copy_id ? (chinese ? "复制 ID" : "Copy ID")
+                                   : (chinese ? "复制并分享" : "Copy and share");
+  auto share = MakeGalleryButton(copy_label, 30, colors.background);
+  share.IsEnabled(copy_id || has_code);
+  share.Click([actions](auto const&, auto const&) {
+    if (GalleryPageCanAct(actions.generation)) BeginDeviceGalleryAssist();
+  });
+  MUXC::Grid::SetColumn(share, 2);
+  footer.Children().Append(share);
+  content.Children().Append(footer);
+  return GalleryCard(content);
+}
+
+MUX::FrameworkElement BuildGalleryAddCard(const MdJsonValue& tip,
+                                          const ListPageActions& actions, bool chinese) {
+  const auto& colors = GalleryColors();
+  auto text = MakeText(chinese ? "在另一台电脑上登录同一账号"
+                               : "Sign in to the same account on another device",
+                       14, kWeightNormal, colors.muted);
+  text.TextWrapping(MUX::TextWrapping::Wrap);
+  text.TextAlignment(MUX::TextAlignment::Center);
+  MUXC::StackPanel content;
+  content.Spacing(8);
+  content.Children().Append(MakeGalleryIcon(
+      22, L"M11 4.58333V17.4167M4.58333 11H17.4167", colors.muted, 1.83333));
+  content.Children().Append(text);
+
+  auto button = MakeGalleryButton("", 172, kColorTransparent, 16);
+  button.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+  button.VerticalAlignment(MUX::VerticalAlignment::Top);
+  button.HorizontalContentAlignment(MUX::HorizontalAlignment::Stretch);
+  button.Content(content);
+  SetGalleryButtonLabel(button, tip.GetString("title"));
+  button.Click([actions, body = tip.GetString("body")](auto const& sender, auto const&) {
+    if (!GalleryPageCanAct(actions.generation)) return;
+    auto explanation = MakeText(body, 14, kWeightNormal, GalleryColors().ink);
+    explanation.TextWrapping(MUX::TextWrapping::Wrap);
+    explanation.MaxWidth(300);
+    MUXC::Flyout flyout;
+    flyout.Content(explanation);
+    flyout.ShowAt(sender.template as<MUXC::Button>());
+  });
+  MUXC::MenuFlyout menu;
+  MUXC::MenuFlyoutItem dismiss;
+  dismiss.Text(Utf8ToWide(tip.GetString("close")));
+  dismiss.Click([actions](auto const&, auto const&) {
+    if (GalleryPageCanAct(actions.generation)) actions.Send("tip");
+  });
+  menu.Items().Append(dismiss);
+  button.ContextFlyout(menu);
+
+  MUXS::Rectangle outline;
+  outline.RadiusX(16);
+  outline.RadiusY(16);
+  outline.Stroke(Brush(colors.outline));
+  outline.StrokeThickness(1.5);
+  MUXMedia::DoubleCollection dashes;
+  dashes.Append(2);
+  dashes.Append(2);
+  outline.StrokeDashArray(dashes);
+  outline.IsHitTestVisible(false);
+  MUXC::Grid card;
+  card.Height(172);
+  card.VerticalAlignment(MUX::VerticalAlignment::Top);
+  card.Children().Append(button);
+  card.Children().Append(outline);
+  return card;
+}
+
+MUX::UIElement BuildAllDevicesGallery(const MdJsonValue& page) {
+  const ListPageActions actions{NativeCoreSurface::AllDevices,
+      HasNativeCore() ? page.GetInt("nativeCoreRevision") : 0};
+  const bool chinese = IsDeviceGalleryChinese();
+  const auto& colors = GalleryColors();
+  MUXC::StackPanel body;
+  body.Padding(MUX::Thickness{40, 12, 40, 11});
+  body.Spacing(18);
+
+  MUXC::StackPanel heading;
+  heading.Orientation(MUXC::Orientation::Horizontal);
+  heading.Height(29);
+  heading.Spacing(12);
+  heading.Children().Append(MakeText(chinese ? "我的设备" : "My devices", 24,
+                                     kWeightBold, colors.ink));
+  auto hint = MakeText(chinese ? "点画面直接进入，右下角是更多工具"
+                                : "Select a device to enter its desktop or open more tools",
+                       14, kWeightNormal, colors.muted);
+  hint.Margin(MUX::Thickness{0, 0, 0, 1});
+  hint.VerticalAlignment(MUX::VerticalAlignment::Bottom);
+  heading.Children().Append(hint);
+  body.Children().Append(heading);
+  g_pages.gallery_sessions = MUXC::Border();
+  g_pages.gallery_outgoing = GetGalleryOutgoingSessions();
+  PaintGallerySessions();
+  body.Children().Append(g_pages.gallery_sessions);
+
+  struct Card {
+    MdJsonValue data;
+    bool mobile;
+    bool can_wake = false;
+    bool waking = false;
+  };
+  std::vector<Card> cards;
+  std::optional<MdJsonValue> local;
+  size_t computers = 0;
+  const auto* wakes = page.Find("deviceGridWakes");
+  const auto* local_state = page.Find("deviceGridLocal");
+  const auto* device_menu = page.Find("deviceGridMenu");
+  const auto* menus = device_menu ? device_menu->Find("peers") : nullptr;
+  const auto menu_revision = device_menu ? device_menu->GetInt("revision") : 0;
+  if (const auto* groups = page.Find("groups"); groups && groups->IsArray()) {
+    MUXC::MenuFlyout groups_menu;
+    for (const auto& group : groups->array_val) {
+      const auto group_id = group.GetString("id");
+      const bool open = group.GetBool("open", true);
+      const auto label = group.GetString("label");
+      MUXC::ToggleMenuFlyoutItem toggle;
+      toggle.Text(Utf8ToWide(label));
+      toggle.IsChecked(open);
+      toggle.Click([actions, group_id](auto const&, auto const&) {
+        if (GalleryPageCanAct(actions.generation)) actions.Send("group", group_id);
+      });
+      groups_menu.Items().Append(toggle);
+      if (!open) {
+        auto expand = MakeGalleryButton(label, 32, colors.surface);
+        expand.Click([actions, group_id](auto const&, auto const&) {
+          if (GalleryPageCanAct(actions.generation)) actions.Send("group", group_id);
+        });
+        body.Children().Append(expand);
+        continue;
+      }
+      const bool mobile = group_id == "mobile";
+      if (const auto* rows = group.Find("rows"); rows && rows->IsArray()) {
+        for (const auto& row : rows->array_val) {
+          const auto id = row.GetString("id");
+          if (id.empty()) continue;
+          if (row.GetBool("self")) {
+            local = row;
+          } else {
+            const auto* wake = wakes ? wakes->Find(id) : nullptr;
+            cards.push_back({row, mobile, wake && wake->GetBool("canWake"),
+                             wake && wake->GetBool("waking")});
+            if (!mobile) ++computers;
+          }
+        }
+      }
+    }
+    if (groups_menu.Items().Size()) heading.ContextFlyout(groups_menu);
+  }
+  if (local) {
+    cards.insert(cards.begin() + std::min<size_t>(computers, 3),
+                 {std::move(*local), false});
+  }
+  if (const auto* tip = page.Find("tip"); tip && tip->IsObject()) {
+    cards.push_back({*tip, false});
+  }
+  if (cards.empty()) {
+    if (const auto* empty = page.Find("empty")) {
+      body.Children().Append(MakeText(empty->GetString("title"), 16,
+                                      kWeightSemiBold, colors.ink));
+      auto empty_hint = MakeText(empty->GetString("hint"), 14, kWeightNormal,
+                           colors.muted);
+      empty_hint.TextWrapping(MUX::TextWrapping::Wrap);
+      body.Children().Append(empty_hint);
+    }
+    return body;
+  }
+
+  const auto count = cards.size();
+  auto columns = std::make_shared<size_t>(3);
+  auto rows = MakeVirtualRows(
+      [cards = std::move(cards), columns, actions, chinese, menu_revision,
+       menus = menus ? *menus : MdJsonValue{},
+       local_state = local_state ? *local_state : MdJsonValue{}](size_t row_index) {
+        MUXC::Grid row;
+        row.ColumnSpacing(20);
+        row.Padding(MUX::Thickness{0, 0, 0,
+            (row_index + 1) * *columns < cards.size() ? 20.0 : 0.0});
+        for (size_t col = 0; col < *columns; ++col) {
+          MUXC::ColumnDefinition definition;
+          definition.Width({1, MUX::GridUnitType::Star});
+          row.ColumnDefinitions().Append(definition);
+          const size_t index = row_index * *columns + col;
+          if (index >= cards.size()) continue;
+          const auto& card = cards[index];
+          MUX::FrameworkElement view{nullptr};
+          if (card.data.GetBool("self")) {
+            view = BuildGalleryLocalCard(card.data, local_state, actions, chinese);
+          } else if (card.data.Find("id")) {
+            view = BuildGalleryPeerCard(card.data, card.mobile, card.can_wake,
+                                       card.waking, actions, chinese,
+                                       menus.Find(card.data.GetString("id")), menu_revision);
+          } else {
+            view = BuildGalleryAddCard(card.data, actions, chinese);
+          }
+          MUXC::Grid::SetColumn(view, static_cast<int>(col));
+          row.Children().Append(view);
+        }
+        return row;
+      });
+  SetVirtualRowCount(rows, (count + *columns - 1) / *columns);
+  rows.SizeChanged([columns, count](auto const& sender, auto const& args) {
+    const double width = args.NewSize().Width;
+    const size_t next = width < 540 ? 1 : width < 820 ? 2 : 3;
+    if (width <= 0 || next == *columns) return;
+    *columns = next;
+    SetVirtualRowCount(sender.template as<MUXC::ItemsRepeater>(),
+                       (count + next - 1) / next);
+  });
+  body.Children().Append(rows);
+  return body;
+}
+
 MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
   const ListPageActions actions{
       NativeCoreSurface::AllDevices,
@@ -855,6 +1662,161 @@ MUX::UIElement BuildAllDevicesPage(const MdJsonValue& page) {
 // ---------------------------------------------------------------------------
 // Page 2: Favorites (收藏设备)
 // ---------------------------------------------------------------------------
+
+MUX::UIElement BuildGalleryFavoriteRow(const MdJsonValue& peer, const MdJsonValue& menu,
+                                       std::string_view connect_label,
+                                       const ListPageActions& actions) {
+  const auto id = peer.GetString("id");
+  MUXC::Grid row;
+  row.Height(64);
+  row.Padding(MUX::Thickness{12, 0, 12, 0});
+  row.ColumnSpacing(14);
+  row.Background(Brush(kColorTransparent));
+  for (auto unit : {MUX::GridUnitType::Auto, MUX::GridUnitType::Star,
+                    MUX::GridUnitType::Auto}) {
+    MUXC::ColumnDefinition column;
+    column.Width({1, unit});
+    row.ColumnDefinitions().Append(column);
+  }
+
+  const auto& colors = GalleryColors();
+  auto symbol = peer.GetString("symbol", "desktopcomputer");
+  MUXC::Border tile;
+  tile.Width(64);
+  tile.Height(40);
+  tile.CornerRadius(UniformRadius(6));
+  const bool desktop = symbol == "pc" || symbol == "desktopcomputer";
+  tile.Background(Brush(GalleryRgb(desktop ? 0x4e6e8a : 0x8a6f4e)));
+  row.Children().Append(tile);
+
+  MUXC::StackPanel text;
+  text.VerticalAlignment(MUX::VerticalAlignment::Center);
+  auto name = MakeText(peer.GetString("name", id), 14, kWeightSemiBold, colors.ink);
+  name.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  text.Children().Append(name);
+  auto device_id = MakeText("ID " + GalleryDeviceId(id), 13, kWeightNormal, colors.muted);
+  device_id.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  text.Children().Append(device_id);
+  MUXC::Grid::SetColumn(text, 1);
+  row.Children().Append(text);
+
+  auto connect = MakeGalleryPrimaryButton(connect_label, 36);
+  connect.MinWidth(64);
+  SuppressCardTapOnButton(connect);
+  connect.Click([actions, id](auto const&, auto const&) {
+    if (!GalleryPageCanAct(actions.generation)) return;
+    StopClickTimer();
+    actions.Send("connect", id);
+  });
+  MUXC::Grid::SetColumn(connect, 2);
+  row.Children().Append(connect);
+
+  row.Tapped([actions, id](auto const&, const MUXI::TappedRoutedEventArgs& args) {
+    if (args.Handled() || !GalleryPageCanAct(actions.generation)) return;
+    ScheduleSingleClick([actions, id] {
+      if (GalleryPageCanAct(actions.generation)) actions.Send("open", id);
+    });
+  });
+  row.DoubleTapped([actions, id](auto const&, const MUXI::DoubleTappedRoutedEventArgs& args) {
+    if (args.Handled() || !GalleryPageCanAct(actions.generation)) return;
+    StopClickTimer();
+    actions.Send("connect", id, /*double_click=*/true);
+  });
+
+  MUXC::MenuFlyout context;
+  PopulateMenuItems(context.Items(), menu, [actions, id](int64_t choice) {
+    if (!GalleryPageCanAct(actions.generation)) return;
+    StopClickTimer();
+    if (actions.revision) {
+      SendNativeCoreFavoriteMenu(actions.revision, id, choice);
+    } else if (const auto type = actions.DartEventType(); !type.empty()) {
+      const auto payload = "{\"peer\":\"" + MdJsonEscape(id) +
+                           "\",\"choice\":" + std::to_string(choice) + "}";
+      EmitShellEventRawValue(type, "menu", payload);
+    }
+  });
+  if (context.Items().Size()) {
+    row.ContextFlyout(context);
+    connect.ContextFlyout(context);
+  }
+  return row;
+}
+
+MUX::UIElement BuildGalleryFavoritesPage(const MdJsonValue& page) {
+  const ListPageActions actions{
+      NativeCoreSurface::Favorites,
+      HasNativeCore() ? page.GetInt("nativeCoreRevision") : 0};
+  const bool chinese = IsDeviceGalleryChinese();
+  const auto& colors = GalleryColors();
+  MUXC::StackPanel body;
+  body.Padding(MUX::Thickness{40, 12, 40, 28});
+  body.Spacing(18);
+
+  MUXC::Grid header;
+  header.Height(29);
+  MUXC::ColumnDefinition heading_column;
+  heading_column.Width({1, MUX::GridUnitType::Star});
+  header.ColumnDefinitions().Append(heading_column);
+  MUXC::ColumnDefinition action_column;
+  action_column.Width({1, MUX::GridUnitType::Auto});
+  header.ColumnDefinitions().Append(action_column);
+  MUXC::StackPanel heading;
+  heading.Orientation(MUXC::Orientation::Horizontal);
+  heading.Spacing(12);
+  heading.Children().Append(MakeText(chinese ? "收藏的设备" : "Favorite devices",
+                                     24, kWeightBold, colors.ink));
+  auto hint = MakeText(chinese ? "别人的电脑，连过一次就能收藏"
+                                : "Save devices you connect to for quick access",
+                       14, kWeightNormal, colors.muted);
+  hint.VerticalAlignment(MUX::VerticalAlignment::Bottom);
+  hint.Margin(MUX::Thickness{0, 0, 0, 1});
+  heading.Children().Append(hint);
+  header.Children().Append(heading);
+
+  auto add = MakeGalleryButton("", 29, colors.surface);
+  add.Width(30);
+  add.Padding(MUX::Thickness{});
+  add.Content(MakeGalleryIcon(16, L"M8 3V13M3 8H13", colors.ink, 1.5));
+  SetGalleryButtonLabel(add, page.GetString("add"));
+  add.Click([actions](auto const&, auto const&) {
+    if (GalleryPageCanAct(actions.generation)) actions.Send("add");
+  });
+  MUXC::Grid::SetColumn(add, 1);
+  header.Children().Append(add);
+  body.Children().Append(header);
+
+  const auto* rows = page.Find("rows");
+  if (rows && rows->IsArray() && !rows->array_val.empty()) {
+    const auto* menu = page.Find("menu");
+    auto list = MakeVirtualRows(
+        [peers = rows->array_val, choices = menu ? *menu : MdJsonValue{},
+         connect = page.GetString("connect"), actions](size_t index) {
+          MUXC::StackPanel item;
+          if (index != 0) {
+            MUXC::Border divider;
+            divider.Height(1);
+            divider.Margin(MUX::Thickness{12, 0, 12, 0});
+            divider.Background(Brush(GalleryColors().rule));
+            item.Children().Append(divider);
+          }
+          item.Children().Append(BuildGalleryFavoriteRow(peers[index], choices, connect, actions));
+          return item;
+        });
+    SetVirtualRowCount(list, rows->array_val.size());
+    body.Children().Append(GalleryCard(list));
+  } else if (const auto* empty = page.Find("empty"); empty && empty->IsObject()) {
+    MUXC::StackPanel message;
+    message.Padding(MUX::Thickness{12, 8, 12, 8});
+    message.Spacing(4);
+    message.Children().Append(MakeText(empty->GetString("title"), 16,
+                                        kWeightSemiBold, colors.ink));
+    auto explanation = MakeText(empty->GetString("hint"), 14, kWeightNormal, colors.muted);
+    explanation.TextWrapping(MUX::TextWrapping::Wrap);
+    message.Children().Append(explanation);
+    body.Children().Append(GalleryCard(message));
+  }
+  return body;
+}
 
 MUX::UIElement BuildFavoritesPage(const MdJsonValue& page) {
   const ListPageActions actions{
@@ -1495,12 +2457,72 @@ MUX::UIElement BuildSessionsPanel(const MdJsonValue& sessions,
   return panel;
 }
 
+bool ClientAnimationsEnabled();
+
+MUXC::Grid BuildWakeWaitingIndicator(std::string_view status) {
+  MUXC::Grid indicator;
+  indicator.Name(L"DeviceWakeWaiting");
+  indicator.Width(64);
+  indicator.Height(64);
+  indicator.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+  indicator.VerticalAlignment(MUX::VerticalAlignment::Center);
+  indicator.IsHitTestVisible(false);
+  MUX::Automation::AutomationProperties::SetName(indicator, Utf8ToWide(status));
+
+  MUXS::Ellipse track;
+  track.Width(60.8);
+  track.Height(60.8);
+  track.Stroke(Brush(WUI::Color{64, 255, 255, 255}));
+  track.StrokeThickness(3.2);
+  indicator.Children().Append(track);
+
+  // Figma 29:71 arc, translated from its SVG origin to the center of the ring.
+  auto arc = MakeGalleryIcon(64,
+      L"M32 0C37.05 0 42.028 1.195 46.528 3.488"
+      L"C51.027 5.780 54.920 9.105 57.889 13.191"
+      L"C60.857 17.276 62.816 22.006 63.606 26.994"
+      L"C64.396 31.982 63.994 37.086 62.434 41.889"
+      L"L59.390 40.900C60.795 36.577 61.157 31.984 60.445 27.495"
+      L"C59.734 23.006 57.971 18.749 55.300 15.072"
+      L"C52.628 11.395 49.125 8.402 45.075 6.339"
+      L"C41.025 4.276 36.545 3.2 32 3.2Z", kColorWhite);
+  MUXMedia::RotateTransform rotation;
+  arc.RenderTransformOrigin({0.5f, 0.5f});
+  arc.RenderTransform(rotation);
+  indicator.Children().Append(arc);
+
+  MUXC::Border button;
+  button.Width(52);
+  button.Height(52);
+  button.CornerRadius(UniformRadius(26));
+  button.Background(Brush(WUI::Color{255, 0x16, 0x82, 0x5d}));
+  button.Child(MakeGalleryIcon(24,
+      L"M12 3V11M6.4 6.6A8 8 0 1 0 17.6 6.6", kColorWhite, 2.2));
+  indicator.Children().Append(button);
+
+  if (ClientAnimationsEnabled()) {
+    MUXA::DoubleAnimation spin;
+    spin.From(winrt::Windows::Foundation::IReference<double>(0.0));
+    spin.To(winrt::Windows::Foundation::IReference<double>(360.0));
+    spin.Duration({std::chrono::milliseconds(800), MUX::DurationType::TimeSpan});
+    spin.RepeatBehavior(MUXA::RepeatBehaviorHelper::Forever());
+    MUXA::Storyboard::SetTarget(spin, rotation);
+    MUXA::Storyboard::SetTargetProperty(spin, L"Angle");
+    MUXA::Storyboard animation;
+    animation.Children().Append(spin);
+    indicator.Loaded([animation](auto const&, auto const&) { animation.Begin(); });
+    indicator.Unloaded([animation](auto const&, auto const&) { animation.Stop(); });
+  }
+  return indicator;
+}
+
 MUX::UIElement BuildHeroView(const MdJsonValue& hero,
                             const DevicePageActions& actions) {
   bool online = hero.GetBool("online", false);
   bool is_self = hero.GetBool("self", false);
   bool connected = hero.GetBool("connected", false);
   bool can_wake = hero.GetBool("canWake", false);
+  const bool waking = !online && !is_self && hero.GetBool("waking");
   std::string platform = hero.GetString("platform", "windows");
   std::string wp_key = hero.GetString("wallpaper");
   auto wp_bmp = FindCachedImage(wp_key);
@@ -1560,7 +2582,7 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero,
     stack.Children().Append(scrim);
   }
 
-  if (!can_wake && !wp_bmp) {
+  if (!can_wake && !waking && !wp_bmp) {
     auto glyph = MakeIcon(HeroPlatformSymbol(platform), 56.0,
                           WUI::Color{0x73, 0xFF, 0xFF, 0xFF}, "desktopcomputer");
     stack.Children().Append(glyph);
@@ -1648,8 +2670,9 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero,
     stack.Children().Append(col);
   }
 
-  if (can_wake) {
-    bool waking = hero.GetBool("waking", false);
+  if (waking) {
+    stack.Children().Append(BuildWakeWaitingIndicator(hero.GetString("powerTip")));
+  } else if (can_wake) {
     MUXC::Button power_btn;
     power_btn.Width(72.0);
     power_btn.Height(72.0);
@@ -1657,7 +2680,6 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero,
     power_btn.CornerRadius(UniformRadius(36.0));
     power_btn.HorizontalAlignment(MUX::HorizontalAlignment::Center);
     power_btn.VerticalAlignment(MUX::VerticalAlignment::Center);
-    power_btn.IsEnabled(!waking);
     StyleBorderedButton(power_btn, WUI::Color{0xEB, 0xFF, 0xFF, 0xFF},
                         kColorWhite, kColorChrome,
                         WUI::Color{0xEB, 0xFF, 0xFF, 0xFF}, kColorAccent,
@@ -1665,29 +2687,14 @@ MUX::UIElement BuildHeroView(const MdJsonValue& hero,
                         kColorWhite, kColorWhite, kColorWhite, 1.5);
     SetTooltipIfNonEmpty(power_btn, hero.GetString("powerTip"));
 
-    MUXC::Grid p_inner;
-    if (waking) {
-      MUXC::ProgressRing ring;
-      ring.Width(60.0);
-      ring.Height(60.0);
-      ring.IsActive(true);
-      ring.IsIndeterminate(true);
-      ring.Foreground(Brush(kColorAccent));
-      ring.HorizontalAlignment(MUX::HorizontalAlignment::Center);
-      ring.VerticalAlignment(MUX::VerticalAlignment::Center);
-      p_inner.Children().Append(ring);
-    }
-    p_inner.Children().Append(MakeIcon(
-        "power", 28.0,
-        waking ? WUI::Color{0x8C, 0x3A, 0x7B, 0xFC} : kColorAccent));
-    power_btn.Content(p_inner);
+    power_btn.Content(MakeIcon("power", 28.0, kColorAccent));
     SuppressCardTapOnButton(power_btn);
-    if (!waking) {
-      power_btn.Click([actions](winrt::Windows::Foundation::IInspectable const&,
-                                MUX::RoutedEventArgs const&) { actions.Send("wake"); });
-    }
+    power_btn.Click([actions](winrt::Windows::Foundation::IInspectable const&,
+                              MUX::RoutedEventArgs const&) { actions.Send("wake"); });
     stack.Children().Append(power_btn);
+  }
 
+  if (can_wake || waking) {
     bool is_err = hero.GetBool("captionError", false);
     auto cap = MakeText(hero.GetString("caption"), 12.0, kWeightNormal,
                         is_err ? kColorErrorText : kColorTextSecondary);
@@ -1985,6 +2992,84 @@ struct AssistPageActions {
   }
 };
 
+void ShowGalleryNotice(std::string_view message) {
+  MdJsonValue args;
+  args.type = MdJsonValue::Type::kObject;
+  auto& text = args.object_val["text"];
+  text.type = MdJsonValue::Type::kString;
+  text.string_val = message;
+  if (!ShowNativeToast(GetHostHwnd(), args)) {
+    LogDebug("WinUI could not show the device gallery notice.");
+  }
+}
+
+void RunGalleryDeviceTool(const GalleryRequest& request) {
+  const auto& page = g_pages.last_page;
+  if (page.GetString("id") != request.peer_id) return;
+  const auto* hero = page.Find("hero");
+  const auto* menu = page.Find("moreMenu");
+  if (!hero || !hero->GetBool("online") || hero->GetBool("self") || !menu ||
+      !menu->IsArray()) return;
+  for (const auto& item : menu->array_val) {
+    if (item.GetInt("id", -1) == request.tool && item.GetBool("enabled", true)) {
+      if (request.tool == 1 && hero->GetBool("connected")) {
+        ShowGalleryNotice(IsDeviceGalleryChinese()
+                              ? "请在当前远控窗口的控制中心开启观看模式。"
+                              : "Enable View only from Control Center in the open remote window.");
+        return;
+      }
+      DevicePageActions{page.GetInt("bootstrapDeviceRevision")}.Send(
+          "moreMenu", {}, &request.tool);
+      return;
+    }
+  }
+}
+
+bool GalleryHasShareCode(const MdJsonValue& device) {
+  if (!device.GetBool("service")) return false;
+  const auto code = device.GetString("code");
+  // The model also reports display text while generating a code or accepting clicks only.
+  return (code.size() == 6 || code.size() == 8 || code.size() == 10) &&
+         code.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz") == std::string::npos;
+}
+
+void FinishDeviceGalleryRequest(const std::string& kind) {
+  auto pending = std::exchange(g_pages.gallery_request, std::nullopt);
+  if (!pending) return;
+  const auto expected = pending->kind == GalleryRequest::Kind::Tool ? "device" : "assist";
+  if (kind != expected) return;
+  auto queue = GetDispatcherQueue();
+  auto lifetime = GetLifetime();
+  if (!queue || !lifetime) return;
+  // Finish the shell update before dispatching an action against the new page.
+  if (!queue.TryEnqueue(MUD::DispatcherQueuePriority::Low,
+                        [request = std::move(*pending), expected, lifetime] {
+    if (!lifetime->load() || g_pages.current_kind != expected ||
+        g_pages.incoming_expanded || IsShellBlocked() ||
+        !IsWindowVisible(GetHostHwnd())) return;
+    if (request.kind == GalleryRequest::Kind::Tool) {
+      RunGalleryDeviceTool(request);
+      return;
+    }
+    const AssistPageActions actions(g_pages.last_page);
+    if (request.kind == GalleryRequest::Kind::Connect) {
+      actions.Send("connect", request.peer_id);
+    } else if (const auto* device = g_pages.last_page.Find("device");
+               device && !device->GetString("id").empty()) {
+      if (!device->GetBool("temp")) {
+        actions.Send("copyId");
+      } else if (GalleryHasShareCode(*device)) {
+        actions.Send("share");
+      } else {
+        ShowGalleryNotice(IsDeviceGalleryChinese() ? "暂无可分享的临时验证码。"
+                                                    : "No temporary code is available to share.");
+      }
+    }
+  })) {
+    LogDebug("WinUI could not queue the selected device gallery action.");
+  }
+}
+
 void UpdateAssistConnectEnabled() {
   if (!g_pages.assist_partner_box || !g_pages.assist_connect_btn) {
     return;
@@ -1995,7 +3080,8 @@ void UpdateAssistConnectEnabled() {
 }
 
 void SubmitAssistPartnerConnect(const AssistPageActions& actions) {
-  if (!g_pages.assist_partner_box) {
+  if (!g_pages.assist_partner_box ||
+      (g_pages.gallery_rendered && !GalleryPageCanAct(actions.generation))) {
     return;
   }
   std::string raw = WideToUtf8(std::wstring_view(g_pages.assist_partner_box.Text()));
@@ -2004,6 +3090,26 @@ void SubmitAssistPartnerConnect(const AssistPageActions& actions) {
     return;
   }
   actions.Send("connect", std::move(id));
+}
+
+MUXC::TextBox AssistPartnerInput() {
+  if (g_pages.assist_partner_box) return g_pages.assist_partner_box;
+  MUXC::TextBox input;
+  input.FontFamily(UiFont());
+  input.Background(Brush(kColorWhite));
+  input.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  input.VerticalContentAlignment(MUX::VerticalAlignment::Center);
+  g_pages.assist_text_revoker = input.TextChanged(
+      winrt::auto_revoke,
+      [](auto const&, auto const&) { UpdateAssistConnectEnabled(); });
+  g_pages.assist_key_revoker = input.KeyDown(
+      winrt::auto_revoke, [](auto const&, MUXI::KeyRoutedEventArgs const& event) {
+        if (event.Key() != winrt::Windows::System::VirtualKey::Enter) return;
+        event.Handled(true);
+        SubmitAssistPartnerConnect(AssistPageActions(g_pages.last_page));
+      });
+  g_pages.assist_partner_box = input;
+  return input;
 }
 
 MUXC::Border MakeAssistCard(MUX::Thickness padding, double bottom_margin) {
@@ -2371,41 +3477,15 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
     form_row.Spacing(12.0);
     form_row.VerticalAlignment(MUX::VerticalAlignment::Center);
 
-    if (!g_pages.assist_partner_box) {
-      MUXC::TextBox tb;
-      tb.Width(220.0);
-      tb.Height(34.0);
-      tb.FontFamily(UiFont());
-      tb.FontSize(14.0);
-      tb.Foreground(Brush(kColorTextPrimary));
-      tb.Background(Brush(kColorWhite));
-      tb.BorderBrush(Brush(kColorFieldBorder));
-      tb.BorderThickness(MUX::Thickness{1, 1, 1, 1});
-      tb.CornerRadius(UniformRadius(4.0));
-      tb.Padding(MUX::Thickness{10, 5, 10, 5});
-      tb.VerticalContentAlignment(MUX::VerticalAlignment::Center);
-
-      g_pages.assist_text_revoker = tb.TextChanged(
-          winrt::auto_revoke,
-          [](winrt::Windows::Foundation::IInspectable const&,
-             MUXC::TextChangedEventArgs const&) {
-            UpdateAssistConnectEnabled();
-          });
-      g_pages.assist_key_revoker = tb.KeyDown(
-          winrt::auto_revoke,
-          [](winrt::Windows::Foundation::IInspectable const&,
-             MUXI::KeyRoutedEventArgs const& e) {
-            if (e.Key() == winrt::Windows::System::VirtualKey::Enter) {
-              e.Handled(true);
-              SubmitAssistPartnerConnect(AssistPageActions(g_pages.last_page));
-            }
-          });
-      g_pages.assist_partner_box = tb;
-    } else {
-      DetachAssistPartnerBox();
-    }
-    g_pages.assist_partner_box.PlaceholderText(
-        Utf8ToWide(partner->GetString("placeholder")));
+    auto input = AssistPartnerInput();
+    input.Width(220.0);
+    input.Height(34.0);
+    input.FontSize(14.0);
+    input.Foreground(Brush(kColorTextPrimary));
+    input.BorderBrush(Brush(kColorFieldBorder));
+    input.CornerRadius(UniformRadius(4.0));
+    input.Padding(MUX::Thickness{10, 5, 10, 5});
+    input.PlaceholderText(Utf8ToWide(partner->GetString("placeholder")));
 
     auto conn_btn = MakeFilledBlueButton(
         partner->GetString("connect"), 34.0, 96.0, 14.0, kWeightNormal, 16.0,
@@ -2417,7 +3497,7 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
     g_pages.assist_connect_btn = conn_btn;
     UpdateAssistConnectEnabled();
 
-    form_row.Children().Append(g_pages.assist_partner_box);
+    form_row.Children().Append(input);
     form_row.Children().Append(conn_btn);
     inner.Children().Append(form_row);
 
@@ -2429,43 +3509,404 @@ MUX::UIElement BuildAssistPage(const MdJsonValue& page) {
   return wrapper;
 }
 
-MUX::UIElement BuildBootstrapLockPage(const MdJsonValue& page) {
-  MUXC::StackPanel content;
-  content.MaxWidth(440.0);
-  content.Margin(MUX::Thickness{24, 100, 24, 32});
-  content.HorizontalAlignment(MUX::HorizontalAlignment::Center);
-  content.Spacing(14.0);
+MUXCP::ToggleButton BuildGalleryServiceSwitch(const MdJsonValue& device,
+                                             const AssistPageActions& actions) {
+  MUXCP::ToggleButton toggle;
+  toggle.Width(48);
+  toggle.Height(28);
+  toggle.MinWidth(0);
+  toggle.MinHeight(0);
+  std::wstring switch_xaml = LR"(
+    <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                     TargetType="ToggleButton">
+      <Grid x:Name="Track" Background="#FFA9B1AA" CornerRadius="14" Padding="3">
+        <VisualStateManager.VisualStateGroups>
+          <VisualStateGroup x:Name="CheckStates">
+            <VisualState x:Name="Unchecked"/>
+            <VisualState x:Name="Checked">
+              <VisualState.Setters>
+                <Setter Target="Track.Background" Value="#FF16825D"/>
+                <Setter Target="Knob.HorizontalAlignment" Value="Right"/>
+              </VisualState.Setters>
+            </VisualState>
+          </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+        <Border x:Name="Knob" Width="22" Height="22" CornerRadius="11"
+                Background="White" HorizontalAlignment="Left"/>
+      </Grid>
+    </ControlTemplate>)";
+  if (IsDeviceGalleryDark()) {
+    switch_xaml.replace(switch_xaml.find(L"#FFA9B1AA"), 9, L"#FF4A524E");
+    switch_xaml.replace(switch_xaml.find(L"#FF16825D"), 9, L"#FF2FA678");
+    switch_xaml.replace(switch_xaml.find(L"Background=\"White\""), 18, L"Background=\"#FF1D2220\"");
+  }
+  toggle.Template(MUXM::XamlReader::Load(switch_xaml).as<MUXC::ControlTemplate>());
+  const bool service = device.GetBool("service");
+  toggle.IsChecked(winrt::Windows::Foundation::IReference<bool>(service));
+  MUX::Automation::AutomationProperties::SetName(toggle, Utf8ToWide(device.GetString("allow")));
+  const auto changed = [actions, service](auto const& sender, auto const&) {
+    auto control = sender.template as<MUXCP::ToggleButton>();
+    const auto requested = control.IsChecked();
+    if (!requested || requested.Value() == service) return;
+    control.IsChecked(winrt::Windows::Foundation::IReference<bool>(service));
+    if (GalleryPageCanAct(actions.generation)) actions.Send("service", !service);
+  };
+  toggle.Checked(changed);
+  toggle.Unchecked(changed);
+  return toggle;
+}
 
-  auto icon = MakeIcon(page.GetString("symbol", "lock"), 30.0, kColorTextSecondary);
+MUXC::Border BuildGalleryAssistLocal(const MdJsonValue& device,
+                                     const AssistPageActions& actions, bool chinese) {
+  const auto& colors = GalleryColors();
+  MUXC::StackPanel content;
+  MUXC::Grid heading;
+  heading.MinHeight(28);
+  auto title = MakeText(chinese ? "让别人连我" : "Let others connect to me",
+                        20, kWeightBold, colors.ink);
+  title.Margin(MUX::Thickness{0, 0, 56, 0});
+  title.VerticalAlignment(MUX::VerticalAlignment::Center);
+  title.TextWrapping(MUX::TextWrapping::Wrap);
+  heading.Children().Append(title);
+  auto service = BuildGalleryServiceSwitch(device, actions);
+  service.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+  heading.Children().Append(service);
+  content.Children().Append(heading);
+
+  const bool temp = device.GetBool("temp");
+  const auto id = device.GetString("id");
+  const auto code = temp ? device.GetString("code") : std::string{};
+  const bool on = device.GetBool("service");
+  auto status = MakeText(
+      on ? (chinese ? "允许他人远程协助已开启。" : "Remote assistance is on.")
+         : (chinese ? "远程协助已关闭。" : "Remote assistance is off."),
+      14, kWeightNormal, colors.muted);
+  status.Margin(MUX::Thickness{0, 20, 0, 20});
+  status.MinHeight(19);
+  status.TextWrapping(MUX::TextWrapping::Wrap);
+  content.Children().Append(status);
+
+  MUXC::Grid credentials;
+  credentials.ColumnSpacing(20);
+  MUXC::ColumnDefinition identity_column;
+  identity_column.Width({3, MUX::GridUnitType::Star});
+  credentials.ColumnDefinitions().Append(identity_column);
+  MUXC::ColumnDefinition code_column;
+  code_column.Width({7, MUX::GridUnitType::Star});
+  credentials.ColumnDefinitions().Append(code_column);
+  MUXC::StackPanel identity;
+  identity.Children().Append(MakeText(chinese ? "设备 ID" : "Device ID",
+                                      13, kWeightNormal, GalleryRgb(0x3e5a4d)));
+  auto id_text = MakeText(id.empty() ? "—" : GalleryDeviceId(id),
+                          30, kWeightBold, colors.ink);
+  id_text.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  id_text.IsTextSelectionEnabled(true);
+  identity.Children().Append(id_text);
+  credentials.Children().Append(identity);
+
+  if (temp) {
+    MUXC::StackPanel verification;
+    verification.Children().Append(MakeText(chinese ? "验证码" : "Verification code",
+                                            13, kWeightNormal, GalleryRgb(0x3e5a4d)));
+    MUXC::StackPanel value_row;
+    value_row.Orientation(MUXC::Orientation::Horizontal);
+    value_row.Spacing(8);
+    auto value = MakeText("", 30, kWeightBold, colors.ink);
+    auto eye_bg = colors.card;
+    eye_bg.A = 179;
+    auto eye = MakeGalleryButton("", 32, eye_bg);
+    eye.Width(32);
+    eye.Padding(MUX::Thickness{0, 0, 0, 0});
+    eye.IsEnabled(!code.empty());
+    auto icon = MakeIcon("eye", 15, colors.green);
+    eye.Content(icon);
+    auto paint = [text = winrt::make_weak(value), button = winrt::make_weak(eye),
+                  glyph = winrt::make_weak(icon), show = device.GetString("show"),
+                  hide = device.GetString("hide")](std::string_view live_code) {
+      const bool visible = g_pages.assist_show_code;
+      if (auto target = text.get()) {
+        const auto wide = Utf8ToWide(live_code);
+        target.Text(wide.empty() ? std::wstring(L"—")
+                                 : visible ? wide : std::wstring(wide.size(), L'•'));
+      }
+      if (auto control = button.get()) SetGalleryButtonLabel(control, visible ? hide : show);
+      if (auto symbol = glyph.get()) symbol.Glyph(MdMapSfSymbol(visible ? "eye" : "eye.slash"));
+    };
+    paint(code);
+    eye.Click([actions, paint](auto const&, auto const&) {
+      if (!GalleryPageCanAct(actions.generation)) return;
+      actions.ToggleCode([actions, paint] {
+        if (!GalleryPageCanAct(actions.generation) || !actions.Current()) return;
+        if (const auto* live = g_pages.last_page.Find("device")) {
+          g_pages.assist_show_code = !g_pages.assist_show_code;
+          paint(live->GetString("code"));
+        }
+      });
+    });
+    value_row.Children().Append(value);
+    value_row.Children().Append(eye);
+    verification.Children().Append(value_row);
+    MUXC::Grid::SetColumn(verification, 1);
+    credentials.Children().Append(verification);
+  }
+  MUXC::Border panel;
+  panel.MinHeight(99);
+  panel.CornerRadius(UniformRadius(12));
+  panel.Padding(MUX::Thickness{20, 20, 20, 20});
+  panel.Background(Brush(colors.mint));
+  panel.Child(credentials);
+  content.Children().Append(panel);
+
+  auto footer = GalleryFooter();
+  footer.Padding(MUX::Thickness{});
+  footer.Height(40);
+  footer.Margin(MUX::Thickness{0, 20, 0, 0});
+  auto copy = MakeGalleryPrimaryButton(
+      temp ? (chinese ? "复制 ID 和验证码" : "Copy ID and code")
+           : device.GetString("copyId"), 40);
+  copy.Padding(MUX::Thickness{20, 0, 20, 0});
+  copy.IsEnabled(!id.empty() && (!temp || !code.empty()));
+  copy.Click([actions, temp](auto const&, auto const&) {
+    if (GalleryPageCanAct(actions.generation)) actions.Send(temp ? "share" : "copyId");
+  });
+  footer.Children().Append(copy);
+  auto caption = MakeText(device.GetString("caption"), 13, kWeightNormal, colors.muted);
+  caption.TextWrapping(MUX::TextWrapping::Wrap);
+  MUXC::Grid::SetColumn(caption, 1);
+  footer.Children().Append(caption);
+
+  MUXC::MenuFlyout menu;
+  if (const auto* methods = device.Find("methods"); methods && methods->IsArray()) {
+    MUXC::MenuFlyoutSubItem method;
+    method.Text(Utf8ToWide(device.GetString("method")));
+    PopulateMenuItems(method.Items(), *methods, [actions](int64_t choice) {
+      if (GalleryPageCanAct(actions.generation)) actions.Send("method", choice);
+    });
+    menu.Items().Append(method);
+  }
+  if (temp) {
+    if (const auto* refresh = device.Find("codeMenu")) {
+      PopulateMenuItems(menu.Items(), *refresh, [actions](int64_t choice) {
+        if (GalleryPageCanAct(actions.generation)) actions.Send("codeMenu", choice);
+      });
+    }
+  } else {
+    MUXC::MenuFlyoutItem change;
+    change.Text(Utf8ToWide(device.GetString("change")));
+    change.Click([actions](auto const&, auto const&) {
+      if (GalleryPageCanAct(actions.generation)) actions.Send("change");
+    });
+    menu.Items().Append(change);
+  }
+  auto settings = MakeGalleryButton("", 32, kColorTransparent);
+  settings.Width(32);
+  settings.Padding(MUX::Thickness{});
+  settings.Content(MakeIcon("gearshape", 15, colors.muted));
+  SetGalleryButtonLabel(settings, device.GetString("codeSettings"));
+  settings.Flyout(menu);
+  MUXC::Grid::SetColumn(settings, 2);
+  footer.Children().Append(settings);
+  content.Children().Append(footer);
+
+  auto card = GalleryCard(content);
+  card.Padding(MUX::Thickness{25, 25, 25, 25});
+  return card;
+}
+
+MUXC::Border BuildGalleryAssistPartner(const MdJsonValue& partner,
+                                       const AssistPageActions& actions, bool chinese) {
+  const auto& colors = GalleryColors();
+  MUXC::StackPanel content;
+  auto title = MakeText(chinese ? "连接别人的电脑" : "Connect to another computer",
+                        20, kWeightBold, colors.ink);
+  title.MinHeight(24);
+  title.TextWrapping(MUX::TextWrapping::Wrap);
+  content.Children().Append(title);
+  const auto label = chinese ? "对方的设备 ID" : "Their device ID";
+  auto field_label = MakeText(label, 14, kWeightNormal, colors.muted);
+  field_label.MinHeight(19);
+  field_label.Margin(MUX::Thickness{0, 14, 0, 14});
+  content.Children().Append(field_label);
+
+  auto input = AssistPartnerInput();
+  input.ClearValue(MUX::FrameworkElement::WidthProperty());
+  input.Height(46);
+  input.FontSize(16);
+  ApplyGalleryTextBoxPalette(input);
+  input.CornerRadius(UniformRadius(10));
+  input.Padding(MUX::Thickness{16, 0, 12, 0});
+  input.PlaceholderText(Utf8ToWide(partner.GetString("placeholder")));
+  MUX::Automation::AutomationProperties::SetName(input, Utf8ToWide(label));
+  content.Children().Append(input);
+
+  auto connect = MakeGalleryPrimaryButton(partner.GetString("connect"), 44);
+  connect.Resources().Insert(winrt::box_value(L"ButtonForegroundDisabled"), Brush(colors.weak));
+  connect.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+  connect.Margin(MUX::Thickness{0, 14, 0, 14});
+  connect.Click([actions](auto const&, auto const&) { SubmitAssistPartnerConnect(actions); });
+  g_pages.assist_connect_btn = connect;
+  UpdateAssistConnectEnabled();
+  content.Children().Append(connect);
+  auto hint = MakeText(chinese ? "连接时再输入对方给你的验证码。"
+                               : "Enter the other person's verification code when prompted.",
+                       13, kWeightNormal, colors.muted);
+  hint.TextWrapping(MUX::TextWrapping::Wrap);
+  content.Children().Append(hint);
+
+  auto card = GalleryCard(content);
+  card.Padding(MUX::Thickness{25, 25, 25, 25});
+  return card;
+}
+
+MUX::UIElement BuildGalleryAssistPage(const MdJsonValue& page) {
+  const auto* device = page.Find("device");
+  const auto* partner = page.Find("partner");
+  if (!device || !device->IsObject() || !partner || !partner->IsObject()) {
+    return BuildAssistPage(page);
+  }
+  const AssistPageActions actions(page);
+  const bool chinese = IsDeviceGalleryChinese();
+  const auto& colors = GalleryColors();
+  MUXC::StackPanel page_body;
+  page_body.Padding(MUX::Thickness{40, 12, 40, 28});
+  page_body.Spacing(16);
+  if (const auto* setup = page.Find("setup"); setup && setup->IsArray()) {
+    for (size_t i = 0; i < setup->array_val.size(); ++i) {
+      const auto& item = setup->array_val[i];
+      if (!item.IsObject()) continue;
+      MUXC::StackPanel warning;
+      warning.Padding(MUX::Thickness{16, 8, 16, 8});
+      warning.Spacing(8);
+      warning.Children().Append(MakeText(item.GetString("title"), 16,
+                                          kWeightSemiBold, colors.ink));
+      auto description = MakeText(item.GetString("body"), 14, kWeightNormal, colors.muted);
+      description.TextWrapping(MUX::TextWrapping::Wrap);
+      warning.Children().Append(description);
+      auto action = MakeGalleryButton(item.GetString("action"), 32, colors.surface);
+      action.Click([actions, index = static_cast<int64_t>(i)](auto const&, auto const&) {
+        if (GalleryPageCanAct(actions.generation)) actions.Send("setup", index);
+      });
+      warning.Children().Append(action);
+      page_body.Children().Append(GalleryCard(warning));
+    }
+  }
+  MUXC::Grid body;
+  body.ColumnSpacing(20);
+  body.RowSpacing(20);
+  for (double weight : {38.0, 21.0}) {
+    MUXC::ColumnDefinition col;
+    col.Width({weight, MUX::GridUnitType::Star});
+    body.ColumnDefinitions().Append(col);
+    body.RowDefinitions().Append(MUXC::RowDefinition{});
+  }
+  for (const auto& row : body.RowDefinitions()) {
+    row.Height({1, MUX::GridUnitType::Auto});
+  }
+  auto local = BuildGalleryAssistLocal(*device, actions, chinese);
+  auto remote = BuildGalleryAssistPartner(*partner, actions, chinese);
+  local.VerticalAlignment(MUX::VerticalAlignment::Top);
+  remote.VerticalAlignment(MUX::VerticalAlignment::Top);
+  MUXC::Grid::SetColumn(remote, 1);
+  body.Children().Append(local);
+  body.Children().Append(remote);
+  body.SizeChanged([local, remote](auto const&, const MUX::SizeChangedEventArgs& args) {
+    const bool narrow = args.NewSize().Width < 700;
+    MUXC::Grid::SetColumnSpan(local, narrow ? 2 : 1);
+    MUXC::Grid::SetColumnSpan(remote, narrow ? 2 : 1);
+    MUXC::Grid::SetColumn(remote, narrow ? 0 : 1);
+    MUXC::Grid::SetRow(remote, narrow ? 1 : 0);
+  });
+  page_body.Children().Append(body);
+  return page_body;
+}
+
+MUX::UIElement BuildBootstrapLockPage(const MdJsonValue& page) {
+  MUXC::Grid cover;
+  cover.Background(Brush(kStatusSurface));
+  MUX::Data::Binding viewport;
+  viewport.Source(g_pages.root);
+  viewport.Path(MUX::PropertyPath(L"ActualHeight"));
+  cover.SetBinding(MUX::FrameworkElement::MinHeightProperty(), viewport);
+
+  MUXC::StackPanel content;
+  content.MaxWidth(420);
+  content.Margin({24, 24, 24, 24});
+  content.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+  content.VerticalAlignment(MUX::VerticalAlignment::Center);
+  content.Spacing(12);
+
+  auto icon = MakeStatusIcon(page.GetString("symbol", "lock"), 64);
   icon.HorizontalAlignment(MUX::HorizontalAlignment::Center);
   content.Children().Append(icon);
-  auto title = MakeText(page.GetString("title"), 24.0, kWeightSemiBold, kColorTextPrimary);
+  auto title = MakeControlledText(page.GetString("title"), 22, kWeightSemiBold,
+                                  kControlledInk, true);
   title.TextAlignment(MUX::TextAlignment::Center);
   content.Children().Append(title);
-  auto description = MakeText(page.GetString("desc"), 14.0, kWeightNormal,
-                              kColorTextSecondary);
+  auto description = MakeControlledText(page.GetString("desc"), 13, kWeightNormal,
+                                        kControlledMuted, true);
   description.TextAlignment(MUX::TextAlignment::Center);
-  description.TextWrapping(MUX::TextWrapping::Wrap);
   content.Children().Append(description);
 
-  auto unlock = MakeFilledBlueButton(page.GetString("unlock"), 34.0, 96.0,
-                                     14.0, kWeightNormal, 16.0, 4.0);
+  const bool busy = page.GetBool("busy");
+  MUXC::PasswordBox pin{nullptr};
+  auto unlock = MakeControlledButton(page.GetString("unlock"), ControlledButtonKind::Accent);
+  unlock.Width(280);
   unlock.HorizontalAlignment(MUX::HorizontalAlignment::Center);
-  unlock.IsEnabled(!page.GetBool("busy"));
-  unlock.Click([generation = g_pages.generation](auto const&, auto const&) {
+  unlock.IsEnabled(!busy && !page.GetBool("pinRequired"));
+
+  auto submit = [generation = g_pages.generation](const MUXC::PasswordBox& input) {
     if (generation == g_pages.generation && !IsShellBlocked() &&
         IsWindowVisible(GetHostHwnd())) {
-      EmitPageEvent("unlock");
+      if (input) {
+        const auto value = input.Password();
+        if (value.empty()) return;
+        input.Password(L"");
+        EmitPageEventString("unlock", WideToUtf8(value));
+      } else {
+        EmitPageEvent("unlock");
+      }
     }
-  });
+  };
+  if (page.GetBool("pinRequired")) {
+    pin = MUXC::PasswordBox();
+    StyleStatusPassword(pin);
+    pin.Width(280);
+    pin.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    pin.PasswordRevealMode(MUXC::PasswordRevealMode::Hidden);
+    pin.IsEnabled(!busy);
+    const auto hint = Utf8ToWide(page.GetString("pinLabel"));
+    pin.PlaceholderText(hint);
+    MUX::Automation::AutomationProperties::SetName(pin, hint);
+    pin.Loaded([](const winrt::Windows::Foundation::IInspectable& sender,
+                   const MUX::RoutedEventArgs&) {
+      if (GetForegroundWindow() == GetHostHwnd() && !IsShellBlocked()) {
+        sender.as<MUXC::PasswordBox>().Focus(MUX::FocusState::Programmatic);
+      }
+    });
+    pin.PasswordChanged([button = winrt::make_weak(unlock), busy](auto const& sender, auto const&) {
+      if (auto current = button.get()) {
+        current.IsEnabled(!busy && !sender.template as<MUXC::PasswordBox>().Password().empty());
+      }
+    });
+    pin.KeyDown([submit](const winrt::Windows::Foundation::IInspectable& sender,
+                         const MUXI::KeyRoutedEventArgs& args) {
+      if (args.Key() == winrt::Windows::System::VirtualKey::Enter) {
+        args.Handled(true);
+        submit(sender.as<MUXC::PasswordBox>());
+      }
+    });
+    content.Children().Append(pin);
+  }
+  unlock.Click([pin, submit](auto const&, auto const&) { submit(pin); });
   content.Children().Append(unlock);
   if (const auto error = page.GetString("error"); !error.empty()) {
-    auto label = MakeText(error, 12.0, kWeightNormal, kColorTextSecondary);
+    auto label = MakeControlledText(error, 12, kWeightNormal, kStatusRed, true);
     label.TextAlignment(MUX::TextAlignment::Center);
-    label.TextWrapping(MUX::TextWrapping::Wrap);
     content.Children().Append(label);
   }
-  return content;
+  cover.Children().Append(content);
+  return cover;
 }
 
 // ---------------------------------------------------------------------------
@@ -2941,6 +4382,8 @@ MUX::UIElement BuildAccountPage(const MdJsonValue& page) {
   return wrapper;
 }
 
+#include "md_port_forward_page.h"
+
 void RebuildCurrentPage(bool reset_scroll) {
   if (!g_pages.content_host) {
     return;
@@ -2948,10 +4391,16 @@ void RebuildCurrentPage(bool reset_scroll) {
   ++g_pages.generation;
   StopClickTimer();
   StopSessionClock();
+  g_pages.gallery_sessions = nullptr;
+  g_pages.gallery_outgoing.clear();
 
   g_pages.device_card = nullptr;
   const auto* page = &g_pages.last_page;
   if (!page->IsObject()) {
+    if (g_pages.current_kind == "portForward") {
+      g_pages.root.Background(Brush(kColorContentBg));
+    }
+    g_pages.port_forward_draft = {};
     ResetAssistPartnerBox();
     g_pages.content_host.Children().Clear();
     g_pages.current_kind.clear();
@@ -2959,12 +4408,19 @@ void RebuildCurrentPage(bool reset_scroll) {
   }
 
   std::string kind = page->GetString("kind");
+  const bool gallery = IsDeviceGalleryPage(kind) && IsDeviceGalleryActive();
+  if (kind != "portForward") g_pages.port_forward_draft = {};
   bool had_focus = false;
   if (kind == "assist") {
     if (g_pages.assist_partner_box) {
       had_focus = (g_pages.assist_partner_box.FocusState() !=
                    MUX::FocusState::Unfocused);
       DetachAssistPartnerBox();
+      if (g_pages.gallery_rendered && !gallery) {
+        const auto text = g_pages.assist_partner_box.Text();
+        ResetAssistPartnerBox();
+        AssistPartnerInput().Text(text);
+      }
     }
   } else {
     ResetAssistPartnerBox();
@@ -2972,23 +4428,42 @@ void RebuildCurrentPage(bool reset_scroll) {
 
   g_pages.content_host.Children().Clear();
   g_pages.current_kind = kind;
+  g_pages.gallery_rendered = gallery;
+  g_pages.gallery_chinese = IsDeviceGalleryChinese();
+  g_pages.root.Background(Brush(g_pages.gallery_rendered ? GalleryColors().background
+                                                        : kColorContentBg));
 
   MUX::UIElement built{nullptr};
   if (kind == "allDevices") {
-    built = BuildAllDevicesPage(*page);
+    built = g_pages.gallery_rendered ? BuildAllDevicesGallery(*page)
+                                     : BuildAllDevicesPage(*page);
   } else if (kind == "favorites") {
-    built = BuildFavoritesPage(*page);
+    built = g_pages.gallery_rendered ? BuildGalleryFavoritesPage(*page)
+                                     : BuildFavoritesPage(*page);
   } else if (kind == "device") {
     built = BuildDevicePage(*page, &g_pages.last_device_bar);
   } else if (kind == "assist") {
-    built = BuildAssistPage(*page);
+    built = g_pages.gallery_rendered ? BuildGalleryAssistPage(*page)
+                                     : BuildAssistPage(*page);
   } else if (kind == "account") {
     built = BuildAccountPage(*page);
+  } else if (kind == "portForward") {
+    built = BuildPortForwardPage(*page);
   } else if (kind == "lock") {
     built = BuildBootstrapLockPage(*page);
   }
 
   if (built) {
+    if (g_pages.gallery_rendered && kind != "portForward") {
+      if (auto theme_root = built.try_as<MUX::FrameworkElement>()) {
+        const auto generation = g_pages.generation;
+        RegisterAppearanceRoot(theme_root, [generation](bool) {
+          if (generation == g_pages.generation && IsDeviceGalleryActive()) {
+            RebuildCurrentPage(false);
+          }
+        });
+      }
+    }
     g_pages.content_host.Children().Append(built);
   }
   if (reset_scroll && g_pages.scroll) {
@@ -3188,6 +4663,39 @@ void BuildIncomingHeroActions(const MUXC::Grid& hero_grid, int64_t revision) {
   put(g_pages.incoming_disconnect_all_btn, disconnect_all_btn);
 }
 
+void BuildIncomingDetailsActions(const MUXC::Grid& header,
+                                 const MUXC::Grid& footer, int64_t revision) {
+  auto collapse = MakeControlledButton("", ControlledButtonKind::Neutral);
+  collapse.MinWidth(0);
+  collapse.Padding({8, 0, 8, 0});
+  collapse.FontSize(12);
+  collapse.FontWeight(kWeightNormal);
+  StyleFlatButton(collapse, kColorTransparent, kControlledRule, kControlledRule,
+                  kControlledMuted, kControlledInk, kControlledInk);
+  MUXC::Grid::SetColumn(collapse, 1);
+  if (g_pages.incoming_collapse_btn) header.Children().RemoveAtEnd();
+  header.Children().Append(collapse);
+  g_pages.incoming_collapse_revoker = collapse.Click(
+      winrt::auto_revoke, [revision](auto const&, auto const&) {
+        EmitIncomingHeroAction(revision, "collapse");
+      });
+  g_pages.incoming_collapse_btn = collapse;
+
+  auto disconnect_all = MakeControlledButton("", ControlledButtonKind::Danger);
+  disconnect_all.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+  disconnect_all.Margin({16, 12, 16, 16});
+  disconnect_all.Visibility(MUX::Visibility::Collapsed);
+  footer.Children().Clear();
+  footer.Children().Append(disconnect_all);
+  g_pages.incoming_disconnect_all_revoker = disconnect_all.Click(
+      winrt::auto_revoke, [revision](auto const&, auto const&) {
+        if (!g_pages.incoming_busy_cached) {
+          EmitIncomingHeroAction(revision, "disconnectAll");
+        }
+      });
+  g_pages.incoming_disconnect_all_btn = disconnect_all;
+}
+
 void EnsureIncomingOverlayBuilt(int64_t revision) {
   if (g_pages.incoming_panel || !g_pages.incoming_host) {
     return;
@@ -3197,9 +4705,22 @@ void EnsureIncomingOverlayBuilt(int64_t revision) {
   g_pages.incoming_scale.ScaleX(kIncomingZoomScale);
   g_pages.incoming_scale.ScaleY(kIncomingZoomScale);
   g_pages.incoming_host.RenderTransformOrigin(
-      winrt::Windows::Foundation::Point{0.5f, 0.5f});
+      winrt::Windows::Foundation::Point{0.5f, g_pages.incoming_compact ? 0.0f : 0.5f});
   g_pages.incoming_host.RenderTransform(g_pages.incoming_scale);
   g_pages.incoming_host.Opacity(0.0);
+
+  if (g_pages.incoming_compact) {
+    auto view = BuildIncomingDetails();
+    BuildIncomingDetailsActions(view.header, view.footer, revision);
+    g_pages.incoming_host.Background(nullptr);
+    g_pages.incoming_host.Children().Append(view.panel);
+    g_pages.incoming_panel = view.panel;
+    g_pages.incoming_title_text = view.count;
+    g_pages.incoming_scroll = view.scroll;
+    g_pages.incoming_list_host = view.rows;
+    return;
+  }
+  g_pages.incoming_host.Background(Brush(kColorContentBg));
 
   // Inset bordered white panel over the page area.
   MUXC::Border panel;
@@ -3317,15 +4838,21 @@ MdJsonValue BuildIncomingStructureKey(const MdJsonValue& full) {
 
 MUX::UIElement BuildIncomingSessionCard(const MdJsonValue& row, bool busy,
                                        int64_t revision, bool rust) {
+  const bool compact = g_pages.incoming_compact;
   // 82px grey card (#F7F8FA bg, 1px #EDEFF2 border, radius 6).
   MUXC::Border card;
-  card.Height(82.0);
-  card.Margin(MUX::Thickness{0, 0, 0, 10});
+  card.Height(compact ? 61.0 : 82.0);
+  if (!compact) card.Margin(MUX::Thickness{0, 0, 0, 10});
   card.Padding(MUX::Thickness{16, 0, 16, 0});
-  card.Background(Brush(kColorFavRowBg));
-  card.BorderBrush(Brush(kColorIncomingCardBorder));
-  card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
-  card.CornerRadius(UniformRadius(6.0));
+  if (compact) {
+    card.BorderBrush(Brush(kControlledRule));
+    card.BorderThickness(MUX::Thickness{0, 0, 0, 1});
+  } else {
+    card.Background(Brush(kColorFavRowBg));
+    card.BorderBrush(Brush(kColorIncomingCardBorder));
+    card.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+    card.CornerRadius(UniformRadius(6.0));
+  }
 
   MUXC::Grid grid;
   MUXC::ColumnDefinition c0;
@@ -3341,22 +4868,28 @@ MUX::UIElement BuildIncomingSessionCard(const MdJsonValue& row, bool busy,
   // 40x40 blue gradient platform tile.
   MUXC::Border tile;
   tile.Width(40.0);
-  tile.Height(40.0);
-  tile.CornerRadius(UniformRadius(8.0));
-  tile.Background(MakeIncomingGradient(
-      kColorControlledEnd, kColorControlledStart, 0.0f, 0.0f, 1.0f, 1.0f));
+  tile.Height(compact ? 28.0 : 40.0);
+  tile.CornerRadius(UniformRadius(compact ? 6.0 : 8.0));
+  if (compact) {
+    tile.Background(Brush(WUI::Color{255, 0x3c, 0x6e, 0x5a}));
+  } else {
+    tile.Background(MakeIncomingGradient(
+        kColorControlledEnd, kColorControlledStart, 0.0f, 0.0f, 1.0f, 1.0f));
+  }
   tile.VerticalAlignment(MUX::VerticalAlignment::Center);
-  tile.Child(
-      MakeIcon(row.GetString("symbol", "desktopcomputer"), 20.0, kColorWhite));
+  if (!compact) {
+    tile.Child(MakeIcon(row.GetString("symbol", "desktopcomputer"), 20.0, kColorWhite));
+  }
   MUXC::Grid::SetColumn(tile, 0);
 
   MUXC::StackPanel info_col;
   info_col.VerticalAlignment(MUX::VerticalAlignment::Center);
-  info_col.Spacing(5.0);
+  info_col.Spacing(compact ? 2.0 : 5.0);
   info_col.Margin(MUX::Thickness{12, 0, 12, 0});
 
-  auto name = MakeText(row.GetString("title"), 14.0, kWeightMedium,
-                       kColorTextPrimary);
+  auto name = MakeText(row.GetString("title"), compact ? 13.0 : 14.0,
+                       compact ? kWeightSemiBold : kWeightMedium,
+                       compact ? kControlledInk : kColorTextPrimary);
   name.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
   name.MaxLines(1);
 
@@ -3364,8 +4897,8 @@ MUX::UIElement BuildIncomingSessionCard(const MdJsonValue& row, bool busy,
   meta_row.Orientation(MUXC::Orientation::Horizontal);
   meta_row.VerticalAlignment(MUX::VerticalAlignment::Center);
 
-  auto kind_txt =
-      MakeText(row.GetString("kind"), 12.0, kWeightNormal, kColorTextSecondary);
+  auto kind_txt = MakeText(row.GetString("kind"), 12.0, kWeightNormal,
+                           compact ? kControlledMuted : kColorTextSecondary);
 
   MUXC::Border sep;
   sep.Width(1.0);
@@ -3382,7 +4915,7 @@ MUX::UIElement BuildIncomingSessionCard(const MdJsonValue& row, bool busy,
     dur_str = it->second;
   }
   auto duration_txt =
-      MakeText(dur_str, 12.0, kWeightNormal, kColorTextSecondary);
+      MakeText(dur_str, 12.0, kWeightNormal, compact ? kControlledMuted : kColorTextSecondary);
   duration_txt.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
   duration_txt.MaxLines(1);
   MUXD::Typography::SetNumeralAlignment(duration_txt,
@@ -3391,7 +4924,11 @@ MUX::UIElement BuildIncomingSessionCard(const MdJsonValue& row, bool busy,
       IncomingDurationRef{id_key, duration_txt, dur_str});
 
   meta_row.Children().Append(kind_txt);
-  meta_row.Children().Append(sep);
+  if (compact) {
+    meta_row.Children().Append(MakeText(" · ", 12, kWeightNormal, kControlledMuted));
+  } else {
+    meta_row.Children().Append(sep);
+  }
   meta_row.Children().Append(duration_txt);
 
   info_col.Children().Append(name);
@@ -3404,9 +4941,12 @@ MUX::UIElement BuildIncomingSessionCard(const MdJsonValue& row, bool busy,
   std::string disc_label = row.GetString("disconnect");
   const MdJsonValue* id_val = row.Find("id");
   if (!disc_label.empty() && id_val && id_val->IsNumber()) {
-    auto pill = MakeIncomingPillButton(
-        disc_label, kColorIncomingPillGrey, kColorIncomingPillGreyHover,
-        kColorIncomingPillGreyPressed, 80.0, !busy);
+    auto pill = compact
+        ? MakeControlledButton(disc_label, ControlledButtonKind::DangerSoft)
+        : MakeIncomingPillButton(
+            disc_label, kColorIncomingPillGrey, kColorIncomingPillGreyHover,
+            kColorIncomingPillGreyPressed, 80.0, !busy);
+    if (compact) pill.IsEnabled(!busy);
     if (!busy) {
       pill.Click([session_id, revision, rust](winrt::Windows::Foundation::IInspectable const&,
                                              MUX::RoutedEventArgs const&) {
@@ -3433,10 +4973,31 @@ MUX::UIElement BuildIncomingSessionCard(const MdJsonValue& row, bool busy,
 
 void UpdateIncomingOverlayContent(const MdJsonValue& full) {
   const auto revision = full.GetInt("nativeCoreInputRevision");
+  const bool compact = IsDeviceGalleryActive() && g_pages.gallery_rendered;
+  if (compact != g_pages.incoming_compact) {
+    StopIncomingAnimation();
+    g_pages.incoming_host.Children().Clear();
+    g_pages.incoming_panel = nullptr;
+    g_pages.incoming_collapse_btn = nullptr;
+    g_pages.incoming_disconnect_all_btn = nullptr;
+    g_pages.incoming_subtitle_text = nullptr;
+    g_pages.incoming_last_structure.Clear();
+    g_pages.incoming_title_cached.clear();
+    g_pages.incoming_subtitle_cached.clear();
+    g_pages.incoming_collapse_tip_cached.clear();
+    g_pages.incoming_disconnect_all_cached.clear();
+    g_pages.incoming_compact = compact;
+  }
   if (g_pages.incoming_panel &&
       revision != g_pages.incoming_last_structure.GetInt("nativeCoreInputRevision")) {
     // A held button must keep the revision of the controls it was pressed on.
-    BuildIncomingHeroActions(g_pages.incoming_collapse_btn.Parent().as<MUXC::Grid>(), revision);
+    const auto header = g_pages.incoming_collapse_btn.Parent().as<MUXC::Grid>();
+    if (compact) {
+      BuildIncomingDetailsActions(
+          header, g_pages.incoming_disconnect_all_btn.Parent().as<MUXC::Grid>(), revision);
+    } else {
+      BuildIncomingHeroActions(header, revision);
+    }
     g_pages.incoming_collapse_tip_cached.clear();
     g_pages.incoming_disconnect_all_cached.clear();
   }
@@ -3447,7 +5008,7 @@ void UpdateIncomingOverlayContent(const MdJsonValue& full) {
 
   g_pages.incoming_timer_durations.clear();
 
-  std::string title = full.GetString("title");
+  std::string title = full.GetString(compact ? "subtitle" : "title");
   if (title != g_pages.incoming_title_cached && g_pages.incoming_title_text) {
     g_pages.incoming_title_text.Text(Utf8ToWide(title));
     g_pages.incoming_title_cached = title;
@@ -3462,6 +5023,9 @@ void UpdateIncomingOverlayContent(const MdJsonValue& full) {
   if (collapse_tip != g_pages.incoming_collapse_tip_cached &&
       g_pages.incoming_collapse_btn) {
     SetTooltipIfNonEmpty(g_pages.incoming_collapse_btn, collapse_tip);
+    if (compact) {
+      g_pages.incoming_collapse_btn.Content(winrt::box_value(Utf8ToWide(collapse_tip)));
+    }
     g_pages.incoming_collapse_tip_cached = collapse_tip;
   }
 
@@ -3479,9 +5043,13 @@ void UpdateIncomingOverlayContent(const MdJsonValue& full) {
           busy != g_pages.incoming_busy_cached ||
           g_pages.incoming_disconnect_all_btn.Visibility() !=
               MUX::Visibility::Visible) {
-        UpdateIncomingPillStyle(g_pages.incoming_disconnect_all_btn,
-                                kColorWhite, kColorIncomingPillWhiteHover,
-                                kColorIncomingPillWhitePressed, !busy);
+        if (compact) {
+          g_pages.incoming_disconnect_all_btn.IsEnabled(!busy);
+        } else {
+          UpdateIncomingPillStyle(g_pages.incoming_disconnect_all_btn,
+                                  kColorWhite, kColorIncomingPillWhiteHover,
+                                  kColorIncomingPillWhitePressed, !busy);
+        }
       }
       g_pages.incoming_disconnect_all_btn.Visibility(MUX::Visibility::Visible);
     }
@@ -3523,7 +5091,7 @@ void UpdateIncomingOverlayContent(const MdJsonValue& full) {
   children.Clear();
 
   std::string heading = full.GetString("heading");
-  if (!heading.empty()) {
+  if (!compact && !heading.empty()) {
     auto h = MakeText(heading, 14.0, kWeightSemiBold, kColorTextPrimary);
     h.Margin(MUX::Thickness{0, 0, 0, 12});
     children.Append(h);
@@ -3532,7 +5100,8 @@ void UpdateIncomingOverlayContent(const MdJsonValue& full) {
   if (!notice.empty()) {
     auto n = MakeText(notice, 12.0, kWeightNormal, kColorTextSecondary);
     n.TextWrapping(MUX::TextWrapping::Wrap);
-    n.Margin(MUX::Thickness{0, 0, 0, 12});
+    n.Margin(compact ? MUX::Thickness{16, 0, 16, 8}
+                     : MUX::Thickness{0, 0, 0, 12});
     children.Append(n);
   }
   if (sessions && sessions->IsArray()) {
@@ -3555,7 +5124,8 @@ void SettleIncomingOverlay(bool expanded) {
   }
   if (expanded) {
     if (g_pages.scroll) {
-      g_pages.scroll.Visibility(MUX::Visibility::Collapsed);
+      g_pages.scroll.Visibility(g_pages.incoming_compact ? MUX::Visibility::Visible
+                                                        : MUX::Visibility::Collapsed);
     }
   } else {
     g_pages.incoming_host.Visibility(MUX::Visibility::Collapsed);
@@ -3602,6 +5172,9 @@ void TransitionIncomingOverlay(bool expanded, bool animated) {
   StopIncomingAnimation();
 
   g_pages.incoming_host.IsHitTestVisible(expanded);
+  if (g_pages.scroll) {
+    g_pages.scroll.IsHitTestVisible(!expanded || !g_pages.incoming_compact);
+  }
   if (expanded) {
     g_pages.incoming_host.Visibility(MUX::Visibility::Visible);
     if (g_pages.incoming_scroll) {
@@ -3709,6 +5282,96 @@ void TransitionIncomingOverlay(bool expanded, bool animated) {
 
 }  // namespace
 
+void RefreshGallerySessions() noexcept {
+  if (!g_pages.gallery_sessions || !IsDeviceGalleryActive() || g_pages.incoming_expanded) return;
+  try {
+    auto next = GetGalleryOutgoingSessions();
+    if (next == g_pages.gallery_outgoing) return;
+    StopSessionClock();
+    g_pages.gallery_outgoing = std::move(next);
+    PaintGallerySessions();
+    StartSessionClockIfNeeded();
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("Refresh active remote sessions", e.code());
+  } catch (const std::exception&) {
+    LogDebug("Could not refresh active remote sessions.");
+  }
+}
+
+void ApplyGalleryTextBoxPalette(const MUXC::TextBox& field) {
+  const auto& colors = GalleryColors();
+  field.Background(Brush(colors.card));
+  field.BorderBrush(Brush(colors.window_border));
+  field.Foreground(Brush(colors.ink));
+  field.PlaceholderForeground(Brush(colors.weak));
+  auto resources = field.Resources();
+  for (const auto* key : {L"TextControlBackgroundPointerOver", L"TextControlBackgroundFocused"}) {
+    resources.Insert(winrt::box_value(key), Brush(colors.card));
+  }
+  for (const auto* key : {L"TextControlForegroundPointerOver", L"TextControlForegroundFocused"}) {
+    resources.Insert(winrt::box_value(key), Brush(colors.ink));
+  }
+}
+
+MUXC::Button MakeGalleryButton(std::string_view label, double height,
+                              WUI::Color background, double radius) {
+  MUXC::Button button;
+  button.Height(height);
+  button.MinWidth(0);
+  button.MinHeight(0);
+  button.Padding(MUX::Thickness{12, 0, 12, 0});
+  button.CornerRadius(UniformRadius(radius));
+  button.FontFamily(UiFont());
+  button.FontSize(14);
+  const auto& colors = GalleryColors();
+  StyleFlatButton(button, background, colors.surface, colors.window_border,
+                  colors.ink, colors.ink, colors.ink);
+  if (!label.empty()) button.Content(winrt::box_value(winrt::hstring(Utf8ToWide(label))));
+  return button;
+}
+
+void SetGalleryButtonLabel(const MUXC::Button& button, std::string_view label) {
+  SetTooltipIfNonEmpty(button, label);
+  MUX::Automation::AutomationProperties::SetName(button, Utf8ToWide(label));
+}
+
+MUXS::Path MakeGalleryIcon(double size, std::wstring_view geometry, WUI::Color color,
+                          double stroke) {
+  std::wstring xaml = L"<Path xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
+                      L"Stretch=\"None\" Data=\"";
+  xaml.append(geometry);
+  xaml += L"\"/>";
+  auto path = MUXM::XamlReader::Load(xaml).as<MUXS::Path>();
+  path.Width(size);
+  path.Height(size);
+  path.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+  path.VerticalAlignment(MUX::VerticalAlignment::Center);
+  if (stroke > 0) {
+    path.Stroke(Brush(color));
+    path.StrokeThickness(stroke);
+    path.StrokeStartLineCap(MUXMedia::PenLineCap::Round);
+    path.StrokeEndLineCap(MUXMedia::PenLineCap::Round);
+  } else {
+    path.Fill(Brush(color));
+  }
+  return path;
+}
+
+void BeginDeviceGalleryAssist(std::optional<std::string> peer_id) {
+  if (!g_pages.gallery_rendered || !GalleryPageCanAct(g_pages.generation)) return;
+  auto target = peer_id ? StripSpaces(*peer_id) : std::string{};
+  if (peer_id && target.empty()) return;
+  if (peer_id && g_pages.current_kind == "assist") {
+    AssistPageActions(g_pages.last_page).Send("connect", std::move(target));
+    return;
+  }
+  g_pages.gallery_request = GalleryRequest{
+      peer_id ? GalleryRequest::Kind::Connect : GalleryRequest::Kind::Share,
+      std::move(target)};
+  const std::string assist = "assist";
+  EmitShellEvent("nav", &assist);
+}
+
 MUXC::Grid BuildFallbackPageHost() {
   MUXC::Grid root;
   root.Name(L"PageRoot");
@@ -3764,6 +5427,7 @@ void InitPageHost(MUX::FrameworkElement const& page_fe) {
   g_pages.device_sessions_open = false;
   g_pages.assist_show_code = true;
   g_pages.incoming_expanded = false;
+  g_pages.incoming_compact = false;
   g_pages.incoming_last_structure.Clear();
   g_pages.incoming_duration_labels.clear();
   g_pages.incoming_timer_durations.clear();
@@ -3772,6 +5436,7 @@ void InitPageHost(MUX::FrameworkElement const& page_fe) {
   g_pages.incoming_collapse_tip_cached.clear();
   g_pages.incoming_disconnect_all_cached.clear();
   g_pages.incoming_busy_cached = false;
+  SetTrayMenuDispatcher(GetDispatcherQueue());
 }
 
 void UpdateNativePage(const MdJsonValue& full_shell_state) {
@@ -3784,14 +5449,19 @@ void UpdateNativePage(const MdJsonValue& full_shell_state) {
   const bool enable = full_shell_state.GetBool("on", false);
   const bool blocked = enable && full_shell_state.GetBool("blocked", false);
   const bool was_expanded = g_pages.incoming_expanded;
+  if (!enable || blocked || has_incoming ||
+      !full_shell_state.GetBool("hideFlutter", false)) {
+    g_pages.gallery_request.reset();
+  }
 
   if (has_incoming) {
     g_pages.incoming_expanded = true;
     ClearAssistCode();
+    const bool was_compact = g_pages.incoming_compact;
     UpdateIncomingOverlayContent(*full);
-    if (!was_expanded) {
+    if (!was_expanded || was_compact != g_pages.incoming_compact) {
       TransitionIncomingOverlay(/*expanded=*/true,
-                                /*animated=*/enable && !blocked);
+                                /*animated=*/!was_expanded && enable && !blocked);
     }
     return;
   }
@@ -3803,6 +5473,7 @@ void UpdateNativePage(const MdJsonValue& full_shell_state) {
 
   const MdJsonValue* page = full_shell_state.Find("page");
   if (!page || !page->IsObject()) {
+    g_pages.gallery_request.reset();
     if (!g_pages.last_page.IsNull()) {
       g_pages.last_page.Clear();
       g_pages.last_device_bar.Clear();
@@ -3815,17 +5486,39 @@ void UpdateNativePage(const MdJsonValue& full_shell_state) {
   }
 
   const auto kind = page->GetString("kind");
+  const bool route_changed = kind != g_pages.current_kind;
   const auto* bar = kind == "device" ? full_shell_state.Find("bar") : nullptr;
   const MdJsonValue empty;
   const auto& device_bar = bar ? *bar : empty;
-  if (!(*page == g_pages.last_page && device_bar == g_pages.last_device_bar)) {
-    g_pages.last_page = *page;
-    g_pages.last_device_bar = device_bar;
-    RebuildCurrentPage(kind != g_pages.current_kind);
+  const bool gallery = IsDeviceGalleryPage(kind) && IsDeviceGalleryActive();
+  MdJsonValue gallery_page;
+  if (gallery && kind == "allDevices") {
+    const auto* local = full_shell_state.Find("deviceGridLocal");
+    const auto* wakes = full_shell_state.Find("deviceGridWakes");
+    const auto* menu = full_shell_state.Find("deviceGridMenu");
+    const bool has_local = local && local->IsObject();
+    const bool has_wakes = wakes && wakes->IsObject() && !wakes->object_val.empty();
+    const bool has_menu = menu && menu->GetInt("revision") > 0;
+    if (has_local || has_wakes || has_menu) {
+      gallery_page = *page;
+      if (has_local) gallery_page.object_val["deviceGridLocal"] = *local;
+      if (has_wakes) gallery_page.object_val["deviceGridWakes"] = *wakes;
+      if (has_menu) gallery_page.object_val["deviceGridMenu"] = *menu;
+      page = &gallery_page;
+    }
   }
+  if (!(*page == g_pages.last_page && device_bar == g_pages.last_device_bar) ||
+      gallery != g_pages.gallery_rendered ||
+      (gallery && IsDeviceGalleryChinese() != g_pages.gallery_chinese)) {
+    g_pages.last_page = gallery_page.IsObject() ? std::move(gallery_page) : *page;
+    g_pages.last_device_bar = device_bar;
+    RebuildCurrentPage(route_changed);
+  }
+  if (route_changed) FinishDeviceGalleryRequest(kind);
   if (was_expanded) {
     TransitionIncomingOverlay(/*expanded=*/false,
                               /*animated=*/enable && !blocked && kind != "lock");
+    RefreshGallerySessions();
   }
 }
 
@@ -3842,7 +5535,7 @@ void UpdateIncomingTimers(const MdJsonValue& timers, int64_t revision) {
     return;
   }
   if (const MdJsonValue* title_val = timers.Find("title");
-      title_val && title_val->IsString()) {
+      !g_pages.incoming_compact && title_val && title_val->IsString()) {
     const std::string& next = title_val->string_val;
     if (g_pages.incoming_title_text && next != g_pages.incoming_title_cached) {
       g_pages.incoming_title_text.Text(Utf8ToWide(next));
@@ -3886,7 +5579,14 @@ void OnPageImageUpdated(std::string_view name, std::string_view key) {
 }
 
 void DetachPageHost() {
+  SetTrayMenuDispatcher(nullptr);
+  CloseTrayMenu();
   ++g_pages.generation;
+  g_pages.gallery_request.reset();
+  g_pages.port_forward_draft = {};
+  g_pages.gallery_rendered = false;
+  g_pages.gallery_sessions = nullptr;
+  g_pages.gallery_outgoing.clear();
   StopClickTimer();
   StopSessionClock();
   StopIncomingAnimation();
@@ -3918,6 +5618,7 @@ void DetachPageHost() {
   g_pages.incoming_scroll = nullptr;
   g_pages.incoming_list_host = nullptr;
   g_pages.incoming_expanded = false;
+  g_pages.incoming_compact = false;
   g_pages.incoming_title_cached.clear();
   g_pages.incoming_subtitle_cached.clear();
   g_pages.incoming_collapse_tip_cached.clear();

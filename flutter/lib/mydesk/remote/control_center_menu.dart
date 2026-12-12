@@ -25,6 +25,8 @@ import '../theme.dart';
 import '../native/md_native.dart';
 import '../native/md_remote_panels.dart';
 
+part 'windows_control_center.dart';
+
 // Windows: UU 4.50 Windows QMenu QSS (GameViewer.exe, see docs/T159):
 // #FAFFFFFF panel, 1 px black 6% border, 7 px corners, 2 px vertical
 // padding; items 26 px high with a 3/5 px margin, 3 px corners, black 5%
@@ -1285,7 +1287,8 @@ class _SessionMenu {
         _item(
           tr('使用安全中转连接'),
           subtitle: tr('画面卡顿时，可提升流畅度，仅本次远控生效。'),
-          onPressed: () => model.reconnect(ffi.dialogManager, sid, true),
+          onPressed: () => model.reconnect(ffi.dialogManager, sid, true,
+              persistRelay: !(_mac || isWindows)),
         ),
       ],
     ];

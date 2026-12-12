@@ -354,16 +354,19 @@ class MyDeskSessionControls extends StatelessWidget {
     super.key,
     required this.controller,
     this.floating = false,
+    this.hiddenByNativeDock = false,
   });
 
   final DesktopTabController controller;
   final bool floating;
+  final bool hiddenByNativeDock;
 
   @override
   Widget build(BuildContext context) {
     final controls = Obx(() {
       final state = controller.state.value;
-      if (state.tabs.isEmpty ||
+      if (hiddenByNativeDock ||
+          state.tabs.isEmpty ||
           (floating &&
               (!stateGlobal.fullscreen.value ||
                   stateGlobal.showTabBar.value ||

@@ -1,8 +1,12 @@
 #include "pch.h"
 
+#include "md_session_palette.h"
+
 #include "md_json.h"
 #include "md_symbols.h"
 #include "md_winui_internal.h"
+#include "md_status_dialogs.h"
+#include "md_session_cards.h"
 
 namespace md_winui_internal {
 namespace {
@@ -468,15 +472,17 @@ void DecodeCaptchaAsync(std::string b64, MUXC::Image const& target_image) {
 
 struct MainWindowModalHost {
   MUXH::DesktopWindowXamlSource source{nullptr};
+  HWND owner_hwnd = nullptr;
   HWND return_focus = nullptr;
 
   ~MainWindowModalHost() { Close(); }
 
-  MUX::XamlRoot Open() {
+  MUX::XamlRoot Open(HWND owner = GetHostHwnd()) {
     // The page XamlRoot excludes the sidebar and title bar.
+    owner_hwnd = owner;
     return_focus = GetFocus();
     source = MUXH::DesktopWindowXamlSource();
-    source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(GetHostHwnd()));
+    source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(owner));
     MUXC::Grid root;
     root.Background(Brush(kColorTransparent));
     source.Content(root);
@@ -490,6 +496,7 @@ struct MainWindowModalHost {
 
   void Close() {
     auto closing = std::exchange(source, nullptr);
+    HWND owner = std::exchange(owner_hwnd, nullptr);
     HWND focus = std::exchange(return_focus, nullptr);
     if (!closing) return;
     try {
@@ -497,7 +504,6 @@ struct MainWindowModalHost {
     } catch (const winrt::hresult_error& e) {
       LogHresult("Closing main window modal source failed", e.code());
     }
-    HWND owner = GetHostHwnd();
     if (IsHwndOrChildLocal(owner, GetActiveWindow()) &&
         IsHwndOrChildLocal(owner, focus)) {
       SetFocus(focus);
@@ -509,6 +515,19 @@ enum class SheetTarget {
   Main = 0,
   Settings = 1,
 };
+
+enum class AccountSheetKind { None, Login, Register };
+
+constexpr WUI::Color kAccountInk{255, 0x1C, 0x23, 0x20};
+constexpr WUI::Color kAccountSecondary{255, 0x5C, 0x66, 0x60};
+constexpr WUI::Color kAccountMuted{255, 0x8A, 0x93, 0x8D};
+constexpr WUI::Color kAccountField{255, 0xF3, 0xF4, 0xF1};
+constexpr WUI::Color kAccountBorder{255, 0xE2, 0xE5, 0xE0};
+constexpr WUI::Color kAccountAccent{255, 0x16, 0x82, 0x5D};
+constexpr WUI::Color kAccountAccentHover{255, 0x12, 0x72, 0x51};
+constexpr WUI::Color kAccountAccentPressed{255, 0x0F, 0x60, 0x45};
+constexpr WUI::Color kAccountSecondaryButton{255, 0xE6, 0xE8, 0xE3};
+constexpr WUI::Color kAccountCaptcha{255, 0xE9, 0xEC, 0xE6};
 
 struct SheetField {
   std::string rev;
@@ -528,6 +547,7 @@ struct SheetSlot {
   bool cancel_btn_enabled = false;
   bool primary_btn_enabled = false;
   uint64_t generation = 0;
+  AccountSheetKind account = AccountSheetKind::None;
 
   std::string token;
   std::string cancel_btn_id;
@@ -544,6 +564,9 @@ struct SheetSlot {
   MUXC::TextBlock error_text{nullptr};
   MUXC::Grid buttons_row{nullptr};
   MUXC::ContentControl capture_focus_host{nullptr};
+  MUXC::ProgressBar download_progress{nullptr};
+  MUXC::TextBlock download_text{nullptr};
+  MUXC::TextBlock download_percent{nullptr};
 
   MUXC::ContentDialog::Closing_revoker closing_revoker;
   MUXC::ContentDialog::Opened_revoker opened_revoker;
@@ -780,13 +803,20 @@ void AppendSheetButtons(SheetTarget target,
   }
 }
 
+struct AccountFieldLabels {
+  std::string label;
+  std::string placeholder;
+};
+
 MUX::UIElement BuildSheetFieldRow(SheetTarget target,
                                   const MdJsonValue& row,
-                                  bool locked) {
+                                  bool locked,
+                                  const AccountFieldLabels* account = nullptr) {
   auto& slot = SlotFor(target);
   std::string id = row.GetString("id");
-  std::string label = row.GetString("label");
-  std::string placeholder = row.GetString("placeholder");
+  std::string label = account ? std::string{} : row.GetString("label");
+  std::string placeholder =
+      account ? account->placeholder : row.GetString("placeholder");
   std::string value = row.GetString("value");
   std::string rev = row.GetString("rev");
   bool secure = row.GetBool("secure", false);
@@ -802,8 +832,10 @@ MUX::UIElement BuildSheetFieldRow(SheetTarget target,
   }
 
   MUXC::Grid grid;
-  grid.Padding(MUX::Thickness{14, 9, 14, 9});
-  grid.MinHeight(48.0);
+  if (!account) {
+    grid.Padding(MUX::Thickness{14, 9, 14, 9});
+    grid.MinHeight(48.0);
+  }
 
   int col_field = 0;
   if (!label.empty()) {
@@ -853,6 +885,12 @@ MUX::UIElement BuildSheetFieldRow(SheetTarget target,
       pb.VerticalContentAlignment(MUX::VerticalAlignment::Center);
       pb.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
       pb.PasswordRevealMode(MUXC::PasswordRevealMode::Peek);
+      if (account) {
+        pb.PasswordChar(L"\u2022");
+        if (id == "confirm") {
+          pb.PasswordRevealMode(MUXC::PasswordRevealMode::Hidden);
+        }
+      }
       pb.Password(Utf8ToWide(value));
       pb.PasswordChanged([target, id](
                              winrt::Windows::Foundation::IInspectable const&,
@@ -954,6 +992,18 @@ MUX::UIElement BuildSheetFieldRow(SheetTarget target,
   }
 
   MUXC::Grid::SetColumn(control, col_field);
+  if (account) {
+    auto input = control.as<MUXC::Control>();
+    input.Height(id == "email" || has_image ? 40.0 : 41.0);
+    input.FontSize(14.0);
+    input.Foreground(Brush(kAccountInk));
+    input.Background(Brush(kAccountField));
+    input.BorderBrush(Brush(kAccountBorder));
+    input.CornerRadius(UniformRadius(10.0));
+    input.Padding(MUX::Thickness{12, 8, 10, 8});
+    MUX::Automation::AutomationProperties::SetName(input,
+                                                   Utf8ToWide(account->label));
+  }
   grid.Children().Append(control);
 
   if (has_image) {
@@ -974,6 +1024,17 @@ MUX::UIElement BuildSheetFieldRow(SheetTarget target,
     img_btn.BorderThickness(MUX::Thickness{1, 1, 1, 1});
     img_btn.IsEnabled(image_enabled);
     SetTooltipIfNonEmpty(img_btn, image_tip);
+    if (account) {
+      img_btn.Width(96.0);
+      img_btn.Height(40.0);
+      img_btn.CornerRadius(UniformRadius(8.0));
+      StyleFlatButton(img_btn, kAccountCaptcha, kAccountBorder,
+                      kAccountSecondaryButton, kAccountSecondary,
+                      kAccountInk, kAccountInk);
+      img_btn.IsTabStop(false);
+      MUX::Automation::AutomationProperties::SetName(img_btn,
+                                                    Utf8ToWide(image_tip));
+    }
 
     if (!image_b64.empty()) {
       MUXC::Image img;
@@ -987,7 +1048,8 @@ MUX::UIElement BuildSheetFieldRow(SheetTarget target,
       }
       img_btn.Content(img);
     } else {
-      auto txt = MakeText(image_text, 12.0, kWeightNormal, kColorAccent);
+      auto txt = MakeText(image_text, 12.0, kWeightNormal,
+                          account ? kAccountSecondary : kColorAccent);
       txt.HorizontalAlignment(MUX::HorizontalAlignment::Center);
       txt.VerticalAlignment(MUX::VerticalAlignment::Center);
       img_btn.Content(txt);
@@ -1488,11 +1550,629 @@ MUX::UIElement BuildSheetGroup(SheetTarget target, const MdJsonValue& group) {
   return wrapper;
 }
 
+const MdJsonValue* FindSheetAction(const MdJsonValue& state,
+                                  std::string_view id) {
+  if (const auto* buttons = state.Find("buttons"); buttons && buttons->IsArray()) {
+    for (const auto& button : buttons->array_val) {
+      if (button.GetString("id") == id) return &button;
+    }
+  }
+  return nullptr;
+}
+
+AccountSheetKind AccountSheetFor(const MdJsonValue& state) {
+  // Windows receives the account forms as sheets with these action IDs.
+  if (state.GetBool("replaceExisting", true)) return AccountSheetKind::None;
+  const auto* cancel = FindSheetAction(state, "cancel");
+  const auto* registration = FindSheetAction(state, "register");
+  if (!cancel || !cancel->GetBool("cancel") || !registration) {
+    return AccountSheetKind::None;
+  }
+  const auto* login = FindSheetAction(state, "login");
+  if (registration->GetBool("primary") && login && login->GetBool("leading")) {
+    return AccountSheetKind::Register;
+  }
+  if (registration->GetBool("leading") && (!login || login->GetBool("primary"))) {
+    return AccountSheetKind::Login;
+  }
+  return AccountSheetKind::None;
+}
+
+struct AccountSheetCopy {
+  const char* sign_up;
+  const char* sign_in;
+  const char* browser;
+  const char* divider;
+  const char* note;
+  const char* email_hint;
+  const char* captcha_hint;
+};
+
+const AccountSheetCopy& AccountCopyForTitle(std::string_view title) {
+  // The localized title follows the app language, including its override.
+  static constexpr AccountSheetCopy simplified{
+      "还没有账号？", "已有账号？", "用浏览器登录", "或",
+      "登录后，同账号的设备会自动出现在「我的设备」里，服务器设置也会同步。",
+      "用于找回密码", "输入右侧字符"};
+  static constexpr AccountSheetCopy traditional{
+      "還沒有帳號？", "已有帳號？", "用瀏覽器登入", "或",
+      "登入後，同帳號的裝置會自動出現在「我的裝置」裡，伺服器設定也會同步。",
+      "用於找回密碼", "輸入右側字元"};
+  static constexpr AccountSheetCopy english{
+      "No account?", "Already have an account?", "Sign in with a browser", "or",
+      "After signing in, devices on the same account appear in My Devices and "
+      "server settings are synced.",
+      "For password recovery", "Enter the characters shown"};
+  if (title.rfind("登录 ", 0) == 0 || title.rfind("注册 ", 0) == 0) {
+    return simplified;
+  }
+  if (title.rfind("登入 ", 0) == 0 || title.rfind("註冊 ", 0) == 0) {
+    return traditional;
+  }
+  return english;
+}
+
+enum class AccountButtonStyle { Primary, Secondary, Link };
+
+MUXC::Button MakeAccountButton(SheetTarget target,
+                               std::string id,
+                               std::string_view label,
+                               bool enabled,
+                               AccountButtonStyle style) {
+  MUXC::Button button;
+  button.MinWidth(0);
+  button.MinHeight(0);
+  button.FontFamily(UiFont());
+  button.FontSize(13.0);
+  button.FontWeight(kWeightSemiBold);
+  button.Content(winrt::box_value(winrt::hstring(Utf8ToWide(label))));
+  button.IsEnabled(enabled);
+  if (style == AccountButtonStyle::Link) {
+    button.CornerRadius(UniformRadius(5.0));
+    button.Padding(MUX::Thickness{4, 1, 4, 1});
+    StyleFlatButton(button, kColorTransparent, kAccountField, kAccountBorder,
+                    kAccountAccent, kAccountAccentHover, kAccountAccentPressed);
+  } else {
+    button.MinHeight(34.0);
+    button.Padding(MUX::Thickness{12, 4, 12, 4});
+    button.CornerRadius(UniformRadius(17.0));
+    button.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+    if (style == AccountButtonStyle::Primary) {
+      StyleFlatButton(button, kAccountAccent, kAccountAccentHover,
+                      kAccountAccentPressed, kColorWhite, kColorWhite, kColorWhite);
+      button.Resources().Insert(winrt::box_value(L"ButtonBackgroundDisabled"),
+                                Brush(kAccountCaptcha));
+    } else {
+      StyleFlatButton(button, kAccountSecondaryButton, kAccountBorder,
+                      kAccountCaptcha, kAccountInk, kAccountInk, kAccountInk);
+    }
+  }
+  button.Click([target, id = std::move(id)](
+                   winrt::Windows::Foundation::IInspectable const&,
+                   MUX::RoutedEventArgs const&) {
+    auto& slot = SlotFor(target);
+    if (slot.building || slot.token.empty() || id.empty()) return;
+    EmitSheetEvent(slot.token, id, BuildSheetFieldsJson(slot));
+  });
+  return button;
+}
+
+MUXC::Button MakeAccountButton(SheetTarget target,
+                               const MdJsonValue& spec,
+                               AccountButtonStyle style) {
+  return MakeAccountButton(target, spec.GetString("id"), spec.GetString("label"),
+                           spec.GetBool("enabled", true), style);
+}
+
+MUXC::StackPanel BuildAccountField(SheetTarget target,
+                                   const MdJsonValue& row,
+                                   bool registration,
+                                   bool locked,
+                                   const AccountSheetCopy& copy) {
+  const auto id = row.GetString("id");
+  AccountFieldLabels labels{row.GetString("label"), row.GetString("placeholder")};
+  if (registration) {
+    labels.label = std::move(labels.placeholder);
+    labels.placeholder.clear();
+    if (id == "email") labels.placeholder = copy.email_hint;
+    if (id == "captchaAnswer") labels.placeholder = copy.captcha_hint;
+  } else if (id == "username" && !labels.placeholder.empty()) {
+    labels.label = std::move(labels.placeholder);
+    labels.placeholder.clear();
+  }
+  MUXC::StackPanel field;
+  field.Spacing(4.0);
+  field.Children().Append(
+      MakeText(labels.label, 12.0, kWeightNormal, kAccountSecondary, true));
+  field.Children().Append(BuildSheetFieldRow(target, row, locked, &labels));
+  if (id == "captchaAnswer") {
+    auto refresh = MakeAccountButton(target, row.GetString("imageId"),
+        row.GetString("imageTip"), !locked && row.GetBool("imageEnabled", true),
+        AccountButtonStyle::Link);
+    refresh.FontSize(12.0);
+    refresh.FontWeight(kWeightNormal);
+    refresh.Padding(MUX::Thickness{0, 0, 0, 0});
+    field.Children().Append(refresh);
+  }
+  return field;
+}
+
+MUXC::Grid BuildAccountDivider(std::string_view label) {
+  MUXC::Grid grid;
+  grid.ColumnSpacing(10.0);
+  for (int i = 0; i < 3; ++i) {
+    MUXC::ColumnDefinition column;
+    column.Width(i == 1 ? MUX::GridLengthHelper::Auto()
+                        : MUX::GridLength{1.0, MUX::GridUnitType::Star});
+    grid.ColumnDefinitions().Append(column);
+    if (i == 1) {
+      auto text = MakeText(label, 12.0, kWeightNormal, kAccountMuted);
+      MUXC::Grid::SetColumn(text, i);
+      grid.Children().Append(text);
+    } else {
+      auto line = MakeDivider(0);
+      line.Background(Brush(kAccountBorder));
+      MUXC::Grid::SetColumn(line, i);
+      grid.Children().Append(line);
+    }
+  }
+  return grid;
+}
+
+void RebuildAccountSheet(SheetSlot& slot,
+                         SheetTarget target,
+                         const MdJsonValue& state,
+                         MUX::XamlRoot const& root) {
+  const bool registration = slot.account == AccountSheetKind::Register;
+  const auto* verify = FindSheetAction(state, "verify");
+  const auto* primary = verify ? verify
+      : FindSheetAction(state, registration ? "register" : "login");
+  const auto* cancel = FindSheetAction(state, verify ? "back" : "cancel");
+  const auto* switch_form = verify ? nullptr
+      : FindSheetAction(state, registration ? "login" : "register");
+  const std::string title = state.GetString("title");
+  const auto& copy = AccountCopyForTitle(title);
+  slot.has_buttons = cancel || primary || switch_form;
+  slot.primary_btn_id = primary ? primary->GetString("id") : "";
+  slot.primary_btn_enabled = primary && primary->GetBool("enabled", true);
+  slot.cancel_btn_id = cancel ? cancel->GetString("id") : "";
+  slot.cancel_btn_enabled = cancel && cancel->GetBool("enabled", true);
+
+  auto size = root.Size();
+  if (size.Width <= 0 || size.Height <= 0) {
+    RECT client{};
+    const HWND owner = slot.window_modal.owner_hwnd;
+    if (GetClientRect(owner, &client)) {
+      const float scale = 96.0f / QueryDpi(owner);
+      size.Width = client.right * scale;
+      size.Height = client.bottom * scale;
+    }
+  }
+  const double width = verify ? 380.0 : 400.0;
+  slot.container.Width(std::clamp(size.Width - 72.0, 220.0, width - 48.0));
+  slot.body_scroll.MaxHeight(std::max(120.0, size.Height - 112.0));
+  slot.body_scroll.IsTabStop(false);
+  slot.body_scroll.Visibility(MUX::Visibility::Visible);
+  slot.message_text.Visibility(MUX::Visibility::Collapsed);
+  slot.error_text.Visibility(MUX::Visibility::Collapsed);
+  slot.buttons_row.Visibility(MUX::Visibility::Collapsed);
+
+  MUXC::Grid heading;
+  auto title_text = MakeText(title, 18.0, kWeightBold, kAccountInk, true);
+  title_text.VerticalAlignment(MUX::VerticalAlignment::Center);
+  title_text.Margin(MUX::Thickness{0, 0, verify ? 64.0 : 28.0, 0});
+  heading.Children().Append(title_text);
+  if (cancel) {
+    auto close = MakeAccountButton(target, *cancel, AccountButtonStyle::Link);
+    if (!verify) {
+      const auto label = cancel->GetString("label");
+      close.Width(24.0);
+      close.Height(24.0);
+      close.Padding(MUX::Thickness{0, 0, 0, 0});
+      close.Content(MakeIcon("xmark", 12.0, kAccountMuted));
+      SetTooltipIfNonEmpty(close, label);
+      MUX::Automation::AutomationProperties::SetName(close, Utf8ToWide(label));
+    }
+    close.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+    close.VerticalAlignment(MUX::VerticalAlignment::Center);
+    heading.Children().Append(close);
+  }
+  slot.title_row.Orientation(MUXC::Orientation::Vertical);
+  slot.title_row.Margin(MUX::Thickness{0, 0, 0, registration ? 10.0 : 12.0});
+  slot.title_row.Children().Clear();
+  slot.title_row.Children().Append(heading);
+
+  const auto children = slot.groups_host.Children();
+  children.Clear();
+  slot.groups_host.Spacing(registration ? 12.0 : 14.0);
+  const auto message = state.GetString("message");
+  if (!message.empty()) {
+    children.Append(MakeText(message, 13.0, kWeightNormal, kAccountSecondary, true));
+  }
+  MUXC::StackPanel browsers;
+  browsers.Spacing(8.0);
+  if (const auto* groups = state.Find("groups"); groups && groups->IsArray()) {
+    for (const auto& group : groups->array_val) {
+      const auto* rows = group.Find("rows");
+      if (!rows || !rows->IsArray()) continue;
+      const bool locked = group.GetBool("locked", false);
+      for (const auto& row : rows->array_val) {
+        if (row.GetString("t") == "field") {
+          children.Append(BuildAccountField(target, row, registration, locked, copy));
+        } else if (const auto* actions = row.Find("buttons");
+                   actions && actions->IsArray()) {
+          for (const auto& action : actions->array_val) {
+            const auto id = action.GetString("id");
+            if (id == "web" || id.rfind("oidc:", 0) == 0) {
+              const auto label = id == "web" ? action.GetString("label")
+                  : std::string(copy.browser) + " · " + row.GetString("title");
+              browsers.Children().Append(MakeAccountButton(
+                  target, id, label, !locked && action.GetBool("enabled", true),
+                  registration ? AccountButtonStyle::Link
+                               : AccountButtonStyle::Secondary));
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const auto* id : {"retry", "copy"}) {
+    if (const auto* action = FindSheetAction(state, id)) {
+      children.Append(MakeAccountButton(target, *action, AccountButtonStyle::Link));
+    }
+  }
+  const auto error = state.GetString("error");
+  if (!error.empty()) {
+    children.Append(MakeText(error, 13.0, kWeightNormal, kColorErrorText, true));
+  }
+  if (primary) {
+    children.Append(MakeAccountButton(target, *primary, AccountButtonStyle::Primary));
+  }
+  if (switch_form) {
+    MUXC::StackPanel link;
+    link.Orientation(MUXC::Orientation::Horizontal);
+    link.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    auto prompt = MakeText(registration ? copy.sign_in : copy.sign_up,
+                           13.0, kWeightNormal, kAccountSecondary);
+    prompt.VerticalAlignment(MUX::VerticalAlignment::Center);
+    link.Children().Append(prompt);
+    link.Children().Append(
+        MakeAccountButton(target, *switch_form, AccountButtonStyle::Link));
+    children.Append(link);
+  }
+  if (browsers.Children().Size() != 0) {
+    if (!registration && primary) {
+      children.Append(BuildAccountDivider(copy.divider));
+    }
+    if (registration) browsers.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    children.Append(browsers);
+  }
+  if (!registration && !verify) {
+    children.Append(MakeText(copy.note, 12.0, kWeightNormal, kAccountMuted, true));
+  }
+}
+
+double StatusSheetWidth(const MdJsonValue& state, const MUX::XamlRoot& root) {
+  const double width = state.GetBool("wakeSetup") ? 480
+                       : state.GetBool("vaultUnlock") ? 400 : 420;
+  const double room = root.Size().Width;
+  return room > 0 ? std::clamp(room - 32, 272.0, width) : width;
+}
+
+MUXC::Button MakeStatusSheetAction(SheetTarget target,
+                                  const MdJsonValue& action,
+                                  ControlledButtonKind kind, bool fields = false) {
+  auto& slot = SlotFor(target);
+  const auto id = action.GetString("id");
+  const bool enabled = action.GetBool("enabled", true);
+  slot.has_buttons = true;
+  if (action.GetBool("cancel") && id != "cancel") {
+    slot.cancel_btn_id = id;
+    slot.cancel_btn_enabled = enabled;
+  }
+  if (fields) {
+    slot.primary_btn_id = id;
+    slot.primary_btn_enabled = enabled;
+  }
+  auto button = MakeControlledButton(action.GetString("label"), kind);
+  button.IsEnabled(enabled);
+  button.Click([target, id, fields, generation = slot.generation](auto const&, auto const&) {
+    auto& live = SlotFor(target);
+    if (live.generation != generation || live.building || live.token.empty()) return;
+    if (fields) {
+      EmitSheetEvent(live.token, id, BuildSheetFieldsJson(live));
+    } else {
+      EmitSheetEvent(live.token, id);
+    }
+  });
+  return button;
+}
+
+void UpdateDownloadProgress(SheetSlot& slot, const MdJsonValue& update) {
+  if (!slot.download_progress) return;
+  const auto* progress = update.Find("progress");
+  const bool determinate = progress && progress->IsNumber();
+  slot.download_progress.IsIndeterminate(!determinate);
+  slot.download_text.Text(Utf8ToWide(update.GetString("progressText")));
+  if (determinate) {
+    const double percent = std::clamp(progress->AsDouble(), 0.0, 1.0) * 100.0;
+    slot.download_progress.Value(percent);
+    slot.download_percent.Text(winrt::to_hstring(static_cast<int>(percent)) + L"%");
+  } else {
+    slot.download_percent.Text(L"");
+  }
+}
+
+void RebuildUpdateStatusSheet(SheetSlot& slot, SheetTarget target,
+                              const MdJsonValue& state, const MdJsonValue& update,
+                              const MUX::XamlRoot& root) {
+  auto structure = state;
+  // Only progress and its caption can change between byte-count updates.
+  structure.object_val.erase("message");
+  auto& payload = structure.object_val.at("update").object_val;
+  payload.erase("progress");
+  if (auto text = payload.find("progressText"); text != payload.end()) {
+    text->second.string_val.clear();
+  }
+  auto sig = MdJsonStringify(structure);
+  if (sig == slot.last_state_sig) {
+    UpdateDownloadProgress(slot, update);
+    return;
+  }
+  slot.last_state_sig = std::move(sig);
+  slot.has_buttons = false;
+  slot.cancel_btn_id.clear();
+  slot.download_progress = nullptr;
+  slot.download_text = nullptr;
+  slot.download_percent = nullptr;
+
+  MUXC::StackPanel card;
+  card.Width(StatusSheetWidth(state, root) - 48);
+  card.Spacing(14);
+  MUXC::Grid header;
+  MUXC::ColumnDefinition icon_column;
+  icon_column.Width(MUX::GridLengthHelper::Auto());
+  header.ColumnDefinitions().Append(icon_column);
+  header.ColumnDefinitions().Append(MUXC::ColumnDefinition());
+  if (update.GetBool("spinner")) {
+    MUXC::ProgressRing spinner;
+    spinner.Width(44);
+    spinner.Height(44);
+    spinner.IsActive(true);
+    spinner.Foreground(Brush(kStatusGreen));
+    header.Children().Append(spinner);
+  } else {
+    header.Children().Append(MakeStatusIcon("arrow.down.circle"));
+  }
+  MUXC::StackPanel copy;
+  copy.Margin({12, 0, 0, 0});
+  copy.VerticalAlignment(MUX::VerticalAlignment::Center);
+  copy.Children().Append(MakeControlledText(update.GetString("title"), 18,
+      kWeightSemiBold, kControlledInk, true));
+  const auto version = update.GetString("versionPath");
+  if (!version.empty()) {
+    auto versions = MakeControlledText(version, 13, kWeightNormal, kControlledMuted, true);
+    versions.FontFamily(MUXMedia::FontFamily(L"Consolas"));
+    copy.Children().Append(versions);
+  }
+  const auto* notes = update.Find("notes");
+  const bool downloading = update.Find("progressText") != nullptr;
+  if (version.empty() || (!downloading && !state.GetBool("busy"))) {
+    copy.Children().Append(MakeControlledText(update.GetString("subtitle"), 13,
+        kWeightNormal, kControlledMuted, true));
+  }
+  MUXC::Grid::SetColumn(copy, 1);
+  header.Children().Append(copy);
+  card.Children().Append(header);
+
+  if (notes && notes->IsArray()) {
+    MUXC::StackPanel lines;
+    lines.Spacing(4);
+    lines.Children().Append(MakeControlledText(update.GetString("notesTitle"), 12,
+        kWeightSemiBold, kControlledMuted, true));
+    for (const auto& line : notes->array_val) {
+      const auto kind = line.GetString("k");
+      if (kind == "gap") continue;
+      const auto text = line.GetString("t");
+      auto label = MakeControlledText(kind == "b" ? "· " + text : text, 13,
+          kind == "h" ? kWeightSemiBold : kWeightNormal, kControlledInk, true);
+      if (kind == "b") {
+        label.Margin({8.0 * std::clamp(line.GetDouble("i"), 0.0, 4.0), 0, 0, 0});
+      }
+      lines.Children().Append(label);
+    }
+    const auto height = std::clamp(root.Size().Height - 254.0, 58.0, 194.0);
+    card.Children().Append(MakeStatusBox(MakeStatusScroll(lines, height)));
+  }
+
+  if (downloading) {
+    MUXC::StackPanel progress;
+    progress.Spacing(5);
+    MUXC::Grid labels;
+    slot.download_text = MakeControlledText("", 12, kWeightNormal, kControlledMuted, true);
+    slot.download_text.Margin({0, 0, 45, 0});
+    slot.download_percent = MakeControlledText("", 12, kWeightNormal, kControlledMuted);
+    slot.download_percent.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+    labels.Children().Append(slot.download_text);
+    labels.Children().Append(slot.download_percent);
+    progress.Children().Append(labels);
+    slot.download_progress = MUXC::ProgressBar();
+    slot.download_progress.Height(6);
+    slot.download_progress.Foreground(Brush(kStatusGreen));
+    slot.download_progress.Background(Brush(kControlledRule));
+    progress.Children().Append(slot.download_progress);
+    UpdateDownloadProgress(slot, update);
+    card.Children().Append(progress);
+  }
+  if (const auto note = update.GetString("note"); !note.empty()) {
+    const bool warning = update.GetString("noteTone") == "warn";
+    MUXC::Grid row;
+    auto label = MakeControlledText(note, 12, kWeightNormal,
+        warning ? kStatusAmber : kControlledMuted, true);
+    if (warning) {
+      auto icon = MakeIcon("exclamationmark.triangle.fill", 12, kStatusAmber);
+      icon.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+      icon.VerticalAlignment(MUX::VerticalAlignment::Center);
+      row.Children().Append(icon);
+      label.Margin({20, 0, 0, 0});
+    }
+    row.Children().Append(label);
+    card.Children().Append(MakeStatusBox(row,
+        warning ? kStatusAmberSoft : kStatusSurface, {10, 7, 10, 7}));
+  }
+
+  if (const auto* actions = state.Find("buttons"); actions && actions->IsArray()) {
+    auto footer = MakeStatusActions();
+    const MdJsonValue* cancel_download = nullptr;
+    for (const auto& action : actions->array_val) {
+      if (action.GetString("id") == "cancelDownload") {
+        cancel_download = &action;
+        continue;
+      }
+      footer.Children().Append(MakeStatusSheetAction(target, action,
+          action.GetBool("primary") && !downloading ? ControlledButtonKind::Accent
+                                                    : ControlledButtonKind::Neutral));
+    }
+    if (cancel_download) {
+      footer.Children().Append(MakeStatusSheetAction(target, *cancel_download,
+          ControlledButtonKind::DangerSoft));
+    }
+    if (slot.has_buttons) card.Children().Append(footer);
+  }
+  slot.dialog.Content(card);
+}
+
+MUX::UIElement BuildVaultUnlockSheet(SheetTarget target, const MdJsonValue& state,
+                                     double width) {
+  MUXC::StackPanel card;
+  card.Width(width - 48);
+  card.Spacing(14);
+  card.PreviewKeyDown([target, generation = SlotFor(target).generation](
+      auto const&, const MUXI::KeyRoutedEventArgs& args) {
+    auto& slot = SlotFor(target);
+    if (args.Key() == WSys::VirtualKey::Escape &&
+        slot.generation == generation && !slot.token.empty()) {
+      args.Handled(true);
+      EmitSheetEvent(slot.token, "cancel");
+    }
+  });
+  card.Children().Append(MakeStatusIcon("shield"));
+  MUXC::StackPanel copy;
+  copy.Spacing(6);
+  copy.Children().Append(MakeControlledText(state.GetString("title"), 18,
+      kWeightSemiBold, kControlledInk, true));
+  copy.Children().Append(MakeControlledText(state.GetString("message"), 13,
+      kWeightNormal, kControlledMuted, true));
+  card.Children().Append(copy);
+
+  if (auto groups = state.Find("groups"); groups && groups->IsArray()) {
+    for (const auto& group : groups->array_val) {
+      const auto* rows = group.Find("rows");
+      if (!rows || !rows->IsArray()) continue;
+      for (const auto& row : rows->array_val) {
+        if (row.GetString("id") != "passphrase" || !row.GetBool("secure")) continue;
+        auto hint = row.GetString("placeholder");
+        const AccountFieldLabels labels{hint, hint};
+        card.Children().Append(BuildSheetFieldRow(target, row, false, &labels));
+        StyleStatusPassword(SlotFor(target).fields.at("passphrase").pass_box);
+      }
+    }
+  }
+
+  if (const auto* actions = state.Find("buttons"); actions && actions->IsArray()) {
+    auto footer = MakeStatusActions();
+    MUXC::Grid links;
+    for (const auto& action : actions->array_val) {
+      const auto id = action.GetString("id");
+      const auto ink = id == "join" ? kStatusGreen : kControlledMuted;
+      auto button = MakeStatusSheetAction(target, action,
+          id == "unlock" ? ControlledButtonKind::Accent : ControlledButtonKind::Neutral,
+          id == "unlock");
+      if (id == "join" || id == "forgot") {
+        button.HorizontalAlignment(id == "join" ? MUX::HorizontalAlignment::Left
+                                                 : MUX::HorizontalAlignment::Right);
+        button.MinWidth(0);
+        button.MinHeight(26);
+        button.Padding({0, 0, 0, 0});
+        button.FontWeight(kWeightNormal);
+        StyleFlatButton(button, kColorTransparent, kStatusSurface, kControlledRule,
+                        ink, ink, ink);
+        links.Children().Append(button);
+      } else {
+        footer.Children().Append(button);
+      }
+    }
+    if (links.Children().Size() != 0) card.Children().Append(links);
+    card.Children().Append(footer);
+  }
+  return card;
+}
+
+MUX::UIElement BuildWakeStatusSheet(SheetTarget target, const MdJsonValue& state,
+                                    double width, double room) {
+  MUXC::StackPanel card;
+  card.Width(width - 48);
+  card.Spacing(14);
+  MUXC::StackPanel heading;
+  heading.Spacing(6);
+  MUXC::Grid title_row;
+  auto title = MakeControlledText(state.GetString("title"), 18,
+      kWeightSemiBold, kControlledInk, true);
+  if (state.GetBool("busy")) {
+    title.Margin({0, 0, 24, 0});
+    MUXC::ProgressRing busy;
+    busy.Width(16);
+    busy.Height(16);
+    busy.IsActive(true);
+    busy.Foreground(Brush(kStatusGreen));
+    busy.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+    title_row.Children().Append(busy);
+  }
+  title_row.Children().Append(title);
+  heading.Children().Append(title_row);
+  heading.Children().Append(MakeControlledText(state.GetString("description"), 13,
+      kWeightNormal, kControlledMuted, true));
+  card.Children().Append(heading);
+
+  MUXC::StackPanel body;
+  body.Spacing(14);
+  if (auto message = state.GetString("message"); !message.empty()) {
+    body.Children().Append(MakeControlledText(message, 13, kWeightNormal, kControlledMuted, true));
+  }
+  if (auto groups = state.Find("groups"); groups && groups->IsArray()) {
+    for (const auto& group : groups->array_val) {
+      auto section = BuildWakeStatusGroup(group);
+      if (group.GetBool("manual")) {
+        body.Children().Append(MakeStatusBox(section, kStatusSurface, {12, 10, 12, 10}));
+      } else {
+        body.Children().Append(section);
+      }
+    }
+  }
+  card.Children().Append(MakeStatusScroll(body, std::clamp(room - 180, 90.0, 390.0)));
+
+  auto footer = MakeStatusActions();
+  if (auto actions = state.Find("buttons"); actions && actions->IsArray()) {
+    for (const auto& action : actions->array_val) {
+      footer.Children().Append(MakeStatusSheetAction(target, action,
+          action.GetBool("primary") ? ControlledButtonKind::Accent : ControlledButtonKind::Neutral));
+    }
+  }
+  card.Children().Append(footer);
+  return card;
+}
+
 void RebuildSheetContent(SheetSlot& slot,
                          SheetTarget target,
                          const MdJsonValue& state,
                          MUX::XamlRoot const& xaml_root) {
   if (!slot.container) {
+    return;
+  }
+
+  if (const auto* update = state.Find("update"); update && update->IsObject()) {
+    SheetBuildingScope scope(slot);
+    RebuildUpdateStatusSheet(slot, target, state, *update, xaml_root);
     return;
   }
 
@@ -1503,6 +2183,36 @@ void RebuildSheetContent(SheetSlot& slot,
   slot.last_state_sig = std::move(sig);
 
   SheetBuildingScope scope(slot);
+  if (state.GetBool("vaultUnlock")) {
+    slot.field_order.clear();
+    slot.dialog.Content(BuildVaultUnlockSheet(target, state, StatusSheetWidth(state, xaml_root)));
+    return;
+  }
+  if (state.GetBool("wakeSetup")) {
+    slot.dialog.Content(BuildWakeStatusSheet(target, state, StatusSheetWidth(state, xaml_root),
+                                            xaml_root.Size().Height));
+    return;
+  }
+  if (target == SheetTarget::Main &&
+      state.GetString("kind") == "controlled-setup") {
+    const auto size = xaml_root.Size();
+    const double width = size.Width > 0
+        ? std::clamp(size.Width - 32.0, 280.0, 480.0) : 480.0;
+    const double rows_height = size.Height > 0
+        ? std::clamp(size.Height - 186.0, 94.0, 380.0) : 380.0;
+    slot.has_buttons = true;
+    slot.cancel_btn_id = "later";
+    slot.cancel_btn_enabled = true;
+    slot.dialog.Content(BuildControlledSetupDialog(
+        state, width, rows_height, [generation = slot.generation](std::string_view id) {
+          auto& current = SlotFor(SheetTarget::Main);
+          if (current.generation == generation && !current.building &&
+              !current.token.empty()) {
+            EmitSheetEvent(current.token, id, BuildSheetFieldsJson(current));
+          }
+        }));
+    return;
+  }
   slot.capture = state.GetBool("capture", false);
   slot.capture_focus_host = nullptr;
 
@@ -1513,13 +2223,17 @@ void RebuildSheetContent(SheetSlot& slot,
   bool focused_is_text = false;
   for (auto& kv : slot.fields) {
     try {
+      const bool record_focus =
+          slot.account == AccountSheetKind::None || focused_field_id.empty();
       if (kv.second.secure && kv.second.pass_box) {
-        if (kv.second.pass_box.FocusState() != MUX::FocusState::Unfocused) {
+        if (record_focus &&
+            kv.second.pass_box.FocusState() != MUX::FocusState::Unfocused) {
           focused_field_id = kv.first;
         }
         DetachElement(kv.second.pass_box);
       } else if (!kv.second.secure && kv.second.text_box) {
-        if (kv.second.text_box.FocusState() != MUX::FocusState::Unfocused) {
+        if (record_focus &&
+            kv.second.text_box.FocusState() != MUX::FocusState::Unfocused) {
           focused_field_id = kv.first;
           sel_start = kv.second.text_box.SelectionStart();
           sel_len = kv.second.text_box.SelectionLength();
@@ -1531,6 +2245,39 @@ void RebuildSheetContent(SheetSlot& slot,
     }
   }
   slot.field_order.clear();
+
+  if (slot.account != AccountSheetKind::None) {
+    const bool was_verifying = slot.primary_btn_id == "verify";
+    RebuildAccountSheet(slot, target, state, xaml_root);
+    for (auto it = slot.fields.begin(); it != slot.fields.end();) {
+      if (std::find(slot.field_order.begin(), slot.field_order.end(), it->first) ==
+          slot.field_order.end()) {
+        it = slot.fields.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (was_verifying != (slot.primary_btn_id == "verify") &&
+        !slot.field_order.empty()) {
+      focused_field_id = slot.field_order.front();
+      focused_is_text = false;
+    }
+    if (auto it = slot.fields.find(focused_field_id); it != slot.fields.end()) {
+      // The rebuilt scroll viewport must be measured before restoring focus.
+      slot.container.UpdateLayout();
+      if (auto input = it->second.pass_box; input && input.IsEnabled()) {
+        input.Focus(MUX::FocusState::Programmatic);
+      } else if (auto text = it->second.text_box; text && text.IsEnabled()) {
+        text.Focus(MUX::FocusState::Programmatic);
+        if (focused_is_text) {
+          const auto size = static_cast<int32_t>(text.Text().size());
+          const auto start = std::clamp(sel_start, 0, size);
+          text.Select(start, std::clamp(sel_len, 0, size - start));
+        }
+      }
+    }
+    return;
+  }
 
   // Compute safe inner width and max body height from current XamlRoot size.
   double root_w = 720.0;
@@ -1739,6 +2486,9 @@ void ClearSheetControls(SheetSlot& slot) {
   slot.fields.clear();
   slot.field_order.clear();
   slot.capture_focus_host = nullptr;
+  slot.download_progress = nullptr;
+  slot.download_text = nullptr;
+  slot.download_percent = nullptr;
   slot.container = nullptr;
   slot.title_row = nullptr;
   slot.message_text = nullptr;
@@ -1749,6 +2499,7 @@ void ClearSheetControls(SheetSlot& slot) {
   slot.dialog = nullptr;
   slot.window_modal.Close();
   slot.last_state_sig.clear();
+  slot.account = AccountSheetKind::None;
   slot.capture = false;
   slot.has_buttons = false;
   slot.cancel_btn_id.clear();
@@ -1785,6 +2536,30 @@ bool CreateAndShowSheetDialog(SheetTarget target,
                winrt::box_value(640.0));
     res.Insert(winrt::box_value(L"ContentDialogMinWidth"),
                winrt::box_value(280.0));
+    if (target == SheetTarget::Main) slot.account = AccountSheetFor(state);
+    if (state.Find("update") || state.GetBool("vaultUnlock") || state.GetBool("wakeSetup")) {
+      StyleControlledDialog(dialog, StatusSheetWidth(state, xaml_root));
+    } else if (target == SheetTarget::Main &&
+        state.GetString("kind") == "controlled-setup") {
+      const auto root_w = xaml_root.Size().Width;
+      StyleControlledDialog(dialog,
+          root_w > 0 ? std::clamp(root_w - 32.0, 280.0, 480.0) : 480.0);
+    } else if (slot.account != AccountSheetKind::None) {
+      dialog.CornerRadius(UniformRadius(18.0));
+      dialog.BorderThickness(MUX::Thickness{0, 0, 0, 0});
+      res.Insert(winrt::box_value(L"ContentDialogMinWidth"), winrt::box_value(268.0));
+      res.Insert(winrt::box_value(L"ContentDialogMaxWidth"), winrt::box_value(400.0));
+      res.Insert(winrt::box_value(L"ContentDialogSmokeFill"),
+                 Brush(WUI::Color{82, 0x1C, 0x23, 0x20}));
+      res.Insert(winrt::box_value(L"ContentDialogTopOverlay"), Brush(kColorTransparent));
+      res.Insert(winrt::box_value(L"ContentDialogSeparatorThickness"),
+                 winrt::box_value(MUX::Thickness{0, 0, 0, 0}));
+      res.Insert(winrt::box_value(L"TextControlBackgroundFocused"), Brush(kAccountField));
+      res.Insert(winrt::box_value(L"TextControlBackgroundPointerOver"), Brush(kAccountField));
+      res.Insert(winrt::box_value(L"TextControlBorderBrushFocused"), Brush(kAccountAccent));
+      res.Insert(winrt::box_value(L"TextControlBorderBrushPointerOver"), Brush(kAccountBorder));
+      res.Insert(winrt::box_value(L"TextControlButtonForeground"), Brush(kAccountMuted));
+    }
 
     MUXC::Grid container;
     for (int i = 0; i < 5; ++i) {
@@ -1799,7 +2574,9 @@ bool CreateAndShowSheetDialog(SheetTarget target,
     title_row.Spacing(8.0);
     title_row.Margin(MUX::Thickness{0, 0, 0, 10});
     MUXC::Grid::SetRow(title_row, 0);
-    container.Children().Append(title_row);
+    if (slot.account == AccountSheetKind::None) {
+      container.Children().Append(title_row);
+    }
 
     MUXC::TextBlock message_text;
     message_text.FontFamily(UiFont());
@@ -1839,6 +2616,10 @@ bool CreateAndShowSheetDialog(SheetTarget target,
     buttons_row.ColumnDefinitions().Append(bc1);
     MUXC::Grid::SetRow(buttons_row, 4);
     container.Children().Append(buttons_row);
+    if (slot.account != AccountSheetKind::None) {
+      // The dialog's initial tab stop should be in the form before the close button.
+      container.Children().Append(title_row);
+    }
 
     dialog.Content(container);
 
@@ -2024,6 +2805,10 @@ struct AlertRequest {
   std::string title;
   std::string message;
   std::string style;
+  MdJsonValue lan_verification;
+  SessionCard session_card = SessionCard::None;
+  std::string session_id;
+  MdJsonValue session_card_details;
   std::vector<std::string> buttons;
   int cancel_index = -1;
   int destructive_index = -1;
@@ -2039,6 +2824,23 @@ struct AlertRequest {
   int countdown_seconds = 0;
   bool countdown_auto = false;
   std::string countdown_suffix = " ({0}s)";
+
+  bool IsRemotePassword() const {
+    return style == "remote-password" && has_input && input_secure &&
+           buttons.size() == 2 && cancel_index == 1;
+  }
+
+  bool IsRemoteConnecting() const { return style == "remote-connecting"; }
+
+  bool UsesSessionOverlay() const {
+    return IsRemoteConnecting() || session_card != SessionCard::None;
+  }
+
+  bool IsLanVerification() const {
+    return style == "lan-unverified" && lan_verification.IsObject() &&
+           buttons.size() == 2 && cancel_index == 0 && !has_countdown &&
+           !has_input && !has_checkbox;
+  }
 
   std::string CountdownSuffix(int seconds) const {
     auto suffix = countdown_suffix;
@@ -2071,6 +2873,7 @@ struct ActiveAlert {
   MUXC::TextBox input_tb{nullptr};
   MUXC::PasswordBox input_pb{nullptr};
   MUXC::CheckBox check_box{nullptr};
+  MUXCP::ToggleButton iso_choice{nullptr};
   MUXC::Button primary_btn{nullptr};
   MUXC::TextBlock countdown_label{nullptr};
   MUD::DispatcherQueueTimer countdown_timer{nullptr};
@@ -2169,6 +2972,10 @@ void ReadAlertValues(const ActiveAlert& alert,
       auto ref = alert.check_box.IsChecked();
       *out_checked = ref && ref.Value();
     }
+    if (alert.iso_choice) {
+      auto ref = alert.iso_choice.IsChecked();
+      *out_text = ref && ref.Value() ? "ISO" : "Not ISO";
+    }
   } catch (...) {
   }
 }
@@ -2185,10 +2992,14 @@ void FinishActiveAlert(ActiveAlert* alert, bool ok) {
     } else {
       std::string text;
       bool checked = false;
-      ReadAlertValues(*alert, &text, &checked);
       int btn = alert->dismissed ? -1 : alert->chosen_button;
       if (btn < 0 || btn >= static_cast<int>(alert->req.buttons.size())) {
         btn = -1;
+      }
+      if (btn == 0 ||
+          (!alert->req.IsRemotePassword() &&
+           alert->req.session_card == SessionCard::None)) {
+        ReadAlertValues(*alert, &text, &checked);
       }
       EmitAlertResult(alert->owner_hwnd, alert->req.request_id, true, btn, text,
                       checked);
@@ -2230,7 +3041,9 @@ void FocusAlertInitialControl(ActiveAlert& cur) {
 void CloseActiveAlertVisual(ActiveAlert& alert, bool restore_foreground = true) {
   alert.programmatic_close = true;
   StopAlertCountdown(alert);
-  if (alert.using_stacked_window) {
+  if (alert.req.UsesSessionOverlay()) {
+    alert.window_modal.Close();
+  } else if (alert.using_stacked_window) {
     alert.stacked_loaded_revoker.revoke();
     alert.stacked_focus_revoker.revoke();
     if (alert.stacked_source) {
@@ -2293,8 +3106,19 @@ void TriggerAlertButton(uint64_t gen, int button_index) {
   }
   HWND owner = lane->owner_hwnd;
   auto& active = *lane->current;
+  if (active.req.IsRemotePassword() && active.programmatic_close) {
+    return;
+  }
+  if (active.req.session_card != SessionCard::None) {
+    if (!IsRemoteSessionSelected(owner, active.req.session_id)) {
+      button_index = -1;
+    } else if (button_index == 0 && active.input_pb &&
+               active.input_pb.Password().empty()) {
+      return;
+    }
+  }
   active.chosen_button = button_index;
-  if (active.using_stacked_window) {
+  if (active.using_stacked_window || active.req.UsesSessionOverlay()) {
     auto finished = std::move(lane->current);
     FinishActiveAlert(finished.get(), /*ok=*/true);
     CloseActiveAlertVisual(*finished, /*restore_foreground=*/true);
@@ -2379,6 +3203,217 @@ void StartAlertCountdown(ActiveAlert& active) {
     timer.Start();
   } catch (...) {
   }
+}
+
+bool HasRemotePassword(winrt::hstring const& value) {
+  // Match Dart String.trim() for enabling the default action.
+  constexpr std::wstring_view whitespace =
+      L"\t\n\v\f\r \u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+      L"\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF";
+  return std::wstring_view(value).find_first_not_of(whitespace) !=
+         std::wstring_view::npos;
+}
+
+MUXC::StackPanel BuildRemotePasswordContent(ActiveAlert& active,
+                                           double inner_width,
+                                           const SessionPalette& palette) {
+  constexpr SessionPaint ink{{255, 0x1C, 0x23, 0x20}, session_night::text};
+  constexpr SessionPaint muted{{255, 0x5C, 0x66, 0x60}, session_night::secondary};
+  constexpr SessionPaint border{{255, 0xDA, 0xDD, 0xD7}, session_night::outline};
+  constexpr SessionPaint green{{255, 0x16, 0x82, 0x5D}, session_night::accent};
+  constexpr SessionPaint surface{{255, 0xF3, 0xF4, 0xF1}, session_night::page};
+  const auto& req = active.req;
+  const uint64_t gen = active.generation;
+
+  MUXC::StackPanel body;
+  body.Width(inner_width);
+  body.Spacing(14.0);
+  auto title = MakeText(req.title, 20.0, kWeightBold, ink.light, true);
+  title.Foreground(palette(ink));
+  title.LineHeight(24.0);
+  body.Children().Append(title);
+  auto message = MakeText(req.message, 14.0, kWeightNormal, muted.light, true);
+  message.Foreground(palette(muted));
+  message.LineHeight(19.0);
+  body.Children().Append(message);
+
+  MUXC::PasswordBox password;
+  password.Height(50.0);
+  password.CornerRadius(UniformRadius(10.0));
+  password.Padding(MUX::Thickness{15, 0, 15, 0});
+  password.VerticalContentAlignment(MUX::VerticalAlignment::Center);
+  password.Background(palette({kColorWhite, session_night::card}));
+  password.Foreground(palette(ink));
+  password.BorderBrush(palette(border));
+  password.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+  password.FontFamily(UiFont());
+  password.FontSize(20.0);
+  password.PasswordRevealMode(MUXC::PasswordRevealMode::Peek);
+  password.PlaceholderText(Utf8ToWide(req.input_placeholder));
+  MUX::Automation::AutomationProperties::SetName(
+      password, password.PlaceholderText());
+  active.input_pb = password;
+  body.Children().Append(password);
+
+  MUXC::Grid footer;
+  footer.ColumnSpacing(10.0);
+  MUXC::ColumnDefinition check_column;
+  MUXC::ColumnDefinition button_column;
+  button_column.Width(MUX::GridLength{0.0, MUX::GridUnitType::Auto});
+  footer.ColumnDefinitions().Append(check_column);
+  footer.ColumnDefinitions().Append(button_column);
+  if (req.has_checkbox) {
+    MUXC::CheckBox remember;
+    remember.MinWidth(0.0);
+    remember.VerticalAlignment(MUX::VerticalAlignment::Center);
+    auto label = MakeText(req.checkbox_label, 14.0, kWeightNormal, ink.light, true);
+    label.Foreground(palette(ink));
+    remember.Content(label);
+    remember.IsChecked(req.checkbox_checked);
+    active.check_box = remember;
+    footer.Children().Append(remember);
+  }
+
+  MUXC::StackPanel actions;
+  actions.Orientation(MUXC::Orientation::Horizontal);
+  actions.VerticalAlignment(MUX::VerticalAlignment::Center);
+  actions.Spacing(10.0);
+  for (int i : {1, 0}) {
+    const bool primary = i == 0;
+    MUXC::Button button;
+    button.Height(40.0);
+    button.MinWidth(0.0);
+    const double padding = primary ? 22.0 : 18.0;
+    button.Padding(MUX::Thickness{padding, 0, padding, 0});
+    button.CornerRadius(UniformRadius(20.0));
+    button.FontFamily(UiFont());
+    button.FontSize(14.0);
+    button.FontWeight(primary ? kWeightBold : kWeightNormal);
+    button.Content(winrt::box_value(Utf8ToWide(req.buttons[i])));
+    if (primary) {
+      StyleSessionButton(button, palette, green,
+                         {{255, 0x12, 0x72, 0x51}, {255, 0x29, 0x91, 0x6A}},
+                         {{255, 0x0E, 0x5F, 0x43}, {255, 0x24, 0x81, 0x5E}},
+                         kColorWhite, kColorWhite, kColorWhite);
+      button.Resources().Insert(winrt::box_value(L"ButtonBackgroundDisabled"),
+                                palette(surface));
+      button.Resources().Insert(winrt::box_value(L"ButtonForegroundDisabled"),
+                                palette(muted));
+      button.IsEnabled(false);
+      active.primary_btn = button;
+    } else {
+      StyleSessionButton(button, palette, surface,
+                         {{255, 0xE6, 0xE8, 0xE3}, session_night::raised},
+                         border, ink, ink, ink);
+    }
+    button.Click([gen, i](winrt::Windows::Foundation::IInspectable const&,
+                          MUX::RoutedEventArgs const&) {
+      TriggerAlertButton(gen, i);
+    });
+    actions.Children().Append(button);
+  }
+  MUXC::Grid::SetColumn(actions, 1);
+  footer.Children().Append(actions);
+  body.Children().Append(footer);
+
+  const auto primary = active.primary_btn;
+  password.PasswordChanged(
+      [primary](winrt::Windows::Foundation::IInspectable const& sender,
+                MUX::RoutedEventArgs const&) {
+        primary.IsEnabled(
+            HasRemotePassword(sender.as<MUXC::PasswordBox>().Password()));
+      });
+  password.KeyDown(
+      [gen, primary](winrt::Windows::Foundation::IInspectable const&,
+                     MUXI::KeyRoutedEventArgs const& args) {
+        if (args.Key() == WSys::VirtualKey::Enter) {
+          args.Handled(true);
+          if (primary.IsEnabled()) TriggerAlertButton(gen, 0);
+        }
+      });
+  body.PreviewKeyDown([gen](winrt::Windows::Foundation::IInspectable const&,
+                           MUXI::KeyRoutedEventArgs const& args) {
+    if (args.Key() == WSys::VirtualKey::Escape) {
+      args.Handled(true);
+      TriggerAlertButton(gen, 1);
+    }
+  });
+  return body;
+}
+
+MUXC::StackPanel BuildLanVerificationContent(ActiveAlert& active,
+                                            double width, double room) {
+  const auto& request = active.req;
+  const auto& check = request.lan_verification;
+  const auto fingerprint = check.GetString("fingerprint");
+  auto set_line_height = [&](const MUXC::TextBlock& text, double height) {
+    if (!fingerprint.empty()) {
+      text.LineHeight(height);
+      text.LineStackingStrategy(MUX::LineStackingStrategy::BlockLineHeight);
+    }
+  };
+  MUXC::StackPanel card;
+  card.Width(width - 48);
+  card.Spacing(14);
+  card.PreviewKeyDown([gen = active.generation](auto const&,
+          const MUXI::KeyRoutedEventArgs& args) {
+    if (args.Key() == WSys::VirtualKey::Escape) {
+      args.Handled(true);
+      TriggerAlertButton(gen, 0);
+    }
+  });
+  card.Children().Append(MakeStatusIcon("exclamationmark.triangle.fill", 44, true));
+
+  MUXC::StackPanel body;
+  if (!fingerprint.empty()) body.UseLayoutRounding(false);
+  body.Spacing(14);
+  MUXC::StackPanel heading;
+  heading.Spacing(6);
+  auto title = MakeControlledText(request.title, 18, kWeightSemiBold,
+      kControlledInk, true);
+  set_line_height(title, 22);
+  heading.Children().Append(title);
+  auto intro = MakeControlledText(check.GetString("intro"), 13, kWeightNormal,
+      kControlledMuted, true);
+  set_line_height(intro, 20);
+  heading.Children().Append(intro);
+  body.Children().Append(heading);
+
+  if (!fingerprint.empty()) {
+    MUXC::StackPanel info;
+    info.Spacing(6);
+    auto label = MakeControlledText(check.GetString("fingerprintLabel"), 12,
+        kWeightNormal, kControlledMuted, true);
+    set_line_height(label, 14);
+    info.Children().Append(label);
+    auto code = MakeControlledText(fingerprint, 14, kWeightNormal, kControlledInk, true);
+    code.FontFamily(MUXMedia::FontFamily(L"Consolas"));
+    code.MaxWidth(176);
+    code.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+    code.IsTextSelectionEnabled(true);
+    set_line_height(code, 22);
+    info.Children().Append(code);
+    body.Children().Append(MakeStatusBox(info, kStatusSurface, {14, 14, 14, 14}));
+  }
+  auto guidance = MakeControlledText(check.GetString("guidance"), 12,
+      kWeightNormal, kControlledMuted, true);
+  set_line_height(guidance, 18);
+  body.Children().Append(guidance);
+  card.Children().Append(MakeStatusScroll(body, std::clamp(room - 182, 92.0, 340.0)));
+
+  auto footer = MakeStatusActions();
+  for (int index : {1, 0}) {
+    auto button = MakeControlledButton(request.buttons[index],
+        index == 0 ? ControlledButtonKind::Accent : ControlledButtonKind::Neutral);
+    button.TabIndex(index);
+    button.Click([gen = active.generation, index](auto const&, auto const&) {
+      TriggerAlertButton(gen, index);
+    });
+    if (index == 0) active.primary_btn = button;
+    footer.Children().Append(button);
+  }
+  card.Children().Append(footer);
+  return card;
 }
 
 MUXC::StackPanel BuildAlertContent(ActiveAlert& active, double inner_width) {
@@ -2902,6 +3937,269 @@ bool PresentOwnedAlertWindow(HWND owner, std::unique_ptr<ActiveAlert> active) {
   return false;
 }
 
+bool PresentRemoteConnecting(HWND owner, std::unique_ptr<ActiveAlert> active) {
+  const auto& req = active->req;
+  if (!IsSessionWindowRegistered(owner) || req.buttons.size() != 1 ||
+      req.cancel_index != 0) {
+    return false;
+  }
+
+  constexpr SessionPaint surface{{255, 0xF3, 0xF4, 0xF1}, session_night::page};
+  constexpr SessionPaint border{{255, 0xDA, 0xDD, 0xD7}, session_night::outline};
+  constexpr WUI::Color blue{255, 0x2B, 0x5F, 0x8A};
+  constexpr SessionPaint ink{{255, 0x1C, 0x23, 0x20}, session_night::text};
+  constexpr SessionPaint muted{{255, 0x5C, 0x66, 0x60}, session_night::secondary};
+  constexpr SessionPaint button_bg{{255, 0xE6, 0xE8, 0xE3}, session_night::raised};
+  const uint64_t gen = active->generation;
+
+  try {
+    MUXC::Border page;
+    SessionPalette palette;
+    palette.Bind(page);
+    page.Background(palette(surface));
+    page.BorderBrush(palette(border));
+    page.BorderThickness(MUX::Thickness{1, 1, 1, 1});
+    page.CornerRadius(UniformRadius(12.0));
+
+    MUXC::StackPanel body;
+    body.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    body.VerticalAlignment(MUX::VerticalAlignment::Center);
+    body.Margin(MUX::Thickness{16, 0, 16, 0});
+    body.Spacing(18.0);
+    page.Child(body);
+
+    MUXC::Border tile;
+    tile.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    tile.Width(160.0);
+    tile.Height(100.0);
+    tile.CornerRadius(UniformRadius(12.0));
+    tile.Background(Brush(blue));
+    tile.Shadow(MUXMedia::ThemeShadow{});
+    tile.Translation({0.0f, 0.0f, 16.0f});
+    body.Children().Append(tile);
+
+    auto title = MakeText(req.title, 20.0, kWeightBold, ink.light, true);
+    title.Foreground(palette(ink));
+    title.TextAlignment(MUX::TextAlignment::Center);
+    title.LineHeight(24.0);
+    body.Children().Append(title);
+    auto status = MakeText(req.message, 14.0, kWeightNormal, muted.light, true);
+    status.Foreground(palette(muted));
+    status.TextAlignment(MUX::TextAlignment::Center);
+    status.LineHeight(17.0);
+    body.Children().Append(status);
+
+    MUXC::Button cancel;
+    cancel.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    cancel.Height(36.0);
+    cancel.MinWidth(64.0);
+    cancel.Padding(MUX::Thickness{18, 0, 18, 0});
+    cancel.CornerRadius(UniformRadius(18.0));
+    cancel.FontFamily(UiFont());
+    cancel.FontSize(14.0);
+    cancel.Content(winrt::box_value(Utf8ToWide(req.buttons[0])));
+    StyleSessionButton(cancel, palette, button_bg, border,
+                       {{255, 0xD0, 0xD4, 0xCD}, session_night::border}, ink, ink, ink);
+    cancel.Click([gen](auto const&, auto const&) { TriggerAlertButton(gen, 0); });
+    cancel.Loaded([owner, gen](auto const&, auto const&) {
+      if (auto* lane = FindLaneByAlertGen(gen);
+          lane && IsHwndOrChildLocal(owner, GetForegroundWindow())) {
+        try {
+          lane->current->window_modal.source.NavigateFocus(
+              MUXH::XamlSourceFocusNavigationRequest(
+                  MUXH::XamlSourceFocusNavigationReason::First));
+        } catch (const winrt::hresult_error& e) {
+          LogHresult("Focus remote connecting card failed", e.code());
+        }
+      }
+    });
+    page.PreviewKeyDown([gen](auto const&, MUXI::KeyRoutedEventArgs const& args) {
+      if (args.Key() == WSys::VirtualKey::Escape) {
+        args.Handled(true);
+        TriggerAlertButton(gen, 0);
+      }
+    });
+    body.Children().Append(cancel);
+
+    active->window_modal.Open(owner);
+    auto root = active->window_modal.source.Content().as<MUXC::Grid>();
+    root.Children().Append(page);
+    GetOrCreateAlertLane(owner).current = std::move(active);
+    OnRemoteChromeModalChanged(owner, /*modal_open=*/true);
+    return true;
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("Present remote connecting card failed", e.code());
+  } catch (...) {
+    LogDebug("Present remote connecting card failed with unknown exception.");
+  }
+  if (auto* lane = FindLaneByAlertGen(gen)) {
+    auto failed = std::move(lane->current);
+    CloseActiveAlertVisual(*failed);
+  }
+  return false;
+}
+
+MUXC::Border BuildSessionCard(ActiveAlert& active) {
+  const auto& req = active.req;
+  const auto kind = req.session_card;
+  const auto gen = active.generation;
+  const bool paused = kind == SessionCard::Paused;
+  const bool disconnected = kind == SessionCard::Disconnected;
+  const bool locked = kind == SessionCard::LockScreen;
+  const bool layout = kind == SessionCard::Keyboard;
+  const bool exit = kind == SessionCard::Exit;
+
+  MUXC::Border card;
+  card.Width(paused ? 360 : layout ? 460 : 400);
+  card.Height(paused ? 224 : disconnected ? 202 : locked ? 357 : layout ? 311 : 144);
+  card.Background(Brush(kColorWhite));
+  card.CornerRadius(UniformRadius(18));
+  card.Padding({24, 0, 24, 0});
+
+  MUXC::Grid body;
+  card.Child(body);
+  if (!layout && !exit) {
+    auto icon = MakeStatusIcon("lock");
+    if (paused || disconnected) {
+      auto glyph = icon.Child().as<MUXC::FontIcon>();
+      glyph.Glyph(paused ? L"\uE769" : L"\uE8A7");  // Pause, Remove Link.
+      if (disconnected) {
+        icon.Background(Brush(kStatusRedSoft));
+        glyph.Foreground(Brush(kStatusRed));
+      }
+    }
+    if (paused) icon.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+    PlaceSessionCardElement(body, icon, 24);
+  }
+
+  const double title_top = layout || exit ? 24 : paused ? 80 : 82;
+  auto title = MakeControlledText(req.title, 18, kWeightBold, kControlledInk);
+  title.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  SetTooltipIfNonEmpty(title, req.title);
+  auto message = MakeControlledText(req.message, 13, kWeightNormal,
+                                    kControlledMuted, true);
+  message.MaxLines(layout || locked || paused ? 2 : 1);
+  message.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  SetTooltipIfNonEmpty(message, req.message);
+  if (paused) {
+    title.TextAlignment(MUX::TextAlignment::Center);
+    message.TextAlignment(MUX::TextAlignment::Center);
+    message.MaxWidth(300);
+  }
+  PlaceSessionCardElement(body, title, title_top);
+  PlaceSessionCardElement(body, message, title_top + (paused ? 34 : 28));
+
+  if (locked) {
+    MUXC::PasswordBox password;
+    StyleStatusPassword(password);
+    password.PasswordRevealMode(MUXC::PasswordRevealMode::Hidden);
+    password.PlaceholderText(Utf8ToWide(req.input_placeholder));
+    MUX::Automation::AutomationProperties::SetName(password, password.PlaceholderText());
+    active.input_pb = password;
+    PlaceSessionCardElement(body, password, 164);
+    auto privacy = MakeControlledText(req.session_card_details.GetString("privacy"),
+                                      12, kWeightNormal, kControlledMuted, true);
+    PlaceSessionCardElement(body, privacy, 249);
+    if (const auto error = req.session_card_details.GetString("error"); !error.empty()) {
+      auto hint = MakeControlledText(error, 12, kWeightNormal, kStatusRed, true);
+      PlaceSessionCardElement(body, hint, 219);
+    }
+  } else if (layout) {
+    PlaceSessionCardElement(body, BuildSessionKeyboardChoices(
+        req.session_card_details, &active.iso_choice), 106);
+  }
+
+  const double actions_top = card.Height() - 58;
+  auto actions = MakeStatusActions();
+  if (paused) actions.HorizontalAlignment(MUX::HorizontalAlignment::Center);
+  if (exit) {
+    MUXC::CheckBox check;
+    check.MinWidth(0);
+    check.MinHeight(34);
+    check.Padding({});
+    check.Content(MakeControlledText(req.checkbox_label, 13, kWeightNormal,
+                                     kControlledMuted));
+    check.IsChecked(req.checkbox_checked);
+    check.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+    active.check_box = check;
+    PlaceSessionCardElement(body, check, actions_top);
+  }
+  for (int i = static_cast<int>(req.buttons.size()) - 1; i >= 0; --i) {
+    const auto style = i != 0 ? ControlledButtonKind::Neutral
+                            : exit ? ControlledButtonKind::Danger
+                                   : ControlledButtonKind::Accent;
+    auto button = MakeControlledButton(req.buttons[i], style);
+    if (i == (exit || disconnected ? 1 : 0)) active.primary_btn = button;
+    if (locked && i == 0) {
+      button.IsEnabled(false);
+      active.input_pb.PasswordChanged([button](auto const& sender, auto const&) {
+        const bool enabled = !sender.template as<MUXC::PasswordBox>().Password().empty();
+        if (button.IsEnabled() == enabled) return;
+        button.IsEnabled(enabled);
+        if (enabled) StyleControlledButton(button, ControlledButtonKind::Accent);
+      });
+    }
+    button.Click([gen, i](auto const&, auto const&) { TriggerAlertButton(gen, i); });
+    actions.Children().Append(button);
+  }
+  PlaceSessionCardElement(body, actions, actions_top);
+  body.TabFocusNavigation(MUXI::KeyboardNavigationMode::Cycle);
+  body.PreviewKeyDown([gen, kind](auto const&, const MUXI::KeyRoutedEventArgs& args) {
+    if (args.Key() == WSys::VirtualKey::Escape) {
+      args.Handled(true);
+      if (kind == SessionCard::Keyboard) {
+        TriggerAlertButton(gen, -1);
+      } else if (kind != SessionCard::Paused) {
+        TriggerAlertButton(gen, 1);
+      }
+    } else if (kind == SessionCard::LockScreen && args.Key() == WSys::VirtualKey::Enter) {
+      auto* lane = FindLaneByAlertGen(gen);
+      if (lane && lane->current->input_pb.FocusState() != MUX::FocusState::Unfocused) {
+        args.Handled(true);
+        TriggerAlertButton(gen, 0);
+      }
+    }
+  });
+  return card;
+}
+
+bool PresentSessionCard(HWND owner, std::unique_ptr<ActiveAlert> active) {
+  if (!IsRemoteSessionSelected(owner, active->req.session_id)) return false;
+  const auto gen = active->generation;
+  try {
+    auto card = BuildSessionCard(*active);
+    MUXC::Viewbox fit;
+    fit.StretchDirection(MUXC::StretchDirection::DownOnly);
+    fit.Margin({12, 12, 12, 12});
+    fit.Child(card);
+
+    active->window_modal.Open(owner);
+    auto root = active->window_modal.source.Content().as<MUXC::Grid>();
+    root.RequestedTheme(MUX::ElementTheme::Light);
+    root.Background(Brush(SessionCardScrim(active->req.session_card)));
+    root.Children().Append(fit);
+    GetOrCreateAlertLane(owner).current = std::move(active);
+    OnRemoteChromeModalChanged(owner, /*modal_open=*/true);
+    if (auto* lane = FindLaneByAlertGen(gen);
+        lane && IsHwndOrChildLocal(owner, GetForegroundWindow())) {
+      lane->current->window_modal.source.NavigateFocus(MUXH::XamlSourceFocusNavigationRequest(
+          MUXH::XamlSourceFocusNavigationReason::First));
+      if (auto* focused = FindLaneByAlertGen(gen)) {
+        FocusAlertInitialControl(*focused->current);
+      }
+    }
+    return true;
+  } catch (const winrt::hresult_error& e) {
+    LogHresult("Present session card failed", e.code());
+  }
+  if (auto* lane = FindLaneByAlertGen(gen)) {
+    auto failed = std::move(lane->current);
+    CloseActiveAlertVisual(*failed);
+    OnRemoteChromeModalChanged(owner, /*modal_open=*/false);
+  }
+  return false;
+}
+
 bool PresentAlert(HWND owner_hwnd, AlertRequest req) {
   auto active = std::make_unique<ActiveAlert>();
   active->req = std::move(req);
@@ -2909,22 +4207,41 @@ bool PresentAlert(HWND owner_hwnd, AlertRequest req) {
   active->generation = ++g_next_alert_gen;
 
   bool is_main = (owner_hwnd != nullptr && owner_hwnd == GetHostHwnd());
-  if (!is_main) {
+  if (active->req.IsRemoteConnecting()) {
+    return !is_main && PresentRemoteConnecting(owner_hwnd, std::move(active));
+  }
+  if (active->req.session_card != SessionCard::None) {
+    return !is_main && PresentSessionCard(owner_hwnd, std::move(active));
+  }
+  const bool remote_password = !is_main && active->req.IsRemotePassword();
+  const bool lan_verification = !is_main && active->req.IsLanVerification();
+  const bool device_restart = is_main && active->req.style == "device-restart" &&
+      active->req.buttons.size() == 2 && active->req.cancel_index == 1 &&
+      active->req.destructive_index == 0 && !active->req.has_countdown &&
+      !active->req.has_input && !active->req.has_checkbox;
+  if (!is_main && !remote_password && !lan_verification) {
     return PresentOwnedAlertWindow(owner_hwnd, std::move(active));
   }
 
-  if (!GetMainPageXamlRoot()) {
+  if (is_main && !GetMainPageXamlRoot()) {
     return false;
   }
 
   // Keep a stacked alert (e.g. Device Info -> Rename) in its owned window.
-  if (g_sheets[static_cast<int>(SheetTarget::Main)].dialog_showing) {
+  if (is_main && g_sheets[static_cast<int>(SheetTarget::Main)].dialog_showing) {
     return PresentOwnedAlertWindow(owner_hwnd, std::move(active));
+  }
+  if (remote_password) {
+    DismissSessionFormSheet(owner_hwnd, /*restore_focus=*/false,
+                            /*remote_only=*/false);
+    if (!IsWindow(owner_hwnd) || IsWindowModalAlertOpen(owner_hwnd)) {
+      return false;
+    }
   }
 
   uint64_t gen = active->generation;
   try {
-    auto xaml_root = active->window_modal.Open();
+    auto xaml_root = active->window_modal.Open(owner_hwnd);
     MUXC::ContentDialog dialog;
     dialog.XamlRoot(xaml_root);
     dialog.RequestedTheme(MUX::ElementTheme::Light);
@@ -2936,25 +4253,66 @@ bool PresentAlert(HWND owner_hwnd, AlertRequest req) {
     dialog.SecondaryButtonText(L"");
     dialog.CloseButtonText(L"");
     auto res = dialog.Resources();
-    res.Insert(winrt::box_value(L"ContentDialogMaxWidth"),
-               winrt::box_value(540.0));
-    res.Insert(winrt::box_value(L"ContentDialogMinWidth"),
-               winrt::box_value(300.0));
-
-    double root_w = xaml_root.Size().Width;
-    double desired_w = (active->req.buttons.size() >= 3) ? 420.0 : 380.0;
-    double inner_w =
-        std::clamp(desired_w - 48.0, 260.0, std::max(260.0, root_w - 88.0));
-
-    auto body = BuildAlertContent(*active, inner_w);
-    dialog.Content(body);
+    const double root_w = xaml_root.Size().Width;
+    MUXC::Button restart_cancel{nullptr};
+    if (device_restart) {
+      const double width =
+          root_w > 0 ? std::clamp(root_w - 32.0, 280.0, 400.0) : 400.0;
+      StyleControlledDialog(dialog, width);
+      const auto& request = active->req;
+      auto content = BuildRestartDialog(
+          request.title, request.message, request.buttons[1], request.buttons[0], width,
+          [gen](int button) {
+            auto* lane = FindLaneByAlertGen(gen);
+            if (lane && lane->current && !lane->current->programmatic_close) {
+              TriggerAlertButton(gen, button);
+            }
+          });
+      restart_cancel = content.cancel;
+      dialog.Content(content.body);
+    } else if (lan_verification) {
+      const double width = root_w > 0 ? std::clamp(root_w - 32, 272.0, 420.0) : 420.0;
+      StyleControlledDialog(dialog, width);
+      dialog.Content(BuildLanVerificationContent(*active, width, xaml_root.Size().Height));
+    } else if (remote_password) {
+      const double width =
+          root_w > 0.0 ? std::clamp(root_w - 32.0, 300.0, 380.0) : 380.0;
+      SessionPalette palette;
+      palette.Bind(dialog);
+      dialog.Background(palette({kColorWhite, session_night::card}));
+      dialog.BorderThickness(MUX::Thickness{0, 0, 0, 0});
+      dialog.CornerRadius(UniformRadius(20.0));
+      res.Insert(winrt::box_value(L"ContentDialogMinWidth"),
+                 winrt::box_value(width));
+      res.Insert(winrt::box_value(L"ContentDialogMaxWidth"),
+                 winrt::box_value(width));
+      res.Insert(winrt::box_value(L"ContentDialogSmokeFill"),
+                 palette({{0x59, 0x1C, 0x23, 0x20}, {0x59, 0, 0, 0}}));
+      res.Insert(winrt::box_value(L"ContentDialogTopOverlay"),
+                 Brush(kColorTransparent));
+      res.Insert(winrt::box_value(L"ContentDialogSeparatorThickness"),
+                 winrt::box_value(MUX::Thickness{}));
+      dialog.Content(BuildRemotePasswordContent(*active, width - 48.0, palette));
+    } else {
+      res.Insert(winrt::box_value(L"ContentDialogMaxWidth"),
+                 winrt::box_value(540.0));
+      res.Insert(winrt::box_value(L"ContentDialogMinWidth"),
+                 winrt::box_value(300.0));
+      double desired_w = (active->req.buttons.size() >= 3) ? 420.0 : 380.0;
+      double inner_w =
+          std::clamp(desired_w - 48.0, 260.0, std::max(260.0, root_w - 88.0));
+      dialog.Content(BuildAlertContent(*active, inner_w));
+    }
 
     active->opened_revoker = dialog.Opened(
         winrt::auto_revoke,
-        [gen](MUXC::ContentDialog const&,
-              MUXC::ContentDialogOpenedEventArgs const&) {
+        [gen, restart_cancel](MUXC::ContentDialog const&,
+                              MUXC::ContentDialogOpenedEventArgs const&) {
           AlertLane* lane = FindLaneByAlertGen(gen);
           if (!lane || !lane->current) {
+            return;
+          }
+          if (restart_cancel && restart_cancel.Focus(MUX::FocusState::Programmatic)) {
             return;
           }
           FocusAlertInitialControl(*lane->current);
@@ -2995,17 +4353,21 @@ bool PresentAlert(HWND owner_hwnd, AlertRequest req) {
 
     AlertLane& lane = GetOrCreateAlertLane(owner_hwnd);
     lane.current = std::move(active);
-    NotifyMainModalStateChanged();
+    if (is_main) {
+      NotifyMainModalStateChanged();
+    } else {
+      OnRemoteChromeModalChanged(owner_hwnd, /*modal_open=*/true);
+    }
     StartAlertCountdown(*lane.current);
 
-    op.Completed([gen, owner_hwnd, alive, dq](
+    op.Completed([gen, owner_hwnd, is_main, alive, dq](
                      winrt::Windows::Foundation::IAsyncOperation<
                          MUXC::ContentDialogResult> const&,
                      winrt::Windows::Foundation::AsyncStatus status) {
       if (!alive || !alive->load() || !dq) {
         return;
       }
-      dq.TryEnqueue([gen, owner_hwnd, alive, status]() {
+      dq.TryEnqueue([gen, owner_hwnd, is_main, alive, status]() {
         if (!alive->load()) {
           return;
         }
@@ -3021,8 +4383,12 @@ bool PresentAlert(HWND owner_hwnd, AlertRequest req) {
         finished->opened_revoker.revoke();
         finished->dialog = nullptr;
         finished.reset();
-        NotifyMainModalStateChanged();
+        if (is_main) NotifyMainModalStateChanged();
         PresentNextWaitingAlert(owner_hwnd);
+        if (!is_main && !IsWindowModalAlertOpen(owner_hwnd) &&
+            !IsWindowSessionSheetOpen(owner_hwnd)) {
+          OnRemoteChromeModalChanged(owner_hwnd, /*modal_open=*/false);
+        }
         PruneEmptyLane(owner_hwnd);
       });
     });
@@ -3875,6 +5241,10 @@ bool ShowNativeAlert(HWND owner_hwnd, const MdJsonValue& args) {
   req.title = args.GetString("title");
   req.message = args.GetString("message");
   req.style = args.GetString("style", "info");
+  req.session_card = SessionCardFromStyle(req.style);
+  if (const auto* check = args.Find("lanVerification"); check && check->IsObject()) {
+    req.lan_verification = *check;
+  }
 
   if (const MdJsonValue* btns = args.Find("buttons");
       btns && btns->IsArray()) {
@@ -3923,6 +5293,33 @@ bool ShowNativeAlert(HWND owner_hwnd, const MdJsonValue& args) {
       req.countdown_seconds = secs;
       req.countdown_auto = cd->GetBool("auto", false);
       req.countdown_suffix = cd->GetString("suffix", req.countdown_suffix);
+    }
+  }
+
+  if (req.session_card != SessionCard::None) {
+    const auto* details = args.Find("sessionCard");
+    if (details && details->IsObject()) req.session_card_details = *details;
+    req.session_id = req.session_card_details.GetString("sessionID");
+    const auto kind = req.session_card;
+    const bool single = kind == SessionCard::Paused || kind == SessionCard::Keyboard;
+    if (req.alert_id.empty() || !IsRemoteSessionSelected(owner_hwnd, req.session_id) ||
+        req.buttons.size() != (single ? 1u : 2u) ||
+        (kind == SessionCard::LockScreen && !(req.has_input && req.input_secure)) ||
+        (kind == SessionCard::Exit && !req.has_checkbox) ||
+        (kind == SessionCard::Keyboard &&
+         (!details || !details->Find("ansi") || !details->Find("iso"))) ||
+        // A pause card has no dismiss button and must not hold up an alert lane.
+        (kind == SessionCard::Paused && (lane.current || !lane.waiting.empty()))) {
+      PruneEmptyLane(owner_hwnd);
+      return false;
+    }
+  }
+  if (req.session_card != SessionCard::Paused) {
+    if (lane.current && lane.current->req.session_card == SessionCard::Paused) {
+      auto paused = std::move(lane.current);
+      paused->dismissed = true;
+      FinishActiveAlert(paused.get(), /*ok=*/true);
+      CloseActiveAlertVisual(*paused, /*restore_foreground=*/false);
     }
   }
 
@@ -3979,7 +5376,7 @@ void DismissNativeAlerts(HWND owner_hwnd, const MdJsonValue& args) {
       !lane->current->dismissed) {
     auto& cur = *lane->current;
     cur.dismissed = true;
-    if (cur.using_stacked_window) {
+    if (cur.using_stacked_window || cur.req.UsesSessionOverlay()) {
       auto finished = std::move(lane->current);
       bool restore = !lane->closing;
       FinishActiveAlert(finished.get(), /*ok=*/true);
@@ -3999,6 +5396,30 @@ void DismissNativeAlerts(HWND owner_hwnd, const MdJsonValue& args) {
     }
   }
   PruneEmptyLane(owner_hwnd);
+}
+
+void DismissInactiveSessionCards(HWND owner_hwnd, std::string_view selected) {
+  const auto* lane = FindAlertLane(owner_hwnd);
+  if (!lane) return;
+  MdJsonValue ids;
+  ids.type = MdJsonValue::Type::kArray;
+  auto collect = [&](const AlertRequest& request) {
+    if (request.session_card == SessionCard::None ||
+        request.session_id == selected) {
+      return;
+    }
+    MdJsonValue id;
+    id.type = MdJsonValue::Type::kString;
+    id.string_val = request.alert_id;
+    ids.array_val.push_back(std::move(id));
+  };
+  for (const auto& waiting : lane->waiting) collect(waiting);
+  if (lane->current) collect(lane->current->req);
+  if (ids.array_val.empty()) return;
+  MdJsonValue args;
+  args.type = MdJsonValue::Type::kObject;
+  args.object_val.emplace("ids", std::move(ids));
+  DismissNativeAlerts(owner_hwnd, args);
 }
 
 bool ShowNativePopUpMenu(HWND owner_hwnd, const MdJsonValue& args) {
@@ -4284,9 +5705,11 @@ bool IsWindowModalAlertOpen(HWND owner_hwnd) {
 
 bool IsAnyDialogWindowOpen() {
   for (const auto& kv : g_alert_lanes) {
-    if (kv.second && kv.second->current &&
-        kv.second->current->using_stacked_window &&
-        kv.second->current->stacked_hwnd != nullptr) {
+    if (!kv.second || !kv.second->current) continue;
+    const auto& active = *kv.second->current;
+    if ((active.using_stacked_window && active.stacked_hwnd != nullptr) ||
+        ((active.req.IsRemotePassword() || active.req.UsesSessionOverlay()) &&
+         active.window_modal.source)) {
       return true;
     }
   }

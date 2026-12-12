@@ -22,10 +22,11 @@ class MyDeskLanSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  void requireConfirmation(String requestId, MyDeskLanReply reply) {
-    if (requestId.isEmpty || _pending.containsKey(requestId)) return;
+  bool requireConfirmation(String requestId, MyDeskLanReply reply) {
+    if (requestId.isEmpty || _pending.containsKey(requestId)) return false;
     _pending[requestId] = reply;
     notifyListeners();
+    return true;
   }
 
   Future<void> decide(String requestId, {required bool allow}) async {

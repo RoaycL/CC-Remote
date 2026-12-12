@@ -4,7 +4,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart' show showToast, translate;
+import 'package:flutter_hbb/common.dart' show isMacOS, showToast, translate;
 import 'package:flutter_hbb/common/widgets/login.dart' show loginDialog;
 import 'package:flutter_hbb/consts.dart' show kOptionHideAccountPasswordLogin;
 import 'package:flutter_hbb/models/platform_model.dart' show bind;
@@ -69,6 +69,16 @@ Future<({bool shown, bool? result})> _nativeLogin() async {
     return {
       'title': tr('登录 {0} 账号', [mdAppName]),
       'width': 400,
+      if (isMacOS)
+        'accountAuth': {
+          'kind': 'login',
+          'switchPrompt': tr('还没有账号？'),
+          'browser': tr('用浏览器登录'),
+          'or': tr('或'),
+          'note': tr('登录后，同账号的设备会自动出现在「我的设备」里，服务器设置也会同步。'),
+          'showPassword': tr('显示密码'),
+          'hidePassword': tr('隐藏密码'),
+        },
       if (oidc != null)
         'message': [
           '${_providerLabel(oidc)}：${c.oidcStatus ?? ''}',
@@ -160,6 +170,7 @@ Future<({bool shown, bool? result})> _nativeLogin() async {
     return {
       'title': twoFactor ? tr('两步验证') : tr('邮箱验证'),
       'width': 380,
+      if (isMacOS) 'accountAuth': {'kind': 'verification'},
       'message': [
         if (email != null && email.isNotEmpty) email,
         twoFactor

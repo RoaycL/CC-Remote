@@ -1,8 +1,12 @@
 #include "pch.h"
 
+#include <limits>
+
 #include "md_json.h"
+#include "md_session_palette.h"
 #include "md_symbols.h"
 #include "md_winui_internal.h"
+#include "md_status_dialogs.h"
 
 namespace md_winui_internal {
 namespace {
@@ -40,6 +44,11 @@ constexpr WUI::Color kSecBtnBg{255, 0xFF, 0xFF, 0xFF};
 constexpr WUI::Color kSecBtnHover{255, 0xF2, 0xF4, 0xF7};
 constexpr WUI::Color kSecBtnPressed{255, 0xE4, 0xE8, 0xEE};
 constexpr WUI::Color kSecBtnBorder{255, 0xD0, 0xD4, 0xDC};
+
+constexpr WUI::Color kSessionPanelText{255, 0x1C, 0x23, 0x20};
+constexpr WUI::Color kSessionPanelMuted{255, 0x5C, 0x66, 0x60};
+constexpr WUI::Color kSessionPanelSurface{255, 0xF3, 0xF4, 0xF1};
+constexpr WUI::Color kSessionPanelGreen{255, 0x16, 0x82, 0x5D};
 
 using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
 using AdjustWindowRectExForDpiFn = BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
@@ -436,16 +445,30 @@ struct InfoRowBinding {
   MUXC::TextBlock value_tb{nullptr};
 };
 
+struct ConnectionInfoView {
+  MUXC::TextBlock title{nullptr};
+  MUXC::FontIcon shield{nullptr};
+  MUXC::Border transport{nullptr};
+  MUXC::TextBlock fingerprint{nullptr};
+  MUXC::TextBlock latency[3]{nullptr, nullptr, nullptr};
+  MUXC::TextBlock details[6]{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+  MUXC::FontIcon security_icons[3]{nullptr, nullptr, nullptr};
+  MUXC::TextBlock security_labels[3]{nullptr, nullptr, nullptr};
+  MUXC::Border security_badges[3]{nullptr, nullptr, nullptr};
+};
+
 struct ActiveRemotePanel {
   HWND owner_hwnd = nullptr;
   int64_t request_id = 0;
   std::string session_id;
   std::string close_label;
   std::string token;
+  std::string layout;
   bool presented = false;
   bool info_layout = false;
 
   MUXC::Flyout flyout{nullptr};
+  MUXH::DesktopWindowXamlSource overlay{nullptr};
   MUXCP::FlyoutBase::Closed_revoker closed_revoker;
   MUXC::Grid root_grid{nullptr};
   MUXC::TextBlock title_text{nullptr};
@@ -461,6 +484,9 @@ struct ActiveRemotePanel {
   MUXC::TextBlock hero_unit[3]{nullptr, nullptr, nullptr};
   MUXC::TextBlock hero_label[3]{nullptr, nullptr, nullptr};
   std::vector<InfoRowBinding> info_rows;
+  MUXC::TextBlock quality_summary{nullptr};
+  std::optional<SessionPalette> session_palette;
+  ConnectionInfoView connection_info;
 
   // Scrollable content container.
   MUXC::ScrollViewer body_scroll{nullptr};
@@ -480,7 +506,15 @@ void ResolveRemotePanel(HWND owner_hwnd,
   auto panel = std::move(it->second);
   g_remote_panels.erase(it);
 
+  if (panel->layout == "quality") SetFullscreenQualityOpen(owner_hwnd, false);
   panel->closed_revoker.revoke();
+  if (auto overlay = std::exchange(panel->overlay, nullptr)) {
+    try {
+      overlay.Close();
+    } catch (const winrt::hresult_error& error) {
+      LogHresult("Close remote panel overlay failed", error.code());
+    }
+  }
   auto flyout = std::move(panel->flyout);
   if (hide && flyout) {
     try {
@@ -501,6 +535,206 @@ void ChoosePanelItem(HWND owner_hwnd, int64_t request_id, int64_t item_id) {
     return;
   }
   ResolveRemotePanel(owner_hwnd, /*ok=*/true, &item_id);
+}
+
+void AddSessionPanelColumn(const MUXC::Grid& grid,
+                           const MUX::FrameworkElement& element) {
+  MUXC::ColumnDefinition column;
+  column.Width({1.0, MUX::GridUnitType::Star});
+  MUXC::Grid::SetColumn(element, static_cast<int>(grid.ColumnDefinitions().Size()));
+  grid.ColumnDefinitions().Append(column);
+  grid.Children().Append(element);
+}
+
+MUXC::Button MakeSessionPanelChoice(const ActiveRemotePanel& panel,
+                                    const PanelItemData& item) {
+  MUXC::Button button;
+  button.HorizontalAlignment(MUX::HorizontalAlignment::Stretch);
+  button.VerticalAlignment(MUX::VerticalAlignment::Stretch);
+  button.IsEnabled(item.enabled && item.id >= 0);
+  SetA11yName(button, item.label);
+  button.Click([owner = panel.owner_hwnd, request = panel.request_id, id = item.id](
+                   auto const&, auto const&) { ChoosePanelItem(owner, request, id); });
+  return button;
+}
+
+void ApplyQualityMetrics(ActiveRemotePanel& panel, const MdJsonValue& args) {
+  auto metrics = args.Find("metrics");
+  if (!metrics || !metrics->IsArray()) return;
+  for (size_t i = 0; i < std::min<size_t>(3, metrics->array_val.size()); ++i) {
+    auto value = metrics->array_val[i].GetString("value");
+    if (panel.hero_value[i]) {
+      panel.hero_value[i].Text(value.empty() ? L"\u2014" : Utf8ToWide(value));
+    }
+  }
+  if (panel.quality_summary) {
+    const auto summary = args.GetString("summary");
+    panel.quality_summary.Text(Utf8ToWide(summary));
+    panel.quality_summary.Visibility(summary.empty() ? MUX::Visibility::Collapsed
+                                                     : MUX::Visibility::Visible);
+  }
+}
+
+MUXC::Grid BuildQualityPanel(ActiveRemotePanel& panel, const MdJsonValue& args) {
+  const auto& palette = *panel.session_palette;
+  constexpr SessionPaint ink{kSessionPanelText, session_night::text};
+  constexpr SessionPaint secondary{kSessionPanelMuted, session_night::secondary};
+  constexpr SessionPaint muted{{255, 0x8A, 0x93, 0x8D}, session_night::muted};
+  constexpr SessionPaint surface{kSessionPanelSurface, session_night::page};
+  constexpr SessionPaint green{kSessionPanelGreen, session_night::accent};
+  constexpr SessionPaint hover{kPanelRowHover, session_night::raised};
+  constexpr SessionPaint pressed{kPanelRowPressed, session_night::outline};
+
+  MUXC::Grid root;
+  root.Width(380);
+  root.Height(306);
+  root.Padding(MUX::Thickness{16, 16, 16, 16});
+  const auto place = [&root](const MUX::FrameworkElement& element, double top) {
+    element.VerticalAlignment(MUX::VerticalAlignment::Top);
+    element.Margin({0, top, 0, 0});
+    root.Children().Append(element);
+  };
+  const auto text = [&](std::string_view label, double size,
+                        WUIT::FontWeight weight, SessionPaint paint) {
+    auto result = MakePanelText(label, size, weight, paint.light);
+    result.Foreground(palette(paint));
+    result.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+    return result;
+  };
+
+  const auto groups = ParsePanelItems(args.Find("items"));
+  for (size_t i = 0; i < std::min<size_t>(2, groups.size()); ++i) {
+    const auto& group = groups[i];
+    const bool tiers = i == 0;
+    place(text(group.label, 14, kWeightBold, ink), tiers ? 0 : 114);
+    MUXC::Grid segments;
+    MUXC::Border track;
+    track.Padding(MUX::Thickness{3, 3, 3, 3});
+    track.CornerRadius(UniformRadius(10));
+    track.Background(palette(surface));
+    track.Height(tiers ? 47 : 38);
+    track.Child(segments);
+    for (const auto& item : group.children) {
+      auto button = MakeSessionPanelChoice(panel, item);
+      button.MinWidth(0);
+      button.MinHeight(0);
+      button.Padding(MUX::Thickness{1, 0, 1, 0});
+      button.CornerRadius(UniformRadius(8));
+      const bool selected = item.checked;
+      const auto bg = selected ? green : SessionPaint{kColorTransparent};
+      const auto fg = selected ? SessionPaint{kColorWhite} : item.enabled ? secondary : muted;
+      StyleSessionButton(button, palette, bg, selected ? bg : hover,
+                         selected ? bg : pressed, fg, fg, fg);
+      if (selected && !item.enabled) {
+        button.Resources().Insert(winrt::box_value(L"ButtonBackgroundDisabled"),
+                                  palette(bg));
+      }
+      auto label = text(item.label, 14, selected ? kWeightBold : kWeightNormal, fg);
+      label.TextAlignment(MUX::TextAlignment::Center);
+      if (tiers && !item.subtitle.empty()) {
+        MUXC::StackPanel labels;
+        labels.Children().Append(label);
+        constexpr SessionPaint selected_subtitle{WUI::Color{0xCC, 255, 255, 255}};
+        auto subtitle = text(item.subtitle, 10.5, kWeightNormal,
+                             selected ? selected_subtitle : muted);
+        subtitle.TextAlignment(MUX::TextAlignment::Center);
+        labels.Children().Append(subtitle);
+        button.Content(labels);
+        MUXA::AutomationProperties::SetName(
+            button, Utf8ToWide(item.label + ", " + item.subtitle));
+      } else {
+        button.Content(label);
+      }
+      MUXC::Border cell;
+      cell.Background(Brush(kColorTransparent));
+      cell.Child(button);
+      SetTooltipIfNonEmpty(cell, item.hint.empty() ? item.label : item.hint);
+      if (!item.hint.empty()) MUXA::AutomationProperties::SetHelpText(
+          button, Utf8ToWide(item.hint));
+      if (item.checked) MUXA::AutomationProperties::SetItemStatus(button, L"\u2713");
+      AddSessionPanelColumn(segments, cell);
+    }
+    place(track, tiers ? 29 : 143);
+  }
+
+  auto help = text(args.GetString("qualityHelp"), 12, kWeightNormal, muted);
+  SetTooltipIfNonEmpty(help, args.GetString("qualityHelpDetail"));
+  place(help, 88);
+  auto fps_note = text(args.GetString("fpsNote"), 12, kWeightNormal, muted);
+  fps_note.HorizontalAlignment(MUX::HorizontalAlignment::Right);
+  place(fps_note, 115);
+
+  if (const auto* metrics = args.Find("metrics"); metrics && metrics->IsArray()) {
+    MUXC::Grid cells;
+    cells.ColumnSpacing(8);
+    for (size_t i = 0; i < std::min<size_t>(3, metrics->array_val.size()); ++i) {
+      const auto& entry = metrics->array_val[i];
+      MUXC::Border tile;
+      tile.Padding(MUX::Thickness{4, 8, 4, 8});
+      tile.CornerRadius(UniformRadius(10));
+      tile.Height(53);
+      tile.Background(palette(surface));
+      MUXC::StackPanel labels;
+      panel.hero_value[i] = text({}, 17, kWeightBold, ink);
+      panel.hero_value[i].TextAlignment(MUX::TextAlignment::Center);
+      auto label = text(entry.GetString("label"), 12, kWeightNormal, secondary);
+      label.TextAlignment(MUX::TextAlignment::Center);
+      labels.Children().Append(panel.hero_value[i]);
+      labels.Children().Append(label);
+      tile.Child(labels);
+      AddSessionPanelColumn(cells, tile);
+    }
+    place(cells, 193);
+  }
+  panel.quality_summary = text({}, 12, kWeightNormal, secondary);
+  place(panel.quality_summary, 258);
+  return root;
+}
+
+MUXC::Grid BuildSessionActionsPanel(const ActiveRemotePanel& panel,
+                                   const MdJsonValue& args) {
+  const auto& palette = *panel.session_palette;
+  MUXC::Grid root;
+  palette.Bind(root);
+  root.Width(panel.layout == "displays" ? 236 : 256);
+  root.Padding(MUX::Thickness{8, 8, 8, 8});
+  MUXC::StackPanel rows;
+  for (const auto& item : ParsePanelItems(args.Find("items"))) {
+    auto button = MakeSessionPanelChoice(panel, item);
+    button.MinHeight(36);
+    button.CornerRadius(UniformRadius(8));
+    button.Padding(MUX::Thickness{12, 0, 12, 0});
+    button.HorizontalContentAlignment(MUX::HorizontalAlignment::Left);
+    const SessionPaint fg = item.enabled
+        ? SessionPaint{kSessionPanelText, session_night::text}
+        : SessionPaint{kPanelDisabledFg, session_night::muted};
+    StyleSessionButton(button, palette, kColorTransparent,
+                       {kPanelRowHover, session_night::raised},
+                       {kPanelRowPressed, session_night::outline}, fg, fg, fg);
+    auto label = MakePanelText(item.label, 14, kWeightNormal, fg.light, true);
+    label.Foreground(palette(fg));
+    if (item.checked) {
+      MUXC::StackPanel content;
+      content.Orientation(MUXC::Orientation::Horizontal);
+      content.Spacing(8);
+      content.Children().Append(label);
+      auto check = MakePanelIcon("checkmark", 12, kSessionPanelGreen);
+      check.Foreground(palette({kSessionPanelGreen, session_night::accent}));
+      content.Children().Append(check);
+      button.Content(content);
+      MUXA::AutomationProperties::SetItemStatus(button, L"\u2713");
+    } else {
+      button.Content(label);
+    }
+    rows.Children().Append(button);
+  }
+  MUXC::ScrollViewer scroll;
+  scroll.MaxHeight(400);
+  scroll.VerticalScrollBarVisibility(MUXC::ScrollBarVisibility::Auto);
+  scroll.HorizontalScrollMode(MUXC::ScrollMode::Disabled);
+  scroll.Content(rows);
+  root.Children().Append(scroll);
+  return root;
 }
 
 void PopulateOptionRows(HWND owner_hwnd,
@@ -843,7 +1077,423 @@ void ApplyConnectionInfoSnapshot(ActiveRemotePanel& panel,
   }
 }
 
+MUXC::Grid PanelPair(const MUX::FrameworkElement& left,
+                    const MUX::FrameworkElement& right) {
+  MUXC::Grid row;
+  row.ColumnSpacing(8);
+  AddSessionPanelColumn(row, left);
+  MUXC::ColumnDefinition auto_width;
+  auto_width.Width(MUX::GridLengthHelper::Auto());
+  row.ColumnDefinitions().Append(auto_width);
+  MUXC::Grid::SetColumn(right, 1);
+  row.Children().Append(right);
+  return row;
+}
+
+MUXC::Grid PanelCard(double width, double height) {
+  MUXC::Grid card;
+  card.RequestedTheme(MUX::ElementTheme::Light);
+  card.Width(width);
+  card.Height(height);
+  card.Padding({16, 16, 16, 16});
+  return card;
+}
+
+MUXC::TextBlock PanelLabel(std::string_view value, double size,
+                           WUI::Color color = kControlledInk,
+                           WUIT::FontWeight weight = kWeightNormal) {
+  auto text = MakeControlledText(value, size, weight, color);
+  text.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+  text.VerticalAlignment(MUX::VerticalAlignment::Center);
+  return text;
+}
+
+void PutPanelRow(const MUXC::StackPanel& parent,
+                 const MUX::FrameworkElement& child, double height) {
+  child.Height(height);
+  parent.Children().Append(child);
+}
+
+constexpr double kSegmentFontSize = 12;
+constexpr double kSegmentButtonPadding = 1;
+
+MUXC::Button PanelButton(const ActiveRemotePanel& panel, const PanelItemData& item,
+                         double radius, double caption_width = 0,
+                         double caption_height = 0, double longest_word = 0) {
+  const bool segmented = caption_height > 0;
+  auto button = MakeSessionPanelChoice(panel, item);
+  button.MinWidth(0);
+  button.MinHeight(segmented ? 24 : 0);
+  if (!segmented) {
+    button.Height(24);
+    button.VerticalAlignment(MUX::VerticalAlignment::Center);
+  }
+  const double padding = segmented ? kSegmentButtonPadding : 10;
+  button.Padding({padding, 0, padding, 0});
+  button.CornerRadius(UniformRadius(radius));
+  button.FontFamily(UiFont());
+  button.FontSize(kSegmentFontSize);
+  button.FontWeight(kWeightSemiBold);
+  const auto& caption = item.hint.empty() ? item.label : item.hint;
+  if (segmented) {
+    MUXC::TextBlock label;
+    label.Text(Utf8ToWide(caption));
+    label.TextAlignment(MUX::TextAlignment::Center);
+    label.TextWrapping(MUX::TextWrapping::Wrap);
+    label.LineStackingStrategy(MUX::LineStackingStrategy::BlockLineHeight);
+    label.LineHeight(kSegmentFontSize);
+    // Allow longer words to stay together before fitting the text to the segment.
+    label.MaxWidth(std::max(caption_width, longest_word));
+    MUXC::Viewbox fit;
+    fit.MaxWidth(caption_width);
+    fit.MaxHeight(caption_height);
+    fit.StretchDirection(MUXC::StretchDirection::DownOnly);
+    fit.Child(label);
+    button.Content(fit);
+    SetTooltipIfNonEmpty(button, caption);
+  } else {
+    button.Content(winrt::box_value(Utf8ToWide(caption)));
+  }
+  StyleControlledButton(button, item.checked ? ControlledButtonKind::Accent
+                                              : ControlledButtonKind::Neutral);
+  if (segmented && !item.checked) {
+    StyleFlatButton(button, kControlledRule, kPanelRowHover, kPanelRowPressed,
+                    kControlledMuted, kControlledInk, kControlledInk);
+  }
+  if (item.checked) {
+    MUXA::AutomationProperties::SetItemStatus(button, L"\u2713");
+    auto resources = button.Resources();
+    resources.Insert(winrt::box_value(L"ButtonBackgroundDisabled"), Brush(kStatusGreen));
+    resources.Insert(winrt::box_value(L"ButtonForegroundDisabled"), Brush(kColorWhite));
+  }
+  return button;
+}
+
+double LongestSegmentWord(const MUXC::TextBlock& measure, std::string_view caption) {
+  constexpr float unlimited = std::numeric_limits<float>::infinity();
+  double width = 0;
+  for (;;) {
+    const auto space = caption.find(' ');
+    measure.Text(Utf8ToWide(caption.substr(0, space)));
+    measure.Measure({unlimited, unlimited});
+    const double word_width = measure.DesiredSize().Width;
+    width = std::max(width, std::ceil(word_width));
+    if (space == std::string_view::npos) return width;
+    caption.remove_prefix(space + 1);
+  }
+}
+
+MUX::FrameworkElement ControlAccessory(const ActiveRemotePanel& panel,
+                                        const PanelItemData& item,
+                                        bool display_group) {
+  if (item.type == "toggle") {
+    MUXC::ToggleSwitch sw;
+    sw.Header(nullptr);
+    sw.OnContent(nullptr);
+    sw.OffContent(nullptr);
+    sw.MinWidth(0);
+    sw.Width(40);
+    sw.IsEnabled(item.enabled && item.id >= 0);
+    sw.IsOn(item.checked);
+    sw.VerticalAlignment(MUX::VerticalAlignment::Center);
+    auto resources = sw.Resources();
+    for (auto key : {L"ToggleSwitchFillOn", L"ToggleSwitchFillOnPointerOver",
+                     L"ToggleSwitchFillOnPressed"}) {
+      resources.Insert(winrt::box_value(key), Brush(kStatusGreen));
+    }
+    for (auto key : {L"ToggleSwitchStrokeOff", L"ToggleSwitchStrokeOffPointerOver",
+                     L"ToggleSwitchStrokeOffPressed", L"ToggleSwitchFillOff",
+                     L"ToggleSwitchFillOffPointerOver", L"ToggleSwitchFillOffPressed"}) {
+      resources.Insert(winrt::box_value(key), Brush(WUI::Color{255, 0xc3, 0xc9, 0xc1}));
+    }
+    resources.Insert(winrt::box_value(L"ToggleSwitchKnobFillOff"), Brush(kColorWhite));
+    SetA11yName(sw, item.label);
+    sw.Toggled([owner = panel.owner_hwnd, request = panel.request_id,
+                id = item.id, checked = item.checked](auto const& sender, auto const&) {
+      if (sender.template as<MUXC::ToggleSwitch>().IsOn() != checked) {
+        ChoosePanelItem(owner, request, id);
+      }
+    });
+    return sw;
+  }
+  if (item.type == "segments") {
+    if (item.children.empty()) {
+      PanelItemData unavailable;
+      unavailable.label = item.label;
+      unavailable.hint = "\u2014";
+      return PanelButton(panel, unavailable, 8);
+    }
+    MUXC::Grid segments;
+    constexpr double inset = 2;
+    const double width = display_group ? 150 : 170;
+    const double height = display_group ? 30 : 28;
+    const double count = static_cast<double>(item.children.size());
+    const double caption_room = width - 2 * inset - count * 2 * kSegmentButtonPadding;
+    const double equal_width = caption_room / count;
+    const auto measure = MakeControlledText("", kSegmentFontSize, kWeightSemiBold,
+                                            kControlledInk);
+    std::vector<double> word_widths;
+    double total = 0;
+    double widest = 0;
+    for (const auto& child : item.children) {
+      const double word_width = LongestSegmentWord(
+          measure, child.hint.empty() ? child.label : child.hint);
+      word_widths.push_back(word_width);
+      total += word_width;
+      widest = std::max(widest, word_width);
+    }
+    const double shrink = total > caption_room ? caption_room / total : 1;
+    const double extra = (caption_room - total * shrink) / count;
+    for (size_t i = 0; i < item.children.size(); ++i) {
+      const double caption_width = widest <= equal_width
+          ? equal_width : word_widths[i] * shrink + extra;
+      auto button = PanelButton(panel, item.children[i], 6, caption_width,
+                                height - 2 * inset, word_widths[i]);
+      AddSessionPanelColumn(segments, button);
+      segments.ColumnDefinitions().GetAt(static_cast<uint32_t>(i)).Width(
+          {caption_width + 2 * kSegmentButtonPadding, MUX::GridUnitType::Star});
+    }
+    auto box = MakeStatusBox(segments, kControlledRule, {inset, inset, inset, inset});
+    box.Width(width);
+    box.Height(height);
+    box.CornerRadius(UniformRadius(8));
+    box.VerticalAlignment(MUX::VerticalAlignment::Center);
+    return box;
+  }
+  return PanelButton(panel, item, 12);
+}
+
+MUXC::Grid BuildControlCenter(ActiveRemotePanel& panel, const MdJsonValue& args) {
+  auto card = PanelCard(600, 607.84);
+  MUXC::StackPanel body;
+  body.Spacing(12);
+  card.Children().Append(body);
+  auto subtitle = PanelLabel(args.GetString("subtitle"), 12, kControlledMuted);
+  subtitle.MaxWidth(320);
+  MUXC::StackPanel heading_tail;
+  heading_tail.Orientation(MUXC::Orientation::Horizontal);
+  heading_tail.Spacing(6);
+  heading_tail.Children().Append(subtitle);
+  const auto overflow = ParsePanelItems(args.Find("overflow"));
+  if (!overflow.empty()) {
+    auto button = PanelButton(panel, overflow.front(), 6);
+    button.Width(24);
+    button.Height(18);
+    button.Padding({});
+    button.Content(MakePanelIcon("ellipsis", 14, kControlledInk));
+    SetTooltipIfNonEmpty(button, overflow.front().label);
+    heading_tail.Children().Append(button);
+  }
+  PutPanelRow(body, PanelPair(PanelLabel(args.GetString("title"), 15,
+                                       kControlledInk, kWeightSemiBold),
+                              heading_tail), 18);
+
+  MUXC::Grid columns;
+  columns.ColumnSpacing(12);
+  body.Children().Append(columns);
+  const auto* groups = args.Find("groups");
+  if (!groups || !groups->IsArray()) return card;
+  constexpr double group_heights[] = {170, 122.96, 141, 201.92, 204, 115.92};
+  // The mouse row needs space for both a wrapped heading and a two-line note.
+  constexpr double row_heights[][4] = {
+      {46, 40, 44}, {38.96, 44}, {38, 63}, {46, 38.96, 38.96, 38},
+      {40, 40, 40, 44}, {38.96, 36.96}};
+  for (size_t column = 0; column < 2; ++column) {
+    MUXC::StackPanel stack;
+    stack.Spacing(12);
+    AddSessionPanelColumn(columns, stack);
+    for (size_t i = column * 3; i < (column + 1) * 3 && i < groups->array_val.size(); ++i) {
+      const auto& group = groups->array_val[i];
+      MUXC::StackPanel group_body;
+      PutPanelRow(group_body, PanelLabel(group.GetString("title"), 12,
+                                        kControlledMuted, kWeightSemiBold), 16);
+      const auto items = ParsePanelItems(group.Find("items"));
+      for (size_t j = 0; j < items.size() && j < 4; ++j) {
+        const auto& item = items[j];
+        MUXC::StackPanel labels;
+        labels.VerticalAlignment(MUX::VerticalAlignment::Center);
+        auto label = MakeControlledText(item.label, 13, kWeightNormal,
+                                        kControlledInk, true);
+        label.MaxLines(2);
+        label.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+        SetTooltipIfNonEmpty(label, item.label);
+        labels.Children().Append(label);
+        if (!item.subtitle.empty()) {
+          auto note = MakeControlledText(item.subtitle, 11, kWeightNormal,
+                                        kControlledMuted, true);
+          note.MaxLines(2);
+          note.TextTrimming(MUX::TextTrimming::CharacterEllipsis);
+          SetTooltipIfNonEmpty(note, item.subtitle);
+          labels.Children().Append(note);
+        }
+        PutPanelRow(group_body, PanelPair(labels, ControlAccessory(panel, item, i == 0)),
+                    row_heights[i][j]);
+      }
+      PutPanelRow(stack, MakeStatusBox(group_body), group_heights[i]);
+    }
+  }
+  return card;
+}
+
+void ApplyInfoBadge(const MUXC::Border& badge, const MdJsonValue& value) {
+  const auto tone = value.GetString("tone");
+  const auto fill = tone == "good" ? kStatusGreenSoft
+                    : tone == "warn" ? kStatusAmberSoft : kControlledRule;
+  const auto ink = tone == "good" ? WUI::Color{255, 0x0e, 0x5f, 0x43}
+                   : tone == "warn" ? kStatusAmber : kControlledMuted;
+  const auto label = value.GetString("value", "\u2014");
+  badge.Background(Brush(fill));
+  auto text = badge.Child().as<MUXC::TextBlock>();
+  text.Text(Utf8ToWide(label));
+  text.Foreground(Brush(ink));
+  SetTooltipIfNonEmpty(badge, label);
+}
+
+void ApplyDesignedConnectionInfo(ConnectionInfoView& view, const MdJsonValue& args) {
+  view.title.Text(Utf8ToWide(args.GetString("title")));
+  view.shield.Foreground(Brush(args.GetString("tone") == "good" ? kStatusGreen
+                                : args.GetString("tone") == "warn" ? kStatusAmber
+                                                                 : kControlledMuted));
+  if (auto transport = args.Find("transport")) ApplyInfoBadge(view.transport, *transport);
+  const auto fingerprint = args.GetString("fingerprint");
+  view.fingerprint.Text(Utf8ToWide(fingerprint));
+  SetTooltipIfNonEmpty(view.fingerprint, fingerprint);
+  const auto update_values = [&](const char* key, auto& texts) {
+    if (const auto* list = args.Find(key); list && list->IsArray()) {
+      for (size_t i = 0; i < std::min(std::size(texts), list->array_val.size()); ++i) {
+        const auto value = list->array_val[i].GetString("value", "\u2014");
+        texts[i].Text(Utf8ToWide(value));
+        SetTooltipIfNonEmpty(texts[i], value);
+      }
+    }
+  };
+  update_values("latency", view.latency);
+  update_values("details", view.details);
+  if (const auto* security = args.Find("security"); security && security->IsArray()) {
+    for (size_t i = 0; i < std::min<size_t>(3, security->array_val.size()); ++i) {
+      const auto& item = security->array_val[i];
+      const auto tone = item.GetString("tone");
+      view.security_labels[i].Text(Utf8ToWide(item.GetString("label")));
+      view.security_icons[i].Glyph(tone == "good" ? L"\uE73E"
+                               : tone == "warn" ? L"\uE7BA" : L"\uE738");
+      view.security_icons[i].Foreground(Brush(tone == "good" ? kStatusGreen
+          : tone == "warn" ? kStatusAmber : kControlledMuted));
+      ApplyInfoBadge(view.security_badges[i], item);
+    }
+  }
+}
+
+MUXC::Border InfoBadge(double max_width) {
+  auto badge = MakeStatusBox(PanelLabel("", 12, kControlledMuted, kWeightSemiBold),
+                             kControlledRule, {8, 0, 8, 0});
+  badge.CornerRadius(UniformRadius(6));
+  badge.Height(20);
+  badge.MaxWidth(max_width);
+  badge.VerticalAlignment(MUX::VerticalAlignment::Center);
+  return badge;
+}
+
+MUXC::Grid BuildDesignedConnectionInfo(ActiveRemotePanel& panel, const MdJsonValue& args) {
+  auto card = PanelCard(380, 490);
+  auto& view = panel.connection_info;
+  MUXC::StackPanel body;
+  body.Spacing(12);
+  card.Children().Append(body);
+  const auto with_icon = [](const MUXC::FontIcon& icon, const MUXC::TextBlock& label) {
+    MUXC::Grid group;
+    group.ColumnSpacing(8);
+    MUXC::ColumnDefinition icon_width;
+    icon_width.Width({16, MUX::GridUnitType::Pixel});
+    group.ColumnDefinitions().Append(icon_width);
+    group.Children().Append(icon);
+    AddSessionPanelColumn(group, label);
+    return group;
+  };
+  view.shield = MakePanelIcon("shield", 15, kControlledMuted);
+  view.title = PanelLabel("", 15, kControlledInk, kWeightBold);
+  view.transport = InfoBadge(120);
+  PutPanelRow(body, PanelPair(with_icon(view.shield, view.title), view.transport), 20);
+
+  const auto label_at = [&](const char* key, size_t index) {
+    const auto* rows = args.Find(key);
+    return rows && rows->IsArray() && index < rows->array_val.size()
+        ? rows->array_val[index].GetString("label") : std::string();
+  };
+  MUXC::Grid latency;
+  latency.ColumnSpacing(6);
+  for (size_t i = 0; i < 3; ++i) {
+    MUXC::StackPanel tile;
+    tile.Spacing(2);
+    tile.VerticalAlignment(MUX::VerticalAlignment::Center);
+    view.latency[i] = PanelLabel("", 16, kControlledInk, kWeightBold);
+    view.latency[i].TextAlignment(MUX::TextAlignment::Center);
+    auto caption = PanelLabel(label_at("latency", i), 11, kControlledMuted);
+    caption.TextAlignment(MUX::TextAlignment::Center);
+    tile.Children().Append(view.latency[i]);
+    tile.Children().Append(caption);
+    auto box = MakeStatusBox(tile, kStatusSurface, {});
+    box.CornerRadius(UniformRadius(10));
+    AddSessionPanelColumn(latency, box);
+  }
+  PutPanelRow(body, latency, 55);
+
+  MUXC::StackPanel details;
+  for (size_t i = 0; i < 6; ++i) {
+    auto label = PanelLabel(label_at("details", i), 12, kControlledMuted);
+    label.MaxWidth(122);
+    view.details[i] = PanelLabel("", 12);
+    view.details[i].TextAlignment(MUX::TextAlignment::Right);
+    MUXC::Grid row;
+    row.ColumnSpacing(8);
+    MUXC::ColumnDefinition label_width;
+    label_width.Width(MUX::GridLengthHelper::Auto());
+    row.ColumnDefinitions().Append(label_width);
+    row.Children().Append(label);
+    AddSessionPanelColumn(row, view.details[i]);
+    MUXC::Border line;
+    if (i != 5) {
+      line.BorderBrush(Brush(kStatusSurface));
+      line.BorderThickness({0, 0, 0, 1});
+    }
+    line.Child(row);
+    PutPanelRow(details, line, i == 0 ? 28 : i == 1 ? 31 : 29);
+  }
+  body.Children().Append(details);
+
+  MUXC::StackPanel security;
+  PutPanelRow(security, PanelLabel(args.GetString("securityTitle"), 12,
+                                    kControlledMuted, kWeightSemiBold), 16);
+  for (size_t i = 0; i < 3; ++i) {
+    view.security_icons[i] = MakePanelIcon("checkmark", 13, kStatusGreen);
+    view.security_labels[i] = PanelLabel("", 13);
+    view.security_badges[i] = InfoBadge(136);
+    PutPanelRow(security, PanelPair(with_icon(view.security_icons[i], view.security_labels[i]),
+                                    view.security_badges[i]), 34);
+  }
+  auto box = MakeStatusBox(security, kStatusSurface, {12, 10, 12, 8});
+  box.CornerRadius(UniformRadius(10));
+  PutPanelRow(body, box, 136);
+
+  view.fingerprint = PanelLabel("", 11, kControlledMuted);
+  PanelItemData copy;
+  copy.id = 0;
+  copy.label = args.GetString("copy");
+  copy.enabled = true;
+  PutPanelRow(body, PanelPair(view.fingerprint, PanelButton(panel, copy, 12)), 24);
+  return card;
+}
+
 void ApplyPanelState(ActiveRemotePanel& panel, const MdJsonValue& args) {
+  if (panel.layout == "controlCenter") return;
+  if (panel.layout == "connectionInfo") {
+    ApplyDesignedConnectionInfo(panel.connection_info, args);
+    return;
+  }
+  if (panel.layout == "quality") {
+    ApplyQualityMetrics(panel, args);
+    return;
+  }
+  if (panel.layout == "keys" || panel.layout == "displays") return;
   std::string title = args.GetString("title");
   if (panel.title_text) {
     panel.title_text.Text(Utf8ToWide(title));
@@ -880,6 +1530,12 @@ void ApplyPanelState(ActiveRemotePanel& panel, const MdJsonValue& args) {
 
 MUXC::Grid BuildRemotePanelContent(ActiveRemotePanel& panel,
                                    const MdJsonValue& args) {
+  if (panel.layout == "controlCenter") return BuildControlCenter(panel, args);
+  if (panel.layout == "connectionInfo") return BuildDesignedConnectionInfo(panel, args);
+  if (panel.layout == "quality") return BuildQualityPanel(panel, args);
+  if (panel.layout == "keys" || panel.layout == "displays") {
+    return BuildSessionActionsPanel(panel, args);
+  }
   auto items = ParsePanelItems(args.Find("items"));
   bool is_info = IsConnectionInfoLayout(items);
 
@@ -2058,7 +2714,14 @@ bool ShowRemotePanel(HWND owner_hwnd, const MdJsonValue& args) {
 
   MUX::FrameworkElement anchor{nullptr};
   bool align_right = true;
-  if (!GetRemotePanelAnchor(owner_hwnd, session_id, &anchor, &align_right) ||
+  const auto layout = args.GetString("layout");
+  const bool quality = layout == "quality";
+  const bool session_actions = layout == "keys" || layout == "displays";
+  const bool session_card = layout == "controlCenter" || layout == "connectionInfo" ||
+                            layout == "controlChoices" || quality;
+  RECT anchor_bounds{};
+  if (!GetRemotePanelAnchor(owner_hwnd, session_id, &anchor, &align_right,
+                            session_card ? &anchor_bounds : nullptr) ||
       !anchor) {
     return false;
   }
@@ -2069,16 +2732,108 @@ bool ShowRemotePanel(HWND owner_hwnd, const MdJsonValue& args) {
   panel->session_id = session_id;
   panel->token = std::move(token);
   panel->close_label = args.GetString("close");
+  panel->layout = layout;
+  if (quality || session_actions) panel->session_palette.emplace();
   bool registered = false;
 
   try {
     auto content = BuildRemotePanelContent(*panel, args);
     ApplyPanelState(*panel, args);
+    if (layout == "controlChoices") {
+      const auto* items = args.Find("items");
+      const auto count = items && items->IsArray() ? items->array_val.size() : 0;
+      content.Height(std::clamp(56.0 + 32.0 * count, 104.0, 476.0));
+    }
+
+    const bool above = args.GetBool("above", false);
+    if (session_card) {
+      RECT client{};
+      if (!GetClientRect(owner_hwnd, &client)) return false;
+      const double dip = 96.0 / QueryPanelDpi(owner_hwnd);
+      const double window_width = client.right * dip;
+      const double window_height = client.bottom * dip;
+      const double anchor_y = (above ? anchor_bounds.top : anchor_bounds.bottom) * dip;
+      const double available_height = above ? anchor_y : window_height - anchor_y;
+      const double scale = std::min({1.0, (window_width - 32) / content.Width(),
+                                    (available_height - 20) / content.Height()});
+      if (scale <= 0) return false;
+      const double width = content.Width() * scale;
+      const double height = content.Height() * scale;
+      const double left = above && quality ? anchor_bounds.right * dip - 60 - width
+          : above
+          ? (layout == "connectionInfo" ? window_width - width - 20
+                                         : (window_width - width) / 2)
+          : (align_right ? anchor_bounds.right * dip - width : anchor_bounds.left * dip);
+      const double top = above ? anchor_y - height - (quality ? 20 : 8) : anchor_y + 4;
+
+      MUXC::Viewbox fit;
+      fit.Child(content);
+      MUXC::Border card;
+      card.Width(width);
+      card.Height(height);
+      card.CornerRadius(UniformRadius(16));
+      card.Background(quality ? (*panel->session_palette)({kColorWhite, session_night::card})
+                              : Brush(kColorWhite));
+      card.HorizontalAlignment(MUX::HorizontalAlignment::Left);
+      card.VerticalAlignment(MUX::VerticalAlignment::Top);
+      card.Margin({std::clamp(left, 12.0, window_width - width - 12), top, 0, 0});
+      card.Shadow(MUXMedia::ThemeShadow{});
+      card.Translation({0, 0, 16});
+      card.Child(fit);
+
+      MUXC::Grid root;
+      if (quality) panel->session_palette->Bind(root);
+      else root.RequestedTheme(MUX::ElementTheme::Light);
+      root.TabFocusNavigation(MUXI::KeyboardNavigationMode::Cycle);
+      MUXC::Border outside;
+      outside.Background(Brush(kColorTransparent));
+      auto dismiss = [weak = std::weak_ptr<ActiveRemotePanel>(panel)] {
+        if (auto open = weak.lock(); open && open->overlay) {
+          ResolveRemotePanel(open->owner_hwnd, /*ok=*/true, nullptr);
+        }
+      };
+      outside.PointerPressed([dismiss](auto const&, const MUXI::PointerRoutedEventArgs& event) {
+        event.Handled(true);
+        dismiss();
+      });
+      root.PreviewKeyDown([dismiss](auto const&, const MUXI::KeyRoutedEventArgs& event) {
+        if (event.Key() != WSys::VirtualKey::Escape) return;
+        event.Handled(true);
+        dismiss();
+      });
+      root.Children().Append(outside);
+      root.Children().Append(card);
+
+      // The chrome islands only cover the title bar or dock. Host these full
+      // sized cards on the owner so their pixels and hit tests share its bounds.
+      panel->overlay = MUXH::DesktopWindowXamlSource();
+      auto source = panel->overlay;
+      source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(owner_hwnd));
+      source.Content(root);
+      auto bridge = source.SiteBridge();
+      bridge.ResizePolicy(winrt::Microsoft::UI::Content::ContentSizePolicy::
+                              ResizeContentToParentWindow);
+      if (!g_remote_panels.emplace(owner_hwnd, panel).second) {
+        source.Close();
+        return false;
+      }
+      registered = true;
+      bridge.MoveInZOrderAtTop();
+      bridge.Show();
+      if (quality) SetFullscreenQualityOpen(owner_hwnd, true);
+      source.NavigateFocus(MUXH::XamlSourceFocusNavigationRequest(
+          MUXH::XamlSourceFocusNavigationReason::First));
+      return true;
+    }
 
     MUXC::Flyout flyout;
-    auto placement = align_right
-                         ? MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight
-                         : MUXCP::FlyoutPlacementMode::BottomEdgeAlignedLeft;
+    auto placement = above
+                         ? (layout == "keys" || layout == "displays"
+                                ? MUXCP::FlyoutPlacementMode::TopEdgeAlignedLeft
+                                : MUXCP::FlyoutPlacementMode::Top)
+                         : align_right
+                               ? MUXCP::FlyoutPlacementMode::BottomEdgeAlignedRight
+                               : MUXCP::FlyoutPlacementMode::BottomEdgeAlignedLeft;
     flyout.Placement(placement);
     flyout.ShouldConstrainToRootBounds(false);
     flyout.LightDismissOverlayMode(MUXC::LightDismissOverlayMode::Off);
@@ -2094,18 +2849,22 @@ bool ShowRemotePanel(HWND owner_hwnd, const MdJsonValue& args) {
         s.Value(v);
         presenter_style.Setters().Append(s);
       };
-      add_setter(MUXC::Control::BackgroundProperty(), Brush(kPanelBg));
+      const bool designed = session_actions;
+      add_setter(MUXC::Control::BackgroundProperty(),
+                 designed ? (*panel->session_palette)({kColorWhite, session_night::card})
+                          : Brush(kPanelBg));
       add_setter(MUXC::Control::BorderBrushProperty(), Brush(kPanelBorder));
+      const double border = designed ? 0.0 : 1.0;
       add_setter(MUXC::Control::BorderThicknessProperty(),
-                 winrt::box_value(MUX::Thickness{1, 1, 1, 1}));
+                 winrt::box_value(MUX::Thickness{border, border, border, border}));
       add_setter(MUXC::Control::CornerRadiusProperty(),
-                 winrt::box_value(UniformRadius(7.0)));
+                 winrt::box_value(UniformRadius(designed ? 16.0 : 7.0)));
       add_setter(MUXC::Control::PaddingProperty(),
                  winrt::box_value(MUX::Thickness{0, 0, 0, 0}));
       add_setter(MUX::FrameworkElement::MinWidthProperty(),
-                 winrt::box_value(300.0));
+                 winrt::box_value(designed ? content.Width() : 300.0));
       add_setter(MUX::FrameworkElement::MaxWidthProperty(),
-                 winrt::box_value(360.0));
+                 winrt::box_value(designed ? content.Width() : 360.0));
       add_setter(MUX::FrameworkElement::MaxHeightProperty(),
                  winrt::box_value(484.0));
       flyout.FlyoutPresenterStyle(presenter_style);
@@ -2143,6 +2902,12 @@ bool ShowRemotePanel(HWND owner_hwnd, const MdJsonValue& args) {
   auto it = g_remote_panels.find(owner_hwnd);
   if (it != g_remote_panels.end() && it->second == panel) {
     ResolveRemotePanel(owner_hwnd, /*ok=*/false, nullptr);
+  } else if (panel->overlay) {
+    try {
+      panel->overlay.Close();
+    } catch (const winrt::hresult_error& error) {
+      LogHresult("Dispose remote panel overlay failed", error.code());
+    }
   }
   return registered;  // Once registered, the result event owns the reply.
 }

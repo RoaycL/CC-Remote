@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Background="{ThemeResource TerminalPage}">
+  <Grid.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Default">
+          <SolidColorBrush x:Key="TerminalPage" Color="#FFF3F4F1"/>
+          <SolidColorBrush x:Key="TerminalCard" Color="#FFFFFFFF"/>
+          <SolidColorBrush x:Key="TerminalRaised" Color="#FFE6E8E3"/>
+          <SolidColorBrush x:Key="TerminalInk" Color="#FF1C2320"/>
+          <SolidColorBrush x:Key="TerminalSecondary" Color="#FF5C6660"/>
+          <SolidColorBrush x:Key="TerminalBorder" Color="#FFE2E5E0"/>
+          <SolidColorBrush x:Key="TerminalDivider" Color="#FFE9ECE7"/>
+          <SolidColorBrush x:Key="TerminalAccentFill" Color="#FFDEF0E7"/>
+          <SolidColorBrush x:Key="TerminalAccentOnFill" Color="#FF145D46"/>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="TerminalPage" Color="#FF141816"/>
+          <SolidColorBrush x:Key="TerminalCard" Color="#FF1D2220"/>
+          <SolidColorBrush x:Key="TerminalRaised" Color="#FF2A302D"/>
+          <SolidColorBrush x:Key="TerminalInk" Color="#FFE9EDEA"/>
+          <SolidColorBrush x:Key="TerminalSecondary" Color="#FFA7B0AB"/>
+          <SolidColorBrush x:Key="TerminalBorder" Color="#FF2C3330"/>
+          <SolidColorBrush x:Key="TerminalDivider" Color="#FF262C29"/>
+          <SolidColorBrush x:Key="TerminalAccentFill" Color="#FF173A2C"/>
+          <SolidColorBrush x:Key="TerminalAccentOnFill" Color="#FF6FD3A6"/>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+      <Style x:Key="TerminalTool" TargetType="Button">
+        <Setter Property="Height" Value="36"/>
+        <Setter Property="Padding" Value="14,0"/>
+        <Setter Property="CornerRadius" Value="8"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Background" Value="{ThemeResource TerminalRaised}"/>
+        <Setter Property="Foreground" Value="{ThemeResource TerminalInk}"/>
+        <Setter Property="AllowFocusOnInteraction" Value="False"/>
+      </Style>
+      <Style x:Key="TerminalCaption" TargetType="Button">
+        <Setter Property="Width" Value="46"/>
+        <Setter Property="Height" Value="40"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="AllowFocusOnInteraction" Value="False"/>
+      </Style>
+    </ResourceDictionary>
+  </Grid.Resources>
+  <Grid.RowDefinitions>
+    <RowDefinition Height="64"/>
+    <RowDefinition Height="*"/>
+  </Grid.RowDefinitions>
+  <Grid Grid.Row="0" Margin="28,0,0,0" ColumnSpacing="14">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="36"/>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="Auto"/>
+    </Grid.ColumnDefinitions>
+    <Button x:Name="Back" Style="{StaticResource TerminalTool}"
+            Width="36" Padding="0" VerticalAlignment="Center">
+      <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE76B;" FontSize="14"/>
+    </Button>
+    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+      <TextBlock x:Name="TerminalTitle" Foreground="{ThemeResource TerminalInk}"
+                 FontSize="20" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
+      <StackPanel Orientation="Horizontal" Spacing="5">
+        <Ellipse x:Name="StatusDot" Width="6" Height="6" VerticalAlignment="Center"/>
+        <TextBlock x:Name="StatusLabel" FontSize="12" TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+    </StackPanel>
+    <StackPanel x:Name="HeaderActions" Grid.Column="2" Orientation="Horizontal"
+                VerticalAlignment="Center" Spacing="10">
+      <Button x:Name="Clear" Style="{StaticResource TerminalTool}"/>
+      <Button x:Name="CopyOutput" Style="{StaticResource TerminalTool}"/>
+      <StackPanel Orientation="Horizontal">
+        <Button x:Name="Minimize" Style="{StaticResource TerminalCaption}">
+          <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE921;" FontSize="11"/>
+        </Button>
+        <Button x:Name="Maximize" Style="{StaticResource TerminalCaption}">
+          <FontIcon x:Name="MaximizeIcon" FontFamily="Segoe MDL2 Assets" Glyph="&#xE922;" FontSize="11"/>
+        </Button>
+        <Button x:Name="Close" Style="{StaticResource TerminalCaption}">
+          <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="&#xE8BB;" FontSize="11"/>
+        </Button>
+      </StackPanel>
+    </StackPanel>
+  </Grid>
+  <Border x:Name="Sidebar" Grid.Row="1" Margin="0,0,28,28" Width="300"
+          HorizontalAlignment="Right" CornerRadius="16" BorderThickness="1"
+          BorderBrush="{ThemeResource TerminalBorder}" Background="{ThemeResource TerminalCard}">
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <StackPanel Margin="18,18,18,18" Spacing="14">
+        <StackPanel x:Name="CommandSection" Spacing="8">
+          <TextBlock x:Name="CommandHeading" FontSize="16" FontWeight="Bold" Foreground="{ThemeResource TerminalInk}"/>
+          <StackPanel x:Name="CommandList" Spacing="2"/>
+        </StackPanel>
+        <StackPanel x:Name="PeerSection" Spacing="10">
+          <Border Height="1" Background="{ThemeResource TerminalDivider}"/>
+          <TextBlock x:Name="PeerHeading" FontSize="16" FontWeight="Bold" Foreground="{ThemeResource TerminalInk}"/>
+          <StackPanel Orientation="Horizontal" Spacing="26">
+            <TextBlock x:Name="PlatformLabel" FontSize="13" Foreground="{ThemeResource TerminalSecondary}"/>
+            <TextBlock x:Name="PlatformValue" FontSize="13" Foreground="{ThemeResource TerminalInk}"/>
+          </StackPanel>
+        </StackPanel>
+        <Border x:Name="InputNote" CornerRadius="12" Background="{ThemeResource TerminalAccentFill}" Padding="14,12">
+          <TextBlock x:Name="InputHint" TextWrapping="Wrap" FontSize="13" Foreground="{ThemeResource TerminalAccentOnFill}"/>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </Border>
+</Grid>

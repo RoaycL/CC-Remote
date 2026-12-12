@@ -24,6 +24,7 @@ pub(crate) mod general;
 mod incoming;
 mod locale;
 mod lock_cover;
+pub(crate) mod port_forward;
 pub(crate) mod power_wake;
 pub(crate) mod profile;
 mod service_notice;

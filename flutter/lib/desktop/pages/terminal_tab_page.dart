@@ -13,6 +13,9 @@ import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/terminal_copy_shortcut.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
+import 'package:flutter_hbb/mydesk/i18n/i18n.dart';
+import 'package:flutter_hbb/mydesk/native/md_native.dart';
+import 'package:flutter_hbb/mydesk/native/md_terminal.dart';
 import 'package:get/get.dart';
 
 import '../../models/platform_model.dart';
@@ -62,6 +65,8 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
   CancelFunc? _terminalClipboardNoticeCancel;
   final _terminalClipboardNotice =
       TerminalClipboardNoticeCoordinator<_TerminalClipboardSource>();
+  MdTerminalBridge? _nativeTerminal;
+  bool _nativeTerminalAttached = false;
 
   _TerminalTabPageState(Map<String, dynamic> params) {
     Get.put(DesktopTabController(tabType: DesktopTabType.terminal));
@@ -115,6 +120,8 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
         id: peerId,
         terminalId: terminalId,
         tabKey: tabKey,
+        peerAlias: alias,
+        onTerminalModelRegistered: () => _nativeTerminal?.refresh(),
         password: password,
         loginMethod: loginMethod,
         isSharedPassword: isSharedPassword,
@@ -501,6 +508,17 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
   void initState() {
     super.initState();
 
+    if (mdNativeAvailable && !kUseCompatibleUiMode) {
+      final chrome = MdTerminalBridge(tabController,
+          isBlocked: (key) => _windowClosing ||
+              _closingTabs.contains(key) ||
+              gFFI.dialogManager.hasDialogs);
+      _nativeTerminal = chrome;
+      unawaited(chrome.attach().then((attached) {
+        if (mounted && attached) setState(() => _nativeTerminalAttached = true);
+      }));
+    }
+
     // Add keyboard shortcut handler
     HardwareKeyboard.instance.addHandler(_handleKeyEvent);
 
@@ -553,6 +571,7 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
 
   @override
   void dispose() {
+    _nativeTerminal?.dispose();
     HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
     _terminalClipboardNotice.clear();
     _terminalClipboardNoticeCancel?.call();
@@ -726,6 +745,7 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
   }
 
   void _addNewTerminalForCurrentPeer({int? terminalId}) {
+    if (tabController.length == 0) return;
     final currentTab = tabController.state.value.selectedTabInfo;
     final parsed = _parseTabKey(currentTab.key);
     if (parsed == null) return;
@@ -741,6 +761,7 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
           controller: tabController,
           onWindowCloseButton: handleWindowCloseButton,
           tail: _buildAddButton(),
+          tabBar: _nativeTerminalAttached ? _buildNativeTabBar() : null,
           selectedBorderColor: MyTheme.accent,
           labelGetter: DesktopTab.tablabelGetter,
           tabMenuBuilder: (key) {
@@ -750,21 +771,39 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
             return _tabMenuBuilder(peerId, () {});
           },
         ));
+    final terminalSurface = _nativeTerminal == null
+        ? child
+        : MdTerminalSurface(
+            enabled: _nativeTerminalAttached,
+            child: ColoredBox(
+              color: const Color(0xFFF3F4F1),
+              child: ClipRRect(
+                borderRadius: const BorderRadius.all(Radius.circular(16)),
+                clipBehavior:
+                    _nativeTerminalAttached ? Clip.antiAlias : Clip.none,
+                child: child,
+              ),
+            ),
+          );
     final tabWidget = isLinux
         ? buildVirtualWindowFrame(context, child)
         : workaroundWindowBorder(
             context,
             Container(
-              decoration: BoxDecoration(
-                  border: Border.all(color: MyTheme.color(context).border!)),
-              child: child,
+              decoration: _nativeTerminalAttached
+                  ? const BoxDecoration()
+                  : BoxDecoration(
+                      border: Border.all(color: MyTheme.color(context).border!)),
+              child: terminalSurface,
             ));
     return isMacOS || kUseCompatibleUiMode
         ? tabWidget
         : SubWindowDragToResizeArea(
             child: tabWidget,
             resizeEdgeSize: stateGlobal.resizeEdgeSize.value,
-            enableResizeEdges: subWindowManagerEnableResizeEdges,
+            enableResizeEdges: _nativeTerminalAttached
+                ? const []
+                : subWindowManagerEnableResizeEdges,
             windowId: stateGlobal.windowId,
           );
   }
@@ -792,6 +831,90 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
         _addNewTerminalForCurrentPeer();
       },
       isClose: false,
+    );
+  }
+
+  Widget _buildNativeTabBar() {
+    return Material(
+      color: const Color(0xFF1F2924),
+      child: SizedBox(
+        height: 44,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            children: [
+              Flexible(
+                child: Obx(() {
+                  final state = tabController.state.value;
+                  return ListView(
+                    controller: state.scrollController,
+                    scrollDirection: Axis.horizontal,
+                    shrinkWrap: true,
+                    children: [
+                      for (final (index, tab) in state.tabs.indexed)
+                        _buildNativeTab(tab, index, state.selected == index),
+                    ],
+                  );
+                }),
+              ),
+              _terminalTabButton(Icons.add, translate('New tab'),
+                  _addNewTerminalForCurrentPeer),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNativeTab(TabInfo tab, int index, bool selected) {
+    final page = tab.page as TerminalPage;
+    return Padding(
+      key: ValueKey(tab.key),
+      padding: const EdgeInsets.only(right: 4),
+      child: Material(
+        borderRadius: BorderRadius.circular(8),
+        color: selected ? const Color(0xFF181F1B) : Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => tabController.jumpTo(index),
+          onSecondaryTapDown: (details) => showRightMenu(
+            (_) => _tabMenuBuilder(page.id, () {}),
+            target: details.globalPosition,
+          ),
+          child: Row(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 12, right: 4),
+                child: Tooltip(
+                  message: tab.label,
+                  child: Text(
+                    tr('终端 {0}', [page.terminalId]),
+                    style: const TextStyle(
+                        color: Color(0xFFE1E7E2), fontSize: 12),
+                  ),
+                ),
+              ),
+              if (tab.closable)
+                _terminalTabButton(Icons.close, translate('Close tab'),
+                    tab.onTabCloseButton),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _terminalTabButton(IconData icon, String label, VoidCallback? onTap) {
+    return SizedBox.square(
+      dimension: 32,
+      child: IconButton(
+        onPressed: onTap,
+        padding: EdgeInsets.zero,
+        iconSize: 16,
+        color: const Color(0xFFB5C3B9),
+        tooltip: label,
+        icon: Icon(icon),
+      ),
     );
   }
 

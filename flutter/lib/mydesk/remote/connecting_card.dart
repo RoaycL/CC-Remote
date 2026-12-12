@@ -18,10 +18,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart'
     show
         CustomAlertDialog,
+        DesktopType,
         OverlayDialogManager,
+        desktopType,
         isDesktop,
         isWindows,
         translate;
+import 'package:flutter_hbb/consts.dart' show kMsgboxTextWaitingForImage;
 import 'package:flutter_hbb/models/model.dart' show FfiModel;
 import 'package:flutter_hbb/models/platform_model.dart' show bind;
 import 'package:provider/provider.dart';
@@ -30,6 +33,7 @@ import '../i18n/i18n.dart';
 import '../theme.dart';
 import '../wallpaper/wallpaper_service.dart' show MdWallpapers;
 import '../windows_ui_font.dart';
+import 'windows_remote_connecting.dart';
 
 enum MdConnectingStage { connecting, screen }
 
@@ -60,7 +64,14 @@ CustomAlertDialog? mdConnectingCardFor(
 class _CardDialog extends CustomAlertDialog {
   _CardDialog(MdConnectingStage stage, VoidCallback? onCancel)
       : super(
-            content: MdConnectingCard(stage: stage, onCancel: onCancel),
+            content: isWindows && desktopType == DesktopType.remote
+                ? mdWindowsRemoteConnectingCard(
+                    stage == MdConnectingStage.screen
+                        ? kMsgboxTextWaitingForImage
+                        : 'Connection in progress. Please wait.',
+                    onCancel,
+                  )
+                : MdConnectingCard(stage: stage, onCancel: onCancel),
             onCancel: onCancel);
 
   @override

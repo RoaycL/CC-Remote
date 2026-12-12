@@ -16,6 +16,7 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:uuid/uuid.dart';
 
+import 'md_macos_session_dialog.dart';
 import '../i18n/i18n.dart';
 import '../remote/auto_unlock_ui.dart';
 import '../remote/connection_info.dart';
@@ -23,8 +24,10 @@ import '../remote/control_center_menu.dart';
 import '../remote/exit_confirm_dialog.dart';
 import '../remote/session_state.dart';
 import '../remote/session_title_bar.dart' show MyDeskSessionControls;
+import 'md_macos_session_panels.dart';
 import 'md_native.dart';
 import 'md_remote_panels.dart';
+import 'md_windows_remote_quality.dart';
 import '../remote/game_mouse.dart';
 
 class MdRemoteChrome {
@@ -77,6 +80,7 @@ class MdRemoteChrome {
       // Windows negotiates panels after attach; macOS decides at attach.
       MdRemotePanels.enabled = await _send<bool>('enablePanels') == true;
       mdNativeSessionSheets = MdRemotePanels.enabled;
+      if (MdRemotePanels.enabled) await mdNativeProbeCapabilities();
     }
   }
 
@@ -140,6 +144,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
   FFI? _watched;
   VoidCallback? _detachUnlock;
   String? _nativeSnapshot;
+  bool _hideMacFloatingBall = false;
 
   @override
   void initState() {
@@ -159,12 +164,13 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         fit: StackFit.expand,
         children: [
           widget.child,
-          // UU Mac: fullscreen hides the native title bar (MdRemoteChrome) and
-          // the floating ball carries 控制中心, 退出全屏幕 and 退出远控.
           if (isMacOS)
             Positioned.fill(
               child: MyDeskSessionControls(
-                  controller: widget.controller, floating: true),
+                controller: widget.controller,
+                floating: true,
+                hiddenByNativeDock: _hideMacFloatingBall,
+              ),
             ),
           Obx(() {
             final rows = [
@@ -175,7 +181,15 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
             final ffi = page == null ? null : _session(page).connected.value;
             final relative = page != null &&
                 stateGlobal.relativeMouseModeState[page.id] == true;
-            final fullscreen = isWindows && stateGlobal.fullscreen.value;
+            final fullscreen =
+                (isWindows || isMacOS) && stateGlobal.fullscreen.value;
+            final dockEnabled = fullscreen && MdRemotePanels.enabled;
+            final hideWindowsBall =
+                isWindows && dockEnabled && myDeskHideFloatingBall.value;
+            // AppKit can enter fullscreen before Dart's fullscreen state updates.
+            final hideNativeDock = isMacOS && MdRemotePanels.enabled
+                ? myDeskHideFloatingBall.value
+                : null;
             final ready = ffi != null &&
                 !ffi.closed &&
                 ffi.ffiModel.waitForFirstImage.isFalse;
@@ -188,9 +202,10 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                 if (data?.fps != null) '${data!.fps} FPS',
                 if (data?.speed != null) data!.speed!,
               ];
-              WidgetsBinding.instance.addPostFrameCallback((_) {
+              WidgetsBinding.instance.addPostFrameCallback((_) async {
                 if (!mounted || !identical(page, _selected?.page)) return;
-                if (!identical(ffi, _watched)) {
+                void watchUnlock() {
+                  if (identical(ffi, _watched)) return;
                   _detachUnlock?.call();
                   _watched = ffi;
                   _detachUnlock = ffi == null
@@ -198,6 +213,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                       : MdAutoUnlockWatcher.attach(
                           context, ffi, () => myDeskDeviceName(ffi.id, ffi));
                 }
+                if (!mdMacSessionCardsEnabled) watchUnlock();
                 final pi = ready ? ffi.ffiModel.pi : null;
                 final session = page == null ? null : _session(page);
                 final snapshot = {
@@ -205,6 +221,8 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                   'selected': page?.sessionId.toString(),
                   'ready': ready,
                   if (isMacOS) ...{
+                    if (hideNativeDock != null)
+                      'hideFloatingBall': hideNativeDock,
                     // UU Mac: one tab per display of the current device.
                     'displays': [
                       if (pi == null || pi.displays.isEmpty)
@@ -220,14 +238,15 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                         ? 0
                         : pi.currentDisplay,
                     if (ready && session != null && session.elapsed.isRunning)
-                      // Rounded so the snapshot stays equal between frames.
-                      'connectedAt': (DateTime.now().millisecondsSinceEpoch -
-                              session.elapsed.elapsedMilliseconds) ~/
-                          1000 *
-                          1000,
+                      'connectedAt': _connectedAt(session),
                   },
                   'relative': relative,
                   if (isWindows) 'fullscreen': fullscreen,
+                  if (dockEnabled)
+                    'fullscreenDock': {
+                      ..._fullscreenDock(ready ? ffi : null),
+                      if (isWindows) 'hideFloatingBall': hideWindowsBall,
+                    },
                   if (delay != null && delay >= 0) ...{
                     'delay': delay,
                     'delayText': tr('{0} ms', [delay]),
@@ -257,9 +276,20 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                 final encoded = jsonEncode(snapshot);
                 if (_nativeSnapshot == encoded) return;
                 _nativeSnapshot = encoded;
-                unawaited(MdRemoteChrome._send<void>('snapshot', snapshot, () {
-                  if (_nativeSnapshot == encoded) _nativeSnapshot = null;
-                }));
+                var sent = true;
+                await MdRemoteChrome._send<void>(
+                    'snapshot', snapshot, () => sent = false);
+                if (!mounted || _nativeSnapshot != encoded) return;
+                if (!sent) _nativeSnapshot = null;
+                if (mdMacSessionCardsEnabled &&
+                    identical(page, _selected?.page)) {
+                  watchUnlock();
+                }
+                final hideFloatingBall =
+                    isMacOS && sent && dockEnabled && ready && !relative;
+                if (_hideMacFloatingBall != hideFloatingBall) {
+                  setState(() => _hideMacFloatingBall = hideFloatingBall);
+                }
               });
             }
 
@@ -268,7 +298,9 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
               return const SizedBox.shrink();
             }
             return ListenableBuilder(
-              listenable: ffi.qualityMonitorModel,
+              listenable: dockEnabled
+                  ? Listenable.merge([ffi.qualityMonitorModel, ffi.ffiModel])
+                  : ffi.qualityMonitorModel,
               builder: (_, __) {
                 publish();
                 return const SizedBox.shrink();
@@ -278,15 +310,103 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         ],
       );
 
+  static Map<String, Object?> _fullscreenDock(FFI? ffi) {
+    final model = ffi?.ffiModel;
+    final pi = model?.pi;
+    final display = pi?.currentDisplay;
+    final hasDisplay = pi != null &&
+        display != null &&
+        display >= 0 &&
+        display < pi.displays.length;
+    final macLabels = isMacOS
+        ? switch (MdI18n.current) {
+            MdLang.zhCN => (files: '文件', clipboard: '剪贴板', disconnect: '断开'),
+            MdLang.zhTW => (files: '檔案', clipboard: '剪貼簿', disconnect: '中斷'),
+            MdLang.en => (
+                files: 'Files',
+                clipboard: 'Clipboard',
+                disconnect: 'Disconnect',
+              ),
+          }
+        : null;
+    return {
+      'connected': tr('已连接'),
+      'viewOnly': model?.viewOnly == true,
+      'viewing': tr('观看模式'),
+      'disconnect': macLabels?.disconnect ?? translate('Disconnect'),
+      'collapse': tr('隐藏工具栏'),
+      'expand': tr('显示工具栏'),
+      'labels': {
+        'display': hasDisplay
+            ? (isMacOS
+                ? mdMacDisplayTitle(display + 1)
+                : tr('显示屏 {0}', [display + 1]))
+            : translate(display == kAllDisplayValue
+                ? 'All monitors'
+                : 'Select Monitor'),
+        'keys': tr('键盘'),
+        'files': macLabels?.files ?? tr('文件传输'),
+        'terminal': tr('终端'),
+        'clipboard': macLabels?.clipboard ?? tr('使用剪贴板'),
+        'screenshot': tr('截图'),
+        'quality': tr('画质'),
+        'more': tr('更多'),
+      },
+      'enabled': {
+        'display': pi?.displays.isNotEmpty ?? false,
+        'keys': model?.keyboard == true && model?.viewOnly == false,
+        'terminal':
+            bind.mainGetBuildinOption(key: kOptionHideToolbarTerminal) != 'Y' &&
+                !isTerminalMenuHidden(),
+        'clipboard': ffi != null && _canSendDockClipboard(ffi),
+        'screenshot': ffi != null &&
+            bind.mainGetBuildinOption(key: kOptionHideToolbarScreenshot) !=
+                'Y' &&
+            bind.sessionGetCommonSync(
+                    sessionId: ffi.sessionId,
+                    key: 'is_screenshot_supported',
+                    param: '') ==
+                'true',
+      },
+    };
+  }
+
+  static bool _canSendDockClipboard(FFI ffi) {
+    final model = ffi.ffiModel;
+    return ffi.connType == ConnType.defaultConn &&
+        model.keyboard &&
+        !model.viewOnly &&
+        model.permissions['clipboard'] != false &&
+        !model.isPeerAndroid &&
+        bind.mainGetBuildinOption(
+                key: kOptionHideToolbarSendClipboardKeystrokes) !=
+            'Y';
+  }
+
   static MyDeskSessionState _session(RemotePage page) =>
       page.toolbarState as MyDeskSessionState;
 
+  // Rounded so the snapshot stays equal between frames.
+  static int _connectedAt(MyDeskSessionState session) {
+    final start = DateTime.now().millisecondsSinceEpoch -
+        session.elapsed.elapsedMilliseconds;
+    return start ~/ 1000 * 1000;
+  }
+
   static Map<String, Object> _tabRow(TabInfo tab, RemotePage page) {
-    final ffi = _session(page).connected.value;
+    final session = _session(page);
+    final ffi = session.connected.value;
+    final ready = isMacOS &&
+        ffi != null &&
+        !ffi.closed &&
+        ffi.ffiModel.waitForFirstImage.isFalse;
     return {
       'sessionID': page.sessionId.toString(),
       'name': myDeskDeviceName(tab.key, ffi, showId: false),
       'unread': UnreadChatCountState.find(tab.key).value,
+      if (isMacOS) 'ready': ready,
+      if (ready && session.elapsed.isRunning)
+        'connectedAt': _connectedAt(session),
     };
   }
 
@@ -316,6 +436,8 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
     final ffi = session.connected.value;
     final tabMenu = action == 'tabMenu';
     final panels = MdRemotePanels.enabled;
+    final fullscreenDock =
+        (isWindows || isMacOS) && panels && stateGlobal.fullscreen.value;
     final ready = ffi != null && ffi.ffiModel.waitForFirstImage.isFalse;
     final manager = ffi?.dialogManager;
     final generation = manager == null ? null : mdNativeDismissCount(manager);
@@ -361,7 +483,12 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         ffi,
         panelCurrent,
         () async {
-          final args = {...state, ...identity, 'close': translate('Close')};
+          final args = {
+            ...state,
+            ...identity,
+            'close': translate('Close'),
+            if (isWindows && stateGlobal.fullscreen.value) 'above': true,
+          };
           if (isWindows) return MdRemoteChrome._sendPanel(args);
           final choice = await MdRemoteChrome._send<int>('panel', args);
           return (available: choice != null, value: choice);
@@ -370,8 +497,26 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
       );
     }
 
-    Future<int?> presentPanel(Map<String, Object?> state) async {
-      final res = await tryPanel(state, const Uuid().v4());
+    Future<int?> presentPanel(Map<String, Object?> state,
+        {Map<String, Object?> Function()? metrics}) async {
+      final token = const Uuid().v4();
+      void updateMetrics() {
+        if (metrics == null || !panelCurrent()) return;
+        unawaited(MdRemoteChrome._send<void>('panelUpdate', {
+          ...metrics(),
+          'sessionID': sessionID,
+          'panelToken': token,
+        }));
+      }
+
+      final monitor = metrics == null ? null : ffi?.qualityMonitorModel;
+      monitor?.addListener(updateMetrics);
+      final ({bool available, int? value}) res;
+      try {
+        res = await tryPanel(state, token);
+      } finally {
+        monitor?.removeListener(updateMetrics);
+      }
       if (res.available || !panelCurrent()) return res.value;
       final raw = state['items'];
       final items = raw is List
@@ -479,6 +624,27 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
       }
       return;
     }
+    if (isMacOS &&
+        panels &&
+        ready &&
+        (action == 'controlCenter' || (fullscreenDock && action == 'more'))) {
+      final token = const Uuid().v4();
+      final handled = await showMdMacControlCenter(
+        context,
+        ffi,
+        session,
+        fullscreen: action == 'more',
+        current: panelCurrent,
+        consentCurrent: () =>
+            current() && ModalRoute.of(context)?.isCurrent != false,
+        canSendClipboard: () => _canSendDockClipboard(ffi),
+        present: (state) => tryPanel(state, token),
+        presentMenu: present,
+        onExit: () => _closeTab(target),
+        confirmLock: (run) => confirm(ffi, run),
+      );
+      if (handled || !panelCurrent()) return;
+    }
     if (action == 'controlCenter') {
       await showMdTitleBarControlCenter(
         context,
@@ -502,6 +668,122 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
           ?.call();
       return;
     }
+    if (fullscreenDock && ready && action == 'clipboard') {
+      if (!panelCurrent() || !_canSendDockClipboard(ffi)) return;
+      final chosen = await present([
+        {
+          't': 'item',
+          'id': 0,
+          'label': tr('发送剪贴板内容为按键'),
+          'enabled': true,
+        },
+      ]);
+      if (chosen != 0 || !panelCurrent() || !_canSendDockClipboard(ffi)) return;
+
+      Future<void> sendClipboardKeystrokes(bool Function() stillCurrent) async {
+        bool allowed() => stillCurrent() && _canSendDockClipboard(ffi);
+        if (!allowed()) return;
+        final value = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+        if (value != null && allowed()) {
+          await bind.sessionInputString(sessionId: ffi.sessionId, value: value);
+        }
+      }
+
+      final pi = ffi.ffiModel.pi;
+      final connectionId = ffi.sessionId.toString();
+      if (shouldShowWaylandKeyboardPrompt(
+        connectionId: connectionId,
+        isWaylandPeer: pi.platform == kPeerPlatformLinux && pi.isWayland,
+        allowWaylandKeyboardRemembered: mainGetPeerBoolOptionSync(
+            target.key, kPeerOptionAllowWaylandKeyboard),
+      )) {
+        ffi.inputModel.keyboardInputAllowed = false;
+        showWaylandKeyboardInputWarningDialog(
+          id: target.key,
+          connectionId: connectionId,
+          ffi: ffi,
+          // The Wayland consent dialog is itself a session overlay.
+          onEnable: () => sendClipboardKeystrokes(
+            () => current() && ModalRoute.of(context)?.isCurrent != false,
+          ),
+        );
+      } else {
+        await sendClipboardKeystrokes(panelCurrent);
+      }
+      return;
+    }
+    if (fullscreenDock &&
+        ready &&
+        (action == 'terminal' || action == 'screenshot')) {
+      if (action == 'terminal' && ffi.ffiModel.viewOnly) return;
+      final item = toolbarControls(context, target.key, ffi).firstWhereOrNull(
+          (item) => action == 'terminal'
+              ? _text(item.child) == '${translate('Terminal')} (beta)'
+              : item.actionId == kShortcutActionScreenshot);
+      item?.onPressed?.call();
+      return;
+    }
+    if (ready && fullscreenDock && action == 'quality') {
+      if (isWindows) {
+        await mdShowWindowsFullscreenQuality(ffi, panelCurrent, presentPanel);
+      } else {
+        await showMdMacFullscreenQuality(ffi, panelCurrent, presentPanel);
+      }
+      return;
+    }
+    if (ready && fullscreenDock && action == 'keys') {
+      bool canSendKeys() =>
+          panelCurrent() && ffi.ffiModel.keyboard && !ffi.ffiModel.viewOnly;
+      if (!canSendKeys()) return;
+      final controls = toolbarControls(context, target.key, ffi);
+      void Function()? handler(String id) =>
+          controls.firstWhereOrNull((item) => item.actionId == id)?.onPressed;
+      final sas = handler(kShortcutActionSendCtrlAltDel);
+      final lock = handler(kShortcutActionInsertLock);
+      final winKey = ffi.ffiModel.isPeerWindows;
+      final items = [
+        (translate('Insert Ctrl + Alt + Del'), sas != null),
+        (tr('锁定被控端'), lock != null),
+        ('${translate('Send')} Win', winKey),
+      ];
+      final chosen = await presentPanel({
+        'layout': 'keys',
+        'title': tr('键盘'),
+        'items': [
+          for (final (id, (label, enabled)) in items.indexed)
+            {'t': 'item', 'id': id, 'label': label, 'enabled': enabled},
+        ],
+      });
+      if (!canSendKeys()) return;
+      switch (chosen) {
+        case 0 when ffi.ffiModel.isPeerLinux || ffi.ffiModel.pi.sasEnabled:
+          sas?.call();
+        case 1 when lock != null:
+          await mdConfirmRemoteCommand(ffi,
+              restart: false,
+              name: myDeskDeviceName(ffi.id, ffi),
+              current: canSendKeys,
+              run: lock);
+        case 2 when ffi.ffiModel.isPeerWindows:
+          ffi.inputModel.inputKey('Meta');
+      }
+      return;
+    }
+    if (mdNativeSessionCardsAvailable && panels && ready &&
+        (action == 'control' || (fullscreenDock && action == 'more'))) {
+      final token = const Uuid().v4();
+      final handled = await showMdWindowsControlCenter(
+        context,
+        ffi,
+        session,
+        current: panelCurrent,
+        present: (state) => tryPanel(state, token),
+        pick: presentPanel,
+        confirmLock: (run) => confirm(ffi, run),
+        canSendClipboard: () => _canSendDockClipboard(ffi),
+      );
+      if (handled || !panelCurrent()) return;
+    }
     if (action == 'control' && ready) {
       await showMdRemoteControlMenu(
         context,
@@ -518,6 +800,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
       return;
     }
 
+    final fullscreenDisplay = fullscreenDock && action == 'display';
     final options = <(String, FutureOr<void> Function()?, bool)>[];
     void add(String label, FutureOr<void> Function()? run,
             {bool checked = false}) =>
@@ -539,22 +822,28 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         }
 
         for (final (index, display) in pi.displays.indexed) {
-          add(myDeskDisplayLabel(index, display),
-              canSwitch ? () => select(index) : null,
+          final label = !fullscreenDisplay
+              ? myDeskDisplayLabel(index, display)
+              : index == pi.primaryDisplay
+                  ? tr('显示屏 {0} ({1})', [index + 1, translate('Primary')])
+                  : tr('显示屏 {0}', [index + 1]);
+          add(label, canSwitch ? () => select(index) : null,
               checked: pi.currentDisplay == index);
         }
         if (pi.isSupportMultiDisplay && pi.displays.length > 1) {
           add(translate('All monitors'),
               canSwitch ? () => select(kAllDisplayValue) : null,
               checked: pi.currentDisplay == kAllDisplayValue);
-          final individual = bind.sessionGetDisplaysAsIndividualWindows(
-                sessionId: ffi.sessionId,
-              ) ==
-              'Y';
-          add(translate('Show displays as individual windows'), () {
-            bind.sessionSetDisplaysAsIndividualWindows(
-                sessionId: ffi.sessionId, value: individual ? 'N' : 'Y');
-          }, checked: individual);
+          if (!fullscreenDisplay) {
+            final individual = bind.sessionGetDisplaysAsIndividualWindows(
+                  sessionId: ffi.sessionId,
+                ) ==
+                'Y';
+            add(translate('Show displays as individual windows'), () {
+              bind.sessionSetDisplaysAsIndividualWindows(
+                  sessionId: ffi.sessionId, value: individual ? 'N' : 'Y');
+            }, checked: individual);
+          }
         }
       case 'more':
       case 'tabMenu':
@@ -572,6 +861,22 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
           final fullscreen = stateGlobal.fullscreen.value;
           add(translate(fullscreen ? 'Exit Fullscreen' : 'Fullscreen'),
               () => stateGlobal.setFullscreen(!fullscreen));
+          if (fullscreenDock && ready) {
+            bool canToggleViewOnly() =>
+                panelCurrent() &&
+                ffi.ffiModel.keyboard &&
+                versionCmp(ffi.ffiModel.pi.version, '1.2.0') >= 0 &&
+                bind.mainGetBuildinOption(
+                        key: kOptionHideToolbarKeyboardSettings) !=
+                    'Y';
+            if (canToggleViewOnly()) {
+              add(tr('启用观看模式'), () {
+                if (canToggleViewOnly()) {
+                  ffi.shortcutModel.onTriggered(kShortcutActionToggleViewOnly);
+                }
+              }, checked: ffi.ffiModel.viewOnly);
+            }
+          }
           if (ffi != null) {
             add(
                 translate('Reconnect'),
@@ -592,6 +897,17 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         for (final item in controls) {
           final label = _text(item.child);
           if (label != null && label != translate('Transfer file')) {
+            if (fullscreenDock &&
+                (item.actionId == kShortcutActionSendClipboardKeystrokes ||
+                    label == '${translate('Terminal')} (beta)')) continue;
+            final requiresInput = fullscreenDock &&
+                (item.actionId == kShortcutActionToggleBlockInput ||
+                    label == translate('Request Elevation'));
+            bool canRun() =>
+                !requiresInput ||
+                (ffi?.ffiModel.keyboard == true &&
+                    ffi?.ffiModel.viewOnly == false);
+            if (!canRun()) continue;
             final run = item.onPressed;
             if (panels && ffi != null && run != null) {
               switch (item.actionId) {
@@ -611,7 +927,13 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
                   continue;
               }
             }
-            add(label, run);
+            add(
+                label,
+                requiresInput && run != null
+                    ? () {
+                        if (canRun()) run();
+                      }
+                    : run);
           }
         }
         if (ready &&
@@ -647,6 +969,7 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
     final chosen = displayPanel
         ? await presentPanel({
             'title': translate('Select Monitor'),
+            if (fullscreenDisplay) 'layout': 'displays',
             'items': items,
           })
         : await present(items);

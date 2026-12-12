@@ -7,7 +7,12 @@ enum MdNative {
                          releaseRelativeCapture: @escaping () -> Void) {
         MdDockIcon.install()
         if #available(macOS 11, *) { MdFileTransferWindowController.register(registrar) }
+        if #available(macOS 11, *) { MdTerminalWindowController.register(registrar) }
         MdDragOverlay.register(registrar)
+        if #available(macOS 11, *) {
+            registrar.register(MdRemoteConnectingFactory(messenger: registrar.messenger),
+                               withId: MdRemoteConnectingFactory.viewType)
+        }
         let channel = FlutterMethodChannel(name: "mydesk/native", binaryMessenger: registrar.messenger)
         let rememberWindow = releaseOnClose(registrar) { window in
             releaseRelativeCapture()
@@ -15,6 +20,9 @@ enum MdNative {
                 (window.contentViewController as? MdShellController)?.stopNativeCore()
                 if #available(macOS 11, *) { MdRemoteChrome.detach(from: window) }
                 MdNativeAlert.dismiss(in: window, ids: nil)
+                if #available(macOS 11, *) {
+                    MdSwiftAuthSheet.active(in: window)?.finish(notify: true, restoreFocus: false)
+                }
                 MdFormSheet.close(in: window)
             }
             MdSettingsWindow.close(ownedBy: channel)
@@ -25,6 +33,8 @@ enum MdNative {
             guard let registrar = registrar, let channel = channel else { result(nil); return }
             rememberWindow()
             switch call.method {
+            case "remoteConnectingAvailable":
+                if #available(macOS 11, *) { result(true) } else { result(false) }
             case "remoteChromeAttach":
                 guard #available(macOS 11, *),
                       let args = call.arguments as? [String: Any],
@@ -115,12 +125,35 @@ enum MdNative {
                     result(false)
                     return
                 }
+                if let parent = parent, args["parent"] == nil {
+                    if let auth = MdSwiftAuthSheet.active(in: parent) {
+                        guard args["replaceExisting"] as? Bool != false else { result(false); return }
+                        auth.finish(notify: true)
+                    }
+                    if MdShellController.swiftUIPages, parent.contentViewController is MdShellController,
+                       MdSwiftAuthSheet.show(args, channel: channel, over: parent) {
+                        result(true)
+                        return
+                    }
+                }
                 result(MdFormSheet.show(args, channel: channel, parent: parent))
             case "sheetUpdate":
-                MdFormSheet.update(call.arguments as? [String: Any] ?? [:], channel: channel)
+                let args = call.arguments as? [String: Any] ?? [:]
+                if #available(macOS 11, *), let parent = registrar.view?.window,
+                   let auth = MdSwiftAuthSheet.active(in: parent), auth.matches(args["sheet"], channel: channel) {
+                    auth.update(args)
+                } else {
+                    MdFormSheet.update(args, channel: channel)
+                }
                 result(nil)
             case "sheetClose":
-                MdFormSheet.close((call.arguments as? [String: Any])?["sheet"], channel: channel)
+                let token = (call.arguments as? [String: Any])?["sheet"]
+                if #available(macOS 11, *), let parent = registrar.view?.window,
+                   let auth = MdSwiftAuthSheet.active(in: parent), auth.matches(token, channel: channel) {
+                    auth.finish(notify: false)
+                } else {
+                    MdFormSheet.close(token, channel: channel)
+                }
                 result(true)
             case "toast":
                 guard let args = call.arguments as? [String: Any],
@@ -156,8 +189,31 @@ enum MdNative {
                     result(nil)
                     return
                 }
+                if args["sessionCard"] != nil {
+                    if #available(macOS 11, *) {
+                        MdRemoteChrome.showSessionDialog(args, in: window, result: result)
+                    } else { result(nil) }
+                    return
+                }
+                if args["style"] as? String == "remote-password" {
+                    if #available(macOS 11, *), MdShellController.swiftUIPages,
+                       MdRemotePasswordPrompt.show(args, from: window, over: NSApp.windows.first(where: {
+                           $0 is MainFlutterWindow && $0.contentViewController is MdShellController
+                       }), done: { result($0) }) {
+                        return
+                    }
+                    result(nil)
+                    return
+                }
                 // On top of a form sheet, if one is up; behind an alert
                 // that is already showing (one alert per window at a time).
+                if args["parent"] as? String == "settings" {
+                    guard MdSettingsWindow.owned(by: channel),
+                          let settings = MdSettingsWindow.shared?.window, settings.isVisible
+                    else { result(nil); return }
+                    MdNativeAlert.show(args, in: settings) { result($0) }
+                    return
+                }
                 MdNativeAlert.show(args, in: window) { result($0) }
             case "touchIdAvailable":
                 var error: NSError?
@@ -182,8 +238,12 @@ enum MdNative {
                 }
             case "dismissAlerts":
                 if let window = registrar.view?.window {
-                    MdNativeAlert.dismiss(in: window,
-                                          ids: (call.arguments as? [String: Any])?["ids"] as? [String])
+                    let ids = (call.arguments as? [String: Any])?["ids"] as? [String]
+                    if #available(macOS 11, *) {
+                        MdRemotePasswordPrompt.dismiss(in: window, ids: ids)
+                        MdRemoteChrome.dismissSessionDialog(in: window, ids: ids)
+                    }
+                    MdNativeAlert.dismiss(in: window, ids: ids)
                 }
                 result(nil)
             default:
@@ -518,6 +578,8 @@ final class MdNativeAlert: NSObject {
 
     private static var lanes: [ObjectIdentifier: Lane] = [:]
     private let alert = NSAlert()
+    private var restartArgs: [String: Any]?
+    private var restartPanel: NSWindow?
     private var alertId = ""
     private var field: NSTextField?
     private var timer: Timer?
@@ -530,6 +592,7 @@ final class MdNativeAlert: NSObject {
         let sheet = MdNativeAlert()
         sheet.alertId = args["id"] as? String ?? ""
         sheet.done = done
+        if args["style"] as? String == "device-restart" { sheet.restartArgs = args }
         sheet.configure(args)
         let key = ObjectIdentifier(window)
         let lane: Lane
@@ -548,9 +611,7 @@ final class MdNativeAlert: NSObject {
                 lane.waiting.removeAll()
                 if let current = lane.current {
                     current.dismissed = true
-                    if let parent = current.alert.window.sheetParent {
-                        parent.endSheet(current.alert.window, returnCode: .abort)
-                    } else {
+                    if !current.dismissPresented(restoreFocus: false) {
                         lane.current = nil
                         current.finish(button: -1)
                     }
@@ -572,11 +633,12 @@ final class MdNativeAlert: NSObject {
         lane.current = sheet
         // On top of a form sheet, if one is up.
         var target = root
+        if #available(macOS 11, *), let auth = MdSwiftAuthSheet.active(in: root) { target = auth }
         if !MdFormSheet.dismissRemoteForm(in: root) {
             while let attached = target.attachedSheet { target = attached }
         }
-        sheet.alert.beginSheetModal(for: target) { [weak root] response in
-            let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        let complete: (Int) -> Void = { [weak root] index in
+            sheet.restartPanel = nil
             sheet.finish(button: sheet.dismissed ? -1 : index)
             // Let AppKit finish taking this sheet down before the next one
             // looks for its parent (a form below may be closing too).
@@ -591,6 +653,15 @@ final class MdNativeAlert: NSObject {
                     if lanes[key] === lane { lanes[key] = nil }
                 }
             }
+        }
+        if #available(macOS 11, *), let args = sheet.restartArgs, MdShellController.swiftUIPages,
+           target === root, root.contentViewController is MdShellController,
+           let panel = MdSwiftRestartPanel.show(args, over: root, reply: complete) {
+            sheet.restartPanel = panel
+            return
+        }
+        sheet.alert.beginSheetModal(for: target) { response in
+            complete(response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue)
         }
         if let field = sheet.field {
             sheet.alert.window.makeFirstResponder(field)
@@ -626,10 +697,18 @@ final class MdNativeAlert: NSObject {
         if let current = lane.current, matches(current), !current.dismissed {
             current.dismissed = true
             current.timer?.invalidate()
-            if let parent = current.alert.window.sheetParent {
-                parent.endSheet(current.alert.window, returnCode: .abort)
-            }
+            _ = current.dismissPresented()
         }
+    }
+
+    private func dismissPresented(restoreFocus: Bool = true) -> Bool {
+        if #available(macOS 11, *), let panel = restartPanel as? MdSwiftRestartPanel {
+            panel.finish(button: -1, restoreFocus: restoreFocus)
+            return true
+        }
+        guard let parent = alert.window.sheetParent else { return false }
+        parent.endSheet(alert.window, returnCode: .abort)
+        return true
     }
 
     /// Drawn here (not UU's asset): blue #539EFD→#3C82F7 disc, white rim,
@@ -664,7 +743,7 @@ final class MdNativeAlert: NSObject {
         alert.messageText = args["title"] as? String ?? ""
         alert.informativeText = args["message"] as? String ?? ""
         switch args["style"] as? String {
-        case "warning": alert.alertStyle = .warning
+        case "warning", "device-restart": alert.alertStyle = .warning
         case "critical": alert.alertStyle = .critical
         case "notice":
             // UU's icon_alert_warning look: a white-rimmed blue disc with "!".

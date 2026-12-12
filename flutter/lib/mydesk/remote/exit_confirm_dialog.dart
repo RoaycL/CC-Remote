@@ -5,8 +5,10 @@ import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
+import '../native/md_macos_session_dialog.dart';
 import '../native/md_native.dart';
 import '../native/md_remote_panels.dart';
+import '../native/md_windows_session_cards.dart';
 import 'session_state.dart';
 import '../i18n/i18n.dart';
 
@@ -40,13 +42,42 @@ Future<bool> _confirmExit(
   bool valid() =>
       current() && (owner == null || mdNativeDismissCount(owner) == generation);
   final deviceName = myDeskDeviceName(page.id, ffi);
-  // macOS: a native sheet on the session window.
-  final native = await mdNativeAlert(
-    title: tr('退出远程连接'),
-    message: tr('确定要退出与「{0}」的远程连接吗？', [deviceName]),
+  final windows = mdWindowsSessionCardsEnabled && ffi != null;
+  final title = tr('退出远程连接');
+  final message = tr('确定要退出与「{0}」的远程连接吗？', [deviceName]);
+  final checkbox = tr('不再提示');
+  final session = mdMacSessionCardsEnabled && ffi != null
+      ? MdMacSessionOwner.find(ffi.sessionId, ffi.dialogManager)
+      : null;
+  var native = await session?.show(
+    layout: 'exit',
+    title: title,
+    message: message,
+    buttons: [
+      tr(MdI18n.current == MdLang.en ? '退出远控' : '退出'),
+      tr('取消'),
+    ],
+    cancel: 1,
+    checkbox: checkbox,
+  );
+  if (!valid()) return false;
+  native ??= windows ? await mdWindowsSessionCard(
+    ffi,
+    title: title,
+    message: message,
+    buttons: [
+      tr(MdI18n.current == MdLang.en ? '退出远控' : '退出'),
+      tr('取消'),
+    ],
+    style: 'session-exit',
+    cancel: 1,
+    checkbox: checkbox,
+  ) : await mdNativeAlert(
+    title: title,
+    message: message,
     buttons: [tr('确定'), tr('取消')],
     cancel: 1,
-    checkbox: tr('不再提示'),
+    checkbox: checkbox,
     owner: owner,
   );
   if (!valid()) return false;

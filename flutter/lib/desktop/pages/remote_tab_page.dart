@@ -22,6 +22,7 @@ import 'package:bot_toast/bot_toast.dart';
 
 import '../../common/widgets/dialog.dart';
 import '../../models/platform_model.dart';
+import '../../models/model.dart' show FFI;
 
 class _MenuTheme {
   static const Color blueColor = MyTheme.button;
@@ -49,6 +50,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   String? peerId;
   bool _isScreenRectSet = false;
   int? _display;
+  final _deviceMenuViewOnlyPending = <String>{};
 
   var connectionMap = RxList<Widget>.empty(growable: true);
 
@@ -421,6 +423,56 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   _update_remote_count() =>
       RemoteCountState.find().value = tabController.length;
 
+  Future<bool?> _enableDeviceMenuViewOnly(String id) async {
+    final page = tabController.widget(id);
+    if (page == null) return null;
+    if (page is! RemotePage ||
+        !Get.isRegistered<FFI>(tag: id) ||
+        !_deviceMenuViewOnlyPending.add(id)) {
+      return false;
+    }
+
+    try {
+      final ffi = page.ffi;
+      final model = ffi.ffiModel;
+      bool ready() =>
+          mounted &&
+          !ffi.closed &&
+          ffi.id == id &&
+          identical(tabController.widget(id), page) &&
+          identical(page.ffi, ffi) &&
+          model.pi.isSet.isTrue &&
+          !model.waitForFirstImage.isTrue;
+      if (!ready()) return false;
+
+      final sessionId = ffi.sessionId;
+      bool viewOnlyEnabled() => bind.sessionGetToggleOptionSync(
+          sessionId: sessionId, arg: kOptionToggleViewOnly);
+      if (!viewOnlyEnabled()) {
+        if (!model.keyboard ||
+            versionCmp(model.pi.version, '1.2.0') < 0 ||
+            bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) ==
+                'Y') {
+          return false;
+        }
+        await bind.sessionToggleOption(
+            sessionId: sessionId, value: kOptionToggleViewOnly);
+      }
+
+      if (!ready() || !viewOnlyEnabled()) return false;
+      model.setViewOnly(id, true);
+      model.setShowMyCursor(bind.sessionGetToggleOptionSync(
+          sessionId: sessionId, arg: kOptionToggleShowMyCursor));
+      if (!model.viewOnly || !ready() || !tabController.jumpToByKey(id)) {
+        return false;
+      }
+      windowOnTop(windowId());
+      return true;
+    } finally {
+      _deviceMenuViewOnlyPending.remove(id);
+    }
+  }
+
   Future<dynamic> _remoteMethodHandler(call, fromWindowId) async {
     debugPrint(
         "[Remote Page] call ${call.method} with args ${call.arguments} from window $fromWindowId");
@@ -491,6 +543,13 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         windowOnTop(windowId());
       }
       return jumpOk;
+    } else if (call.method == RustDeskMultiWindowManager.deviceMenuViewOnly) {
+      if (!isWindows ||
+          fromWindowId != kWindowMainId ||
+          call.arguments is! String) {
+        return null;
+      }
+      return _enableDeviceMenuViewOnly(call.arguments as String);
     } else if (call.method == kWindowEventActiveDisplaySession) {
       final args = jsonDecode(call.arguments);
       final id = args['id'];

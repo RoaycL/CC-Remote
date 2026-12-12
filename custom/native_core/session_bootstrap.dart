@@ -237,7 +237,7 @@ class _MdSessionBootstrap with WindowListener {
   String _incomingKey(Map<String, Object?> inputs) =>
       jsonEncode([_incoming.nativeServerInstance, inputs]);
 
-  Map<String, Object?> _request(Map<String, Object?>? assist) {
+  Map<String, Object?> _request(Map<String, Object?>? assist, {MdNavState? route}) {
     final lock = _lockCover.state();
     return {
       'locale': MdI18n.current.name,
@@ -251,9 +251,15 @@ class _MdSessionBootstrap with WindowListener {
       'accountOpen': _profile != null,
       if (!bind.isIncomingOnly())
         'devices': {
-          'page': _devices.route.nav.name,
+          'page': (route ?? _devices.route).nav.name,
           'assistOpen': _devices.assistOpen,
         },
+      if (!_lock.locked &&
+          !_incomingExpanded &&
+          !_routes.blocked &&
+          _profile == null &&
+          (route ?? _devices.route).nav == MdNav.portForward)
+        'portForwardPeers': _devices.portForwardPeers.toList(),
       'settingsAvailable': _settingsAvailable,
       'lockAvailable': _lock.available,
       'updatePending': mdUpdatePending,
@@ -276,9 +282,10 @@ class _MdSessionBootstrap with WindowListener {
     final scope = outgoing ? _devices.scope : '';
     final incoming = !locked && _incoming.count > 0 ? _incomingInputs() : null;
     final incomingKey = incoming == null ? null : _incomingKey(incoming);
-    final assist = locked || profile != null || route.nav != MdNav.assist
+    final setup = locked || profile != null || route.nav != MdNav.assist
         ? null
-        : mdAssistNativeInputs(_setup.items());
+        : _setup.items();
+    final assist = setup == null ? null : mdAssistNativeInputs(setup);
     final detail = locked || profile != null
         ? null
         : _devices.detailReport(route);
@@ -321,7 +328,22 @@ class _MdSessionBootstrap with WindowListener {
     }
     final blocked = _routes.blocked;
     final page = raw['page'];
-    if (isMacOS) raw['windowTitle'] = getWindowName();
+    if (isWindows && locked && page is Map && page['kind'] == 'lock') {
+      page['pinRequired'] = _lock.usesPin;
+      if (page['pinRequired'] == true) page['pinLabel'] = tr('输入解锁 PIN');
+    }
+    if (isMacOS) {
+      raw['windowTitle'] = getWindowName();
+      final cover = raw['full'];
+      if (locked && MdShell.swiftUIPages && cover is Map) {
+        if (_lockCover.pinLabel case final String label) {
+          cover['pinLabel'] = label;
+        }
+        if (_lockCover.pinError case final String error) {
+          cover['error'] = error;
+        }
+      }
+    }
     var showsProfile = false;
     if (profile != null && page is Map && page['kind'] == 'account') {
       if (_profile != profile) return true;
@@ -331,6 +353,9 @@ class _MdSessionBootstrap with WindowListener {
       };
       showsProfile = true;
     } else if (inputs != null && !blocked && page is Map) {
+      if (isMacOS && MdShell.swiftUIPages && setup != null) {
+        page['remoteSetup'] = _setup.macChecklist(setup);
+      }
       final device = page['device'];
       if (device is Map && device['temp'] == true) {
         device['code'] = gFFI.serverModel.serverPasswd.text;
@@ -340,6 +365,13 @@ class _MdSessionBootstrap with WindowListener {
       _devices.report(raw, route,
           eligible: !blocked && !_incomingExpanded, accountOpen: showsProfile,
           detail: detail);
+      if (MdShell.swiftUIPages &&
+          !showsProfile &&
+          !_incomingExpanded &&
+          route.nav == MdNav.allDevices) {
+        final sessions = _incoming.nativeDeviceGridSessions();
+        if (sessions != null) raw['deviceGridIncoming'] = sessions;
+      }
     } else {
       _devices.suspend();
     }
@@ -353,6 +385,14 @@ class _MdSessionBootstrap with WindowListener {
       renderedIncoming = (revision: ++_incomingRevision, inputs: incomingKey);
     }
     if (renderedIncoming != null) {
+      if (raw['full'] case {'kind': 'incoming', 'subtitle': final String subtitle}
+          when isMacOS && MdShell.swiftUIPages && _incomingExpanded) {
+        raw['banner'] = {
+          'title': tr('本机被控中'),
+          'subtitle': subtitle,
+          'tooltip': tr('展开详情'),
+        };
+      }
       for (final key in ['banner', 'full']) {
         final surface = raw[key];
         if (surface is Map) {
@@ -436,7 +476,7 @@ class _MdSessionBootstrap with WindowListener {
       );
       await windowManager.waitUntilReadyToShow(options).timeout(_startupTimeout);
       await windowManager.setOpacity(1).timeout(_startupTimeout);
-      if (isWindows) {
+      if (isWindows || isMacOS) {
         await restoreMyDeskMainWindow(timeout: _startupTimeout);
       } else {
         await restoreWindowPosition(WindowType.Main).timeout(_startupTimeout);
@@ -590,13 +630,26 @@ class _MdSessionBootstrap with WindowListener {
     if (context == null || !context.mounted) return;
     if (_lock.locked) {
       if (_renderedLock && type == 'page' && id == 'unlock') {
-        await _lockCover.onEvent(context, id);
+        await _lockCover.onEvent(context, id,
+            enteredPin: value is String ? value : null);
       }
       return;
     }
     if (_renderedLock) return;
     if (type == 'bootstrapIncoming' && value is Map) {
       await _incomingAction(id, value);
+    } else if (type == 'deviceGridIncoming' && id == 'disconnect') {
+      bool current() =>
+          context.mounted &&
+          MdShell.swiftUIPages &&
+          _canUseMain &&
+          !bind.isIncomingOnly() &&
+          _profile == null &&
+          _renderedProfile == null &&
+          _devices.route.nav == MdNav.allDevices;
+      if (!current()) return;
+      await _incoming.disconnectDeviceGridSessions(
+          value, () async => await mdRemoteBlocked() || !current());
     } else if (type == 'tool' && id != null) {
       await _runTool(context, id, value);
     } else if (type == 'nativeCoreTopBarAction' && id != null &&
@@ -631,6 +684,16 @@ class _MdSessionBootstrap with WindowListener {
         () async =>
             await mdRemoteBlocked() || !_canUseMain || owner != _profile,
       );
+    } else if (type == 'portForward' && id != null && !bind.isIncomingOnly()) {
+      await _devices.portForwardEvent(
+        context, id, value,
+        () => _canUseMain && _profile == null,
+        _changed,
+        (command) => _readReport({
+          ..._request(null),
+          'portForwardCommand': command,
+        }),
+      );
     } else if (type == 'nativeCoreAssistPageFallback' &&
         id != null &&
         value is Map) {
@@ -638,10 +701,10 @@ class _MdSessionBootstrap with WindowListener {
     } else if (_canUseMain && _profile == null && !bind.isIncomingOnly()) {
       await _devices.pageEvent(context, type, id, value,
           () => _canUseMain && _profile == null, _changed,
-          (detail, action) async {
+          (detail, action, {route}) async {
             try {
               final accepted = await _readReport({
-                ..._request(null), 'detail': detail, 'detailAction': action,
+                ..._request(null, route: route), 'detail': detail, 'detailAction': action,
               });
               if (accepted is bool) return accepted;
             } catch (_) {

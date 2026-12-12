@@ -24,8 +24,12 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
+
+#include "md_winui/md_drag_overlay_view.h"
+#include "md_winui_host.h"
 
 namespace Gdiplus {
 using std::max;
@@ -48,6 +52,7 @@ using flutter::EncodableValue;
 constexpr wchar_t kClassName[] = L"MyDeskDragOverlay";
 constexpr UINT kDragBegin = WM_APP + 0x4D1;
 constexpr UINT kDragEnd = WM_APP + 0x4D2;
+constexpr UINT kFocusConfirmation = WM_APP + 0x4D3;
 constexpr UINT_PTR kHideTimer = 1;
 constexpr int kAppIconId = 101;  // IDI_APP_ICON in runner/resource.h
 
@@ -67,8 +72,11 @@ std::vector<Target> g_targets;
 std::map<std::string, std::wstring> g_strings;
 State g_state = State::kHidden;
 std::vector<std::wstring> g_paths;
-size_t g_selected = 0;
+std::optional<int64_t> g_selected;
+UINT_PTR g_offer = 0;
 bool g_failed = false;
+bool g_view_load_attempted = false;
+RenderView g_render_view = nullptr;
 
 // Mouse hook state (hook runs on this UI thread).
 bool g_button = false;
@@ -117,11 +125,26 @@ bool Confirming() {
   return g_state == State::kConfirm || g_state == State::kSending;
 }
 
+const Target* FindTarget(int64_t conn) {
+  auto it = std::find_if(g_targets.begin(), g_targets.end(),
+                         [conn](const Target& target) { return target.conn == conn; });
+  return it == g_targets.end() ? nullptr : &*it;
+}
+
+const Target* SelectedTarget() {
+  return g_selected ? FindTarget(*g_selected) : nullptr;
+}
+
+void Refresh(bool focus = false);
+
 // ---------------------------------------------------------------- layout
 
 float Scale() { return g_hwnd ? GetDpiForWindow(g_hwnd) / 96.0f : 1.0f; }
 
 SIZE PanelSize() {
+  if (g_render_view) {
+    return Confirming() ? SIZE{380, g_targets.size() > 1 ? 230 : 188} : SIZE{300, 330};
+  }
   return Confirming() ? SIZE{340, 206} : SIZE{300, 214};
 }
 
@@ -143,17 +166,43 @@ Gdiplus::RectF DestinationRect() {
 
 void Place() {
   if (!g_hwnd) return;
-  POINT cursor;
+  POINT cursor{};
   GetCursorPos(&cursor);
   MONITORINFO info{sizeof(info)};
-  GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &info);
+  const auto current = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+  const auto monitor = g_render_view && IsWindowVisible(g_hwnd)
+                           ? current
+                           : MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+  if (!GetMonitorInfoW(monitor, &info)) return;
   // Move onto the monitor first so GetDpiForWindow reports its DPI.
-  SetWindowPos(g_hwnd, HWND_TOPMOST, info.rcWork.right - 1, info.rcWork.top, 1, 1,
-               SWP_NOACTIVATE);
+  if (!g_render_view || current != monitor) {
+    SetWindowPos(g_hwnd, HWND_TOPMOST, info.rcWork.right - 1, info.rcWork.top, 1, 1,
+                 SWP_NOACTIVATE);
+  }
   float scale = Scale();
   SIZE size = PanelSize();
   int w = static_cast<int>(size.cx * scale);
   int h = static_cast<int>(size.cy * scale);
+  if (g_render_view) {
+    const int work_width = info.rcWork.right - info.rcWork.left;
+    const int work_height = info.rcWork.bottom - info.rcWork.top;
+    w = std::min(w, work_width);
+    h = std::min(h, work_height);
+    const bool confirm = Confirming();
+    const int x = confirm ? (work_width - w) / 2
+                          : std::max(0, work_width - w - static_cast<int>(50 * scale));
+    const int y = confirm ? (work_height - h) / 2
+                          : std::min(work_height / 4, work_height - h);
+    const auto style = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
+    SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, confirm ? style & ~WS_EX_NOACTIVATE
+                                                  : style | WS_EX_NOACTIVATE);
+    SetWindowPos(g_hwnd, HWND_TOPMOST, info.rcWork.left + x, info.rcWork.top + y,
+                 w, h, SWP_NOACTIVATE);
+    const int diameter = static_cast<int>(36 * scale);
+    HRGN region = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
+    if (region && !SetWindowRgn(g_hwnd, region, TRUE)) DeleteObject(region);
+    return;
+  }
   int margin = static_cast<int>(16 * scale);
   SetWindowPos(g_hwnd, HWND_TOPMOST, info.rcWork.right - w - margin,
                info.rcWork.top + margin, w, h, SWP_NOACTIVATE);
@@ -163,6 +212,8 @@ void Hide() {
   if (!g_hwnd) return;
   KillTimer(g_hwnd, kHideTimer);
   g_state = State::kHidden;
+  g_paths.clear();
+  g_selected.reset();
   g_failed = false;
   ShowWindow(g_hwnd, SW_HIDE);
 }
@@ -171,7 +222,7 @@ void SetState(State state) {
   bool resize = Confirming() != (state == State::kConfirm || state == State::kSending);
   g_state = state;
   if (resize) Place();
-  InvalidateRect(g_hwnd, nullptr, FALSE);
+  Refresh();
 }
 
 void ShowIdle() {
@@ -179,9 +230,14 @@ void ShowIdle() {
   g_paths.clear();
   g_failed = false;
   g_state = State::kIdle;
+  if (!g_view_load_attempted) {
+    g_view_load_attempted = true;
+    g_render_view = MdWinuiHost::LoadDragOverlayView();
+    if (!g_enabled || g_state != State::kIdle) return;
+  }
   Place();
   ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
-  InvalidateRect(g_hwnd, nullptr, FALSE);
+  Refresh();
 }
 
 // ---------------------------------------------------------------- painting
@@ -335,9 +391,9 @@ void Paint(HDC hdc) {
     }
     DrawLabel(g, Summary(), Gdiplus::RectF(62, 48, static_cast<float>(size.cx - 82), 32),
              13, Gdiplus::FontStyleBold, kInk);
-    std::wstring destination = Replace(
-        Text("destination"), L"{0}",
-        g_selected < g_targets.size() ? g_targets[g_selected].name : L"");
+    const auto* target = SelectedTarget();
+    std::wstring destination = Replace(Text("destination"), L"{0}",
+                                       target ? target->name : L"");
     if (g_targets.size() > 1) destination += L"  ▾";
     DrawLabel(g, destination, DestinationRect(), 12, Gdiplus::FontStyleRegular,
              g_targets.size() > 1 ? kBlue : kGrey);
@@ -359,15 +415,18 @@ void Paint(HDC hdc) {
 // ---------------------------------------------------------------- actions
 
 void Send() {
-  if (g_state != State::kConfirm || g_selected >= g_targets.size() || !g_channel) return;
+  const auto* target = SelectedTarget();
+  if (!g_enabled || g_state != State::kConfirm || !target || g_paths.empty() || !g_channel) return;
   EncodableList paths;
   for (const auto& path : g_paths) paths.emplace_back(Utf8(path));
-  EncodableMap args{{EncodableValue("conn"), EncodableValue(g_targets[g_selected].conn)},
+  EncodableMap args{{EncodableValue("conn"), EncodableValue(target->conn)},
                     {EncodableValue("paths"), EncodableValue(paths)}};
+  const auto offer = g_offer;
   g_failed = false;
   SetState(State::kSending);
-  auto finish = [](bool ok) {
-    if (g_state != State::kSending) return;
+  if (g_state != State::kSending || offer != g_offer) return;
+  auto finish = [offer](bool ok) {
+    if (g_state != State::kSending || offer != g_offer) return;
     if (ok) {
       Hide();
     } else {
@@ -390,8 +449,12 @@ void Send() {
 
 void ChooseTarget() {
   HMENU menu = CreatePopupMenu();
+  if (!menu) return;
+  const auto offer = g_offer;
+  std::vector<int64_t> connections;
   for (size_t i = 0; i < g_targets.size(); ++i) {
-    AppendMenuW(menu, MF_STRING | (i == g_selected ? MF_CHECKED : 0),
+    connections.push_back(g_targets[i].conn);
+    AppendMenuW(menu, MF_STRING | (g_targets[i].conn == g_selected ? MF_CHECKED : 0),
                 static_cast<UINT_PTR>(i + 1), g_targets[i].name.c_str());
   }
   POINT pt;
@@ -399,9 +462,13 @@ void ChooseTarget() {
   int chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0,
                               g_hwnd, nullptr);
   DestroyMenu(menu);
-  if (chosen > 0) {
-    g_selected = static_cast<size_t>(chosen - 1);
-    InvalidateRect(g_hwnd, nullptr, FALSE);
+  if (g_state == State::kConfirm && offer == g_offer && chosen > 0 &&
+      static_cast<size_t>(chosen) <= connections.size()) {
+    const auto conn = connections[chosen - 1];
+    if (FindTarget(conn)) {
+      g_selected = conn;
+      InvalidateRect(g_hwnd, nullptr, FALSE);
+    }
   }
 }
 
@@ -420,6 +487,56 @@ void Click(int x, int y) {
       ChooseTarget();
     }
   }
+}
+
+void OnViewAction(ViewAction action, int64_t conn) {
+  if (!Confirming()) return;
+  switch (action) {
+    case ViewAction::kCancel:
+      Hide();
+      break;
+    case ViewAction::kSend:
+      Send();
+      break;
+    case ViewAction::kSelectTarget:
+      if (g_state == State::kConfirm && FindTarget(conn)) g_selected = conn;
+      break;
+  }
+}
+
+void Refresh(bool focus) {
+  if (g_render_view) {
+    const bool confirm = Confirming();
+    const auto title = Text(confirm ? "sendTo" : "compact");
+    const auto hint = confirm ? std::wstring() : Text("hint");
+    const auto summary = confirm ? Summary() : std::wstring();
+    const auto path = confirm ? Text("path") : std::wstring();
+    const auto* target = SelectedTarget();
+    const auto recipient = target ? Replace(Text("destination"), L"{0}", target->name)
+                                  : std::wstring();
+    const auto cancel = confirm ? Text("cancel") : std::wstring();
+    const auto send = confirm ? Text(g_state == State::kSending ? "sending" : "send")
+                              : std::wstring();
+    const auto error = g_failed ? Text("failed") : std::wstring();
+    const auto eligible = confirm ? g_targets : std::vector<Target>{};
+    std::vector<ViewTarget> targets;
+    targets.reserve(eligible.size());
+    for (const auto& entry : eligible) targets.push_back({entry.conn, entry.name.c_str()});
+    const ViewContent view{
+        confirm, g_state == State::kReady, g_state == State::kSending, focus,
+        title.c_str(), hint.c_str(), summary.c_str(), path.c_str(), recipient.c_str(),
+        cancel.c_str(), send.c_str(), error.c_str(), targets.data(), targets.size(),
+        g_selected.value_or(0), OnViewAction,
+    };
+    if (g_render_view(g_hwnd, &view)) return;
+    g_render_view(g_hwnd, nullptr);
+    g_render_view = nullptr;
+    SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE,
+                      GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+    SetWindowRgn(g_hwnd, nullptr, TRUE);
+    Place();
+  }
+  InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
 // ---------------------------------------------------------------- dropping
@@ -445,8 +562,11 @@ class DropTarget : public IDropTarget {
 
   HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data, DWORD, POINTL,
                                       DWORD* effect) override {
-    accepts_ = (g_state == State::kIdle || g_state == State::kReady) &&
-               !g_targets.empty() && HasFiles(data);
+    auto watching = [] {
+      return g_enabled && (g_state == State::kIdle || g_state == State::kReady);
+    };
+    // The OLE query can dispatch a configure call before returning.
+    accepts_ = watching() && HasFiles(data) && watching();
     if (accepts_) SetState(State::kReady);
     *effect = accepts_ ? DROPEFFECT_COPY : DROPEFFECT_NONE;
     return S_OK;
@@ -463,8 +583,9 @@ class DropTarget : public IDropTarget {
   HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD, POINTL,
                                  DWORD* effect) override {
     *effect = DROPEFFECT_NONE;
-    if (!accepts_ || g_state != State::kReady) return S_OK;
+    if (!accepts_ || !g_enabled || g_state != State::kReady || g_targets.empty()) return S_OK;
     accepts_ = false;
+    const auto conn = g_targets.front().conn;
     FORMATETC format{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
     STGMEDIUM medium{};
     if (FAILED(data->GetData(&format, &medium))) return S_OK;
@@ -480,15 +601,18 @@ class DropTarget : public IDropTarget {
       GlobalUnlock(medium.hGlobal);
     }
     ReleaseStgMedium(&medium);
-    if (paths.empty()) {
+    if (g_state != State::kReady) return S_OK;
+    if (paths.empty() || !FindTarget(conn)) {
       SetState(State::kIdle);
       return S_OK;
     }
     g_paths = std::move(paths);
-    g_selected = 0;
+    g_selected = conn;
+    ++g_offer;
     g_failed = false;
     KillTimer(g_hwnd, kHideTimer);
     SetState(State::kConfirm);
+    if (g_render_view) PostMessageW(g_hwnd, kFocusConfirmation, g_offer, 0);
     *effect = DROPEFFECT_COPY;
     return S_OK;
   }
@@ -552,21 +676,33 @@ void Watch(bool on) {
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
   switch (message) {
     case WM_MOUSEACTIVATE:
-      return MA_NOACTIVATE;
+      if (!g_render_view || !Confirming()) return MA_NOACTIVATE;
+      break;
     case WM_ERASEBKGND:
       return 1;
     case WM_PAINT: {
       PAINTSTRUCT ps;
       HDC hdc = BeginPaint(hwnd, &ps);
-      Paint(hdc);
+      if (!g_render_view) Paint(hdc);
       EndPaint(hwnd, &ps);
       return 0;
     }
     case WM_LBUTTONUP:
-      Click(static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)));
+      if (!g_render_view) {
+        Click(static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)));
+      }
       return 0;
     case WM_DPICHANGED:
-      if (g_state != State::kHidden) Place();
+      if (g_state != State::kHidden) {
+        Place();
+        if (g_render_view && IsWindowVisible(hwnd)) Refresh();
+      }
+      return 0;
+    case kFocusConfirmation:
+      if (g_render_view && g_state == State::kConfirm && wparam == g_offer &&
+          SetForegroundWindow(hwnd)) {
+        Refresh(true);
+      }
       return 0;
     case kDragBegin:
       if (g_enabled && g_state == State::kHidden) ShowIdle();
@@ -603,7 +739,7 @@ bool EnsureWindow() {
   wc.lpszClassName = kClassName;
   RegisterClassExW(&wc);
   g_hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kClassName,
-                           L"", WS_POPUP, 0, 0, 300, 214, nullptr, nullptr, instance,
+                           L"", WS_POPUP | WS_CLIPCHILDREN, 0, 0, 300, 214, nullptr, nullptr, instance,
                            nullptr);
   if (!g_hwnd) return false;
   DWORD corner = 2;  // DWMWCP_ROUND (Windows 11; ignored before)
@@ -624,6 +760,7 @@ void Configure(const EncodableMap& args) {
       }
     }
   }
+  const bool multiple_targets = g_targets.size() > 1;
   g_targets.clear();
   if (const auto* targets = Field(args, "targets")) {
     if (const auto* list = std::get_if<EncodableList>(targets)) {
@@ -650,11 +787,11 @@ void Configure(const EncodableMap& args) {
   g_enabled = enabled && std::get_if<bool>(enabled) && *std::get_if<bool>(enabled) &&
               !g_targets.empty() && EnsureWindow();
   Watch(g_enabled);
-  if (!g_enabled) {
+  if (!g_enabled || (Confirming() && !SelectedTarget())) {
     Hide();
-  } else {
-    if (g_selected >= g_targets.size()) g_selected = 0;
-    if (g_state != State::kHidden) InvalidateRect(g_hwnd, nullptr, FALSE);
+  } else if (g_state != State::kHidden) {
+    if (g_render_view && Confirming() && multiple_targets != (g_targets.size() > 1)) Place();
+    Refresh();
   }
 }
 

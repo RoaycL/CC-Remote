@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -43,6 +44,8 @@ TerminalClipboardWritePermission terminalClipboardWritePermission(
   return TerminalClipboardWritePermission.denied;
 }
 
+enum TerminalSessionStatus { connecting, connected, unavailable }
+
 class TerminalModel with ChangeNotifier {
   final String id; // peer id
   final FFI parent;
@@ -52,6 +55,13 @@ class TerminalModel with ChangeNotifier {
 
   bool _terminalOpened = false;
   bool get terminalOpened => _terminalOpened;
+
+  final _sessionStatus = ValueNotifier(TerminalSessionStatus.connecting);
+  ValueListenable<TerminalSessionStatus> get sessionStatus => _sessionStatus;
+
+  void setSessionStatus(TerminalSessionStatus status) {
+    if (!_disposed) _sessionStatus.value = status;
+  }
 
   bool _disposed = false;
 
@@ -218,6 +228,7 @@ class TerminalModel with ChangeNotifier {
 
   void onReady() {
     parent.dialogManager.dismissAll();
+    setSessionStatus(TerminalSessionStatus.connecting);
 
     // Fire and forget - don't block onReady. If the transport reconnects while
     // this model is still open, re-send OpenTerminal so the remote service marks
@@ -263,6 +274,7 @@ class TerminalModel with ChangeNotifier {
       debugPrint('[TerminalModel] sessionOpenTerminal called successfully');
     } catch (e) {
       debugPrint('[TerminalModel] Error calling sessionOpenTerminal: $e');
+      setSessionStatus(TerminalSessionStatus.unavailable);
       // Optionally show error to user
       if (e is TimeoutException) {
         _writeToTerminal('Failed to open terminal: Connection timeout\r\n');
@@ -286,6 +298,16 @@ class TerminalModel with ChangeNotifier {
     return _sendInputPayload(payload);
   }
 
+  void clearDisplayBuffer() {
+    _pendingOutputChunks.clear();
+    _pendingOutputSuppressFlags.clear();
+    _pendingOutputSize = 0;
+    terminalController.clearSelection();
+    terminal.eraseScrollbackOnly();
+    terminal.eraseDisplay();
+    terminal.notifyListeners();
+  }
+
   Future<void> closeTerminal() async {
     if (_terminalOpened) {
       try {
@@ -307,6 +329,7 @@ class TerminalModel with ChangeNotifier {
         // Continue with cleanup even if close fails
       }
       _terminalOpened = false;
+      setSessionStatus(TerminalSessionStatus.unavailable);
       notifyListeners();
     }
   }
@@ -424,6 +447,7 @@ class TerminalModel with ChangeNotifier {
 
     if (success) {
       _terminalOpened = true;
+      setSessionStatus(TerminalSessionStatus.connected);
 
       // On reconnect, the server may replay recent output. That replay can include
       // terminal queries like DSR/DA; xterm answers them through onOutput as
@@ -464,6 +488,7 @@ class TerminalModel with ChangeNotifier {
             }));
       }
     } else {
+      setSessionStatus(TerminalSessionStatus.unavailable);
       _writeToTerminal('Failed to open terminal: $message\r\n');
     }
   }
@@ -612,6 +637,7 @@ class TerminalModel with ChangeNotifier {
     final int exitCode = getExitCodeFromEvt(evt);
     _writeToTerminal('\r\nTerminal closed with exit code: $exitCode\r\n');
     _terminalOpened = false;
+    setSessionStatus(TerminalSessionStatus.unavailable);
     notifyListeners();
     // Auto-close the tab/page
     onClosed?.call();
@@ -620,12 +646,14 @@ class TerminalModel with ChangeNotifier {
   void _handleTerminalError(Map<String, dynamic> evt) {
     final String message = evt['message'] ?? 'Unknown error';
     _writeToTerminal('\r\nTerminal error: $message\r\n');
+    if (!_terminalOpened) setSessionStatus(TerminalSessionStatus.unavailable);
   }
 
   @override
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _sessionStatus.dispose();
     terminal.onOutput = null;
     terminal.onResize = null;
     isCtrlLocked = null;

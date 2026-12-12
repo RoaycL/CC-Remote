@@ -226,6 +226,10 @@ const Map<String, String> mdEn = {
   '开机自动启动': 'Auto-start on Boot',
   '开机自启动': 'Auto-start on Boot',
   '安装后台服务': 'Install background service',
+  '让这台电脑可以被远程': 'Let others connect to this computer',
+  '还差 {0} 步。完成后，别人或你的其他设备就能连到这台电脑。':
+      'Steps remaining: {0}. Finish setup to let others or your other devices connect.',
+  '已开启': 'Enabled',
   '开机后自动运行，未登录桌面时也能被远程协助。':
       'Runs at startup so this device can be assisted even before anyone signs in.',
   '安装后可开机自启，并在锁屏或未登录时接受远程协助。':
@@ -490,6 +494,9 @@ const Map<String, String> mdEn = {
   '伙伴的设备 ID': 'Partner device ID',
   '请输入设备 ID': 'Enter a device ID',
   '连接': 'Connect',
+  '输入对方的验证码': 'Enter the remote verification code',
+  '正在连接 ID {0}。验证码在对方的“远程协助”页里。':
+      'Connecting to ID {0}. Find the code on the remote device’s Remote assistance page.',
   '正在发送开机指令…': 'Sending power-on command…',
   '已发送开机指令，等待设备上线…':
       'Power-on command sent, waiting for the device to come online…',
@@ -632,10 +639,27 @@ const Map<String, String> mdEn = {
   '让这台电脑可以被远程开机': 'Let this computer be powered on remotely',
   '让这台设备为其他电脑开机（唤醒代理）': 'Let this device power on other computers (wake agent)',
   '可自动修复': 'Auto-fixable',
+  '已就绪': 'Ready',
+  '需手动完成': 'Manual action needed',
+  '输入保险箱口令。口令在本机校验，服务器无法读取。':
+      'Enter your vault passphrase. It is verified on this device and cannot be read by the server.',
   '还需要手动完成': 'Still to do manually',
   '文件传输': 'File transfer',
   '观看模式': 'View only',
   '终端': 'Terminal',
+  '{0} 的终端': 'Terminal on {0}',
+  '终端 {0}': 'Terminal {0}',
+  '终端不可用': 'Terminal unavailable',
+  '清屏': 'Clear screen',
+  '复制输出': 'Copy output',
+  '常用命令': 'Common commands',
+  '这台电脑': 'This computer',
+  '点击命令填入终端，按 Enter 执行。': 'Click a command to insert it. Press Enter in the terminal to run it.',
+  '返回': 'Back',
+  '查看 Git 工作区状态': 'Show Git working tree status',
+  '列出当前目录内容': 'List the current directory',
+  '查看网络配置': 'Show network configuration',
+  '显示当前目录': 'Print the current directory',
   '端口映射': 'Port forwarding',
   '查看摄像头': 'View camera',
   '管理员终端': 'Admin terminal',
@@ -661,6 +685,8 @@ const Map<String, String> mdEn = {
   '窗口': 'Window',
   '声音': 'Sound',
   '外设': 'Peripherals',
+  '电源': 'Power',
+  '这台设备': 'This device',
   '工具': 'Tools',
   '显示原工具栏': 'Show original toolbar',
   '更多': 'More',
@@ -1063,6 +1089,11 @@ const Map<String, String> mdEn = {
       'Use at least 4 characters. To clear the PIN, leave both fields empty and save.',
   '输入解锁 PIN': 'Enter unlock PIN',
   '用户名或邮箱': 'Username or email',
+  '用浏览器登录': 'Sign in with a browser',
+  '登录后，同账号的设备会自动出现在「我的设备」里，服务器设置也会同步。':
+      'After you sign in, devices on this account appear in My devices and server settings sync.',
+  '用于找回密码': 'For password recovery',
+  '输入右侧字符': 'Enter the characters shown',
   '两步验证': 'Two-factor authentication',
   '邮箱验证': 'Email verification',
   '请输入身份验证器中的 6 位验证码。': 'Enter the 6-digit code from your authenticator app.',
@@ -1313,4 +1344,5 @@ const Map<String, String> mdEn = {
       'Sign out of Tailscale?',
   '本机将离开这个 tailnet，需要重新登录才能再次使用。':
       'This device will leave the tailnet and needs to sign in again to use it.',
+  '锁定': 'Lock',
 };

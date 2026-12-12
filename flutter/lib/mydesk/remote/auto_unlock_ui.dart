@@ -9,11 +9,14 @@ import 'package:flutter_hbb/common.dart' show showToast;
 import 'package:flutter_hbb/models/model.dart' show FFI;
 
 import '../i18n/i18n.dart';
+import '../native/md_macos_session_dialog.dart';
 import '../native/md_native.dart';
+import '../native/md_windows_session_cards.dart';
 import '../theme.dart';
 import '../widgets/md_dialog.dart';
 import '../security/touch_id.dart';
 import 'auto_unlock.dart';
+import 'security_panel.dart' show MdSessionSecurity;
 
 /// Result of [showMdOsPasswordDialog]: a new password, or a request to forget
 /// the saved one.
@@ -45,6 +48,7 @@ Future<MdOsPasswordAction?> showMdOsPasswordDialog(
   String? cancelLabel,
   bool canClear = false,
   String? error,
+  Object? owner,
 }) async {
   // Native alert sheet with a secure field when supported by the window's host.
   if (mdNativeAlertsAvailable) {
@@ -65,6 +69,7 @@ Future<MdOsPasswordAction?> showMdOsPasswordDialog(
         style: hint == null ? 'info' : 'warning',
         cancel: 1,
         input: (secure: true, placeholder: tr('对方电脑的锁屏密码'), value: ''),
+        owner: owner,
       );
       if (reply == null) break; // native unavailable: Flutter fallback
       switch (reply.button) {
@@ -313,20 +318,28 @@ Future<void> mdUnlockSession(BuildContext context, FFI ffi, String name) async {
   if (!unlock.hasSavedPassword) {
     await _askAndUnlock(
       context,
+      ffi,
       unlock,
       title: tr('解锁「{0}」', [name]),
       message: tr('输入对方电脑的锁屏密码，保存后会自动解锁并进入桌面，之后连接这台设备都会自动解锁。'),
     );
     return;
   }
+  final owner = _macUnlockOwner(ffi);
+  final generation = mdNativeDismissCount(ffi.dialogManager);
+  if (!_canUseUnlock(context, ffi, unlock, owner)) return;
   if (!await mdTouchIdAllowsUnlock()) return;
+  if (!_canUseUnlock(context, ffi, unlock, owner) ||
+      (owner != null && mdNativeDismissCount(ffi.dialogManager) != generation)) {
+    return;
+  }
   await unlock.unlockNow();
 }
 
 /// UU 使用触控 ID 解锁电脑: with 触控 ID protection on, a saved lock-screen
 /// password is only sent after Touch ID (or the Mac's password).
-Future<bool> mdTouchIdAllowsUnlock() async {
-  if (!mdTouchIdProtect()) return true;
+Future<bool> mdTouchIdAllowsUnlock({bool requireVerification = false}) async {
+  if (!requireVerification && !mdTouchIdProtect()) return true;
   switch (await mdTouchIdVerify(tr('使用触控 ID 解锁电脑'))) {
     case 'ok':
       return true;
@@ -339,21 +352,115 @@ Future<bool> mdTouchIdAllowsUnlock() async {
 }
 
 Future<void> _askAndUnlock(
-  BuildContext context,
+  BuildContext? context,
+  FFI ffi,
   MdAutoUnlock unlock, {
   required String title,
   required String message,
   String? error,
   String? cancelLabel,
+  bool offerTouchId = false,
 }) async {
-  final action = await showMdOsPasswordDialog(
-    context,
-    title: title,
-    message: message,
-    confirmLabel: tr('保存并解锁'),
-    cancelLabel: cancelLabel,
-    error: error,
-  );
+  final owner = _macUnlockOwner(ffi);
+  final manager = ffi.dialogManager;
+  final generation = mdNativeDismissCount(manager);
+  final windows = mdWindowsSessionCardsEnabled;
+  bool canOfferTouchId() =>
+      owner?.live == true &&
+      !manager.hasOverlays &&
+      mdNativeDismissCount(manager) == generation &&
+      ffi.ffiModel.keyboard &&
+      !ffi.ffiModel.viewOnly &&
+      unlock.state == MdAutoUnlockState.locked &&
+      mdAutoUnlockEnabled() &&
+      mdTouchIdProtect();
+
+  bool current() {
+    if (offerTouchId) return owner?.selected == true && canOfferTouchId();
+    if (context == null || !_canUseUnlock(context, ffi, unlock, owner)) {
+      return false;
+    }
+    return (!windows ||
+            (context.mounted &&
+                mdWindowsRemoteSessionCurrent(ffi) &&
+                MdSessionSecurity(ffi.id).trusted &&
+                ffi.ffiModel.keyboard &&
+                !ffi.ffiModel.viewOnly &&
+                (unlock.state == MdAutoUnlockState.locked ||
+                    unlock.state == MdAutoUnlockState.needsPassword ||
+                    unlock.state == MdAutoUnlockState.failed))) &&
+        ((owner == null && !windows) ||
+            mdNativeDismissCount(manager) == generation);
+  }
+
+  bool requestCurrent() => offerTouchId ? canOfferTouchId() : current();
+  if (!requestCurrent()) return;
+
+  MdAlertReply? reply;
+  if (windows || owner != null) {
+    VoidCallback? dismiss;
+    void changed() {
+      if (!requestCurrent()) dismiss?.call();
+    }
+
+    unlock.addListener(changed);
+    if (offerTouchId) ffi.ffiModel.addListener(changed);
+    try {
+      reply = windows ? await mdWindowsSessionCard(
+        ffi,
+        title: title,
+        message: message,
+        buttons: [tr('保存并解锁'), tr('取消')],
+        cancel: 1,
+        passwordPlaceholder: tr('对方电脑的锁屏密码'),
+        style: 'session-lock-screen',
+        details: {
+          'privacy': tr('密码加密保存在本机，只在连接时加密发给对方用于解锁，不会上传到服务器。'),
+          if (error != null) 'error': error,
+        },
+        onDismissHandle: (handle) => dismiss = handle,
+      ) : await owner!.show(
+        layout: 'locked',
+        title: title,
+        message: message,
+        buttons: [tr('保存并解锁'), cancelLabel ?? tr('取消')],
+        cancel: 1,
+        passwordPlaceholder: tr('对方电脑的锁屏密码'),
+        note: tr('密码加密保存在本机，只在连接时加密发给对方用于解锁，不会上传到服务器。'),
+        error: error,
+        touchId: offerTouchId ? tr('使用触控 ID 解锁电脑') : null,
+        onDismissHandle: (handle) => dismiss = handle,
+      );
+    } finally {
+      if (offerTouchId) ffi.ffiModel.removeListener(changed);
+      unlock.removeListener(changed);
+    }
+    if (!current()) return;
+  }
+  if (offerTouchId && reply?.button == 2) {
+    if (await mdTouchIdAllowsUnlock(requireVerification: true) && current()) {
+      await unlock.unlockNow();
+    }
+    return;
+  }
+  final MdOsPasswordAction? action;
+  if (reply == null) {
+    if (offerTouchId || context == null) return;
+    action = await showMdOsPasswordDialog(
+      context,
+      title: title,
+      message: message,
+      confirmLabel: tr('保存并解锁'),
+      cancelLabel: cancelLabel,
+      error: error,
+      owner: windows ? manager : owner?.ffi.dialogManager,
+    );
+  } else {
+    action = reply.button == 0 && reply.text.isNotEmpty
+        ? MdOsPasswordSave(reply.text)
+        : null;
+  }
+  if (!current()) return;
   if (action is! MdOsPasswordSave) return;
   try {
     await unlock.savePassword(action.password);
@@ -361,15 +468,45 @@ Future<void> _askAndUnlock(
     showToast(tr('保存失败，请重试'));
     return;
   }
-  await unlock.unlockNow();
+  if (current()) await unlock.unlockNow();
+}
+
+MdMacSessionOwner? _macUnlockOwner(FFI ffi) => mdMacSessionCardsEnabled
+    ? MdMacSessionOwner.find(ffi.sessionId, ffi.dialogManager)
+    : null;
+
+bool _canUseUnlock(BuildContext context, FFI ffi, MdAutoUnlock unlock,
+    MdMacSessionOwner? owner) {
+  if (!mdMacSessionCardsEnabled) return true;
+  return context.mounted &&
+      owner?.selected == true &&
+      ffi.ffiModel.keyboard &&
+      !ffi.ffiModel.viewOnly &&
+      switch (unlock.state) {
+        MdAutoUnlockState.locked ||
+        MdAutoUnlockState.needsPassword ||
+        MdAutoUnlockState.failed =>
+          true,
+        _ => false,
+      };
 }
 
 /// Watches one session's [MdAutoUnlock] and shows the prompts. Several
 /// widgets of the same session window may register; the most recent mounted
 /// one provides the dialog context, and only one watcher exists per session.
 class MdAutoUnlockWatcher {
-  MdAutoUnlockWatcher._(this._unlock, this._name) {
-    _last = _unlock.state;
+  MdAutoUnlockWatcher._(this._ffi, this._unlock, this._name) {
+    if (mdMacSessionCardsEnabled) {
+      _ffi.imageModel.addCallbackOnFirstImage((_) {
+        if (!_ffi.closed &&
+            mdMacSessionCardsEnabled &&
+            _unlock.state == MdAutoUnlockState.locked) {
+          _onChange();
+        }
+      });
+    } else if (!mdWindowsRemoteSessionCurrent(_ffi)) {
+      _last = _unlock.state;
+    }
     _unlock.addListener(_onChange);
   }
 
@@ -384,12 +521,13 @@ class MdAutoUnlockWatcher {
   ) {
     final unlock = ffi.autoUnlock;
     if (unlock == null) return null;
-    final w = _watchers[unlock] ??= MdAutoUnlockWatcher._(unlock, name);
+    final w = _watchers[unlock] ??= MdAutoUnlockWatcher._(ffi, unlock, name);
     w._contexts.add(context);
     if (w._contexts.length == 1) w._onChange();
     return () => w._contexts.remove(context);
   }
 
+  final FFI _ffi;
   final MdAutoUnlock _unlock;
   final String Function() _name;
   final List<BuildContext> _contexts = [];
@@ -413,6 +551,12 @@ class MdAutoUnlockWatcher {
     }
     final prev = _last;
     if (prev == next && _contexts.length != 1) return;
+    // First-image cleanup dismisses owner alerts before running the callback.
+    if (next == MdAutoUnlockState.locked &&
+        mdMacSessionCardsEnabled &&
+        _ffi.ffiModel.waitForFirstImage.value) {
+      return;
+    }
     _last = next;
     switch (next) {
       case MdAutoUnlockState.unlocking:
@@ -425,7 +569,11 @@ class MdAutoUnlockWatcher {
             mdTouchIdProtect() &&
             mdAutoUnlockEnabled() &&
             _unlock.hasSavedPassword) {
-          unawaited(_touchUnlock());
+          if (mdMacSessionCardsEnabled) {
+            unawaited(_prompt(failed: false, offerTouchId: true));
+          } else {
+            unawaited(_touchUnlock());
+          }
         }
       case MdAutoUnlockState.failed:
         if (prev != next) _prompt(failed: true);
@@ -447,15 +595,23 @@ class MdAutoUnlockWatcher {
     }
   }
 
-  Future<void> _prompt({required bool failed}) async {
+  Future<void> _prompt({required bool failed, bool offerTouchId = false}) async {
     final context = _context;
-    if (context == null || _dialogOpen) return;
-    _asked = true;
+    if (_dialogOpen) return;
+    if (!offerTouchId) {
+      if (context == null ||
+          (mdMacSessionCardsEnabled &&
+              !_canUseUnlock(context, _ffi, _unlock, _macUnlockOwner(_ffi)))) {
+        return;
+      }
+      _asked = true;
+    }
     _dialogOpen = true;
     try {
       final name = _name();
       await _askAndUnlock(
         context,
+        _ffi,
         _unlock,
         title: failed ? tr('自动解锁失败') : tr('「{0}」已锁屏', [name]),
         message: failed
@@ -463,6 +619,7 @@ class MdAutoUnlockWatcher {
             : tr('输入对方电脑的锁屏密码即可自动解锁并进入桌面。保存后，之后连接这台设备都会自动解锁。'),
         error: failed ? tr('上次保存的锁屏密码没能解锁') : null,
         cancelLabel: failed ? tr('取消') : tr('稍后'),
+        offerTouchId: offerTouchId,
       );
     } finally {
       _dialogOpen = false;

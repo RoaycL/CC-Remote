@@ -152,6 +152,13 @@ final class MdShellController: NSViewController {
     // Keep the heading and controls in the same AppKit coordinate space.
     private let bar = MdShellBar()
     private let barLine = MdPaletteView()
+    private lazy var deviceHeader: MdDimmable? = {
+        guard #available(macOS 11, *), Self.swiftUIPages else { return nil }
+        let header = MdSwiftDevicesHeader(frame: .zero)
+        header.shell = self
+        return header
+    }()
+    private var deviceGridConnect: (id: String, from: ObjectIdentifier)?
     /// Native page under the (then transparent) Flutter view.
     fileprivate let pageHost = MdPageHost()
     private var page: MdNativePage?
@@ -163,6 +170,8 @@ final class MdShellController: NSViewController {
     /// A full-window native page (lock cover): no sidebar or top bar.
     private var full = false
     private var incomingPage: MdIncomingPage?
+    private var swiftIncomingOverlay: NSView?
+    private var remoteSetupOverlay: NSView?
     fileprivate var incomingExpanded = false
     fileprivate weak var channel: FlutterMethodChannel?
     fileprivate var blocked = false
@@ -273,6 +282,10 @@ final class MdShellController: NSViewController {
             part.isHidden = true
             root.addSubview(part)
         }
+        if let header = deviceHeader {
+            header.isHidden = true
+            root.addSubview(header)
+        }
         root.addSubview(flutter.view)
         barLine.wantsLayer = true
         barLine.paletteBackground = MdShellStyle.divider
@@ -295,11 +308,19 @@ final class MdShellController: NSViewController {
             place(pageHost, bounds)
             return
         }
-        let side = min(MdShellStyle.sidebarWidth, max(0, bounds.width - 1))
-        let top = min(MdShellStyle.barHeight, max(0, bounds.height - 1))
-        place(sidebar, NSRect(x: 0, y: 0, width: side, height: bounds.height))
-        place(bar, NSRect(x: side, y: 0, width: bounds.width - side, height: max(0, top - 1)))
-        place(barLine, NSRect(x: side, y: max(0, top - 1), width: bounds.width - side, height: min(1, top)))
+        let side: CGFloat
+        let top: CGFloat
+        if #available(macOS 11, *), let header = deviceHeader as? MdSwiftDevicesHeader, !header.isHidden {
+            side = 0
+            top = min(header.height(for: bounds.width), max(0, bounds.height - 1))
+            place(header, NSRect(x: 0, y: 0, width: bounds.width, height: top))
+        } else {
+            side = min(MdShellStyle.sidebarWidth, max(0, bounds.width - 1))
+            top = min(MdShellStyle.barHeight, max(0, bounds.height - 1))
+            place(sidebar, NSRect(x: 0, y: 0, width: side, height: bounds.height))
+            place(bar, NSRect(x: side, y: 0, width: bounds.width - side, height: max(0, top - 1)))
+            place(barLine, NSRect(x: side, y: max(0, top - 1), width: bounds.width - side, height: min(1, top)))
+        }
         let body = NSRect(x: side, y: top, width: bounds.width - side,
                           height: max(0, bounds.height - top))
         if dialogFull { sendInsets(NSRect(x: side, y: top, width: bounds.width, height: bounds.height)) }
@@ -376,10 +397,10 @@ final class MdShellController: NSViewController {
 
     func stopNativeCore(fallingBack reason: String? = nil) { nativeCore?.close(fallingBack: reason) }
 
-    private var canNavigateNativeCore: Bool {
-        guard on, !blocked, !full, !incomingExpanded, let window = view.window,
-              window.contentViewController === self else { return false }
-        return window.isVisible && window.attachedSheet == nil && NSApp.modalWindow == nil
+    private var canNavigateNativeCore: Bool { canUseNativePage() }
+
+    private func canUseNativePage(setup: Bool = false) -> Bool {
+        !full && !incomingExpanded && (setup || remoteSetupOverlay == nil) && canActOnPresentation
     }
 
     fileprivate func bridgeFailed(_ error: Error) {
@@ -398,12 +419,18 @@ final class MdShellController: NSViewController {
         bootstrapDevices = enable && state["bootstrapDevices"] as? Bool == true
         updateToolbar(enabled: enable)
         let cover = enable ? state["full"] as? [String: Any] : nil
-        if cover != nil, let assist = page as? MdAssistPage,
-           nativeCore != nil || assist.isBootstrap { assist.clearCode() }
+        if cover != nil { clearAssistCode() }
         let incoming = (cover?["kind"] as? String == "incoming") ? cover : nil
         let fullPage = incoming == nil ? cover : nil
+        let nativePage = state["page"] as? [String: Any]
         let wasFull = full
+        let banner = cover == nil || incoming != nil ? state["banner"] as? [String: Any] : nil
+        let swiftIncoming = Self.swiftUIPages && enable && (incoming != nil || banner != nil) &&
+            (incoming == nil || (incomingPage?.isHidden != false &&
+                (nativePage != nil || (!wasFull && page != nil && !pageHost.isHidden))))
+        let keepBackground = swiftIncoming && incoming != nil && nativePage == nil
         let nextBlocked = state["blocked"] as? Bool == true
+        if !enable || cover != nil || nextBlocked { deviceGridConnect = nil }
         let incomingChanged = incomingExpanded != (incoming != nil)
         let animateIncoming = enable && on && !wasFull && !blocked && !nextBlocked
         let modalChanged = blocked != nextBlocked
@@ -424,6 +451,7 @@ final class MdShellController: NSViewController {
             on = enable
             full = fullPage != nil
             ([sidebar, bar, barLine] as [NSView]).forEach { $0.isHidden = !enable || full }
+            if !enable || full { deviceHeader?.isHidden = true }
         }
         blocked = nextBlocked
         // Flutter's modal barrier only covers its own view: dim the native
@@ -438,19 +466,41 @@ final class MdShellController: NSViewController {
         // Over the whole window the dialog's own barrier dims the native parts.
         sidebar.dimLayer(dialogFull ? 0 : dim)
         bar.dimLayer(dialogFull ? 0 : dim)
-        if let incoming = incoming {
+        deviceHeader?.dimLayer(dialogFull ? 0 : dim)
+        if let incoming = incoming, !swiftIncoming {
             if wasFull { _ = setPage(nil) }
             showIncoming(incoming, opening: incomingChanged, modalChanged: modalChanged)
-        } else if !setPage(fullPage ?? (enable ? state["page"] as? [String: Any] : nil)) {
-            apply([:])
-            return false
+        } else if !keepBackground {
+            var pageState = fullPage ?? (enable ? nativePage : nil)
+            if #available(macOS 11, *), Self.swiftUIPages,
+               let kind = pageState?["kind"] as? String,
+               ((kind == "allDevices" || kind == "favorites") && pageState?["swiftUI"] != nil) ||
+               (kind == "assist" && pageState?["device"] is [String: Any] &&
+                pageState?["partner"] is [String: Any] && pageState?["partnerOnly"] as? Bool != true) ||
+               kind == "portForward",
+               let title = MdSwiftDevicesHeader.title(state), !title.isEmpty {
+                pageState?["deviceGridTitle"] = title
+                if kind == "allDevices" {
+                    pageState?["deviceGridBlocked"] = nextBlocked
+                    pageState?["deviceGridWakes"] = state["deviceGridWakes"]
+                    pageState?["deviceGridLocal"] = state["deviceGridLocal"]
+                    pageState?["deviceGridTools"] = state["deviceGridTools"]
+                    pageState?["deviceGridIncoming"] = state["deviceGridIncoming"] ?? (swiftIncoming ? banner : nil)
+                    let tools = state["tools"] as? [[String: Any]] ?? []
+                    pageState?["deviceGridAccount"] = MdSwiftDevicesHeader.accountAction(tools) != nil
+                }
+            }
+            if !setPage(pageState) {
+                apply([:])
+                return false
+            }
         }
         if !enable, let background = flutterBackground {
             (flutter as? FlutterViewController)?.backgroundColor = background
         }
         // Nothing Flutter on screen over a native page: take the transparent
         // view out so clicks, scrolling and cursors reach the native views.
-        let hideFlutter = enable && (incomingExpanded || !pageHost.isHidden) &&
+        let hideFlutter = enable && ((incomingExpanded && !swiftIncoming) || !pageHost.isHidden) &&
             state["hideFlutter"] as? Bool == true
         if flutter.view.isHidden != hideFlutter {
             if hideFlutter, let window = view.window,
@@ -465,17 +515,37 @@ final class MdShellController: NSViewController {
                 window.makeFirstResponder(target)
             }
         }
-        if enable && !full && !incomingExpanded {
+        if enable && !full && (!incomingExpanded || (swiftIncoming && !keepBackground)) {
             if let title = state["windowTitle"] as? String, let window = view.window,
                window.title != title {
                 window.title = title
             }
-            sidebar.update(state)
-            bar.update(state["bar"] as? [String: Any] ?? [:], tools: state["tools"] as? [[String: Any]] ?? [],
-                       bootstrapDeviceRevision: bootstrapDeviceRevision)
+            let home = pageUsesHomeLayout
+            deviceHeader?.isHidden = !home
+            ([sidebar, bar, barLine] as [NSView]).forEach { $0.isHidden = home }
+            var chrome = state
+            if swiftIncoming { chrome["banner"] = nil }
+            if #available(macOS 11, *), home, let header = deviceHeader as? MdSwiftDevicesHeader {
+                header.update(chrome, selected: page?.kind == "allDevices" ? "all" : page?.kind ?? "")
+            } else {
+                sidebar.update(chrome)
+                bar.update(state["bar"] as? [String: Any] ?? [:], tools: state["tools"] as? [[String: Any]] ?? [],
+                           bootstrapDeviceRevision: bootstrapDeviceRevision)
+            }
+            finishDeviceGridConnect()
         }
         layoutParts()
-        if incomingChanged && !dismissImmediately {
+        if #available(macOS 11, *) {
+            let inlineIncoming = pageUsesHomeLayout && page?.kind == "allDevices" && incoming == nil
+            if swiftIncoming && !inlineIncoming {
+                updateSwiftIncoming(banner, details: incoming,
+                                    opening: incomingChanged && incomingExpanded, modalChanged: modalChanged)
+            } else if swiftIncomingOverlay != nil {
+                hideSwiftIncoming()
+            }
+            if remoteSetupOverlay != nil { validateRemoteSetup() }
+        }
+        if !swiftIncoming && incomingChanged && !dismissImmediately {
             transitionIncoming(incomingExpanded, animated: animateIncoming)
         }
         return true
@@ -529,13 +599,20 @@ final class MdShellController: NSViewController {
     func updateIncomingTimers(_ args: [String: Any]?) {
         if let args = args, args[MdNativeCore.Presentation.incoming.key] != nil {
             nativeCore?.incomingTimers(args) { [weak self] revision, timers in
-                guard let self = self, self.incomingPage?.coreRevision == revision else { return }
+                guard let self = self else { return }
+                if #available(macOS 11, *), let overlay = self.swiftIncomingOverlay as? MdSwiftIncomingOverlay {
+                    guard overlay.coreRevision == revision else { return }
+                } else if self.incomingPage?.coreRevision != revision { return }
                 self.updateIncomingTimers(timers)
             }
             return
         }
         guard incomingExpanded, let title = args?["title"] as? String,
               let durations = args?["durations"] as? [String: String] else { return }
+        if #available(macOS 11, *), let overlay = swiftIncomingOverlay as? MdSwiftIncomingOverlay {
+            overlay.updateTimers(durations)
+            return
+        }
         incomingPage?.updateTimers(title, durations: durations)
     }
 
@@ -555,6 +632,7 @@ final class MdShellController: NSViewController {
         }
         incoming.setAccessibilityHidden(!expanded)
         ([pageHost, sidebar, bar, barLine] as [NSView]).forEach { $0.setAccessibilityHidden(expanded) }
+        deviceHeader?.setAccessibilityHidden(expanded)
 
         let settle = { [weak self, weak incoming] in
             guard let self = self, let incoming = incoming, self.incomingExpanded == expanded,
@@ -563,6 +641,7 @@ final class MdShellController: NSViewController {
                 self.page?.removeFromSuperview()
                 self.pageHost.isHidden = true
                 ([self.sidebar, self.bar, self.barLine] as [NSView]).forEach { $0.isHidden = true }
+                self.deviceHeader?.isHidden = true
             } else {
                 incoming.isHidden = true
             }
@@ -592,13 +671,24 @@ final class MdShellController: NSViewController {
     private var bootstrapDeviceRevision: Int?
     private var bootstrapDevices = false
 
+    private var pageUsesHomeLayout: Bool {
+        if #available(macOS 11, *) { return (page as? MdSwiftPage)?.usesHomeLayout == true }
+        return false
+    }
+
+    private func clearAssistCode() {
+        if let assist = page as? MdAssistPage, nativeCore != nil || assist.isBootstrap {
+            assist.clearCode()
+        } else if #available(macOS 11, *), let assist = page as? MdSwiftPage, assist.kind == "assist" {
+            assist.clearAssistCode()
+        }
+    }
+
     private func setPage(_ state: [String: Any]?) -> Bool {
         bootstrapDeviceRevision = state?["bootstrapDeviceRevision"] as? Int
         guard let state = state else {
-            if let assist = page as? MdAssistPage, nativeCore != nil || assist.isBootstrap {
-                assist.clearCode()
-            }
-            if #available(macOS 11, *), page is MdSwiftPage {
+            clearAssistCode()
+            if #available(macOS 11, *), page is MdSwiftPage || page is MdSwiftLockPage {
                 page?.removeFromSuperview()
                 page = nil
             }
@@ -606,16 +696,18 @@ final class MdShellController: NSViewController {
             return true
         }
         guard let kind = state["kind"] as? String else { return false }
-        let swiftUI = Self.swiftUIPages && state["swiftUI"] != nil
+        let home = Self.swiftUIPages && state["deviceGridTitle"] != nil
+        let swiftUI = home || (Self.swiftUIPages && kind != "assist" && state["swiftUI"] != nil)
         var replace = page?.kind != kind
         if #available(macOS 11, *), MdSwiftPage.supports(kind) {
             replace = replace || swiftUI != (page is MdSwiftPage)
         }
+        replace = replace || home != pageUsesHomeLayout
         if replace {
             let previous = page
             let made: MdNativePage
             if #available(macOS 11, *), swiftUI, MdSwiftPage.supports(kind) {
-                guard let hosted = MdSwiftPage.make(kind), !hosted.subviews.isEmpty else { return false }
+                guard let hosted = MdSwiftPage.make(kind, homeLayout: home), !hosted.subviews.isEmpty else { return false }
                 made = hosted
             } else {
                 previous?.removeFromSuperview()
@@ -624,7 +716,9 @@ final class MdShellController: NSViewController {
                 case "favorites": made = MdFavoritesPage()
                 case "assist": made = MdAssistPage()
                 case "account": made = MdAccountPage()
-                case "lock": made = MdLockPage()
+                case "lock":
+                    if #available(macOS 11, *), Self.swiftUIPages { made = MdSwiftLockPage() }
+                    else { made = MdLockPage() }
                 case "allDevices": made = MdAllDevicesPage()
                 default: return false
                 }
@@ -707,9 +801,122 @@ final class MdShellController: NSViewController {
         return true
     }
 
+    fileprivate func navigateHomeTab(_ id: String) {
+        guard pageUsesHomeLayout, canNavigateNativeCore else { return }
+        deviceGridConnect = nil
+        send("homeNav", id)
+    }
+
+    fileprivate func sendPortForward(from source: MdNativePage, _ revision: Int, _ id: String, _ fields: [String: Any]) {
+        guard page === source, !pageHost.isHidden, canNavigateNativeCore else { return }
+        var value = fields
+        value["revision"] = revision
+        send("portForward", id, value)
+    }
+
+    fileprivate func showDeviceGridAccount() {
+        guard #available(macOS 11, *), pageUsesHomeLayout, canNavigateNativeCore else { return }
+        (deviceHeader as? MdSwiftDevicesHeader)?.showAccount()
+    }
+
+    fileprivate func runDeviceGridTool(_ id: String, _ value: Int?, revision: Int?) {
+        guard pageUsesHomeLayout, canNavigateNativeCore else { return }
+        deviceGridConnect = nil
+        sendTopBar(id, value, revision: revision)
+    }
+
+    fileprivate func cancelDeviceGridConnect(from source: MdNativePage) {
+        if page === source { deviceGridConnect = nil }
+    }
+
+    @available(macOS 11, *)
+    fileprivate func canManageDeviceGridSessions(from source: MdNativePage) -> Bool {
+        activeDeviceGrid(source) != nil
+    }
+
+    @available(macOS 11, *)
+    fileprivate func openDeviceGridIncomingSessions(from source: MdNativePage) {
+        guard let page = activeDeviceGrid(source),
+              let banner = page.state.values["deviceGridIncoming"] as? [String: Any],
+              banner["instance"] == nil else { return }
+        deviceGridConnect = nil
+        sendPresentation(.incoming, from: banner, "banner")
+    }
+
+    @available(macOS 11, *)
+    fileprivate func disconnectDeviceGridIncoming(_ instance: String, ids: [Int], from source: MdNativePage) -> Bool {
+        guard let page = activeDeviceGrid(source), channel != nil,
+              let incoming = page.state.values["deviceGridIncoming"] as? [String: Any],
+              incoming["instance"] as? String == instance, incoming["busy"] as? Bool != true else { return false }
+        deviceGridConnect = nil
+        send("deviceGridIncoming", "disconnect", ["instance": instance, "ids": ids])
+        return true
+    }
+
+    fileprivate func requestDeviceAssistConnect(_ id: String) {
+        guard pageUsesHomeLayout, canNavigateNativeCore, channel != nil, let page = page else { return }
+        if #available(macOS 11, *), let assist = page as? MdSwiftPage, assist.kind == "assist" {
+            assist.performDeviceGridConnect(id)
+        } else {
+            deviceGridConnect = (id, ObjectIdentifier(page))
+            send("homeNav", "assist")
+        }
+    }
+
+    fileprivate func requestDeviceGridTool(_ id: String, _ tool: MdDeviceGridTool, from source: MdNativePage) {
+        guard #available(macOS 11, *), let grid = activeDeviceGrid(source),
+              let row = grid.state.deviceGridRow(id), !row.isSelf, row.data["canConnect"] as? Bool == true,
+              grid.state.hasDeviceGridTool(tool, for: id) else { return }
+        sendDeviceGridAction("deviceGridTool", [id, tool.rawValue])
+    }
+
+    fileprivate func requestDeviceGridShare(_ id: String, action: MdDeviceGridShareAction, from source: MdNativePage) {
+        guard #available(macOS 11, *), let grid = activeDeviceGrid(source),
+              grid.state.deviceGridRow(id)?.isSelf == true,
+              let share = grid.state.deviceGridShare(for: id), share.enabled, share.action == action else { return }
+        sendDeviceGridAction("shareLocalDevice", [id, action.rawValue])
+    }
+
+    fileprivate func requestDeviceGridWake(_ id: String, from source: MdNativePage) {
+        guard #available(macOS 11, *), let grid = activeDeviceGrid(source),
+              grid.state.canWakeDeviceInGrid(id) else { return }
+        sendDeviceGridAction("wakeDevice", id)
+    }
+
+    @available(macOS 11, *)
+    private func activeDeviceGrid(_ source: MdNativePage) -> MdSwiftPage? {
+        guard page === source, !pageHost.isHidden, canNavigateNativeCore, let grid = source as? MdSwiftPage,
+              grid.kind == "allDevices", grid.usesHomeLayout else { return nil }
+        return grid
+    }
+
+    private func sendDeviceGridAction(_ id: String, _ value: Any) {
+        deviceGridConnect = nil
+        send(bootstrapDevices ? "nativeCoreAllDevicesFallback" : "page", id, value)
+    }
+
+    private func finishDeviceGridConnect() {
+        guard let request = deviceGridConnect, let next = page, !pageHost.isHidden,
+              ObjectIdentifier(next) != request.from else { return }
+        deviceGridConnect = nil
+        DispatchQueue.main.async { [weak self, weak next] in
+            guard let self = self, let next = next, self.page === next, self.canNavigateNativeCore else { return }
+            if #available(macOS 11, *), let assist = next as? MdSwiftPage, assist.kind == "assist" {
+                assist.performDeviceGridConnect(request.id)
+            } else {
+                (next as? MdAssistPage)?.performDeviceGridConnect(request.id)
+            }
+        }
+    }
+
     fileprivate func sendAssistPage(from source: MdNativePage, revision: Int?, _ id: String,
                                     _ value: Any?, apply: (@MainActor @Sendable () -> Void)?) {
-        if (source as? MdAssistPage)?.isBootstrap == true {
+        var bootstrap = (source as? MdAssistPage)?.isBootstrap == true
+        if #available(macOS 11, *), let assist = source as? MdSwiftPage {
+            guard page === assist, canUseNativePage(setup: id == "setup") else { return }
+            bootstrap = assist.state.values["bootstrapAssist"] as? Bool == true
+        }
+        if bootstrap {
             guard let revision = revision, page === source, canActOnPresentation,
                   !incomingExpanded else { return }
             if let apply = apply {
@@ -725,11 +932,11 @@ final class MdShellController: NSViewController {
             if let apply = apply { apply() } else { send("page", id, value) }
             return
         }
-        guard page === source, canNavigateNativeCore, let revision = revision else { return }
+        guard page === source, canUseNativePage(setup: id == "setup"), let revision = revision else { return }
         if core.ownsAssistPage {
             core.activateAssistPage(id, value: value, revision: revision) { [weak self, weak source] event in
                 guard let self = self, let source = source, self.page === source,
-                      self.canNavigateNativeCore else { return }
+                      self.canUseNativePage(setup: id == "setup") else { return }
                 if let apply = apply { apply() } else { self.send("nativeCoreAssistPageAction", id, event) }
             }
         } else if core.acceptsDartAssistPage(revision) {
@@ -768,7 +975,37 @@ final class MdShellController: NSViewController {
 
     private var canActOnPresentation: Bool {
         guard on, !blocked, let window = view.window, window.contentViewController === self else { return false }
+        if #available(macOS 11, *), window.childWindows?.contains(where: { $0 is MdSwiftRestartPanel }) == true {
+            return false
+        }
         return window.isVisible && window.attachedSheet == nil && NSApp.modalWindow == nil
+    }
+
+    @available(macOS 11, *)
+    private var swiftLockPage: MdSwiftLockPage? {
+        guard full, !pageHost.isHidden, canActOnPresentation else { return nil }
+        return page as? MdSwiftLockPage
+    }
+
+    @available(macOS 11, *)
+    fileprivate func unlockSwiftLock(from source: MdSwiftLockPage, state: [String: Any], pin: String?) {
+        guard let pin = pin else {
+            sendPresentation(.lock, from: state, "unlock")
+            return
+        }
+        guard swiftLockPage === source else { return }
+        guard let core = nativeCore, let revision = state["nativeCoreInputRevision"] as? Int else {
+            send("page", "unlock", pin)
+            return
+        }
+        core.activatePresentation(.lock, id: "unlock", value: nil, revision: revision,
+                                  rust: state["nativeCoreRevision"] as? Int == revision) { [weak self, weak source] event in
+            guard let self = self, let source = source, self.swiftLockPage === source else { return }
+            // Only the action ID goes through the presentation check.
+            var event = event
+            event["value"] = pin
+            self.send(MdNativeCore.Presentation.lock.event, "unlock", event)
+        }
     }
 
     fileprivate func sendTopBar(_ id: String, _ value: Int? = nil, revision: Int?) {
@@ -826,11 +1063,12 @@ private final class MdShellRoot: NSView {
         controller?.layoutParts()
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        if #available(macOS 11, *), let hit = controller?.hitSwiftOverlay(local) { return hit }
         if let incoming = controller?.incomingHitView {
-            return incoming.hitTest(convert(point, from: superview))
+            return incoming.hitTest(local)
         }
         if let controller = controller, controller.passThrough {
-            let local = convert(point, from: superview)
             if controller.pageHost.frame.contains(local) {
                 return controller.pageHost.hitTest(local)
             }
@@ -3196,6 +3434,11 @@ private final class MdAssistPage: MdScrollPage, NSTextFieldDelegate {
         sendAction("connect", partnerId, revision: renderedRevision)
     }
 
+    func performDeviceGridConnect(_ id: String) {
+        guard state?["partner"] is [String: Any] else { return }
+        sendAction("connect", id, revision: renderedRevision)
+    }
+
     private func sendAction(_ id: String, _ value: Any? = nil, revision: Int?,
                             apply: (@MainActor @Sendable () -> Void)? = nil) {
         guard revision == renderedRevision else { return }
@@ -4502,7 +4745,9 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
         let first = controller.window?.isVisible != true
         controller.update(state)
         if first, let window = controller.window {
-            if let parent = parent {
+            if #available(macOS 11, *), window.contentViewController is MdSwiftSettingsController {
+                MdSwiftSettingsController.configure(window, screen: parent?.screen)
+            } else if let parent = parent {
                 let frame = parent.frame
                 window.setFrameTopLeftPoint(NSPoint(x: frame.midX - window.frame.width / 2, y: frame.maxY - 60))
             } else {
@@ -4520,6 +4765,13 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
         window.backgroundColor = MdPalette.surface
         super.init(window: window)
         window.delegate = self
+        if #available(macOS 11, *), MdShellController.swiftUIPages {
+            window.contentViewController = MdSwiftSettingsController(
+                send: { [weak self] id, value in self?.send(id, value) },
+                back: { [weak self] in self?.window?.performClose(nil) }
+            )
+            return
+        }
         form.send = { [weak self] id, value in self?.send(id, value) }
         let toolbar = NSToolbar(identifier: "MdSettingsToolbar")
         toolbar.delegate = self
@@ -4539,6 +4791,18 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
     private var tabs: [[String: Any]] { state["tabs"] as? [[String: Any]] ?? [] }
 
     func update(_ state: [String: Any]) {
+        if #available(macOS 11, *), let window = window,
+           let swiftSettings = window.contentViewController as? MdSwiftSettingsController {
+            if self.state["nativeCoreSettingsGrant"] as? Bool == true,
+               state["nativeCoreSettingsGrant"] as? Bool != true {
+                MdFormSheet.close(in: window)
+                MdNativeAlert.dismiss(in: window, ids: nil)
+            }
+            self.state = state
+            window.title = state["title"] as? String ?? ""
+            swiftSettings.update(state)
+            return
+        }
         if form.deferRender(in: window, { [weak self] in self?.update(state) }) { return }
         if MdPressGuard.hold(self, { [weak self] in self?.update(state) }) { return }
         if self.state["nativeCoreSettingsGrant"] as? Bool == true,
@@ -4596,7 +4860,8 @@ final class MdSettingsWindow: NSWindowController, NSWindowDelegate, NSToolbarDel
     }
 
     func windowWillClose(_ notification: Notification) {
-        if state["nativeCoreSettingsGrant"] as? Bool == true, let window = window {
+        if state["nativeCoreSettingsGrant"] as? Bool == true || MdShellController.swiftUIPages,
+           let window = window {
             MdFormSheet.close(in: window)
             MdNativeAlert.dismiss(in: window, ids: nil)
         }
@@ -4785,6 +5050,10 @@ final class MdFormSheet: NSObject {
         if MdPressGuard.hold(self, { [weak self] in self?.update(state) }) { return }
         self.state = state
         setCapture(state["capture"] as? Bool == true)
+        if #available(macOS 11, *), MdShellController.swiftUIPages, let dialog = MdSwiftDialogKind(state) {
+            renderSwiftDialog(dialog, state: state)
+            return
+        }
         if let update = state["update"] as? [String: Any] {
             renderUpdate(update, buttons: state["buttons"] as? [[String: Any]] ?? [])
             return
@@ -4889,6 +5158,28 @@ final class MdFormSheet: NSObject {
 }
 
 extension MdFormSheet {
+    @available(macOS 11, *)
+    fileprivate func renderSwiftDialog(_ kind: MdSwiftDialogKind, state: [String: Any]) {
+        if let host = content.subviews.first as? MdSwiftDialogHost, host.kind == kind {
+            host.model.state = state
+            return
+        }
+        updateView = nil
+        content.subviews.forEach { $0.removeFromSuperview() }
+        let host = MdSwiftDialogHost(kind: kind, state: state) { [weak self] id, value in
+            guard let self = self, Self.sheets[self.token] === self else { return }
+            self.send(id, value)
+        }
+        let bounds = NSRect(origin: .zero, size: kind.size)
+        var frame = panel.frameRect(forContentRect: bounds)
+        frame.origin.x = panel.frame.midX - frame.width / 2
+        frame.origin.y = panel.frame.maxY - frame.height
+        panel.setFrame(frame, display: true, animate: panel.isVisible)
+        content.frame = bounds
+        content.addSubview(host)
+        panel.recalculateKeyViewLoop()
+    }
+
     /// The UU new-version layout (MdUpdateSheetView), kept across updates so
     /// the notes keep their scroll position while the download runs.
     fileprivate func renderUpdate(_ update: [String: Any], buttons: [[String: Any]]) {

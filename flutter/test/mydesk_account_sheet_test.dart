@@ -48,6 +48,51 @@ void main() {
     expect(await idle, isTrue);
   }, skip: !Platform.isMacOS);
 
+  test('a Settings vault form leaves the main sheet open and interactive',
+      () async {
+    final mainShown = Completer<String>();
+    final settingsShown = Completer<String>();
+    final closed = <Object?>[];
+    messenger.setMockMethodCallHandler(mdNativeChannel, (call) async {
+      final args = call.arguments as Map;
+      if (call.method == 'sheetShow') {
+        final shown = args['parent'] == 'settings' ? settingsShown : mainShown;
+        shown.complete(args['sheet'] as String);
+      } else if (call.method == 'sheetClose') {
+        closed.add(args['sheet']);
+      }
+      return true;
+    });
+
+    Future<void> dismiss(String token) => messenger.handlePlatformMessage(
+          mdNativeChannel.name,
+          const StandardMethodCodec().encodeMethodCall(MethodCall('sheetEvent', {
+            'sheet': token,
+            'id': 'cancel',
+          })),
+          (_) {},
+        );
+
+    final main = MdSheet.show(
+      build: () => {},
+      onEvent: (sheet, _, __) => sheet.close(),
+    );
+    final mainToken = await mainShown.future;
+    final settings = MdSheet.show(
+      settingsWindow: true,
+      build: () => {'vaultUnlock': true},
+      onEvent: (sheet, _, __) => sheet.close(),
+    );
+    final settingsToken = await settingsShown.future;
+
+    await dismiss(settingsToken);
+    expect(await settings, isTrue);
+    expect(closed, [settingsToken]);
+    await dismiss(mainToken);
+    expect(await main, isTrue);
+    expect(closed, [settingsToken, mainToken]);
+  }, skip: !Platform.isMacOS);
+
   test('a deferred native presentation error returns false to the caller',
       () async {
     final token = Completer<Object?>();

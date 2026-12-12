@@ -257,6 +257,10 @@ class RustdeskImpl {
     return Future(() => js.context.callMethod('setByName', ['reconnect']));
   }
 
+  // Used by the native macOS Control Center.
+  Future<void> sessionReconnectWithTemporaryRelay(
+      {required UuidValue sessionId, dynamic hint}) async {}
+
   Future<void> sessionToggleOption(
       {required UuidValue sessionId, required String value, dynamic hint}) {
     return Future(

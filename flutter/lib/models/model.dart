@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mydesk/native/md_macos_session_dialog.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
@@ -906,6 +907,14 @@ class FfiModel with ChangeNotifier {
       return;
     }
 
+    if (type == 'restarting' || type == 'restarting-show') {
+      parent.target?._setTerminalSessionStatus(TerminalSessionStatus.connecting);
+    } else if (title == 'Connection Error' ||
+        type == 'error' ||
+        type == 'error-nocancel') {
+      parent.target?._setTerminalSessionStatus(TerminalSessionStatus.unavailable);
+    }
+
     // Disable relative mouse mode on any error-type message to ensure cursor is released.
     // This includes connection errors, session-ending messages, elevation errors, etc.
     // Safety: releasing pointer lock on errors prevents the user from being stuck.
@@ -1071,10 +1080,21 @@ class FfiModel with ChangeNotifier {
         allowAskForNoteAtEndOfConnection(parent.target, false) &&
         (title == "Connection Error" || type == "restarting");
     final showNoteEdit = noteAllowed && !hasRetry;
+    final macRemote = isMacOS && desktopType == DesktopType.remote;
+    final macOwner = macRemote && noteAllowed
+        ? MdMacSessionOwner.find(sessionId, dialogManager)
+        : null;
+    void closeAfterAudit() {
+      if (macRemote) {
+        macOwner?.close();
+      } else {
+        closeConnection();
+      }
+    }
     if (showNoteEdit) {
       await showConnEndAuditDialogCloseCanceled(
           ffi: parent.target!, type: type, title: title, text: text);
-      closeConnection();
+      closeAfterAudit();
     } else {
       VoidCallback? onSubmit;
       if (noteAllowed && hasRetry) {
@@ -1084,7 +1104,7 @@ class FfiModel with ChangeNotifier {
           _timer = null;
           await showConnEndAuditDialogCloseCanceled(
               ffi: ffi, type: type, title: title, text: text);
-          closeConnection();
+          closeAfterAudit();
         };
       }
       msgBox(sessionId, type, title, text, link, dialogManager,
@@ -1116,12 +1136,18 @@ class FfiModel with ChangeNotifier {
     _pendingRestoreTimer = null;
   }
 
-  void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
-      bool forceRelay) {
+  void reconnect(
+      OverlayDialogManager dialogManager, SessionID sessionId, bool forceRelay,
+      {bool persistRelay = true}) {
+    parent.target?._setTerminalSessionStatus(TerminalSessionStatus.connecting);
     // Disable relative mouse mode before reconnecting to ensure cursor is released.
     parent.target?.inputModel.setRelativeMouseMode(false);
     _cancelPendingMonitorRestore();
-    bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
+    if (forceRelay && !persistRelay) {
+      bind.sessionReconnectWithTemporaryRelay(sessionId: sessionId);
+    } else {
+      bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
+    }
     clearPermissions();
     dialogManager.dismissAll();
     dialogManager.showLoading(translate('Connecting...'),
@@ -4078,6 +4104,12 @@ class FFI {
   // Getter for terminal models
   Map<int, TerminalModel> get terminalModels => _terminalModels;
 
+  void _setTerminalSessionStatus(TerminalSessionStatus status) {
+    for (final model in _terminalModels.values) {
+      model.setSessionStatus(status);
+    }
+  }
+
   FFI(SessionID? sId) {
     sessionId = sId ?? (isDesktop ? Uuid().v4obj() : _constSessionId);
     imageModel = ImageModel(WeakReference(this));
@@ -4284,6 +4316,7 @@ class FFI {
         if (message is EventToUI_Event) {
           if (message.field0 == "close") {
             closed = true;
+            _setTerminalSessionStatus(TerminalSessionStatus.unavailable);
             debugPrint('Exit session event loop');
             return;
           }

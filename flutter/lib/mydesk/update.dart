@@ -76,9 +76,7 @@ Future<void> showMdUpdateDialog(BuildContext context) async {
 
 // ------------------------------------------------------------------ native
 //
-// macOS: the same states as a native sheet (MdSheet → md_shell.swift). The
-// release notes become a scrolling group; download progress is text plus the
-// title spinner (MdForm has no progress bar).
+// The generic native sheet can still render release notes and download text.
 
 String _plain(String s) => s
     .replaceAll('**', '')
@@ -126,25 +124,34 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
   Map<String, Object?> button(String id, String label,
           {bool primary = false, bool cancel = false}) =>
       {'id': id, 'label': label, 'primary': primary, 'cancel': cancel};
+  Map<String, Object?> status(Map<String, Object?> state) => {
+        ...state,
+        if (Platform.isWindows)
+          'update': {
+            'title': state['title'],
+            'subtitle': state['message'],
+            if (state['busy'] == true) 'spinner': true,
+          },
+      };
   switch (m.phase) {
     case MdUpdatePhase.idle:
     case MdUpdatePhase.checking:
-      return {
+      return status({
         'title': tr('正在检查更新…'),
         'busy': true,
         'width': 380,
         'message': '$mdAppName ${m.currentVersion}',
         'buttons': [button('close', tr('关闭'), cancel: true)],
-      };
+      });
     case MdUpdatePhase.upToDate:
-      return {
+      return status({
         'title': tr('已是最新版本'),
         'width': 380,
         'message': '$mdAppName ${m.currentVersion}',
         'buttons': [button('close', tr('好的'), primary: true)],
-      };
+      });
     case MdUpdatePhase.failed:
-      return {
+      return status({
         'title': tr('更新失败'),
         'width': 380,
         'message': m.error ?? tr('请检查网络连接后重试。'),
@@ -153,7 +160,7 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
           if (m.offerManualDownload) button('page', tr('前往下载')),
           button('retry', tr('重试'), primary: true),
         ],
-      };
+      });
     case MdUpdatePhase.available:
     case MdUpdatePhase.downloading:
     case MdUpdatePhase.ready:
@@ -190,6 +197,8 @@ Map<String, Object?> _nativeState(MdUpdateModel m) {
         'width': 460,
         'maxHeight': 260,
         'message': message,
+        if (Platform.isWindows)
+          'update': _uuState(m, ready, version, button)['update'],
         'groups': [
           {'rows': _notesRows(m.notes)},
         ],
@@ -262,7 +271,8 @@ Map<String, Object?> _uuState(
   if (m.phase == MdUpdatePhase.installing) {
     note = tr('正在安装更新，完成后会自动重启…');
     spinner = true;
-  } else if (m.phase == MdUpdatePhase.ready) {
+  } else if (m.phase == MdUpdatePhase.ready ||
+      (downloading && m.hasActiveSessions)) {
     final parts = [
       if (m.error != null) m.error!,
       if (m.hasActiveSessions) tr('当前有远程会话，更新时连接会短暂中断'),
@@ -278,7 +288,15 @@ Map<String, Object?> _uuState(
       'subtitle': ready
           ? tr('{0} 已下载完成，重启即可完成更新', [version])
           : tr('请更新到新版本 {0}', [version]),
-      'notes': _notesLines(m.notes),
+      'versionPath': '${m.currentVersion} → ${m.latestVersion ?? ''}',
+      'notesTitle': tr('更新内容'),
+      'notes': [
+        for (final line in _notesLines(m.notes))
+          if (Platform.isWindows && line['t'] is String)
+            {...line, 't': _plain(line['t'] as String)}
+          else
+            line,
+      ],
       if (downloading) ...{
         'progress': m.progress,
         'progressText': total != null && done != null

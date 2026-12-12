@@ -5,13 +5,16 @@ import 'package:flutter_hbb/common.dart'
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/mydesk/i18n/i18n.dart' show tr;
 import 'package:flutter_hbb/mydesk/security/app_lock.dart';
+import 'package:flutter_hbb/mydesk/security/lock_native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _LockBinding extends Fake implements RustdeskImpl {
   final local = <String, String>{};
   final options = <String, String>{};
   String unlockPin = '';
+  String wrongPinMessage = 'Wrong PIN';
   bool unlockPinDisabled = false;
   bool superUserResult = true;
   int superUserChecks = 0;
@@ -31,7 +34,7 @@ class _LockBinding extends Fake implements RustdeskImpl {
   @override
   String translate(
           {required String name, required String locale, dynamic hint}) =>
-      name;
+      name == 'Wrong PIN' ? wrongPinMessage : name;
 
   @override
   String mainGetBuildinOption({required String key, dynamic hint}) =>
@@ -174,6 +177,42 @@ void main() {
     expect(binding.superUserChecks, 2);
     expect(appLock.locked, isFalse);
     expect(binding.local[MdAppLock.lockedKey], '');
+  });
+
+  test('the initial SwiftUI lock cover advertises a configured PIN', () {
+    final cover = MdLockNative.instance;
+    expect(cover.state(inlinePin: true), isNot(contains('pinLabel')));
+
+    binding.unlockPin = '2468';
+    appLock.lock();
+    expect(cover.state(inlinePin: true)['pinLabel'], tr('输入解锁 PIN'));
+
+    binding.unlockPinDisabled = true;
+    expect(cover.state(inlinePin: true), isNot(contains('pinLabel')));
+  });
+
+  testWidgets('the native cover stays locked after a wrong PIN',
+      (tester) async {
+    binding.unlockPin = '2468';
+    binding.wrongPinMessage = 'PIN incorrect';
+    final cover = MdLockNative.instance;
+    late BuildContext context;
+    await tester.pumpWidget(Builder(builder: (ctx) {
+      context = ctx;
+      return const SizedBox.shrink();
+    }));
+
+    appLock.lock();
+    await cover.onEvent(context, 'unlock', enteredPin: '0000');
+    expect(appLock.locked, isTrue);
+    expect(binding.local[MdAppLock.lockedKey], 'Y');
+    expect(cover.state(inlinePin: true)['error'], 'PIN incorrect');
+
+    await cover.onEvent(context, 'unlock', enteredPin: '2468');
+    expect(appLock.locked, isFalse);
+    expect(binding.local[MdAppLock.lockedKey], '');
+    expect(cover.state(), isNot(contains('error')));
+    expect(binding.superUserChecks, 0);
   });
 
   testWidgets('unlock verifies upstream unlock PIN dialog when PIN is set',

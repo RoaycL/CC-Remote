@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import '../../common.dart' show OverlayDialogManager;
 import '../../models/platform_model.dart';
 import '../i18n/i18n.dart';
+import '../native/md_native.dart';
+import '../native/md_windows_session_cards.dart';
 import '../theme.dart';
 import '../widgets/md_dialog.dart';
 import '../widgets/md_overlay_dialog.dart';
@@ -15,11 +17,36 @@ const _iso = 'ISO';
 const _ansi = 'Not ISO';
 
 /// [onSaved] gets the stored value ('ISO' / 'Not ISO').
-void mdShowKbLayoutChooser(
+Future<void> mdShowKbLayoutChooser(
   OverlayDialogManager dialogManager, {
   void Function(String value)? onSaved,
-}) {
+}) async {
   final current = bind.getLocalKbLayoutType();
+  final ffi = mdWindowsRemoteSessionFor(dialogManager);
+  if (ffi != null && mdWindowsRemoteSessionCurrent(ffi)) {
+    final generation = mdNativeDismissCount(dialogManager);
+    final reply = await mdWindowsSessionCard(
+      ffi,
+      title: tr('选择本机键盘布局'),
+      message: tr('远控 Mac 时需要知道你的键盘布局，才能把按键对应正确。请看看你键盘左下角的左 Shift 键：'),
+      buttons: [tr('确定')],
+      style: 'session-keyboard',
+      details: {
+        'initialIso': current == _iso,
+        'ansi': {'title': tr('标准布局'), 'detail': tr('左 Shift 较长，国内常见')},
+        'iso': {'title': tr('ISO 布局'), 'detail': tr('左 Shift 较短，多一个键')},
+      },
+    );
+    if (!mdWindowsRemoteSessionCurrent(ffi) ||
+        mdNativeDismissCount(dialogManager) != generation) return;
+    if (reply != null) {
+      if (reply.button == 0 && (reply.text == _iso || reply.text == _ansi)) {
+        await bind.setLocalKbLayoutType(kbLayoutType: reply.text);
+        onSaved?.call(bind.getLocalKbLayoutType());
+      }
+      return;
+    }
+  }
   dialogManager.show((setState, close, context) {
     return MdOverlayDialog(
       onEscape: close,

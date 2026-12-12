@@ -8,20 +8,30 @@ import '../wake_setup/wake_setup.dart';
 import 'md_dialog.dart';
 import '../i18n/i18n.dart';
 import '../native/md_sheet.dart';
+import '../settings/settings_native.dart';
 
 Future<void> showMdWakeSetup(BuildContext context) async {
   final r = MdWakeReadiness.instance;
   r.refresh();
+  final settingsOwnedOnMac = isMacOS && MdNativeSettings.isOpen;
+  String? repairFeedback;
   // macOS: a native sheet.
   final native = await MdSheet.show(
     listen: [r],
-    build: () => _nativeSheet(r),
+    build: () => _nativeSheet(r, repairFeedback: repairFeedback),
     onEvent: (sheet, id, _) async {
       switch (id) {
         case 'recheck':
+          repairFeedback = null;
           r.refresh();
         case 'fix':
-          await _fixAll(r);
+          if (settingsOwnedOnMac) {
+            repairFeedback = null;
+            repairFeedback = _repairMessage(await r.fixAll());
+            sheet.refresh();
+          } else {
+            await _fixAll(r);
+          }
         case 'done':
           sheet.close();
       }
@@ -40,13 +50,15 @@ Future<void> showMdWakeSetup(BuildContext context) async {
 List<MdWakeCheck> _visible(List<MdWakeCheck> l) =>
     l.where((c) => c.status != MdCheckStatus.notApplicable).toList();
 
+String _repairMessage(bool ok) =>
+    tr(ok ? '已完成可自动修复的项目' : '修复未完成，可能是授权被取消');
+
 Future<void> _fixAll(MdWakeReadiness r) async {
   final ok = await r.fixAll();
-  showToast(ok ? tr('已完成可自动修复的项目') : tr('修复未完成，可能是授权被取消'),
-      timeout: const Duration(seconds: 4));
+  showToast(_repairMessage(ok), timeout: const Duration(seconds: 4));
 }
 
-Map<String, Object?> _nativeSheet(MdWakeReadiness r) {
+Map<String, Object?> _nativeSheet(MdWakeReadiness r, {String? repairFeedback}) {
   final target = _visible(r.targetChecks);
   final agent = _visible(r.agentChecks);
   final steps = r.manualSteps;
@@ -64,13 +76,27 @@ Map<String, Object?> _nativeSheet(MdWakeReadiness r) {
           MdCheckStatus.problem => 'warn',
           _ => 'muted',
         },
-        if (c.fixable && c.status != MdCheckStatus.ok) 'badge': tr('可自动修复'),
+        'badge': switch (c.status) {
+          MdCheckStatus.ok => tr('已就绪'),
+          MdCheckStatus.problem => tr(c.fixable ? '可自动修复' : '需手动完成'),
+          _ => tr('未知'),
+        },
+        'badgeTone': switch (c.status) {
+          MdCheckStatus.ok => 'ok',
+          MdCheckStatus.problem => c.fixable ? 'warn' : 'danger',
+          _ => 'muted',
+        },
       };
   return {
+    'wakeSetup': true,
+    if (MdNativeSettings.isOpen) 'parent': 'settings',
     'title': tr('远程开机准备'),
+    'description': tr('检查这台电脑能否被远程开机，或能否为其他电脑开机，并一键修复。'),
     'width': 480,
     'busy': r.checking,
-    if (target.isEmpty && agent.isEmpty)
+    if (repairFeedback != null)
+      'message': repairFeedback
+    else if (target.isEmpty && agent.isEmpty)
       'message': r.checking ? tr('正在检查…') : tr('这台设备没有需要检查的项目。'),
     'groups': [
       if (target.isNotEmpty)
@@ -85,6 +111,7 @@ Map<String, Object?> _nativeSheet(MdWakeReadiness r) {
         },
       if (steps.isNotEmpty)
         {
+          'manual': true,
           'header': tr('还需要手动完成'),
           'rows': [
             for (var i = 0; i < steps.length; i++)
@@ -106,7 +133,7 @@ Map<String, Object?> _nativeSheet(MdWakeReadiness r) {
           'primary': true,
           'enabled': !r.checking,
         },
-      {'id': 'done', 'label': tr('完成'), 'primary': !r.hasFixable},
+      {'id': 'done', 'label': tr('完成'), 'primary': !r.hasFixable, 'cancel': true},
     ],
   };
 }

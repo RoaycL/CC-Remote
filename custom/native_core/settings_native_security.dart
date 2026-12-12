@@ -126,10 +126,11 @@
         s.nativeSecurityAllowed;
     Future<bool> unlocked() async => await allowed() && !s.securityLocked;
     bool rendered() => active() && _handlers.containsKey(action);
-    Future<void> dialog(Future<void> Function(BuildContext) run) =>
+    Future<void> dialog(Future<void> Function(BuildContext) run,
+        {bool keepSettingsFocus = false}) =>
         _dialog((c) async {
           if (rendered()) await run(c);
-        });
+        }, keepSettingsFocus: keepSettingsFocus);
     Future<bool> write(Object? input) async =>
         s.writeNativeSecurity(window, id, input, rendered);
     try {
@@ -163,7 +164,16 @@
           await dialog((c) => v.join(c, mayCommit: unlocked,
               active: () => active() && !s.securityLocked));
         case 'vaultUnlock':
-          await dialog((c) => v.unlock(c, mayCommit: unlocked));
+          await dialog((c) => v.unlock(c, mayCommit: unlocked,
+              onAlternative: (action) => dialog((c) async {
+            if (!await unlocked()) return;
+            if (action == 'join') {
+              await v.join(c, mayCommit: unlocked,
+                  active: () => active() && !s.securityLocked);
+            } else if (action == 'forgot') {
+              await v.reset(c, mayCommit: unlocked);
+            }
+          })), keepSettingsFocus: true);
         case 'vaultReset':
           await dialog((c) => v.reset(c, mayCommit: unlocked));
         case 'vaultChange':

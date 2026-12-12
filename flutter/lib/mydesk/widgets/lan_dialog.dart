@@ -3,6 +3,8 @@
 // earlier connection (T52), or when it only speaks the old unencrypted
 // protocol (T114). Nothing is sent to the peer — not even the password —
 // until the user decides.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../windows_ui_font.dart';
 import 'package:flutter_hbb/common.dart';
@@ -21,7 +23,9 @@ const _kWarn = Color(0xFFC77700);
 /// the key the peer presented (empty when it has none).
 void showMdLanUnverified(OverlayDialogManager dialogManager,
     MyDeskLanSession lan, String requestId, String peerId,
-    {required bool encrypted, String fingerprint = ''}) {
+    {required bool encrypted,
+    String fingerprint = '',
+    bool Function()? stillCurrent}) {
   if (requestId.isEmpty) return;
   final title = encrypted ? tr('无法确认对方身份') : tr('连接未加密');
   final lines = encrypted
@@ -36,13 +40,26 @@ void showMdLanUnverified(OverlayDialogManager dialogManager,
           tr('之后的画面和键盘输入都不加密，同一网络中的其他人可能看到。只在可信的网络中继续。'),
         ];
 
-  void decide(bool allow) {
-    lan.decide(requestId, allow: allow);
-    if (!allow) closeConnection();
+  final generation = mdNativeDismissCount(dialogManager);
+  var answered = false;
+  bool current() =>
+      !answered &&
+      lan.pendingRequests.contains(requestId) &&
+      stillCurrent?.call() != false &&
+      mdNativeDismissCount(dialogManager) == generation;
+
+  void decide(bool allow, {bool closeOwner = true}) {
+    if (answered || !lan.pendingRequests.contains(requestId)) return;
+    final active = current();
+    answered = true;
+    unawaited(lan.decide(requestId, allow: allow && active));
+    if (!allow && active && closeOwner) closeConnection(id: peerId);
   }
 
   // Native alert sheet when supported by the window's host. 取消连接 is the default.
   if (mdNativeAlertsAvailable) {
+    // WinUI queues the confirmation behind Connecting until it is dismissed.
+    mdNativeDismissConnectingFor(dialogManager);
     final fingerprintLine = encrypted && fingerprint.isNotEmpty
         ? '\n\n${tr('对方身份指纹')}\n$fingerprint'
         : '';
@@ -50,18 +67,28 @@ void showMdLanUnverified(OverlayDialogManager dialogManager,
       title: title,
       message: lines.join('\n\n') + fingerprintLine,
       buttons: [tr('取消连接'), tr('仍然连接')],
-      style: 'warning',
+      style: 'lan-unverified',
       cancel: 0,
+      lanVerification: {
+        'intro': lines.first,
+        if (encrypted && fingerprint.isNotEmpty) ...{
+          'fingerprintLabel': tr('对方身份指纹'),
+          'fingerprint': fingerprint,
+        },
+        'guidance': lines.last,
+      },
       owner: dialogManager,
     ).then((reply) {
-      if (reply == null) {
+      if (!current()) {
+        decide(false, closeOwner: false);
+      } else if (reply == null) {
         _showFlutter(dialogManager, title, lines, encrypted, fingerprint,
             requestId, decide);
       } else if (reply.button >= 0) {
         decide(reply.button == 1);
       } else {
         // Closed with the session.
-        lan.decide(requestId, allow: false);
+        decide(false, closeOwner: false);
       }
     });
     return;

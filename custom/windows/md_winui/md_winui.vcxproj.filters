@@ -59,6 +59,9 @@
     <ClCompile Include="md_settings.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="md_terminal.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="md_winui.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -82,6 +85,9 @@
       <Filter>Resource Files</Filter>
     </None>
     <None Include="Sidebar.xaml">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="TerminalWindow.xaml">
       <Filter>Resource Files</Filter>
     </None>
     <None Include="TopBar.xaml">

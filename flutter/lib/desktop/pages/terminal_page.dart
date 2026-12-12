@@ -6,6 +6,7 @@ import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
 import 'package:flutter_hbb/models/terminal_mouse_handler.dart';
+
 import 'terminal_connection_manager.dart';
 
 class TerminalPage extends StatefulWidget {
@@ -18,6 +19,8 @@ class TerminalPage extends StatefulWidget {
     required this.isSharedPassword,
     required this.terminalId,
     required this.tabKey,
+    this.peerAlias = '',
+    this.onTerminalModelRegistered,
     this.forceRelay,
     this.connToken,
     this.onClipboardWriteBlocked,
@@ -33,12 +36,24 @@ class TerminalPage extends StatefulWidget {
   final ValueChanged<String>? onClipboardWriteBlocked;
   final ValueChanged<String>? onClipboardWriteSucceeded;
   final int terminalId;
+  final String peerAlias;
+  final VoidCallback? onTerminalModelRegistered;
 
   /// Tab key for focus management, passed from parent to avoid duplicate construction
   final String tabKey;
   final SimpleWrapper<State<TerminalPage>?> _lastState = SimpleWrapper(null);
 
   FFI get ffi => (_lastState.value! as _TerminalPageState)._ffi;
+
+  TerminalModel? get terminalModel {
+    final state = _lastState.value as _TerminalPageState?;
+    return state != null && state.mounted ? state._terminalModel : null;
+  }
+
+  void requestTerminalFocus() {
+    final state = _lastState.value as _TerminalPageState?;
+    if (state != null && state.mounted) state._terminalFocusNode.requestFocus();
+  }
 
   @override
   State<TerminalPage> createState() {
@@ -103,6 +118,7 @@ class _TerminalPageState extends State<TerminalPage>
 
     // Register this terminal model with FFI for event routing
     _ffi.registerTerminalModel(widget.terminalId, _terminalModel);
+    widget.onTerminalModelRegistered?.call();
 
     // Auto-close tab when shell exits
     _terminalModel.onClosed = () {
@@ -174,26 +190,26 @@ class _TerminalPageState extends State<TerminalPage>
   // This method ensures that the number of visible rows is an integer by computing the
   // extra space left after dividing the available height by the height of a single
   // terminal row (`_cellHeight`) and distributing it evenly as top and bottom padding.
-  EdgeInsets _calculatePadding(double heightPx) {
+  EdgeInsets _calculatePadding(double heightPx, EdgeInsets padding) {
     final cellHeight = _cellHeight;
     if (!heightPx.isFinite ||
         heightPx <= 0 ||
         cellHeight == null ||
         !cellHeight.isFinite ||
         cellHeight <= 0) {
-      return _defaultTerminalPadding;
+      return padding;
     }
     final rows = (heightPx / cellHeight).floor();
     if (rows <= 0) {
-      return _defaultTerminalPadding;
+      return padding;
     }
     final extraSpace = heightPx - rows * cellHeight;
     if (!extraSpace.isFinite || extraSpace < 0) {
-      return _defaultTerminalPadding;
+      return padding;
     }
     final topBottom = extraSpace / 2.0;
     return EdgeInsets.symmetric(
-      horizontal: _defaultTerminalPadding.horizontal / 2,
+      horizontal: padding.horizontal / 2,
       vertical: topBottom,
     );
   }
@@ -201,8 +217,14 @@ class _TerminalPageState extends State<TerminalPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final nativeChrome = context
+            .dependOnInheritedWidgetOfExactType<MdTerminalSurface>()
+            ?.enabled ??
+        false;
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: nativeChrome
+          ? const Color(0xFF181F1B)
+          : Theme.of(context).scaffoldBackgroundColor,
       body: LayoutBuilder(
         builder: (context, constraints) {
           final heightPx = constraints.maxHeight;
@@ -212,8 +234,12 @@ class _TerminalPageState extends State<TerminalPage>
             focusNode: _terminalFocusNode,
             // Note: autofocus is not used here because focus is managed manually
             // via _onTabStateChanged() to handle tab switching properly.
-            backgroundOpacity: 1.0,
-            padding: _calculatePadding(heightPx),
+            backgroundOpacity: nativeChrome ? 0.0 : 1.0,
+            padding: _calculatePadding(
+                heightPx,
+                nativeChrome
+                    ? const EdgeInsets.symmetric(horizontal: 18, vertical: 2)
+                    : _defaultTerminalPadding),
             onSecondaryTapDown: (details, offset) async {
               final selection = _terminalModel.terminalController.selection;
               if (selection != null) {
@@ -236,4 +262,14 @@ class _TerminalPageState extends State<TerminalPage>
 
   @override
   bool get wantKeepAlive => true;
+}
+
+class MdTerminalSurface extends InheritedWidget {
+  const MdTerminalSurface({required this.enabled, required super.child});
+
+  final bool enabled;
+
+  @override
+  bool updateShouldNotify(MdTerminalSurface oldWidget) =>
+      enabled != oldWidget.enabled;
 }

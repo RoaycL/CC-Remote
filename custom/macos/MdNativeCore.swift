@@ -240,11 +240,13 @@ final class MdNativeCore {
             for field in surface.fields {
                 var dart = state[field] as? [String: Any]
                 dart?.removeValue(forKey: "nativeCoreInputRevision")
-                if var projected = snapshot[field] as? [String: Any], let dart = dart {
+                if var projected = snapshot[field] as? [String: Any], var dart = dart {
+                    let pinLabel = surface == .lock ? dart.removeValue(forKey: "pinLabel") : nil
                     if surface == .incoming && field == "full", let timers = Self.incomingDisplayTimers(dart) {
                         Self.bindIncomingTimers(timers, into: &projected)
                     }
                     guard NSDictionary(dictionary: dart).isEqual(to: projected) else { continue }
+                    if let pinLabel = pinLabel { projected["pinLabel"] = pinLabel }
                     projected["nativeCoreInputRevision"] = entry.revision
                     projected["nativeCoreRevision"] = entry.revision
                     fields[field] = projected
@@ -655,10 +657,13 @@ private extension MdNativeCore {
         device["code"] = device["temp"] as? Bool == true ? code : ""
         snapshot["device"] = device
         snapshot["nativeCoreAssistRevision"] = revision
-        guard NSDictionary(dictionary: snapshot).isEqual(to: page) else {
+        var dartPage = page
+        let remoteSetup = dartPage.removeValue(forKey: "remoteSetup")
+        guard NSDictionary(dictionary: snapshot).isEqual(to: dartPage) else {
             disableAssistPage("Rust snapshot differs from Dart")
             return nil
         }
+        snapshot["remoteSetup"] = remoteSetup
         snapshot["nativeCoreRevision"] = revision
         state["page"] = snapshot
         return revision

@@ -1,12 +1,17 @@
 // "All devices": grouped list (computers / phones & tablets).
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show gFFI;
+import 'package:flutter_hbb/common.dart'
+    show gFFI, isWindows, mainGetBoolOptionSync, translate;
+import 'package:flutter_hbb/common/formatter/id_formatter.dart' show trimID;
+import 'package:flutter_hbb/consts.dart' show kOptionStopService;
 import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_hbb/models/platform_model.dart' show bind;
+import 'package:flutter_hbb/models/server_model.dart' show kUsePermanentPassword;
 
 import '../connect.dart';
 import '../devices/device_actions.dart' show MdTool;
 import '../devices/device_groups.dart'
-    show MdDeviceKind, MdDevicePrefs, mdKindOf;
+    show MdDeviceKind, MdDevicePrefs, isThisDevice, mdKindOf;
 import '../widgets/device_sheets.dart';
 import '../widgets/device_platform_badge.dart';
 import '../devices.dart';
@@ -14,8 +19,12 @@ import '../theme.dart';
 import '../brand.dart';
 import '../i18n/i18n.dart';
 import '../native/md_native.dart' show mdNativeAlert;
-import '../native/md_shell.dart' show MdShell, mdPlatformSymbol;
+import '../native/md_shell.dart' show MdShell, mdPlatformSymbol, mdRemoteBlocked;
+import '../settings/settings_model.dart' show MdSettings;
+import '../wake/wake_model.dart' show MdWake, MdWakeState;
 import '../widgets/top_bar.dart' show mdPeerMenuItems, mdPeerMenuRun;
+import 'assist_page.dart' show mdCopyLocalDevice;
+import 'device_page_native.dart' show mdDeviceNativeEvent;
 
 /// [peers] with this device first (added when missing).
 List<Peer> mdPeersWithSelf(List<Peer> peers) {
@@ -97,6 +106,122 @@ Map<String, Object> mdAllDevicesNative(List<Peer> all) {
   };
 }
 
+bool _deviceGridWaking(String id) => switch (MdWake.instance.stateOf(id)) {
+      MdWakeState.sending || MdWakeState.sent || MdWakeState.waitingOnline =>
+        true,
+      _ => false,
+    };
+
+Map<String, Map<String, bool>> mdDeviceGridWakes() {
+  final wakes = <String, Map<String, bool>>{};
+  for (final peer in MdDevices.instance.all) {
+    final canWake = mdCanWake(peer);
+    final waking = _deviceGridWaking(peer.id);
+    if (canWake || waking) {
+      wakes[peer.id] = {'canWake': canWake, 'waking': waking};
+    }
+  }
+  return wakes;
+}
+
+final _nonTemporaryCodeCharacter = RegExp(r'[^0-9a-z]');
+
+Map<String, Object> mdDeviceGridLocal() {
+  final model = gFFI.serverModel;
+  final id = model.serverId.text == translate('Generating ...')
+      ? ''
+      : MdDevices.instance.selfId;
+  final verificationMethod = model.verificationMethod;
+  final code = model.serverPasswd.text;
+  return {
+    'id': id,
+    'verificationMethod': verificationMethod,
+    'hasTemporaryCode': id.isNotEmpty &&
+        verificationMethod != kUsePermanentPassword &&
+        model.approveMode != 'click' &&
+        !bind.isOutgoingOnly() &&
+        !mainGetBoolOptionSync(kOptionStopService) &&
+        MdSettings.instance.tempPasswordLengths.contains(code.length) &&
+        !_nonTemporaryCodeCharacter.hasMatch(code),
+  };
+}
+
+const _deviceGridTools = [
+  MdTool.viewOnly,
+  MdTool.terminal,
+  MdTool.terminalAdmin,
+  MdTool.portForward,
+  MdTool.viewCamera,
+  MdTool.restart,
+  MdTool.shutdown,
+];
+
+bool _deviceGridToolEnabled(Peer peer, MdTool tool) {
+  if (!mdToolEnabled(peer, tool)) return false;
+  if (tool != MdTool.restart && tool != MdTool.shutdown) return true;
+  final user = gFFI.userModel;
+  return user.isLogin &&
+      MdDevices.instance.accountPeer(peer.id)?.loginName == user.userName.value;
+}
+
+bool _deviceGridGroupOpen(Peer peer) =>
+    !MdDevicePrefs.instance.isGroupCollapsed(mdKindOf(peer));
+
+Map<String, List<String>> mdDeviceGridTools() => {
+      for (final peer in MdDevices.instance.all)
+        if (!isThisDevice(peer) && _deviceGridGroupOpen(peer))
+          peer.id: [
+            for (final tool in _deviceGridTools)
+              if (_deviceGridToolEnabled(peer, tool)) tool.name,
+          ],
+    };
+
+Future<void> mdDeviceGridEvent(
+  BuildContext context,
+  String? id,
+  Object? event,
+  bool Function() current, {
+  Future<bool> Function(String, MdTool)? validateTool,
+}) async {
+  if (!current()) return;
+  switch ((id, event)) {
+    case ('shareLocalDevice', [String peerId, String action]):
+      if (await mdRemoteBlocked() || !context.mounted || !current()) return;
+      final local = mdDeviceGridLocal();
+      if (peerId.isEmpty || trimID(peerId) != local['id']) return;
+      final peer = MdDevices.instance.byId(peerId);
+      if (peer == null || !_deviceGridGroupOpen(peer)) return;
+      if (local['verificationMethod'] == kUsePermanentPassword) {
+        if (action == 'copyId') mdCopyLocalDevice(withCode: false);
+      } else if (action == 'share' && local['hasTemporaryCode'] == true) {
+        mdCopyLocalDevice(withCode: true);
+      }
+    case ('deviceGridTool', [String peerId, String name]):
+      final tool = _deviceGridTools.where((t) => t.name == name).firstOrNull;
+      if (tool == null) return;
+      Peer? target() {
+        final peer = MdDevices.instance.byId(peerId);
+        return peer != null &&
+                !isThisDevice(peer) &&
+                _deviceGridGroupOpen(peer) &&
+                _deviceGridToolEnabled(peer, tool)
+            ? peer
+            : null;
+      }
+
+      if (validateTool != null &&
+          (target() == null || !await validateTool(peerId, tool))) {
+        return;
+      }
+      if (!context.mounted || !current()) return;
+      final peer = target();
+      if (peer != null) {
+        await mdDeviceNativeEvent(
+            context, peer, 'tool', tool.name, mdRemoteBlocked);
+      }
+  }
+}
+
 /// Runs a click on the native page.
 void mdAllDevicesNativeEvent(BuildContext context, String? id, Object? value,
     ValueChanged<Peer> onOpen) {
@@ -126,6 +251,12 @@ void mdAllDevicesNativeEvent(BuildContext context, String? id, Object? value,
     case 'connect':
       final p = peer();
       if (p != null && p.online) mdConnect(context, p.id);
+    case 'wakeDevice'
+        when (MdShell.swiftUIPages || isWindows) && value is String:
+      final p = MdDevices.instance.byId(value);
+      if (p != null && mdCanWake(p) && !_deviceGridWaking(p.id)) {
+        mdWakePeer(context, p);
+      }
     case 'menu' when MdShell.swiftUIPages:
       if (value case [String peerId, String action]) {
         final p = MdDevices.instance.byId(peerId);

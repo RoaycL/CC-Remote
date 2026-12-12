@@ -17,6 +17,9 @@ final class MdFileTransferWindowController {
     private let wasMovable: Bool
     private let oldTitleVisibility: NSWindow.TitleVisibility
     private let oldTitlebarTransparency: Bool
+    private let hadFullSizeContentView: Bool
+    private let oldMinSize: NSSize
+    private let oldWindowButtons: [(NSWindow.ButtonType, Bool)]
 
     static func register(_ registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "mydesk/file_transfer",
@@ -84,6 +87,11 @@ final class MdFileTransferWindowController {
         wasMovable = window.isMovable
         oldTitleVisibility = window.titleVisibility
         oldTitlebarTransparency = window.titlebarAppearsTransparent
+        hadFullSizeContentView = window.styleMask.contains(.fullSizeContentView)
+        oldMinSize = window.minSize
+        oldWindowButtons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { type in
+            window.standardWindowButton(type).map { (type, $0.isHidden) }
+        }
         model = MdFileTransferViewModel(args)
         window.title = args["title"] as? String ?? window.title
     }
@@ -104,10 +112,39 @@ final class MdFileTransferWindowController {
         host = hosted
         guard let window = window, hosted.window === window else { return false }
         window.isMovable = true
-        window.titleVisibility = .visible
-        window.titlebarAppearsTransparent = false
+        updatePresentation()
+        sizeWindow(window)
         bridgeObserver = MdBridge.shared.addEventObserver { [weak self] in self?.readLocalResult($0) }
         return true
+    }
+
+    private func sizeWindow(_ window: NSWindow) {
+        let screen = window.screen ?? NSScreen.main
+        let visibleSize = screen?.visibleFrame.size ?? NSSize(width: 1280, height: 800)
+        let width = min(1280, visibleSize.width)
+        let height = min(800, visibleSize.height)
+        window.minSize = NSSize(width: max(oldMinSize.width, min(860, width)),
+                                height: max(oldMinSize.height, min(500, height)))
+        guard !window.styleMask.contains(.fullScreen), !window.isZoomed else { return }
+        let frame = NSRect(x: window.frame.midX - width / 2, y: window.frame.midY - height / 2,
+                           width: width, height: height)
+        window.setFrame(window.constrainFrameRect(frame, to: screen), display: true)
+    }
+
+    private func updatePresentation() {
+        guard let host = host, let window = window else { return }
+        let showingNative = !showingFlutter || conflictID != nil
+        host.isHidden = !showingNative
+        let styleMask = window.styleMask
+        let presentationMask = showingNative || hadFullSizeContentView
+            ? styleMask.union(.fullSizeContentView)
+            : styleMask.subtracting(.fullSizeContentView)
+        if presentationMask != styleMask { window.styleMask = presentationMask }
+        window.titleVisibility = showingNative ? .hidden : .visible
+        window.titlebarAppearsTransparent = showingNative
+        for (type, wasHidden) in oldWindowButtons {
+            window.standardWindowButton(type)?.isHidden = showingNative || wasHidden
+        }
     }
 
     private func detach() {
@@ -120,8 +157,13 @@ final class MdFileTransferWindowController {
         host = nil
         window?.title = oldTitle
         window?.isMovable = wasMovable
+        if !hadFullSizeContentView { window?.styleMask.remove(.fullSizeContentView) }
+        window?.minSize = oldMinSize
         window?.titleVisibility = oldTitleVisibility
         window?.titlebarAppearsTransparent = oldTitlebarTransparency
+        for (type, wasHidden) in oldWindowButtons {
+            window?.standardWindowButton(type)?.isHidden = wasHidden
+        }
         do {
             try MdBridge.shared.closeFileTransferWindow(sessionID)
         } catch {
@@ -134,7 +176,7 @@ final class MdFileTransferWindowController {
         case "ready":
             model.windows = args["windows"] as? Bool ?? false
             model.remoteName = args["remoteName"] as? String ?? model.remoteName
-            model.connection = ""
+            model.connection = .connected
             model.allowed = args["allowed"] as? Bool ?? false
             startPane(.local, options: args["local"] as? [String: Any] ?? [:])
             startPane(.remote, options: args["remote"] as? [String: Any] ?? [:])
@@ -142,7 +184,7 @@ final class MdFileTransferWindowController {
             let wasAllowed = model.allowed
             let connected = args["connected"] as? Bool ?? false
             model.allowed = args["allowed"] as? Bool ?? false
-            model.connection = connected ? "" : model.label("disconnected")
+            model.connection = connected ? .connected : .disconnected
             if !model.allowed {
                 model.remote.pending = nil
                 model.remote.selection = []
@@ -159,7 +201,7 @@ final class MdFileTransferWindowController {
             }
         case "showFlutter":
             showingFlutter = args["show"] as? Bool ?? false
-            host?.isHidden = showingFlutter && conflictID == nil
+            updatePresentation()
         case "overwrite":
             overwrite(args, result: result)
             return
@@ -182,6 +224,16 @@ final class MdFileTransferWindowController {
 
     private func perform(_ action: MdTransferAction) {
         switch action {
+        case .close:
+            window?.performClose(nil)
+        case .createFolder:
+            createLocalFolder()
+        case .clearFinished:
+            guard model.canClearFinished else { return }
+            model.jobError = ""
+            invokeJobAction("clearFinished")
+        case let .reveal(id):
+            reveal(id)
         case let .browse(side, path):
             browse(side, path)
         case let .back(side):
@@ -194,14 +246,80 @@ final class MdFileTransferWindowController {
         case let .hidden(side, show):
             browse(side, model[side].path, hidden: show)
         case let .select(side, names):
-            model.selectedSide = side
+            guard model.canBrowse(side), model[side].selection != names else { return }
             model[side].selection = names
         case let .send(side):
             send(side)
-        case let .job(job):
-            invoke(job.resume ? "resume" : "cancel", ["actionID": job.id]) { [weak self] value in
-                if let self = self, value is FlutterError {
-                    self.model.connection = self.model.label("jobActionError", fallback: self.model.label("error"))
+        case let .job(action, id):
+            performJobs(action, id: id)
+        case let .jobs(action):
+            performJobs(action)
+        }
+    }
+
+    private func performJobs(_ action: MdTransferJobAction, id: Int? = nil) {
+        guard model.allowed else { return }
+        let jobs = model.jobs.filter { (id == nil || $0.id == id) && action.applies(to: $0) }
+        guard !jobs.isEmpty else { return }
+        model.jobError = ""
+        for job in jobs {
+            invokeJobAction(action.rawValue, ["actionID": job.id])
+        }
+    }
+
+    private func invokeJobAction(_ method: String, _ args: [String: Any] = [:]) {
+        invoke(method, args) { [weak self] value in
+            guard let self = self, let error = value as? FlutterError else { return }
+            self.model.jobError = error.message ??
+                self.model.label("jobActionError", fallback: self.model.label("error"))
+        }
+    }
+
+    private func reveal(_ id: Int) {
+        guard let path = model.jobs.first(where: { $0.id == id })?.localResultPath else { return }
+        directoryQueue.async { [weak self] in
+            let exists = FileManager.default.fileExists(atPath: path)
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.host != nil else { return }
+                if exists {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                } else {
+                    self.model.jobError = self.model.copy("The received item is no longer available",
+                        "接收的文件已不可用", "接收的檔案已無法使用")
+                }
+            }
+        }
+    }
+
+    private func createLocalFolder() {
+        guard let window = window, window.attachedSheet == nil, model.canCreateLocalFolder else { return }
+        let path = model.local.path
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.placeholderString = model.label("name")
+        let alert = NSAlert()
+        alert.messageText = model.createFolderLabel
+        alert.accessoryView = field
+        alert.addButton(withTitle: model.copy("Create", "新建", "新增"))
+        alert.addButton(withTitle: model.label("cancel"))
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self = self, response == .alertFirstButtonReturn, self.host != nil,
+                  self.model.canCreateLocalFolder, self.model.local.path == path else { return }
+            let name = field.stringValue
+            guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
+                self.model.local.error = self.model.copy("Invalid folder name", "文件夹名称无效", "資料夾名稱無效")
+                return
+            }
+            let url = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent(name, isDirectory: true)
+            self.directoryQueue.async { [weak self] in
+                let result = Result { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.host != nil, self.model.local.path == path,
+                          self.model.local.pending == nil else { return }
+                    switch result {
+                    case .success: self.browse(.local, path)
+                    case let .failure(error): self.model.local.error = error.localizedDescription
+                    }
                 }
             }
         }
@@ -210,7 +328,7 @@ final class MdFileTransferWindowController {
     private func browse(_ side: MdTransferSide, _ path: String,
                         navigation: MdTransferNavigation = .path, hidden: Bool? = nil,
                         fallback: String? = nil) {
-        guard !model.sending, side == .local || model.allowed else { return }
+        guard model.canBrowse(side) else { return }
         let pane = model[side]
         let request = MdTransferRequest(
             id: UUID(), hidden: hidden ?? pane.hidden, back: navigation == .back,
@@ -281,11 +399,18 @@ final class MdFileTransferWindowController {
                 if $0.directory != $1.directory { return $0.directory }
                 return $0.name.localizedStandardCompare($1.name) == .orderedAscending
             }
+            let freeBytes: UInt64?
+            if sorted != nil, side == .local,
+               let attributes = try? FileManager.default.attributesOfFileSystem(forPath: path) {
+                freeBytes = (attributes[.systemFreeSize] as? NSNumber)?.uint64Value
+            } else {
+                freeBytes = nil
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.host != nil,
                       self.model[side].pending?.id == requestID else { return }
                 if let sorted = sorted {
-                    self.accept(side, path: path, rows: sorted)
+                    self.accept(side, path: path, rows: sorted, freeBytes: freeBytes)
                 } else {
                     self.failed(side)
                 }
@@ -293,7 +418,7 @@ final class MdFileTransferWindowController {
         }
     }
 
-    private func accept(_ side: MdTransferSide, path: String, rows: [MdTransferRow]) {
+    private func accept(_ side: MdTransferSide, path: String, rows: [MdTransferRow], freeBytes: UInt64?) {
         var pane = model[side]
         guard let request = pane.pending else { return }
         if pane.path != path {
@@ -307,6 +432,7 @@ final class MdFileTransferWindowController {
         pane.path = path
         pane.hidden = request.hidden
         pane.rows = rows
+        pane.freeBytes = freeBytes
         if !pane.selection.isEmpty { pane.selection.formIntersection(rows.lazy.map(\.name)) }
         pane.pending = nil
         model[side] = pane
@@ -328,9 +454,8 @@ final class MdFileTransferWindowController {
     private func send(_ side: MdTransferSide) {
         guard model.canSend(side) else { return }
         let pane = model[side]
-        let rows = pane.rows.filter { $0.type != 3 && pane.selection.contains($0.name) }
+        let rows = pane.rows.filter { $0.transferable && pane.selection.contains($0.name) }
         model.sending = true
-        model.selectedSide = side
         invoke("sendFiles", [
             "local": side == .local,
             "entries": rows.map { row -> [String: Any] in
@@ -339,8 +464,9 @@ final class MdFileTransferWindowController {
         ]) { [weak self] value in
             guard let self = self else { return }
             self.model.sending = false
-            if value is FlutterError {
-                self.model[side].error = self.model.label("sendError", fallback: self.model.label("error"))
+            if let error = value as? FlutterError {
+                self.model[side].error = error.message ??
+                    self.model.label("sendError", fallback: self.model.label("error"))
             } else {
                 self.model[side].selection = []
             }
@@ -354,9 +480,8 @@ final class MdFileTransferWindowController {
         else { result(nil); return }
         let id = "\(sessionID):\(action):\(file):\(upload)"
         conflictID = id
-        host?.isHidden = false
-        model.selectedSide = upload ? .local : .remote
-        model.conflictSide = model.selectedSide
+        updatePresentation()
+        model.conflictSide = upload ? .local : .remote
         var alert = args
         alert["id"] = id
         alert["style"] = "warning"
@@ -364,7 +489,7 @@ final class MdFileTransferWindowController {
         MdNativeAlert.show(alert, in: window) { [weak self] answer in
             self?.model.conflictSide = nil
             self?.conflictID = nil
-            if let self = self { self.host?.isHidden = self.showingFlutter }
+            self?.updatePresentation()
             result(answer)
         }
     }

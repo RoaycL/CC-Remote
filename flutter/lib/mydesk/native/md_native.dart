@@ -56,6 +56,9 @@ Future<void> mdNativeProbeSessionWindow() async {
   }
 }
 
+bool get mdNativeSessionCardsAvailable =>
+    isWindows && mdNativeAlertsAvailable && _capabilities?['sessionCards'] == true;
+
 /// Disables probed Windows W4 capabilities when the main shell falls back.
 void mdNativeResetCapabilities() {
   if (isWindows) {
@@ -179,22 +182,52 @@ Future<MdAlertReply?> mdNativeAlert({
   bool checked = false,
   ({bool secure, String placeholder, String value})? input,
   ({int index, int seconds, bool auto})? countdown,
+  Map<String, String>? lanVerification,
   Object? owner,
   void Function(VoidCallback)? onDismissHandle,
 }) async {
   if (!mdNativeAlertsAvailable) return null;
   final id = 'a${++_alertSeq}';
-  final entry = (owner: owner, id: id);
+  final entry = (owner: owner, id: id, style: style);
   _alerts.add(entry);
   try {
     final reply = _alertCall(id, title, message, buttons, style, cancel,
-        destructive, checkbox, checked, input, countdown);
+        destructive, checkbox, checked, input, countdown, lanVerification);
     onDismissHandle?.call(() {
       if (_alerts.contains(entry)) {
         mdNativeCall<void>('dismissAlerts', {'ids': [id]});
       }
     });
     return await reply;
+  } finally {
+    _alerts.remove(entry);
+  }
+}
+
+Future<MdAlertReply?> mdNativeSessionCardAlert(
+  Map<String, Object?> args,
+  Object owner, {
+  void Function(VoidCallback)? onDismissHandle,
+}) async {
+  if (!mdNativeAlertsAvailable) return null;
+  final id = 'a${++_alertSeq}';
+  final entry = (owner: owner, id: id, style: null);
+  _alerts.add(entry);
+  try {
+    final pending = mdNativeCall<Map<Object?, Object?>>('alert', {...args, 'id': id});
+    onDismissHandle?.call(() {
+      if (_alerts.contains(entry)) {
+        mdNativeCall<void>('dismissAlerts', {'ids': [id]});
+      }
+    });
+    final reply = await pending;
+    return reply == null
+        ? null
+        : MdAlertReply(
+            reply['button'] as int? ?? -1,
+            reply['text'] as String? ?? '',
+            reply['checked'] == true,
+          );
   } finally {
     _alerts.remove(entry);
   }
@@ -207,7 +240,7 @@ final _dismissed = Expando<int>();
 int mdNativeDismissCount(Object owner) => _dismissed[owner] ?? 0;
 
 /// Open alerts, oldest first (AppKit stacks a newer one on top).
-final _alerts = <({Object? owner, String id})>[];
+final _alerts = <({Object? owner, String id, String? style})>[];
 var _alertSeq = 0;
 
 /// Closes the native alerts only if [owner] (e.g. a session's dialog
@@ -224,6 +257,16 @@ void mdNativeDismissFor(Object owner) {
   mdNativeCall<void>('dismissAlerts', {'ids': ids});
 }
 
+void mdNativeDismissConnectingFor(Object owner) {
+  if (!isWindows) return;
+  final ids = [
+    for (final alert in _alerts)
+      if (identical(alert.owner, owner) && alert.style == 'remote-connecting')
+        alert.id,
+  ];
+  if (ids.isNotEmpty) mdNativeCall<void>('dismissAlerts', {'ids': ids});
+}
+
 Future<MdAlertReply?> _alertCall(
   String id,
   String title,
@@ -236,6 +279,7 @@ Future<MdAlertReply?> _alertCall(
   bool checked,
   ({bool secure, String placeholder, String value})? input,
   ({int index, int seconds, bool auto})? countdown,
+  Map<String, String>? lanVerification,
 ) async {
   final reply = await mdNativeCall<Map<Object?, Object?>>('alert', {
     'id': id,
@@ -243,6 +287,7 @@ Future<MdAlertReply?> _alertCall(
     'message': message,
     'buttons': buttons.isEmpty ? [translate('OK')] : buttons,
     'style': style,
+    if (lanVerification != null) 'lanVerification': lanVerification,
     if (cancel != null) 'cancel': cancel,
     if (destructive != null) 'destructive': destructive,
     if (checkbox != null) 'checkbox': checkbox,

@@ -13,6 +13,8 @@ import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import '../i18n/i18n.dart';
+import '../native/md_macos_session_panels.dart';
+import '../native/md_native.dart';
 import '../theme.dart';
 import '../widgets/popover.dart';
 import 'network_status.dart' show mdBitrate, mdClock;
@@ -60,7 +62,10 @@ Future<void> showMdNativeConnectionInfo(
 
   Map<String, Object?> snapshot() {
     final data = ffi.qualityMonitorModel.data;
-    return {
+    if (mdNativeSessionCardsAvailable) {
+      return _windowsConnectionInfo(ffi, session, quality ?? '', version);
+    }
+    final state = <String, Object?>{
       'title': tr('网络延时'),
       'items': [
         for (final (label, value) in [
@@ -78,6 +83,7 @@ Future<void> showMdNativeConnectionInfo(
         },
       ],
     };
+    return isMacOS ? mdMacConnectionInfoState(ffi, state) : state;
   }
 
   final initial = snapshot();
@@ -103,10 +109,93 @@ Future<void> showMdNativeConnectionInfo(
   } else if (result.value == 0) {
     final data = ffi.qualityMonitorModel.data;
     final rows = _ConnectionInfoState._rows(ffi, session, quality ?? '', version);
-    await Clipboard.setData(
-        ClipboardData(text: _ConnectionInfoState._copyText(data, rows)));
+    final text = _ConnectionInfoState._copyText(data, rows);
+    final windows = mdNativeSessionCardsAvailable ? _windowsProtection(ffi) : null;
+    await Clipboard.setData(ClipboardData(
+      text: windows != null
+          ? [
+              text,
+              for (final row in windows)
+                '${row.label}: ${row.value}',
+              _windowsFingerprint(ffi),
+            ].join('\n')
+          : isMacOS ? mdMacConnectionInfoCopyText(ffi, text) : text,
+    ));
     if (current()) showToast(tr('已复制'));
   }
+}
+
+const _missing = '—';
+
+String _informationValue(String? value) =>
+    value == null || value.isEmpty || value == '-' ? _missing : value;
+
+List<({String label, String value, String tone})> _windowsProtection(FFI ffi) {
+  final security = MdSessionSecurity(ffi.id);
+  final privacy = PrivacyModeState.find(ffi.id).value;
+  final lock = bind.sessionGetToggleOptionSync(
+      sessionId: ffi.sessionId, arg: 'lock-after-session-end');
+  ({String label, String value, String tone}) setting(
+      String label, bool value, bool available) =>
+      (label: label,
+       value: !available ? _missing : value ? tr('已开启') : tr('未开启'),
+       tone: !available ? 'neutral' : value ? 'good' : 'warn');
+  return [
+    (
+      label: tr('加密连接'),
+      value: !security.valid ? _missing
+          : security.lanUnverified ? security.summary
+          : security.encrypted ? tr('已防护') : tr('未加密连接'),
+      tone: !security.valid ? 'neutral' : security.trusted ? 'good' : 'warn',
+    ),
+    setting(tr('被控端防窥模式'), privacy.isNotEmpty,
+        ffi.ffiModel.pi.features.privacyMode || privacy.isNotEmpty),
+    setting(tr('远程结束后，被控端自动锁屏'), lock, security.valid),
+  ];
+}
+
+String _windowsFingerprint(FFI ffi) {
+  final security = MdSessionSecurity(ffi.id);
+  final fingerprint = security.trusted ? security.fingerprint : '';
+  return "${tr('对方身份指纹')}  ${_informationValue(fingerprint)}";
+}
+
+Map<String, Object?> _windowsConnectionInfo(
+    FFI ffi, MyDeskSessionState session, String quality, String version) {
+  final data = ffi.qualityMonitorModel.data;
+  final security = MdSessionSecurity(ffi.id);
+  final values = Map.fromEntries(_ConnectionInfoState._rows(ffi, session, quality, version)
+      .map((row) => MapEntry(row.$1, row.$2)));
+  return {
+    'layout': 'connectionInfo',
+    'title': security.valid ? security.summary : tr('网络延时'),
+    'tone': !security.valid ? 'neutral' : security.trusted ? 'good' : 'warn',
+    'transport': {
+      'value': security.valid ? security.transport : _missing,
+      'tone': security.trusted ? 'good' : 'neutral',
+    },
+    'latency': [
+      for (final (label, value) in [
+        (tr('当前'), data.delay),
+        (tr('平均'), data.delayAvg),
+        (tr('最高'), data.delayMax),
+      ])
+        {'label': label, 'value': _informationValue(_ConnectionInfoState._ms(value))},
+    ],
+    'details': [
+      for (final label in [
+        tr('帧率'), tr('丢包率'), tr('卡顿'), tr('带宽占用'), tr('编解码器'), tr('建立用时'),
+      ])
+        {'label': label, 'value': _informationValue(values[label])},
+    ],
+    'securityTitle': tr('安全状态'),
+    'security': [
+      for (final row in _windowsProtection(ffi))
+        {'label': row.label, 'value': row.value, 'tone': row.tone},
+    ],
+    'fingerprint': _windowsFingerprint(ffi),
+    'copy': tr('复制全部信息'),
+  };
 }
 
 class _ConnectionInfo extends StatefulWidget {

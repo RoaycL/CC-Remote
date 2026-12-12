@@ -1,9 +1,10 @@
+import SwiftUI
 
 // MARK: - Drag-to-send floating panel (controlled side)
 
 /// UU 「被控时拖拽文件显示发送浮窗」: while this Mac is being controlled, a
-/// file drag started anywhere brings up a small panel at the top right of
-/// the screen; files dropped on it go to a controller after a confirmation.
+/// file drag started anywhere brings up a panel on the right of the screen.
+/// Files dropped on it go to a controller after a confirmation.
 /// Runs in the connection-manager process; Flutter ("mydesk/drag_overlay")
 /// supplies the eligible controllers and the strings, and sends the files.
 final class MdDragOverlay: NSObject {
@@ -92,7 +93,7 @@ final class MdDragOverlay: NSObject {
     // MARK: Panel
 
     private func show() {
-        let panel = self.panel ?? MdDragOverlayPanel(overlay: self)
+        let panel = MdDragOverlayPanel(overlay: self)
         self.panel = panel
         panel.updateTargets(targets)
         panel.showIdle()
@@ -102,7 +103,9 @@ final class MdDragOverlay: NSObject {
     func hide() {
         releaseTimer?.invalidate()
         releaseTimer = nil
-        panel?.orderOut(nil)
+        let dismissed = panel
+        panel = nil
+        dismissed?.orderOut(nil)
     }
 
     /// Hide again once the drag ends anywhere but on the panel. The drop
@@ -144,8 +147,14 @@ final class MdDragOverlayPanel: NSPanel {
     private unowned let overlay: MdDragOverlay
     private(set) var state: State = .idle
     private var targets: [MdDragOverlay.Target] = []
+    private var selectedConn: Int?
     private var paths: [String] = []
     private let card = MdDragOverlayCard()
+
+    override var canBecomeKey: Bool {
+        if #available(macOS 11, *) { return state == .confirm || state == .sending }
+        return super.canBecomeKey
+    }
 
     init(overlay: MdDragOverlay) {
         self.overlay = overlay
@@ -168,10 +177,16 @@ final class MdDragOverlayPanel: NSPanel {
 
     func updateTargets(_ targets: [MdDragOverlay.Target]) {
         self.targets = targets
-        if state == .confirm, !targets.isEmpty {
-            rebuild()
-        } else if state == .confirm || state == .sending, targets.isEmpty {
+        guard state == .confirm || state == .sending else { return }
+        guard targets.contains(where: { $0.conn == selectedConn }) else {
             overlay.hide()
+            return
+        }
+        if #available(macOS 11, *) {
+            place()
+            rebuildSwiftUI()
+        } else if state == .confirm {
+            rebuild()
         }
     }
 
@@ -183,10 +198,20 @@ final class MdDragOverlayPanel: NSPanel {
     }
 
     private func place() {
-        let size = state == .confirm || state == .sending ? Self.confirmSize : Self.idleSize
+        let confirming = state == .confirm || state == .sending
         let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
-        guard let visible = screen?.visibleFrame else { return }
+        let mouseScreen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+        if #available(macOS 11, *) {
+            guard let visible = (confirming ? screen ?? mouseScreen : mouseScreen)?.visibleFrame else { return }
+            let size = confirming ? MdSwiftDragConfirm.size(hasPicker: targets.count > 1) : MdSwiftDragDrop.size
+            let x = confirming ? visible.midX - size.width / 2 : visible.maxX - size.width - 50
+            let y = confirming ? visible.midY - size.height / 2 : visible.minY + (visible.height - size.height) * 0.6
+            setFrame(NSRect(x: max(visible.minX, x), y: max(visible.minY, y),
+                            width: size.width, height: size.height), display: true)
+            return
+        }
+        let size = confirming ? Self.confirmSize : Self.idleSize
+        guard let visible = mouseScreen?.visibleFrame else { return }
         setFrame(NSRect(x: visible.maxX - size.width - 16, y: visible.maxY - size.height - 16,
                         width: size.width, height: size.height), display: true)
     }
@@ -212,9 +237,9 @@ final class MdDragOverlayPanel: NSPanel {
 
     func dropped(_ info: NSDraggingInfo) -> Bool {
         let urls = fileURLs(info)
-        guard state == .idle || state == .ready, !urls.isEmpty, !targets.isEmpty else { return false }
+        guard state == .idle || state == .ready, !urls.isEmpty, let target = targets.first else { return false }
         paths = urls.map(\.path)
-        selectedTarget = 0
+        selectedConn = target.conn
         card.failed = false
         setState(.confirm)
         return true
@@ -227,9 +252,11 @@ final class MdDragOverlayPanel: NSPanel {
 
     // MARK: Content
 
-    private var selectedTarget = 0
-
     private func rebuild() {
+        if #available(macOS 11, *) {
+            rebuildSwiftUI()
+            return
+        }
         card.drop = state == .idle || state == .ready
         card.highlighted = state == .ready
         card.subviews.forEach { $0.removeFromSuperview() }
@@ -312,7 +339,7 @@ final class MdDragOverlayPanel: NSPanel {
     }
 
     private func buildConfirm() {
-        if selectedTarget >= targets.count { selectedTarget = 0 }
+        guard let selected = targets.firstIndex(where: { $0.conn == selectedConn }) else { return }
         let title = label(overlay.text("sendTo"), size: 14, weight: .semibold)
         let close = closeButton()
         let fileIcon = NSImageView(image: NSWorkspace.shared.icon(forFile: paths.first ?? "/"))
@@ -324,10 +351,12 @@ final class MdDragOverlayPanel: NSPanel {
             popUp.controlSize = .small
             popUp.font = .systemFont(ofSize: 12)
             for target in targets {
-                popUp.addItem(withTitle: overlay.text("destination")
-                    .replacingOccurrences(of: "{0}", with: target.name))
+                let title = overlay.text("destination").replacingOccurrences(of: "{0}", with: target.name)
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                item.tag = target.conn
+                popUp.menu?.addItem(item)
             }
-            popUp.selectItem(at: selectedTarget)
+            popUp.selectItem(at: selected)
             popUp.target = self
             popUp.action = #selector(targetChosen(_:))
             popUp.translatesAutoresizingMaskIntoConstraints = false
@@ -380,21 +409,28 @@ final class MdDragOverlayPanel: NSPanel {
     }
 
     @objc private func targetChosen(_ sender: NSPopUpButton) {
-        selectedTarget = max(0, sender.indexOfSelectedItem)
+        if let conn = sender.selectedItem?.tag { chooseTarget(conn) }
+    }
+
+    private func chooseTarget(_ conn: Int) {
+        guard state == .confirm, conn != selectedConn, targets.contains(where: { $0.conn == conn }) else { return }
+        selectedConn = conn
+        if #available(macOS 11, *) { rebuildSwiftUI() }
     }
 
     @objc private func closeTapped() {
+        guard isVisible else { return }
         card.failed = false
         overlay.hide()
     }
 
     @objc private func sendTapped() {
-        guard state == .confirm, selectedTarget < targets.count else { return }
-        let conn = targets[selectedTarget].conn
+        guard isVisible, state == .confirm, let conn = selectedConn,
+              targets.contains(where: { $0.conn == conn }) else { return }
         card.failed = false
         setState(.sending)
         overlay.send(conn: conn, paths: paths) { [weak self] ok in
-            guard let self = self else { return }
+            guard let self = self, self.isVisible, self.state == .sending else { return }
             if ok {
                 self.overlay.hide()
             } else {
@@ -403,10 +439,202 @@ final class MdDragOverlayPanel: NSPanel {
             }
         }
     }
+
+    @available(macOS 11, *)
+    private func rebuildSwiftUI() {
+        switch state {
+        case .idle, .ready:
+            present(MdSwiftDragDrop(prompt: overlay.text("compact"), hint: overlay.text("hint"),
+                                    ready: state == .ready))
+        case .confirm, .sending:
+            guard let conn = selectedConn,
+                  let recipient = targets.first(where: { $0.conn == conn }) else { return }
+            let selection = Binding(get: { [weak self] in self?.selectedConn ?? conn },
+                                    set: { [weak self] in self?.chooseTarget($0) })
+            let destination = overlay.text("destination")
+            let title = targets.count == 1
+                ? destination.replacingOccurrences(of: "{0}", with: recipient.name)
+                : overlay.text("sendTo")
+            present(MdSwiftDragConfirm(
+                title: title, summary: summary(), path: overlay.text("path"),
+                targets: targets, destination: destination, selection: selection,
+                error: card.failed ? overlay.text("failed") : nil,
+                sending: state == .sending, cancelLabel: overlay.text("cancel"),
+                sendLabel: overlay.text(state == .sending ? "sending" : "send"),
+                cancel: { [weak self] in self?.closeTapped() },
+                send: { [weak self] in self?.sendTapped() }
+            ), interactive: true)
+        }
+    }
+
+    @available(macOS 11, *)
+    private func present<Content: View>(_ view: Content, interactive: Bool = false) {
+        if let host = card.subviews.first as? MdSwiftDragHost<Content> {
+            host.rootView = view
+            return
+        }
+        card.subviews.forEach { $0.removeFromSuperview() }
+        let host = MdSwiftDragHost(rootView: view)
+        host.interactive = interactive
+        host.frame = card.bounds
+        host.autoresizingMask = [.width, .height]
+        card.addSubview(host)
+    }
 }
 
-/// White rounded card; while dragging, a dashed drop zone that turns blue
-/// when files hover over it.
+@available(macOS 11, *)
+private final class MdSwiftDragHost<Content: View>: NSHostingView<Content> {
+    var interactive = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        interactive ? super.hitTest(point) : nil
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { interactive }
+    override var needsPanelToBecomeKey: Bool { interactive }
+}
+
+@available(macOS 11, *)
+private struct MdSwiftDragDrop: View {
+    static let size = NSSize(width: 300, height: 330)
+
+    let prompt: String
+    let hint: String
+    let ready: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18)
+        let green = Color(MdPalette.rgb(0x16825D))
+        VStack(spacing: 10) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(green)
+                .frame(width: 52, height: 52)
+                .background(Circle().fill(Color(MdPalette.rgb(ready ? 0xC8E9D9 : 0xDDF0E7))))
+                .accessibilityHidden(true)
+            Text(verbatim: prompt)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundColor(Color(MdPalette.rgb(0x1C2320)))
+                .frame(maxWidth: 220)
+            Text(verbatim: hint)
+                .font(.system(size: 12))
+                .foregroundColor(Color(MdPalette.rgb(0x8A938D)))
+        }
+        .multilineTextAlignment(.center)
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(shape.fill(Color.white.opacity(ready ? 1 : 0.96)))
+        .overlay(shape.strokeBorder(green, style: StrokeStyle(lineWidth: 2, dash: [5, 5])))
+    }
+}
+
+@available(macOS 11, *)
+private struct MdSwiftDragConfirm: View {
+    static func size(hasPicker: Bool) -> NSSize {
+        NSSize(width: 380, height: hasPicker ? 224 : 188)
+    }
+
+    let title: String
+    let summary: String
+    let path: String
+    let targets: [MdDragOverlay.Target]
+    let destination: String
+    @Binding var selection: Int
+    let error: String?
+    let sending: Bool
+    let cancelLabel: String
+    let sendLabel: String
+    let cancel: () -> Void
+    let send: () -> Void
+
+    private let ink = Color(MdPalette.rgb(0x1C2320))
+    private let green = Color(MdPalette.rgb(0x16825D))
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            let heading = Text(verbatim: title)
+                .font(.system(size: 18, weight: .bold))
+                .frame(height: 22)
+                .accessibilityAddTraits(.isHeader)
+            if targets.count == 1 {
+                heading
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(Text(verbatim: title))
+            } else {
+                heading
+            }
+            HStack(spacing: 10) {
+                Image(systemName: "doc")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundColor(Color(MdPalette.rgb(0x5C6660)))
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: summary)
+                        .font(.system(size: 13, weight: .bold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(verbatim: path)
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(MdPalette.rgb(0x8A938D)))
+                        .lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 56)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color(MdPalette.rgb(0xF3F4F1))))
+            if targets.count > 1 {
+                Picker(selection: $selection, label: Text(verbatim: title)) {
+                    ForEach(targets, id: \.conn) { target in
+                        Text(verbatim: destination.replacingOccurrences(of: "{0}", with: target.name))
+                            .tag(target.conn)
+                    }
+                }
+                .labelsHidden()
+                .frame(height: 22)
+                .disabled(sending)
+            }
+            HStack(spacing: 8) {
+                if let error = error {
+                    Text(verbatim: error)
+                        .font(.system(size: 12))
+                        .foregroundColor(.red)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+                button(cancelLabel, fill: Color(MdPalette.rgb(0xE6E8E3)), text: ink, action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                button(sendLabel, fill: green, text: .white, action: send)
+                    .disabled(sending)
+                    .opacity(sending ? 0.55 : 1)
+            }
+        }
+        .foregroundColor(ink)
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 18).fill(Color.white))
+    }
+
+    private func button(_ label: String, fill: Color, text: Color,
+                        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(verbatim: label)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(text)
+                .padding(.horizontal, 18)
+                .frame(minWidth: 62)
+                .frame(height: 34)
+                .background(Capsule().fill(fill))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+/// AppKit drop destination and the card drawing for older macOS versions.
 final class MdDragOverlayCard: NSView {
     weak var panel: MdDragOverlayPanel?
     var drop = true
@@ -424,6 +652,7 @@ final class MdDragOverlayCard: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
+        if #available(macOS 11, *) { return }
         let body = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
         NSColor.white.setFill()
         body.fill()

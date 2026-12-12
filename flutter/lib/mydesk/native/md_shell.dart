@@ -7,7 +7,7 @@ import 'dart:convert' show jsonEncode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart'
-    show canBeBlocked, isMacOS, isWindows, shouldBeBlocked;
+    show MyTheme, canBeBlocked, isMacOS, isWindows, shouldBeBlocked;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
@@ -77,6 +77,7 @@ class MdShell {
           ok = false;
         }
         if (ok && isWindows) {
+          await syncAppearance();
           await mdNativeProbeCapabilities();
         }
         if (ok && isMacOS) {
@@ -93,6 +94,11 @@ class MdShell {
         }
         return ok;
       }();
+
+  static Future<bool?> syncAppearance() =>
+      mdNativeCall<bool>('appearanceUpdate', {
+        'mode': MyTheme.getThemeModePreference().name,
+      });
 
   /// Receives native events in a window without the shell (session
   /// windows: sheets and alerts only). Their engines have no other handler.

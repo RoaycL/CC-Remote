@@ -3139,17 +3139,20 @@ def patch_ui(overlay, brand):
         "      await ensureMyDeskMinSize();\n"
         "    }\n"
     )
+    windows_restore = (
+        "    if (isWindows && !bind.isIncomingOnly()) { // MYDESK_UI\n"
+        "      await restoreMyDeskMainWindow();\n"
+        "    } else {\n"
+        "      await restoreWindowPosition(WindowType.Main);\n"
+        "      if (!bind.isIncomingOnly()) {\n"
+        "        await ensureMyDeskMinSize();\n"
+        "      }\n"
+        "    }\n"
+    )
     overlay.literal(
         "flutter/lib/main.dart", "MyDesk UI main window minimum after restore", restore,
-        "    if (isWindows && !bind.isIncomingOnly()) { // MYDESK_UI\n"
-        + "      await restoreMyDeskMainWindow();\n"
-        + "    } else {\n"
-        + "      await restoreWindowPosition(WindowType.Main);\n"
-        + "      if (!bind.isIncomingOnly()) {\n"
-        + "        await ensureMyDeskMinSize();\n"
-        + "      }\n"
-        + "    }\n",
-        previous=restore + sizing,
+        windows_restore.replace("isWindows", "(isWindows || isMacOS)", 1),
+        previous=(restore + sizing, windows_restore),
     )
 
     desktop = ('#[cfg(all(feature = "flutter", '
@@ -4607,11 +4610,11 @@ HELP_URL = "https://github.com/RoaycL/CC-Remote/blob/mydesk/custom/HELP.md"
 ISSUES_URL = "https://github.com/RoaycL/CC-Remote/issues"
 
 
-def patch_windows_tray(overlay):
+def patch_windows_tray(overlay, brand):
     """UU Remote's tray on Windows: 显示主界面 / 安全锁定 / 检查更新 / 退出.
     退出 stops the service for this run instead of removing it
-    (custom/windows_tray.rs); 安全锁定 and 检查更新 reach the main window as
-    `<scheme>md-tray/<action>` links (flutter/lib/mydesk/tray_link.dart)."""
+    (custom/windows_tray.rs). macOS uses the service's status item. On both
+    platforms, lock and updates use the main window's md-tray links."""
     windows = "src/platform/windows.rs"
     anchor = "#[inline]\npub fn is_self_service_running() -> bool {\n"
     overlay.literal(windows, "MyDesk tray actions module", anchor,
@@ -4673,7 +4676,25 @@ def patch_windows_tray(overlay):
     ).replace(
         '    #[cfg(not(windows))]\n    let quit_i', '    #[cfg(not(any(windows, target_os = "macos")))]\n    let quit_i', 1)
     assert mac_menu.count('target_os = "macos"') == 2
-    # UU Mac's status menu: 显示主界面 / 安全锁定 / 帮助与反馈 ▸ / ─ / 退出 ⌘Q.
+    mac_help_items = (
+        '    #[cfg(target_os = "macos")]\n'
+        '    let guide_i = MenuItem::new(translate("User guide".to_owned()), true, None);\n'
+        '    #[cfg(target_os = "macos")]\n'
+        '    let feedback_i = MenuItem::new(translate("Report a problem".to_owned()), true, None);\n'
+    )
+    mac_help_menu = (
+        '        #[cfg(target_os = "macos")]\n'
+        '        {\n'
+        '            tray_menu.append_items(&[&open_i, &lock_i]).ok();\n'
+        '            if let Ok(help) = tray_icon::menu::Submenu::with_items(\n'
+        '                translate("Help and feedback".to_owned()),\n'
+        '                true,\n'
+        '                &[&guide_i, &feedback_i],\n'
+        '            ) {\n'
+        '                tray_menu.append(&help).ok();\n'
+        '            }\n'
+        '        }\n'
+    )
     uu_mac_menu = (
         '    // MYDESK_UI: UU Remote\'s tray on Windows and macOS; 退出 ends this run only.\n'
         '    #[cfg(any(windows, target_os = "macos"))]\n'
@@ -4703,25 +4724,12 @@ def patch_windows_tray(overlay):
         '    let lock_i = MenuItem::new(translate("Lock now".to_owned()), true, None);\n'
         '    #[cfg(windows)]\n'
         '    let update_i = MenuItem::new(translate("Check for updates".to_owned()), true, None);\n'
-        '    #[cfg(target_os = "macos")]\n'
-        '    let guide_i = MenuItem::new(translate("User guide".to_owned()), true, None);\n'
-        '    #[cfg(target_os = "macos")]\n'
-        '    let feedback_i = MenuItem::new(translate("Report a problem".to_owned()), true, None);\n'
+        + mac_help_items +
         '    #[cfg(any(windows, target_os = "macos"))]\n'
         '    {\n'
         '        #[cfg(windows)]\n'
         '        tray_menu.append_items(&[&open_i, &lock_i, &update_i]).ok();\n'
-        '        #[cfg(target_os = "macos")]\n'
-        '        {\n'
-        '            tray_menu.append_items(&[&open_i, &lock_i]).ok();\n'
-        '            if let Ok(help) = tray_icon::menu::Submenu::with_items(\n'
-        '                translate("Help and feedback".to_owned()),\n'
-        '                true,\n'
-        '                &[&guide_i, &feedback_i],\n'
-        '            ) {\n'
-        '                tray_menu.append(&help).ok();\n'
-        '            }\n'
-        '        }\n'
+        + mac_help_menu +
         '        if let Some(quit_i) = &quit_i {\n'
         '            let separator = tray_icon::menu::PredefinedMenuItem::separator();\n'
         '            tray_menu.append_items(&[&separator, quit_i]).ok();\n'
@@ -4733,8 +4741,119 @@ def patch_windows_tray(overlay):
         '    } else {\n'
         '        tray_menu.append_items(&[&open_i]).ok();\n'
         '    }\n')
-    overlay.literal(tray, "UU tray menu on Windows and macOS", old_menu, uu_mac_menu,
-                    previous=(uu_menu, mac_menu))
+    mac_status_items = '''    #[cfg(target_os = "macos")]
+    let status_i = tray_icon::menu::IconMenuItem::new("", false, None, None);
+    #[cfg(target_os = "macos")]
+    let sessions_i = MenuItem::new("", false, None);
+    #[cfg(target_os = "macos")]
+    let status_dot = md_mac_tray_status_dot()?;
+    #[cfg(target_os = "macos")]
+    let mut last_status = None;
+    #[cfg(target_os = "macos")]
+    let update_i = MenuItem::new(
+        format!("{}…", translate("Check for updates".to_owned())),
+        cfg!(feature = "flutter"),
+        None,
+    );
+'''
+    mac_status_menu = '''        #[cfg(target_os = "macos")]
+        {
+            use tray_icon::menu::{
+                accelerator::{Accelerator, Code, Modifiers},
+                PredefinedMenuItem,
+            };
+
+            md_mac_tray_size(&tray_menu);
+            if crate::is_server() {
+                tray_menu.append_items(&[&status_i, &sessions_i, &PredefinedMenuItem::separator()])?;
+            }
+            open_i.set_text(format!("{} {MD_MAC_TRAY_NAME}", translate("Open".to_owned())));
+            lock_i.set_accelerator(Some(Accelerator::new(
+                Some(Modifiers::CONTROL | Modifiers::ALT),
+                Code::KeyL,
+            )))?;
+            tray_menu.append_items(&[&open_i, &lock_i, &update_i])?;
+            if let Some(quit_i) = &quit_i {
+                quit_i.set_text(format!("{} {MD_MAC_TRAY_NAME}", translate("Quit".to_owned())));
+            }
+        }
+'''
+    frame_menu = uu_mac_menu.replace(mac_help_items, mac_status_items, 1).replace(
+        mac_help_menu, mac_status_menu, 1)
+    overlay.literal(tray, "UU tray menu on Windows and macOS", old_menu, frame_menu,
+                    previous=(uu_menu, mac_menu, uu_mac_menu))
+    begin, end = "// MYDESK_MAC_TRAY_MENU_BEGIN", "// MYDESK_MAC_TRAY_MENU_END"
+    display_name = json.dumps(brand["display_name"], ensure_ascii=False)
+    overlay.block(
+        tray, "macOS service status menu helpers",
+        "fn make_tray() -> hbb_common::ResultType<()> {\n",
+        begin + '\n#[cfg(target_os = "macos")]\n'
+        f"const MD_MAC_TRAY_NAME: &str = {display_name};\n\n"
+        + '''#[cfg(target_os = "macos")]
+fn md_mac_tray_size(menu: &tray_icon::menu::Menu) {
+    use objc::{msg_send, sel, sel_impl};
+    use tray_icon::menu::ContextMenu;
+
+    // The menu owns this NSMenu, and the tray is initialized on the main thread.
+    let ns_menu = menu.ns_menu().cast::<objc::runtime::Object>();
+    unsafe {
+        let () = msg_send![ns_menu, setMinimumWidth: 260.0_f64];
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn md_mac_tray_status_dot() -> hbb_common::ResultType<tray_icon::menu::Icon> {
+    use hbb_common::anyhow::Context;
+
+    // Muda scales menu icons to 18 points. The inset leaves an 8-point dot.
+    const SIZE: u32 = 36;
+    let image = image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
+        let x = x as f32 - 17.5;
+        let y = y as f32 - 17.5;
+        let edge = (8.5 - x.hypot(y)).clamp(0.0, 1.0);
+        image::Rgba([22, 130, 93, (edge * 255.0) as u8])
+    });
+    tray_icon::menu::Icon::from_rgba(image.into_raw(), SIZE, SIZE)
+        .context("Failed to create the macOS tray status dot")
+}
+
+#[cfg(target_os = "macos")]
+fn md_mac_tray_status() -> (bool, usize) {
+    use crate::server::{AuthConnType, AUTHED_CONNS};
+    use hbb_common::config::Config;
+
+    let running = crate::common::is_server_running() && !Config::get_bool_option("stop-service");
+    let sessions = AUTHED_CONNS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|conn| conn.conn_type == AuthConnType::Remote)
+        .count();
+    (running, sessions)
+}
+
+''' + end + "\n",
+        begin, end,
+    )
+    # WinUI rewrites the menu-event dispatch after this point.
+    anchor = "                CFRunLoopWakeUp(rl);\n            }\n        }\n\n"
+    overlay.literal(tray, "macOS tray status from the server agent", anchor,
+                    anchor + '''        #[cfg(target_os = "macos")]
+        if crate::is_server() && _tray_icon.lock().unwrap().is_some() {
+            let (running, sessions) = md_mac_tray_status();
+            if last_status != Some((running, sessions)) {
+                let status = if running {
+                    "Service is running"
+                } else {
+                    "Service is not running"
+                };
+                status_i.set_text(translate(status.to_owned()));
+                status_i.set_icon(running.then(|| status_dot.clone()));
+                sessions_i.set_text(translate(format!("{{{sessions}}} sessions")));
+                last_status = Some((running, sessions));
+            }
+        }
+''')
     old_quit = (
         '                    if !crate::platform::uninstall_service(false, false) {\n'
         '                        *control_flow = ControlFlow::Exit;\n'
@@ -4766,19 +4885,15 @@ def patch_windows_tray(overlay):
         '            } else if event.id == open_i.id() {\n'
         '                open_func();\n'
         '            }\n')
-    overlay.literal(tray, "tray lock and update actions on Windows", old_open,
-        '                } else if event.id == open_i.id() {\n'
-        '                    open_func();\n'
-        '                }\n'
-        '            } else if event.id == open_i.id() {\n'
-        '                open_func();\n'
-        '            }\n'
+    windows_actions = (
         '            #[cfg(windows)]\n'
         '            if event.id == lock_i.id() {\n'
         '                crate::platform::windows::md_tray::send_action("lock");\n'
         '            } else if event.id == update_i.id() {\n'
         '                crate::platform::windows::md_tray::send_action("update");\n'
         '            }\n'
+    )
+    mac_help_actions = (
         '            // MyDesk: 安全锁定 goes to the main window like on Windows\n'
         '            // (tray_link.dart); 帮助与反馈 opens the pages in the browser.\n'
         '            #[cfg(target_os = "macos")]\n'
@@ -4792,20 +4907,27 @@ def patch_windows_tray(overlay):
         f'                    "{ISSUES_URL}"\n'
         '                };\n'
         '                let _ = std::process::Command::new("open").arg(url).spawn();\n'
-        '            }\n',
-        previous=(
-        '                } else if event.id == open_i.id() {\n'
-        '                    open_func();\n'
-        '                }\n'
-        '            } else if event.id == open_i.id() {\n'
-        '                open_func();\n'
         '            }\n'
-        '            #[cfg(windows)]\n'
-        '            if event.id == lock_i.id() {\n'
-        '                crate::platform::windows::md_tray::send_action("lock");\n'
-        '            } else if event.id == update_i.id() {\n'
-        '                crate::platform::windows::md_tray::send_action("update");\n'
-        '            }\n'))
+    )
+    mac_actions = '''            #[cfg(target_os = "macos")]
+            {
+                let action = if event.id == lock_i.id() {
+                    Some("lock")
+                } else if event.id == update_i.id() {
+                    Some("update")
+                } else {
+                    None
+                };
+                if let Some(action) = action {
+                    let url = format!("{}md-tray/{action}", crate::get_uri_prefix());
+                    std::thread::spawn(move || crate::handle_url_scheme(url));
+                }
+            }
+'''
+    overlay.literal(tray, "tray lock and update actions on Windows and macOS",
+                    old_open, old_open + windows_actions + mac_actions,
+                    previous=(old_open + windows_actions,
+                              old_open + windows_actions + mac_help_actions))
     core = "src/core_main.rs"
     anchor = ("        #[cfg(target_os = \"windows\")]\n"
               "        let should_check_start_tray = crate::platform::is_self_service_running()\n")
@@ -4931,31 +5053,144 @@ def patch_windows_tray(overlay):
         ))) {
 """, previous=previous)
 
+    patch_windows_figma_tray(overlay)
+
+
+def patch_windows_figma_tray(overlay):
+    tray = "src/tray.rs"
+    winui = '#[cfg(all(windows, feature = "flutter"))]'
+    win32 = '#[cfg(all(windows, not(feature = "flutter")))]'
+    legacy = '#[cfg(not(all(windows, feature = "flutter")))]'
+    for item in ("use crate::ipc::Data;", "use std::time::Duration;"):
+        overlay.literal(tray, "Win32 tray poller " + item, "#[cfg(windows)]\n" + item,
+                        win32 + "\n" + item)
+    anchor = "    let tooltip = |count: usize| {\n"
+    overlay.literal(tray, "tray status label ownership", anchor,
+                    f"""    {winui}
+    let mut windows_menu = crate::platform::windows::md_tray::winui_menu::TrayMenu::new(
+        &tray_menu, &open_i, &lock_i, &update_i, quit_i.as_ref(),
+    );
+    {legacy}
+""" + anchor)
+    anchor = "    let (ipc_sender, ipc_receiver) = std::sync::mpsc::channel::<Data>();"
+    overlay.literal(tray, "tray poll channel", anchor,
+                    "    let (ipc_sender, ipc_receiver) = std::sync::mpsc::channel();")
+    anchor = """                .with_menu(Box::new(tray_menu.clone()))
+                .with_tooltip(tooltip(0))
+                .with_icon(icon.clone());"""
+    overlay.literal(tray, "use the WinUI tray menu when available", anchor,
+                    f"""                .with_icon(icon.clone());
+            {legacy}
+            {{
+                builder = builder.with_menu(Box::new(tray_menu.clone())).with_tooltip(tooltip(0));
+            }}
+            {winui}
+            {{
+                builder = builder.with_tooltip(windows_menu.tooltip());
+            }}""")
+    anchor = "        if let Ok(event) = menu_channel.try_recv() {\n"
+    overlay.literal(tray, "route both tray menus through the existing commands", anchor,
+                    f"""        let event = menu_channel.try_recv().ok();
+        {winui}
+        let event = event.or_else(|| {{
+            let tray = _tray_icon.lock().unwrap().clone();
+            windows_menu.take_action(tray.as_ref())
+        }});
+        if let Some(event) = event {{
+""")
+    anchor = """                    button_state,
+                    ..
+                } => {
+                    if button == tray_icon::MouseButton::Left"""
+    overlay.literal(tray, "show the tray menu at the notification area", anchor,
+                    f"""                    button_state,
+                    position: _position,
+                    ..
+                }} => {{
+                    {winui}
+                    if button == tray_icon::MouseButton::Right
+                        && button_state == tray_icon::MouseButtonState::Down
+                    {{
+                        let tray = _tray_icon.lock().unwrap().clone();
+                        if let Some(tray) = tray {{
+                            windows_menu.show(&tray, _position.x as i32, _position.y as i32);
+                        }}
+                    }}
+                    if button == tray_icon::MouseButton::Left""")
+    anchor = "        #[cfg(windows)]\n        if let Ok(data) = ipc_receiver.try_recv() {\n"
+    overlay.literal(tray, "tray display uses the authorized count", anchor,
+                    f"""        {winui}
+        if let Ok(mut count) = ipc_receiver.try_recv() {{
+            while let Ok(latest) = ipc_receiver.try_recv() {{
+                count = latest;
+            }}
+            windows_menu.set_count(count);
+            if let Some(tray) = _tray_icon.lock().unwrap().as_ref() {{
+                if let Err(err) = tray.set_tooltip(Some(windows_menu.tooltip())) {{
+                    log::trace!("Could not update the tray tooltip: {{err}}");
+                }}
+            }}
+        }}
+        {win32}
+        if let Ok(data) = ipc_receiver.try_recv() {{
+""")
+    anchor = '#[cfg(windows)]\n#[tokio::main(flavor = "current_thread")]\nasync fn start_query_session_count'
+    overlay.literal(tray, "use the authorized snapshot on Windows Flutter builds", anchor,
+                    f"""{winui}
+#[tokio::main(flavor = "current_thread")]
+async fn start_query_session_count(sender: std::sync::mpsc::Sender<Option<usize>>) {{
+    crate::platform::windows::md_tray::winui_menu::watch_authorized_sessions(sender).await;
+}}
+
+{win32}
+#[tokio::main(flavor = "current_thread")]
+async fn start_query_session_count""")
 
 def patch_macos_appearance(overlay):
     common = "flutter/lib/common.dart"
     anchor = ("  static ThemeMode getThemeModePreference() {\n"
               "    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));\n")
-    overlay.literal(common, "macOS appearance preference and kill switch", anchor,
+    overlay.literal(common, "macOS appearance preference", anchor,
                     "  static bool _macDarkSupported = true;\n"
-                    "  static bool get _macForceLight => isMacOS &&\n"
-                    "      (!_macDarkSupported || bind.mainGetLocalOption(key: 'md-dark-mode') != 'Y');\n\n"
+                    "\n"
                     "  static ThemeMode getThemeModePreference() {\n"
-                    "    if (_macForceLight) return ThemeMode.light;\n"
+                    "    if (isMacOS && !_macDarkSupported) return ThemeMode.light;\n"
                     "    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));\n",
-                    previous="  static ThemeMode getThemeModePreference() {\n"
-                    "    if (isMacOS) return ThemeMode.light; // MYDESK_UI: light only for now\n"
-                    "    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));\n")
+                    previous=(
+                        "  static ThemeMode getThemeModePreference() {\n"
+                        "    if (isMacOS) return ThemeMode.light; // MYDESK_UI: light only for now\n"
+                        "    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));\n",
+                        "  static bool _macDarkSupported = true;\n"
+                        "  static bool get _macForceLight => isMacOS &&\n"
+                        "      (!_macDarkSupported || bind.mainGetLocalOption(key: 'md-dark-mode') != 'Y');\n\n"
+                        "  static ThemeMode getThemeModePreference() {\n"
+                        "    if (_macForceLight) return ThemeMode.light;\n"
+                        "    return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));\n",
+                    ))
     anchor = ("  static Future<void> changeDarkMode(ThemeMode mode) async {\n"
               "    Get.changeThemeMode(mode);\n")
-    overlay.literal(common, "apply appearance for each Flutter engine", anchor,
-                    "  static Future<void> changeDarkMode(ThemeMode mode) async {\n"
+    overlay.literal(common, "apply the stored macOS appearance in each Flutter engine", anchor,
+                    """  static Future<void> changeDarkMode(ThemeMode mode) async {
+    if (isMacOS) {
+      final main = desktopType == DesktopType.main;
+      if (main) {
+        await bind.mainSetLocalOption(key: kCommConfKeyTheme, value: mode.name);
+        mode = themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));
+      }
+      await updateSystemWindowTheme(mode);
+      final effective = _macDarkSupported ? mode : ThemeMode.light;
+      Get.changeThemeMode(effective);
+      if (main) await bind.mainChangeTheme(dark: effective.name);
+      return;
+    }
+    Get.changeThemeMode(mode);
+""", previous="  static Future<void> changeDarkMode(ThemeMode mode) async {\n"
                     "    final effective = _macForceLight ? ThemeMode.light : mode;\n"
                     "    Get.changeThemeMode(effective);\n"
                     "    if (isMacOS) await updateSystemWindowTheme(effective);\n")
     anchor = "      // Synchronize the window theme of the system.\n      updateSystemWindowTheme();\n"
-    overlay.literal(common, "apply macOS appearance once per change", anchor,
-                    "      if (!isMacOS) updateSystemWindowTheme();\n")
+    overlay.literal(common, "retain the legacy window theme path", "      if (!isMacOS) updateSystemWindowTheme();\n",
+                    anchor)
     anchor = ("  static ThemeMode currentThemeMode() {\n"
               "    final preference = getThemeModePreference();\n")
     overlay.literal(common, "leave system appearance live on macOS", anchor,
@@ -5028,6 +5263,43 @@ def patch_macos_appearance(overlay):
                     '                        MdAppearance.apply(themeName)\n'
                     '                    }\n'
                     '                    result(MdAppearance.supportsDark)\n')
+
+
+def patch_native_display_defaults(overlay):
+    fps = "            keys::OPTION_CUSTOM_FPS => self.get_num_string(key, 30.0, 5.0, 120.0),"
+    fps_default = '            keys::OPTION_CUSTOM_FPS => self.get_num_string(key, 60.0, 5.0, 144.0),\n'
+    overlay.literal(CONFIG, "desktop default and range for the existing custom-fps option", fps,
+                    '            #[cfg(any(target_os = "macos", windows))]\n'
+                    + fps_default + '            #[cfg(not(any(target_os = "macos", windows)))]\n' + fps,
+                    previous='            #[cfg(target_os = "macos")]\n'
+                    + fps_default + '            #[cfg(not(target_os = "macos"))]\n' + fps)
+    anchor = '        let view_only = self.get_toggle_option("view-only");\n'
+    desktop_fps = '''        #[cfg(all(feature = "flutter", any(target_os = "macos", windows)))]
+        if q != "custom" && self.conn_type == ConnType::DEFAULT_CONN {
+            if let Some(fps) = self.options.get(keys::OPTION_CUSTOM_FPS)
+                .and_then(|value| value.parse::<i32>().ok())
+                .filter(|fps| (5..=144).contains(fps))
+            {
+                let fps = if crate::using_public_server() && self.direct != Some(true) {
+                    fps.min(30)
+                } else {
+                    fps
+                };
+                msg.custom_fps = fps;
+                *self.custom_fps.lock().unwrap() = Some(fps as _);
+            }
+        }
+''' + anchor
+    overlay.literal("src/client.rs", "apply desktop default FPS to preset-quality remote sessions", anchor,
+                    desktop_fps,
+                    previous=desktop_fps.replace('any(target_os = "macos", windows)', 'target_os = "macos"'))
+    fps_limit = '        if custom_fps < 5 || custom_fps > max_fps {'
+    overlay.literal("src/client/io_loop.rs", "keep 144 fps valid in the desktop decoder limit",
+                    "        if custom_fps < 5 || custom_fps > 120 {",
+                    '        let max_fps = if cfg!(any(target_os = "macos", windows)) { 144 } else { 120 };\n'
+                    + fps_limit,
+                    previous='        let max_fps = if cfg!(target_os = "macos") { 144 } else { 120 };\n'
+                    + fps_limit)
 
 
 def patch_macos_quit_for_run(overlay):
@@ -5384,28 +5656,100 @@ def patch_wake(overlay, brand):
     )
 
 
+def macos_native_alerts(source):
+    hooks = (
+        ('    private var restartPanel: NSWindow?\n',
+         '    private var restartPanel: NSWindow?\n    private var identityPanel: NSWindow?\n'),
+        ('        sheet.configure(args)\n',
+         '''        sheet.configure(args)
+        if #available(macOS 11, *), MdShellController.swiftUIPages,
+           args["style"] as? String == "lan-unverified" {
+            sheet.identityPanel = MdSwiftIdentitySheet.make(args, over: window)
+        }
+'''),
+        ('            sheet.restartPanel = nil\n',
+         '            sheet.restartPanel = nil\n            sheet.identityPanel = nil\n'),
+        ('        sheet.alert.beginSheetModal(for: target) { response in\n',
+         '''        if #available(macOS 11, *), let panel = sheet.identityPanel as? MdSwiftIdentitySheet {
+            panel.present(on: target, over: root) { response in
+                complete(response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue)
+            }
+            return
+        }
+        sheet.alert.beginSheetModal(for: target) { response in
+'''),
+        ('        guard let parent = alert.window.sheetParent else { return false }\n',
+         '''        if let panel = identityPanel, let parent = panel.sheetParent {
+            parent.endSheet(panel, returnCode: .abort)
+            return true
+        }
+        guard let parent = alert.window.sheetParent else { return false }
+'''),
+        ('        case "warning", "device-restart": alert.alertStyle = .warning',
+         '        case "warning", "device-restart", "lan-unverified": alert.alertStyle = .warning'),
+    )
+    for anchor, replacement in hooks:
+        if source.count(anchor) != 1:
+            raise PatchError(f"custom/macos/md_native.swift: LAN verification alert anchor missing or ambiguous: {anchor.strip()}")
+        source = source.replace(anchor, replacement, 1)
+    return source
+
+
+def patch_macos_identity_fonts(overlay):
+    project = f"{PROJECT}/project.pbxproj"
+    folder_id = "4D443331464F4E5453524301"
+    resource_id = "4D443331464F4E5453524302"
+    folder = f"{folder_id} /* IdentityFonts */"
+    resource = f"{resource_id} /* IdentityFonts in Resources */"
+    entries = (
+        ('/* Begin PBXBuildFile section */\n',
+         f'\t\t{resource} = {{isa = PBXBuildFile; fileRef = {folder}; }};\n'),
+        ('/* Begin PBXFileReference section */\n',
+         f'\t\t{folder} = {{isa = PBXFileReference; lastKnownFileType = folder; name = IdentityFonts; '
+         'path = "../../custom/macos/IdentityFonts"; sourceTree = SOURCE_ROOT; };\n'),
+        ('\t\t\t\t7ED2B35E2BB007420099885C /* AppIcon.icns */,\n', f'\t\t\t\t{folder},\n'),
+        ('\t\t\t\t7ED2B35F2BB007420099885C /* AppIcon.icns in Resources */,\n', f'\t\t\t\t{resource},\n'),
+    )
+    for anchor, addition in entries:
+        overlay.literal(project, "identity dialog fonts", anchor, anchor + addition)
+
+
 def patch_macos_native(overlay):
     """Native AppKit pieces (menus, later sheets/windows) behind the
     "mydesk/native" channel, registered for every Flutter engine."""
+    patch_macos_identity_fonts(overlay)
     swift = "flutter/macos/Runner/MainFlutterWindow.swift"
     overlay.literal(f"{MACOS}/Runner/Base.lproj/MainMenu.xib", "anchor the About panel to the main window",
                     'selector="orderFrontStandardAboutPanel:" target="-1"',
                     'selector="mdShowAbout:" target="QvC-M9-y7g"')
-    content = ((ROOT / "custom/macos/md_native.swift").read_text().rstrip("\n")
+    native = macos_native_alerts((ROOT / "custom/macos/md_native.swift").read_text())
+    content = (native.rstrip("\n")
                .removesuffix("// MYDESK_NATIVE_END") +
                (ROOT / "custom/macos/MdAboutPanel.swift").read_text() +
                (ROOT / "custom/macos/MdPalette.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftAuthSheet.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftRemoteSetup.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftIncoming.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftRestart.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftSettings.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftDialogs.swift").read_text() +
                (ROOT / "custom/macos/md_shell.swift").read_text() +
                (ROOT / "custom/macos/MdUpdateSheet.swift").read_text() +
                (ROOT / "custom/macos/MdBridge.swift").read_text() +
                (ROOT / "custom/macos/MdNativeCore.swift").read_text() +
                (ROOT / "custom/macos/MdSwiftDevices.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftPortForward.swift").read_text() +
                (ROOT / "custom/macos/MdSwiftPages.swift").read_text() +
                (ROOT / "custom/macos/MdSwiftShell.swift").read_text() +
                (ROOT / "custom/macos/MdSwiftFileTransfer.swift").read_text() +
                (ROOT / "custom/macos/MdFileTransferWindowController.swift").read_text() +
+               (ROOT / "custom/macos/MdSwiftTerminal.swift").read_text() +
+               (ROOT / "custom/macos/MdTerminalWindowController.swift").read_text() +
                (ROOT / "custom/macos/MdRemoteChrome.swift").read_text() +
+               (ROOT / "custom/macos/MdRemoteConnecting.swift").read_text() +
                (ROOT / "custom/macos/MdRemotePanel.swift").read_text() +
+               (ROOT / "custom/macos/MdRemotePasswordPrompt.swift").read_text() +
+               (ROOT / "custom/macos/MdRemoteAutoUnlockPrompt.swift").read_text() +
                (ROOT / "custom/macos/MdDragOverlay.swift").read_text() +
                "// MYDESK_NATIVE_END\n")
     overlay.literal(
@@ -5418,6 +5762,14 @@ def patch_macos_native(overlay):
     overlay.block(swift, "MyDesk native bridge",
                   "// MYDESK_UI: traffic lights centred in the custom title bars.\n",
                   content, "// MYDESK_NATIVE:", "// MYDESK_NATIVE_END")
+    vault = "flutter/lib/mydesk/security/vault.dart"
+    anchor = "        'vaultUnlock': true,\n"
+    overlay.literal(vault, "label the SwiftUI vault passphrase visibility control", anchor,
+                    anchor + """        if (Platform.isMacOS) ...{
+          'showSecret': tr('显示密码'),
+          'hideSecret': tr('隐藏密码'),
+        },
+""")
     # The main window's content: native sidebar + top bar beside Flutter.
     overlay.literal(swift, "MyDesk native main-window shell",
                     "        self.contentViewController = flutterViewController\n",
@@ -5503,6 +5855,7 @@ def patch_macos_native(overlay):
     overlay.literal(swift, "register host for each session engine",
                     '            self.setMethodHandler(registrar: controller.registrar(forPlugin: "RustDeskPlugin"))\n',
                     '            self?.setMethodHandler(registrar: controller.registrar(forPlugin: "RustDeskPlugin"))\n')
+    patch_macos_main_window_restore(overlay)
     common = "flutter/lib/common.dart"
     anchor = "import 'package:flutter_hbb/mydesk/widgets/md_legacy_dialog.dart'; // MYDESK_UI\n"
     overlay.literal(common, "MyDesk native dialogs import", anchor,
@@ -5541,6 +5894,42 @@ def patch_macos_native(overlay):
                     "                              .then((value) => stateGlobal.setMaximized(value));")
 
 
+def patch_macos_main_window_restore(overlay):
+    common = "flutter/lib/common.dart"
+    anchor = """Future<Offset?> _adjustRestoreMainWindowOffset(
+  double? left,
+  double? top,
+  double? width,
+  double? height,
+) async {
+"""
+    overlay.literal(common, "accept primary-screen coordinates for SwiftUI window restore",
+                    anchor, anchor.replace("double? height,\n)", """double? height, {
+  bool macPrimaryScreenOrigin = false,
+})"""))
+    anchor = "      final windowRect = Rect.fromLTWH(left, top, width, height);\n"
+    overlay.literal(common, "match restored SwiftUI windows to the screen-list origin", anchor,
+                    "      final screenTop = top +\n"
+                    "          (macPrimaryScreenOrigin ? screens.first.frame.top : 0.0);\n"
+                    "      final windowRect = Rect.fromLTWH(left, screenTop, width, height);\n")
+    anchor = "    VoidCallback? onMainWindowMaximize}) async {\n"
+    overlay.literal(common, "opt in to the SwiftUI main-window coordinate check", anchor,
+                    "    VoidCallback? onMainWindowMaximize,\n"
+                    "    bool macPrimaryScreenOrigin = false}) async {\n")
+    anchor = """  final offsetLeftTop = await _adjustRestoreMainWindowOffset(
+    lpos.offsetWidth,
+    lpos.offsetHeight,
+    size.width,
+    size.height,
+  );
+"""
+    overlay.literal(common, "use primary-screen coordinates for the SwiftUI main window",
+                    anchor, anchor.replace("    size.height,\n", """    size.height,
+    macPrimaryScreenOrigin:
+        macPrimaryScreenOrigin && isMacOS && type == WindowType.Main,
+"""))
+
+
 def patch_native_core_shell(overlay):
     home = "flutter/lib/mydesk/home_shell.dart"
     overlay.literal(home, "native core opt-in on Windows",
@@ -5561,10 +5950,6 @@ def patch_native_core_general(overlay):
     anchor = "import 'dart:convert' show jsonEncode;"
     overlay.literal(native, "decode the Rust General settings form", anchor,
                     "import 'dart:convert' show jsonDecode, jsonEncode;")
-    anchor = "import 'package:flutter/material.dart';\n"
-    overlay.literal(native, "use the existing desktop Rust bridge for General", anchor,
-                    anchor + "import 'package:flutter_hbb/common.dart' show showToast;\n"
-                    "import 'package:flutter_hbb/models/platform_model.dart' show bind;\n")
     anchor = "      case MdSettingsTab.general:\n        _general(form);\n"
     overlay.literal(native, "use Rust General state when available", anchor,
                     anchor + "        _applyNativeGeneral(form);\n")
@@ -6053,12 +6438,15 @@ pub const OPTION_MD_VIRTUAL_DISPLAY: &str = "md-virtual-display";""")
 
 def patch_native_core_vault_guards(overlay):
     vault = "flutter/lib/mydesk/security/vault.dart"
-    for method in ("create", "unlock", "changePassphrase", "reset", "join", "review"):
+    for method in ("create", "changePassphrase", "reset", "join", "review"):
         params = "BuildContext context" + (", MdVaultRequest request" if method == "review" else "")
         anchor = f"  Future<void> {method}({params}) async {{"
         active = ", bool Function()? active" if method == "join" else ""
         overlay.literal(vault, "recheck the native Settings grant before Vault mutations", anchor,
                         f"  Future<void> {method}({params}, {{Future<bool> Function()? mayCommit{active}}}) async {{")
+    anchor = "      {Future<void> Function(String)? onAlternative}) async {"
+    overlay.literal(vault, "recheck the Settings grant after the Vault unlock sheet", anchor,
+                    "      {Future<void> Function(String)? onAlternative, Future<bool> Function()? mayCommit}) async {")
     for command in ("create", "unlock", "reset", "join_start"):
         anchor = (f"    await _busy(context, () => _call('{command}'" if command != "join_start"
                   else "    final started = await _busy(context, () => _call('join_start'")
@@ -6519,19 +6907,6 @@ def patch_macos_native_favorites(overlay):
 
 
 def patch_native_core_assist_page(overlay):
-    setup = "flutter/lib/mydesk/widgets/setup_cards.dart"
-    anchor = "  final VoidCallback onAction;\n\n  const MdSetupItem({"
-    overlay.literal(setup, "tag native Assist setup rows", anchor,
-                    "  final VoidCallback onAction;\n  final String? nativeSetup;\n\n"
-                    "  const MdSetupItem({\n    this.nativeSetup,")
-    for title, kind in (("屏幕录制权限", "screenRecording"),
-                        ("辅助功能权限", "accessibility"),
-                        ("输入监控权限", "inputMonitoring"),
-                        ("安装后台服务", "installService")):
-        anchor = f"        title: tr('{title}'),\n"
-        overlay.literal(setup, f"identify the {kind} setup row", anchor,
-                        f"        nativeSetup: '{kind}',\n" + anchor)
-
     page = "flutter/lib/mydesk/pages/assist_page.dart"
     overlay.literal(page, "share the Assist setup sample with the Dart fallback",
                     "Map<String, Object?> mdAssistNative() {\n",
@@ -6541,8 +6916,8 @@ def patch_native_core_assist_page(overlay):
     overlay.literal(page, "share the Assist service sample with the Dart fallback", anchor,
                     "          service ?? _MdAssistService.want ?? !mainGetBoolOptionSync(kOptionStopService),\n")
     overlay.literal(page, "use the same setup rows for the Assist fallback",
-                    "      for (final item in MdSetupState.instance.items())\n",
-                    "      for (final item in setupItems ?? MdSetupState.instance.items())\n")
+                    "  final setup = MdSetupState.instance.items();\n",
+                    "  final setup = setupItems ?? MdSetupState.instance.items();\n")
     overlay.literal(page, "pass the rechecked Assist setup sample to the Dart handler",
                     "    VoidCallback changed) async {\n",
                     "    VoidCallback changed, {List<MdSetupItem>? setupItems,\n"
@@ -6670,17 +7045,18 @@ def patch_native_core_presentations(overlay):
         'on': true,
         'blocked': routes.blocked,
         'dim': routes.dim,
-        'full': MdLockNative.instance.state(),
+        'full': MdLockNative.instance.state(inlinePin: MdShell.swiftUIPages),
         'hideFlutter': _hideFlutter(routes),
       });
 """
-    overlay.literal(home, "report the opt-in macOS lock cover context", anchor,
-                    "      _nativeCoreNotice?.clear();\n"
-                    "      _nativeCoreIncoming?.clear();\n"
-                    + anchor.replace("MdShell.update({", "final report = <String, Object?>{")
-                    .replace("      });", "      };\n"
-                             "      _reportNativeLock(report);\n"
-                             "      MdShell.update(report);"))
+    lock_report = ("      _nativeCoreNotice?.clear();\n"
+                   "      _nativeCoreIncoming?.clear();\n"
+                   + anchor.replace("MdShell.update({", "final report = <String, Object?>{")
+                   .replace("      });", "      };\n"
+                            "      _reportNativeLock(report);\n"
+                            "      MdShell.update(report);"))
+    overlay.literal(home, "report the opt-in macOS lock cover context", anchor, lock_report,
+                    previous=lock_report.replace("state(inlinePin: MdShell.swiftUIPages)", "state()"))
     anchor = "      case 'notice':\n"
     overlay.literal(home, "dispatch validated notice actions", anchor,
                     "      case 'nativeCoreNoticeAction':\n"
@@ -6838,6 +7214,52 @@ def patch_native_core_main_effects(overlay):
 def patch_native_core_bootstrap(overlay):
     main = "flutter/lib/main.dart"
     sources = ROOT / "custom/native_core"
+    desktop = 'all(any(target_os = "macos", windows), feature = "flutter")'
+    for signature in ("remove_port_forward(&self, port: i32)",
+                      "add_port_forward(&self, port: i32, remote_host: String, remote_port: i32)"):
+        anchor = f"    pub fn {signature} {{\n"
+        overlay.literal("src/ui_session_interface.rs", "Serialize TCP rule edits from both windows",
+                        anchor, anchor + f"        #[cfg({desktop})]\n"
+                        "        let _edit = crate::native_core::port_forward::lock_session_edits();\n")
+    anchor = "        let pf = (port, remote_host, remote_port);\n"
+    overlay.literal("src/ui_session_interface.rs", "Check legacy TCP rule ports globally",
+                    anchor, f'''        #[cfg({desktop})]
+        if crate::native_core::port_forward::check_local_port(&config, port).is_err() {{
+            return;
+        }}
+''' + anchor)
+    ffi = "src/flutter_ffi.rs"
+    prefix = '"md-native-port-forward-session:"'
+    anchor = '        if key.starts_with("download-data-") {\n'
+    overlay.literal(ffi, "Edit a port-forward rule from its active session", anchor,
+                    f'''        #[cfg({desktop})]
+        if let Some(command) = key.strip_prefix({prefix}) {{
+            return crate::native_core::port_forward::session_command(command);
+        }}
+''' + anchor)
+    anchor = '    if key.starts_with("verified-download-url-") {\n'
+    overlay.literal(ffi, "Keep port-forward writes on the asynchronous bridge", anchor,
+                    f'''    #[cfg({desktop})]
+    if key.starts_with({prefix}) {{
+        return SyncReturn(String::new());
+    }}
+''' + anchor)
+    anchor = "            for d in pfs {\n                sender.send(Data::AddPortForward(d)).ok();\n            }\n"
+    overlay.literal("src/ui_session_interface.rs", "Restore saved main-window TCP rules",
+                    anchor, """            #[cfg(all(any(target_os = "macos", windows), feature = "flutter"))]
+            let native_saved_rules = crate::native_core::port_forward::restore(&handler, &sender);
+            #[cfg(not(all(any(target_os = "macos", windows), feature = "flutter")))]
+            let native_saved_rules = false;
+            if !native_saved_rules {
+                for d in pfs {
+                    sender.send(Data::AddPortForward(d)).ok();
+                }
+            }
+""")
+    anchor = "                        if port <= 0 || remote_port <= 0 {\n"
+    overlay.literal("src/ui_session_interface.rs", "Keep one listener per saved TCP rule", anchor,
+                    "                        if port <= 0 || remote_port <= 0 ||\n"
+                    "                            (native_saved_rules && queues.contains_key(&port)) {\n")
     overlay.asset("flutter/lib/session_bootstrap.dart", (sources / "session_bootstrap.dart").read_bytes())
     overlay.asset("flutter/test/native_core_bootstrap_parity_test.dart",
                   (sources / "bootstrap_parity_test.dart").read_bytes())
@@ -10500,15 +10922,34 @@ message PeerDiscovery {
       } else if (name == 'connection_ready') {
         mydeskLan.connectionReady(evt['stream_type'] ?? '');
         setConnectionType(peerId, evt['secure'] == 'true',"""
-    overlay.literal(model, "Handle LAN metadata and the explicit decision callback", anchor,
-                    previous.replace(
+    metadata = previous.replace(
                         """        if (isDesktop) { // MYDESK_UI
           showMdLanUnverified(
               parent.target!.dialogManager, mydeskLan, evt['request_id'] ?? '', peerId);
         }""",
                         """        showMdLanUnverified(
             parent.target!.dialogManager, mydeskLan, evt['request_id'] ?? '', peerId,
-            encrypted: evt['encrypted'] != 'false', fingerprint: evt['fingerprint'] ?? '');"""), previous=previous)
+            encrypted: evt['encrypted'] != 'false', fingerprint: evt['fingerprint'] ?? '');""")
+    overlay.literal(model, "Bind LAN consent to its live session and request", anchor,
+                    """      } else if (name == MyDeskLanSession.unverifiedEvent) {
+        final session = parent.target;
+        final requestId = evt['request_id'] ?? '';
+        final added = mydeskLan.requireConfirmation(requestId, (value) =>
+            bind.sessionSetCommon(sessionId: sessionId,
+                key: MyDeskLanSession.unverifiedEvent, value: value));
+        if (added) {
+          if (session == null || session.closed || session.sessionId != sessionId) {
+            unawaited(mydeskLan.decide(requestId, allow: false));
+          } else {
+            showMdLanUnverified(session.dialogManager, mydeskLan, requestId, peerId,
+                encrypted: evt['encrypted'] != 'false',
+                fingerprint: evt['fingerprint'] ?? '',
+                stillCurrent: () => !session.closed && session.sessionId == sessionId);
+          }
+        }
+      } else if (name == 'connection_ready') {
+        mydeskLan.connectionReady(evt['stream_type'] ?? '');
+        setConnectionType(peerId, evt['secure'] == 'true',""", previous=(previous, metadata))
 
     web = "flutter/lib/web/bridge.dart"
     anchor = """  Future<void> sessionSetCommon(
@@ -12081,6 +12522,26 @@ def patch_auto_unlock_flutter(overlay):
     anchor = "import 'platform_model.dart';"
     overlay.literal(model, "Import the MyDesk auto-unlock model", anchor,
                     anchor + "\nimport '../mydesk/remote/auto_unlock.dart';")
+    anchor = '''      } else {
+        final optSession = await bind.sessionGetOption(
+            sessionId: sessionId, arg: kOptionTouchMode);
+        _touchMode = optSession != '';
+      }
+'''
+    overlay.literal(model, "Set first-image readiness before macOS lock reports", anchor,
+                    '''      } else if (mdMacSessionCardsEnabled &&
+          connType == ConnType.defaultConn) {
+        // Keep peer-info initialization synchronous through the first-image reset.
+        _touchMode = bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: kOptionTouchMode);
+''' + anchor)
+    anchor = "import '../mydesk/remote/auto_unlock.dart';"
+    overlay.literal(model, "Import the Touch ID protection setting", anchor,
+                    anchor + "\nimport '../mydesk/security/touch_id.dart' show mdTouchIdProtect;")
+    anchor = ("      if (waitForFirstImage.isTrue && !isRefreshing) {\n"
+              "        bind.sessionInputOsPassword(sessionId: sessionId, value: '');")
+    overlay.literal(model, "Honor Touch ID protection in the waiting-for-image timer",
+                    anchor, anchor.replace("!isRefreshing", "!isRefreshing && !mdTouchIdProtect()"))
     anchor = "      } else if (name == 'peer_info') {"
     overlay.literal(model, "Route an unlock state event to the session notifier", anchor,
                     """      } else if (name == mdAutoUnlockEvent) {
@@ -13313,7 +13774,7 @@ fn take_fast_refresh(
             }''')
 
 
-def patch_connecting_card(overlay):
+def patch_connecting_card(overlay, *, mac_waiting=False):
     """Session window: UU-style connecting card (flutter/lib/mydesk/remote/
     connecting_card.dart) instead of the Connecting... / waiting-for-image
     dialogs."""
@@ -13324,15 +13785,20 @@ def patch_connecting_card(overlay):
               "    }\n"
               "    show((setState, close, context) {\n"
               "      cancel() {\n")
-    overlay.literal(
-        common, "MyDesk connecting card", anchor,
-        anchor.replace("    show((setState, close, context) {\n",
-                       "    if (mdShowConnectingCard(this, text, // MYDESK_UI\n"
-                       "        showCancel ? () { dismissAll(); onCancel?.call(); } : null, tag)) {\n"
-                       "      return tag;\n"
-                       "    }\n"
-                       "    show((setState, close, context) {\n"),
-    )
+    previous = anchor.replace("    show((setState, close, context) {\n",
+                              "    if (mdShowConnectingCard(this, text, // MYDESK_UI\n"
+                              "        showCancel ? () { dismissAll(); onCancel?.call(); } : null, tag)) {\n"
+                              "      return tag;\n"
+                              "    }\n"
+                              "    show((setState, close, context) {\n")
+    card = previous
+    if mac_waiting:
+        card = previous.replace("    if (mdShowConnectingCard(this, text, // MYDESK_UI\n", """    final macWaitingMessage = showCancel && onCancel != null
+        ? mdMacRemoteLoadingMessage(this, text)
+        : null;
+    if (macWaitingMessage == null && mdShowConnectingCard(this, text, // MYDESK_UI
+""")
+    overlay.literal(common, "MyDesk connecting card", anchor, card, previous=previous)
     model = "flutter/lib/models/model.dart"
     imp = "import 'package:flutter_hbb/utils/scale.dart';\n"
     card_import = imp + "import 'package:flutter_hbb/mydesk/remote/connecting_card.dart'; // MYDESK_UI\n"
@@ -13349,15 +13815,265 @@ def patch_connecting_card(overlay):
            "      (setState, close, context) => CustomAlertDialog(\n"
            "          title: null,\n"
            "          content: SelectionArea(child: msgboxContent(type, title, text)),\n")
-    overlay.literal(
-        model, "MyDesk waiting-for-image card", old,
-        "    dialogManager.show(\n"
-        "      (setState, close, context) => mdConnectingCardFor( // MYDESK_UI\n"
-        "              MdConnectingStage.screen, onClose) ??\n"
-        "          CustomAlertDialog(\n"
-        "          title: null,\n"
-        "          content: SelectionArea(child: msgboxContent(type, title, text)),\n",
-    )
+    previous = ("    dialogManager.show(\n"
+                "      (setState, close, context) => mdConnectingCardFor( // MYDESK_UI\n"
+                "              MdConnectingStage.screen, onClose) ??\n"
+                "          CustomAlertDialog(\n"
+                "          title: null,\n"
+                "          content: SelectionArea(child: msgboxContent(type, title, text)),\n")
+    card = previous
+    if mac_waiting:
+        card = previous.replace("      (setState, close, context) => mdConnectingCardFor( // MYDESK_UI\n",
+                                "      (setState, close, context) =>\n"
+                                "          mdMacRemoteWaitingForImage(dialogManager, onClose) ??\n"
+                                "          mdConnectingCardFor( // MYDESK_UI\n")
+    overlay.literal(model, "MyDesk waiting-for-image card", old, card, previous=previous)
+
+
+def patch_macos_remote_connecting(overlay):
+    module = "package:flutter_hbb/mydesk/remote/macos_remote_connecting.dart"
+    common = "flutter/lib/common.dart"
+    model = "flutter/lib/models/model.dart"
+    remote = "flutter/lib/desktop/pages/remote_page.dart"
+    for path, anchor in (
+        (common, "import 'package:flutter_hbb/mydesk/remote/connecting_card.dart'; // MYDESK_UI\n"),
+        (model, "import 'package:flutter_hbb/mydesk/remote/native_msgbox.dart' show mdConnectionErrorContent, mdMsgTitle;\n"),
+        (remote, "import 'package:desktop_multi_window/desktop_multi_window.dart';\n"),
+    ):
+        overlay.literal(path, "import the SwiftUI connection waiting view", anchor,
+                        anchor + f"import '{module}'; // MYDESK_UI\n")
+
+    anchor = """      return CustomAlertDialog(
+        content: Container(
+            constraints: const BoxConstraints(maxWidth: 240),
+"""
+    overlay.literal(common, "retain the session loading dialog fallback", anchor,
+                    anchor.replace("return CustomAlertDialog", "final loading = CustomAlertDialog"))
+    anchor = """        onCancel: showCancel ? cancel : null,
+      );
+    }, tag: tag);
+"""
+    overlay.literal(common, "show SwiftUI during connection or password submission", anchor,
+                    anchor.replace("    }, tag: tag);", """      if (macWaitingMessage == null) return loading;
+      final fallback = text == 'Connecting...'
+          ? mdConnectingCardFor(MdConnectingStage.connecting, cancel) ?? loading
+          : loading;
+      return mdMacRemoteWaitingDialog(this, macWaitingMessage, fallback);
+    }, tag: tag);"""))
+
+    anchor = "    _ffi.canvasModel.initializeEdgeScrollFallback(this);\n"
+    overlay.literal(remote, "associate SwiftUI connection progress with its remote tab", anchor,
+                    anchor + "    final macWaitingGeneration = mdAttachMacRemoteConnecting(_ffi);\n")
+    anchor = """      _ffi.dialogManager
+          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+"""
+    skip_stale = """      if (macWaitingGeneration != null &&
+          (!mounted || !mdMacRemoteInitialWaitingIsCurrent(_ffi, macWaitingGeneration))) {
+        return;
+      }
+"""
+    overlay.literal(remote, "cancel initial progress by its remote tab key", anchor,
+                    skip_stale + """      final peerId = widget.id;
+      _ffi.dialogManager.showLoading(translate('Connecting...'),
+          onCancel: isWindows || isMacOS
+              ? () => closeConnection(id: peerId)
+              : closeConnection);
+""", previous=skip_stale + anchor)
+
+    anchor = """    clearPermissions();
+    dialogManager.dismissAll();
+    dialogManager.showLoading(translate('Connecting...'),
+        onCancel: closeConnection);
+"""
+    overlay.literal(model, "cancel reconnect progress by its remote tab key", anchor,
+                    """    clearPermissions();
+    dialogManager.dismissAll();
+    final peerId = parent.target?.id;
+    dialogManager.showLoading(translate('Connecting...'), onCancel: () {
+      if ((isWindows || isMacOS) && desktopType == DesktopType.remote) {
+        if (peerId != null) closeConnection(id: peerId);
+      } else {
+        closeConnection();
+      }
+    });
+""")
+
+    anchor = """  void showConnectedWaitingForImage(OverlayDialogManager dialogManager,
+      SessionID sessionId, String type, String title, String text) {
+    onClose() {
+      closeConnection();
+    }
+"""
+    overlay.literal(model, "cancel first-frame progress by its remote tab key", anchor,
+                    """  void showConnectedWaitingForImage(OverlayDialogManager dialogManager,
+      SessionID sessionId, String type, String title, String text) {
+    final peerId = parent.target?.id;
+    onClose() {
+      if ((isWindows || isMacOS) && desktopType == DesktopType.remote) {
+        if (peerId != null) closeConnection(id: peerId);
+      } else {
+        closeConnection();
+      }
+    }
+""")
+
+
+def patch_winui_session_disconnect(overlay):
+    model = "flutter/lib/models/model.dart"
+    anchor = "    final showNoteEdit = noteAllowed && !hasRetry;\n"
+    overlay.literal(model, "WinUI explicit disconnect card", anchor, anchor + """    final disconnectFfi = parent.target;
+    if (!hasRetry && disconnectFfi != null &&
+        mdShowWindowsDisconnected(disconnectFfi, type, title, text, link,
+            onClose: () async {
+              if (showNoteEdit) {
+                await showConnEndAuditDialogCloseCanceled(
+                    ffi: disconnectFfi, type: type, title: title, text: text);
+              }
+              if (!disconnectFfi.closed) closeConnection(id: disconnectFfi.id);
+            })) {
+      _timer?.cancel();
+      _timer = null;
+      _reconnects = 1;
+      _offlineReconnectStartTime = null;
+      return;
+    }
+""")
+    anchor = "import 'package:flutter_hbb/mydesk/remote/macos_remote_connecting.dart'; // MYDESK_UI\n"
+    overlay.literal(model, "WinUI disconnect card import", anchor, anchor +
+                    "import 'package:flutter_hbb/mydesk/remote/native_msgbox.dart' show mdShowWindowsDisconnected; // MYDESK_UI\n")
+
+
+def patch_macos_remote_password(overlay):
+    model = "flutter/lib/models/model.dart"
+    anchor = "import 'package:flutter_hbb/utils/scale.dart';\n"
+    overlay.literal(model, "import the SwiftUI remote password bridge", anchor,
+                    "import 'package:flutter_hbb/common/formatter/id_formatter.dart' show formatID;\n"
+                    "import 'package:flutter_hbb/mydesk/i18n/i18n.dart' show MdI18n, MdLang;\n"
+                    "import 'package:flutter_hbb/mydesk/native/md_native.dart'\n"
+                    "    show mdNativeAlert, mdNativeAlertsAvailable, mdNativeDismissCount;\n"
+                    + anchor)
+    anchor = "      parent.target?.inputModel.setRelativeMouseMode(false);\n    }\n\n"
+    overlay.literal(model, "route remote desktop passwords to SwiftUI", anchor,
+                    anchor + """    if (isMacOS &&
+        desktopType == DesktopType.remote &&
+        mdNativeAlertsAvailable &&
+        (type == 'input-password' || type == 're-input-password')) {
+      unawaited(_showMacRemotePassword(
+        parent.target!, sessionId, peerId,
+        retry: type == 're-input-password'
+            ? (title: title as String, message: text as String)
+            : null,
+      ));
+      return;
+    }
+
+""")
+    overlay.block(model, "handle the SwiftUI remote password reply",
+                  "  /// Handle the message box event based on [evt] and [id].\n",
+                  """  // MYDESK_MAC_REMOTE_PASSWORD
+  Future<void> _showMacRemotePassword(
+    FFI session,
+    SessionID sessionId,
+    String peerId, {
+    ({String title, String message})? retry,
+  }) async {
+    final dialogs = session.dialogManager;
+    dialogs.dismissAll();
+    final generation = mdNativeDismissCount(dialogs);
+    bool current() =>
+        !session.closed && mdNativeDismissCount(dialogs) == generation;
+    void cancel() => closeConnection(id: peerId);
+
+    if (retry != null) {
+      final reply = await mdNativeAlert(
+        title: translate(retry.title),
+        message: translate(retry.message),
+        buttons: [translate('Retry'), translate('Cancel')],
+        style: 'remote-password',
+        cancel: 1,
+        owner: dialogs,
+      );
+      if (!current()) return;
+      if (reply == null) {
+        wrongPasswordDialog(sessionId, dialogs, 're-input-password',
+            retry.title, retry.message, ffi: session);
+        return;
+      }
+      if (reply.button == 1) cancel();
+      if (reply.button != 0) return;
+    }
+
+    final remember = await bind.sessionGetRemember(sessionId: sessionId) ?? false;
+    if (!current()) return;
+    final id = formatID(peerId);
+    final (title, message, showPassword, hidePassword) = switch (MdI18n.current) {
+      MdLang.zhCN => (
+          '输入对方的验证码',
+          '正在连接 ID $id。验证码在对方的“远程协助”页里。',
+          '显示验证码',
+          '隐藏验证码',
+        ),
+      MdLang.zhTW => (
+          '輸入對方的驗證碼',
+          '正在連線至 ID $id。驗證碼在對方的「遠端協助」頁面。',
+          '顯示驗證碼',
+          '隱藏驗證碼',
+        ),
+      MdLang.en => (
+          'Enter the other device’s passcode',
+          'Connecting to ID $id. Find the passcode on the other device’s Remote Assistance page.',
+          'Show passcode',
+          'Hide passcode',
+        ),
+    };
+    final reply = await mdNativeAlert(
+      title: title,
+      message: message,
+      buttons: [translate('Connect'), translate('Cancel')],
+      style: 'remote-password',
+      cancel: 1,
+      checkbox: translate('Remember password'),
+      checked: remember,
+      input: (
+        secure: true,
+        placeholder: translate('Verification code'),
+        value: '',
+      ),
+      inputVisibility: (show: showPassword, hide: hidePassword),
+      owner: dialogs,
+    );
+    if (!current()) return;
+    if (reply == null) {
+      enterPasswordDialog(sessionId, dialogs, ffi: session);
+      return;
+    }
+    if (reply.button == 1) {
+      cancel();
+      return;
+    }
+    final password = reply.text.trim();
+    if (reply.button == 0 && password.isNotEmpty) {
+      session.login('', '', sessionId, password, reply.checked);
+      dialogs.showLoading(translate('Logging in...'), onCancel: cancel);
+    }
+  }
+  // MYDESK_MAC_REMOTE_PASSWORD_END
+
+""", "  // MYDESK_MAC_REMOTE_PASSWORD\n", "  // MYDESK_MAC_REMOTE_PASSWORD_END\n")
+
+    alert = "flutter/lib/mydesk/native/md_native.dart"
+    for default in ("", " = false"):
+        anchor = (f"  bool checked{default},\n"
+                  "  ({bool secure, String placeholder, String value})? input,\n")
+        overlay.literal(alert, "pass the password visibility labels", anchor,
+                        anchor + "  ({String show, String hide})? inputVisibility,\n")
+    anchor = "        destructive, checkbox, checked, input, countdown, lanVerification);\n"
+    overlay.literal(alert, "forward the password visibility labels", anchor,
+                    "        destructive, checkbox, checked, input, inputVisibility, countdown, lanVerification);\n")
+    anchor = "        'value': input.value,\n"
+    overlay.literal(alert, "send the password visibility labels to AppKit", anchor,
+                    anchor + "        if (inputVisibility != null) 'showPassword': inputVisibility.show,\n"
+                    "        if (inputVisibility != null) 'hidePassword': inputVisibility.hide,\n")
 
 
 def patch_windows_session_dialogs(overlay):
@@ -13719,8 +14435,12 @@ def patch_mydesk_themes(overlay):
         theme = f"{indent}theme: MyTheme.lightTheme,\n"
         overlay.literal(main, f"MyDesk dark theme ({len(indent)})",
                         theme + f"{indent}darkTheme: MyTheme.darkTheme,",
-                        theme + f"{indent}darkTheme: isMacOS ? mdMacDarkTheme() : MyTheme.lightTheme, // MYDESK_UI",
-                        previous=theme + f"{indent}darkTheme: MyTheme.lightTheme, // MYDESK_UI")
+                        theme + f"{indent}darkTheme: isMacOS ? mdMacDarkTheme() : "
+                        "(isWindows ? MyTheme.darkTheme : MyTheme.lightTheme), // MYDESK_UI",
+                        previous=(
+                            theme + f"{indent}darkTheme: MyTheme.lightTheme, // MYDESK_UI",
+                            theme + f"{indent}darkTheme: isMacOS ? mdMacDarkTheme() : MyTheme.lightTheme, // MYDESK_UI",
+                        ))
 
 
 def patch_file_pane_uu(overlay):
@@ -15586,11 +16306,24 @@ def patch_windows_native(overlay, brand):
         '        if (method == "shellUpdate") {\n',
         1,
     )
+    w12_channel = w11_channel.replace(
+        '        if (method == "shellUpdate") {\n',
+        '        if (method == "appearanceUpdate") {\n'
+        '          std::string reply;\n'
+        '          bool ok = winui_host_ && call.arguments() &&\n'
+        '              winui_host_->Call("appearanceUpdate", MdWinuiHost::EncodableToJson(*call.arguments()), &reply) &&\n'
+        '              reply == "true";\n'
+        '          result->Success(flutter::EncodableValue(ok));\n'
+        '          return;\n'
+        '        }\n'
+        '        if (method == "shellUpdate") {\n',
+        1,
+    )
     overlay.literal(
         cpp, "register mydesk/native channel and lay out island beside Flutter",
         child_content,
-        w11_channel,
-        previous=(w1_channel, w2_channel, w3_channel, w4_channel, w7_channel, flutter_first_channel, w9_channel, w10_channel),
+        w12_channel,
+        previous=(w1_channel, w2_channel, w3_channel, w4_channel, w7_channel, flutter_first_channel, w9_channel, w10_channel, w11_channel),
     )
     w0_on_destroy = (
         'void FlutterWindow::OnDestroy() {\n'
@@ -15789,6 +16522,125 @@ def patch_windows_native(overlay, brand):
         ') async {\n'
         '  await initEnv(appType);\n'
         '  await mdNativeProbeSessionWindow(); // MYDESK_UI\n',
+    )
+
+    dialog = "flutter/lib/common/widgets/dialog.dart"
+    anchor = "import '../../models/platform_model.dart';\n"
+    password_import = anchor + "import '../../mydesk/remote/windows_remote_password.dart'; // MYDESK_UI\n"
+    overlay.literal(
+        dialog, "import remote password prompt and dismissal guard", anchor,
+        password_import + "import '../../mydesk/native/md_native.dart' show mdNativeDismissCount;\n",
+        previous=password_import,
+    )
+    remote_peer = """  final peerId = (isWindows || isMacOS) && desktopType == DesktopType.remote
+      ? ffi?.id
+      : null;
+"""
+    retry = """    OverlayDialogManager dialogManager, type, title, text, {FFI? ffi}) {
+  dialogManager.dismissAll();
+  dialogManager.show((setState, close, context) {
+    cancel() {
+      close();
+      closeConnection();
+    }
+
+    submit() {
+      enterPasswordDialog(sessionId, dialogManager, ffi: ffi); // MYDESK_UI
+"""
+    overlay.literal(
+        dialog, "keep cancellation and password retry on the originating remote tab",
+        retry.replace(", {FFI? ffi}", "").replace(", ffi: ffi); // MYDESK_UI", ");"),
+        retry.replace("  dialogManager.dismissAll();\n", remote_peer + "  dialogManager.dismissAll();\n")
+             .replace("      closeConnection();", "      closeConnection(id: peerId);"),
+        previous=retry,
+    )
+    anchor = "    SessionID sessionId, OverlayDialogManager dialogManager) async {\n"
+    overlay.literal(
+        dialog, "route remote password requests to WinUI when available",
+        "void enterPasswordDialog(\n" + anchor,
+        "void enterPasswordDialog(SessionID sessionId, OverlayDialogManager dialogManager,\n"
+        "    {FFI? ffi}) async {\n"
+        "  if (isWindows && ffi != null && await mdShowWindowsRemotePassword(ffi, sessionId)) return; // MYDESK_UI\n",
+    )
+    anchor = """  await _connectDialog(
+    sessionId,
+    dialogManager,
+    passwordController: TextEditingController(),
+  );
+}
+
+void enterUserLoginDialog"""
+    overlay.literal(dialog, "bind the Flutter verification code form to its remote session",
+                    anchor, anchor.replace("""    passwordController: TextEditingController(),
+""", """    passwordController: TextEditingController(),
+    remoteSession: (isWindows || isMacOS) && desktopType == DesktopType.remote
+        ? ffi
+        : null,
+"""))
+    anchor = """  bool waitForAccept = false,
+}) async {
+  final errUsername = ''.obs;
+  var rememberPassword = false;
+  if (passwordController != null) {
+    rememberPassword =
+        await bind.sessionGetRemember(sessionId: sessionId) ?? false;
+  }
+"""
+    overlay.literal(dialog, "preserve the remote tab during the remember-password lookup",
+                    anchor, """  bool waitForAccept = false,
+  FFI? remoteSession,
+}) async {
+  final peerId = remoteSession?.id;
+  final dismissCount =
+      remoteSession == null ? null : mdNativeDismissCount(dialogManager);
+  final errUsername = ''.obs;
+  var rememberPassword = false;
+  if (passwordController != null) {
+    rememberPassword =
+        await bind.sessionGetRemember(sessionId: sessionId) ?? false;
+    if (remoteSession != null &&
+        (remoteSession.closed ||
+            mdNativeDismissCount(dialogManager) != dismissCount)) {
+      passwordController.dispose();
+      return;
+    }
+  }
+""")
+    anchor = """  dialogManager.dismissAll();
+  dialogManager.show((setState, close, context) {
+    cancel() {
+      close();
+      closeConnection();
+    }
+
+    submit() {
+      if (osUsernameController != null) {
+"""
+    overlay.literal(dialog, "close the verification code form's remote tab",
+                    anchor, "  void cancelConnection() => closeConnection(id: peerId);\n" +
+                    anchor.replace("      closeConnection();", "      cancelConnection();"))
+    anchor = """        dialogManager.showLoading(translate('Logging in...'),
+            onCancel: closeConnection);
+      }
+    }
+
+    descWidget(String text) {
+"""
+    overlay.literal(dialog, "keep login progress cancellation on the same remote tab",
+                    anchor, anchor.replace("onCancel: closeConnection", "onCancel: cancelConnection"))
+    model = "flutter/lib/models/model.dart"
+    overlay.literal(
+        model, "provide the real session for remote password prompts",
+        "      wrongPasswordDialog(sessionId, dialogManager, type, title, text);\n"
+        "    } else if (type == 'input-2fa') {\n"
+        "      enter2FaDialog(sessionId, dialogManager);\n"
+        "    } else if (type == 'input-password') {\n"
+        "      enterPasswordDialog(sessionId, dialogManager);\n",
+        "      wrongPasswordDialog(sessionId, dialogManager, type, title, text, ffi: parent.target); // MYDESK_UI\n"
+        "    } else if (type == 'input-2fa') {\n"
+        "      enter2FaDialog(sessionId, dialogManager);\n"
+        "    } else if (type == 'input-password') {\n"
+        "      enterPasswordDialog(sessionId, dialogManager, ffi: parent.target); // MYDESK_UI\n",
     )
 
 
@@ -16354,7 +17206,7 @@ def main():
         patch_shared_login_and_password_dialogs(overlay, brand)
         patch_native_bot_toasts(overlay)
         patch_overlay_dialog_tracking(overlay)
-        patch_connecting_card(overlay)
+        patch_connecting_card(overlay, mac_waiting=brand.get("ui", "mydesk") == "mydesk")
         patch_servers(overlay, brand)
         patch_live_quality_switch(overlay)
         patch_mac_tray_icon(overlay)
@@ -16386,7 +17238,7 @@ def main():
         patch_vault(overlay)
         patch_tailnet_embedded(overlay)
         patch_windows_silent_update(overlay)
-        patch_windows_tray(overlay)
+        patch_windows_tray(overlay, brand)
         patch_macos_quit_for_run(overlay)
         patch_macos_window_close(overlay)
         patch_macos_cm_click_through(overlay)
@@ -16414,6 +17266,7 @@ def main():
             patch_fast_presence(overlay)
             patch_mydesk_themes(overlay)
             patch_macos_appearance(overlay)
+            patch_native_display_defaults(overlay)
             patch_file_pane_uu(overlay)
             patch_even_leading(overlay)
             patch_file_path_bar_uu(overlay)
@@ -16446,6 +17299,9 @@ def main():
             patch_macos_file_transfer_bridge(overlay)
             patch_macos_file_transfer_window(overlay)
             patch_macos_remote_chrome(overlay)
+            patch_macos_remote_connecting(overlay)
+            patch_winui_session_disconnect(overlay)
+            patch_macos_remote_password(overlay)
             patch_automatic_transports(overlay)
             patch_account_event_ab(overlay)
             patch_upstream_flutter_ui(overlay)

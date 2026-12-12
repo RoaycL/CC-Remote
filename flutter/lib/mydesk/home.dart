@@ -6,12 +6,16 @@ import 'security/lock_native.dart';
 import 'widgets/lock_view.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:math' show min;
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show gFFI, restoreWindowPosition;
+import 'package:flutter_hbb/common.dart'
+    show gFFI, isWin10, restoreWindowPosition;
+import 'package:flutter_hbb/models/platform_model.dart' show bind;
 import 'package:flutter_hbb/utils/multi_window_manager.dart' show WindowType;
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
+import 'package:window_size/window_size.dart' as window_size;
 
 import 'devices.dart';
 import 'theme.dart';
@@ -38,17 +42,31 @@ import 'home_shell.dart';
 import 'native/md_shell.dart' show MdShell;
 import 'widgets/remote_config_guard.dart';
 
-/// 主窗口固定尺寸，不可拉伸：macOS 920×680 同 UU Mac；Windows 932×686，
-/// 按 UU Windows 4.50 主窗口实测（侧栏宽度和行距两边一致，只是窗口更大）。
 final mdMainWindowSize =
     Platform.isWindows ? const Size(932, 686) : const Size(920, 680);
+const _macSwiftUIHomeSize = Size(1280, 800);
+
+Future<bool> _usesMacSwiftUIHome() async =>
+    Platform.isMacOS &&
+    !bind.isIncomingOnly() &&
+    (MdShell.available ?? await MdShell.probe()) &&
+    MdShell.swiftUIPages;
 
 Future<void> ensureMyDeskMinSize({bool keepMaximizedSize = false}) async {
   try {
-    await windowManager.setMinimumSize(mdMainWindowSize);
-    await windowManager.setMaximumSize(mdMainWindowSize);
-    if (!keepMaximizedSize && await windowManager.getSize() != mdMainWindowSize) {
-      await windowManager.setSize(mdMainWindowSize);
+    if (Platform.isWindows &&
+        !bind.isIncomingOnly() &&
+        bind.mainGetLocalOption(key: 'md-hide-flutter') != 'N' &&
+        (MdShell.available ?? await MdShell.probe())) {
+      await _sizeWindowsNativeHome(keepMaximizedSize: keepMaximizedSize);
+      return;
+    }
+    final size =
+        await _usesMacSwiftUIHome() ? _macSwiftUIHomeSize : mdMainWindowSize;
+    await windowManager.setMinimumSize(size);
+    await windowManager.setMaximumSize(size);
+    if (!keepMaximizedSize && await windowManager.getSize() != size) {
+      await windowManager.setSize(size);
     }
     await windowManager.setMaximizable(false);
   } catch (error) {
@@ -56,17 +74,96 @@ Future<void> ensureMyDeskMinSize({bool keepMaximizedSize = false}) async {
   }
 }
 
+Future<void> _sizeWindowsNativeHome({required bool keepMaximizedSize}) async {
+  final scale = windowManager.getDevicePixelRatio();
+  // The pinned window_manager hidden title bar keeps 8 physical pixels on
+  // each side and at the bottom, plus 1 at the top on Windows 11.
+  final frame = Size((1280 * scale).roundToDouble() + 16,
+      (800 * scale).roundToDouble() + (isWin10 ? 8 : 9));
+  final logical = frame / scale;
+  // The plugin truncates tracking limits to whole DIPs.
+  await windowManager.setMinimumSize(
+      Size(logical.width.floorToDouble(), logical.height.floorToDouble()));
+  await windowManager.setMaximumSize(
+      Size(logical.width.ceilToDouble(), logical.height.ceilToDouble()));
+  if (!keepMaximizedSize &&
+      await windowManager.getSize(ignoreDevicePixelRatio: true) != frame) {
+    await windowManager.setSize(frame, ignoreDevicePixelRatio: true);
+  }
+  await windowManager.setMaximizable(false);
+}
+
 Future<void> restoreMyDeskMainWindow({Duration? timeout}) async {
+  var swiftUI = false;
+  if (Platform.isMacOS) {
+    final probe = _usesMacSwiftUIHome();
+    swiftUI = await (timeout == null ? probe : probe.timeout(timeout));
+  }
   // The Windows plugin posts SC_MAXIMIZE, so the request can still be pending.
   var restoreMaximized = false;
   final restore = restoreWindowPosition(WindowType.Main,
+      macPrimaryScreenOrigin: swiftUI,
       onMainWindowMaximize: () => restoreMaximized = true);
-  await (timeout == null ? restore : restore.timeout(timeout));
-  final sizing = ensureMyDeskMinSize(keepMaximizedSize: restoreMaximized);
+  final restored = await (timeout == null ? restore : restore.timeout(timeout));
+  final sizing = swiftUI
+      ? _sizeRestoredMacHome(restored, restoreMaximized)
+      : ensureMyDeskMinSize(
+          keepMaximizedSize: Platform.isWindows && restoreMaximized);
   await (timeout == null ? sizing : sizing.timeout(timeout));
 }
 
-enum MdNav { device, allDevices, assist, favorites, account, settings }
+Future<void> _sizeRestoredMacHome(bool restored, bool maximized) async {
+  try {
+    final bounds = await windowManager.getBounds(ignoreDevicePixelRatio: true);
+    final screens = await window_size.getScreenList();
+    // window_size flips Y at the highest display. window_manager uses the primary display.
+    final origin = screens.firstOrNull?.frame.top ?? 0.0;
+    Rect? visible;
+    var largestArea = 0.0;
+    for (final screen in screens) {
+      final workArea = screen.visibleFrame.translate(0, -origin);
+      final overlap = bounds.intersect(workArea);
+      if (overlap.isEmpty) continue;
+      final area = overlap.width * overlap.height;
+      if (area > largestArea) {
+        largestArea = area;
+        visible = workArea;
+      }
+    }
+    final center = visible == null;
+    visible ??= ((await window_size.getWindowInfo()).screen?.visibleFrame ??
+            screens.firstOrNull?.visibleFrame)
+        ?.translate(0, -origin);
+    final size = visible == null
+        ? _macSwiftUIHomeSize
+        : Size(min(_macSwiftUIHomeSize.width, visible.width),
+            min(_macSwiftUIHomeSize.height, visible.height));
+    await windowManager.setMinimumSize(size);
+    await windowManager.setMaximumSize(size);
+    if (!maximized) {
+      if (size != bounds.size) {
+        await windowManager.setSize(size, ignoreDevicePixelRatio: true);
+      }
+      if (restored && visible != null) {
+        final position = center
+            ? visible.center - Offset(size.width / 2, size.height / 2)
+            : Offset(
+                bounds.left.clamp(visible.left, visible.right - size.width)
+                    .toDouble(),
+                bounds.top.clamp(visible.top, visible.bottom - size.height)
+                    .toDouble(),
+              );
+        await windowManager.setPosition(position, ignoreDevicePixelRatio: true);
+      }
+    }
+    await windowManager.setMaximizable(false);
+  } catch (error) {
+    debugPrint('Unable to restore MyDesk main window size and position: $error');
+    await ensureMyDeskMinSize(keepMaximizedSize: maximized);
+  }
+}
+
+enum MdNav { device, allDevices, assist, favorites, account, settings, portForward }
 
 class MdNavState {
   final MdNav nav;
@@ -359,6 +456,7 @@ class _MyDeskHomeState extends State<MyDeskHome> with MdHomeShell<MyDeskHome> {
         );
         break;
       case MdNav.assist:
+      case MdNav.portForward:
         body = const MdServerSetupGate(child: AssistPage());
         break;
       case MdNav.settings:

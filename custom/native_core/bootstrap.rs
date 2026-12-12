@@ -1,6 +1,6 @@
 use super::{
-    account, assist_page, device_detail, incoming, locale::Locale, lock_cover, service_notice,
-    Context, Selection, Status,
+    account, assist_page, device_detail, incoming, locale::Locale, lock_cover, port_forward,
+    service_notice, Context, Selection, Status,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -29,6 +29,9 @@ pub(super) struct Request {
     account_open: bool,
     #[serde(default)]
     devices: Option<DevicesRoute>,
+    #[serde(default)]
+    port_forward_peers: Vec<String>,
+    port_forward_command: Option<port_forward::Command>,
     detail: Option<device_detail::Context>,
     detail_action: Option<device_detail::Action>,
     #[serde(default)]
@@ -53,10 +56,32 @@ enum Page {
     AllDevices,
     Favorites,
     Device,
+    PortForward,
 }
 
 impl Request {
     pub(super) fn project(self) -> Result<Value, Status> {
+        if let Some(command) = self.port_forward_command {
+            return if !self.locked
+                && !self.incoming_only
+                && !self.account_open
+                && self
+                    .devices
+                    .is_some_and(|route| route.page == Page::PortForward)
+                && !self
+                    .incoming
+                    .as_ref()
+                    .is_some_and(incoming::Context::is_covering)
+                && self
+                    .port_forward_peers
+                    .iter()
+                    .any(|id| id == command.peer_id())
+            {
+                Ok(port_forward::execute(command))
+            } else {
+                Err(Status::Invalid)
+            };
+        }
         let tool = if self.locked
             || self.incoming_only
             || self.assist_action.is_some()
@@ -177,6 +202,13 @@ impl Request {
                             || json!({"kind": "device"}),
                             |detail| detail.project(self.locale),
                         );
+                    }
+                    Page::PortForward => {
+                        report["bar"]["title"] = json!(tr("端口映射"));
+                        page = json!({"kind": "portForward", "rules": []});
+                        if port_forward::available() {
+                            page["rules"] = port_forward::list(&self.port_forward_peers);
+                        }
                     }
                     Page::Assist => {}
                 }
@@ -438,6 +470,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn port_forward_projects_its_own_page_and_rejects_unlisted_peers() {
+        let mut input = fixtures()[0].request(true);
+        input["assist"] = Value::Null;
+        input["devices"] = json!({"page": "portForward", "assistOpen": true});
+        assert_eq!(
+            project(input.clone(), Value::Null)["page"],
+            json!({"kind": "portForward", "rules": []})
+        );
+
+        input["portForwardCommand"] = json!({
+            "op": "create", "peerId": "fixture-peer", "platform": "Windows",
+            "localPort": 8123, "remotePort": 80, "name": "test"
+        });
+        assert!(serde_json::from_value::<Request>(input.clone()).is_err());
+        input["portForwardCommand"]["scope"] = json!("fixture-scope");
+        let request = serde_json::from_value::<Request>(input).unwrap();
+        assert_eq!(request.project(), Err(Status::Invalid));
     }
 
     #[test]

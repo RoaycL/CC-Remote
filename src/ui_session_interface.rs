@@ -1310,6 +1310,15 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn reconnect(&self, force_relay: bool) {
+        self.reconnect_inner(force_relay, true);
+    }
+
+    #[cfg(feature = "flutter")]
+    pub(crate) fn reconnect_with_temporary_relay(&self) {
+        self.reconnect_inner(true, false);
+    }
+
+    fn reconnect_inner(&self, force_relay: bool, persist_relay: bool) {
         // 1. If current session is connecting, do not reconnect.
         // 2. If the connection is established, send `Data::Close`.
         // 3. If the connection is disconnected, do nothing.
@@ -1327,14 +1336,8 @@ impl<T: InvokeUiSession> Session<T> {
         let cloned = self.clone();
 
         // override only if true
-        if true == force_relay {
-            let mut lc = self.lc.write().unwrap();
-            lc.force_relay = true;
-            // An explicit retry-via-relay is a decision about this peer, not transport
-            // necessity: Relay-only ICE for this round like any force-always-relay session,
-            // and it is the one kind of relay that belongs in the peer's saved config.
-            lc.policy_relay = true;
-            lc.peer_relay = true;
+        if force_relay {
+            force_relay_for_reconnect(&mut self.lc.write().unwrap(), persist_relay);
         }
         self.lc.write().unwrap().peer_info = None;
         self.reconnect_count.fetch_add(1, Ordering::SeqCst);
@@ -2117,4 +2120,60 @@ async fn start_one_port_forward<T: InvokeUiSession>(
 async fn send_note(url: String, id: String, sid: u64, note: String) {
     let body = serde_json::json!({ "id": id, "session_id": sid, "note": note });
     allow_err!(crate::post_request(url, body.to_string(), "").await);
+}
+
+fn force_relay_for_reconnect(lc: &mut LoginConfigHandler, persist_relay: bool) {
+    lc.force_relay = true;
+    lc.policy_relay = true;
+    // Peer info saves this flag, so only a persistent request may set it.
+    if persist_relay {
+        lc.peer_relay = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temporary_relay_preserves_saved_peer_policy_for_the_next_session() {
+        for saved_relay in ["", "Y"] {
+            let id = format!("temporary-relay-test-{}", Uuid::new_v4());
+            if !saved_relay.is_empty() {
+                let mut config = PeerConfig::default();
+                config
+                    .options
+                    .insert("force-always-relay".to_owned(), saved_relay.to_owned());
+                config.store(&id);
+            }
+            let open_session = || {
+                let mut lc = LoginConfigHandler::default();
+                lc.initialize(
+                    id.clone(),
+                    ConnType::DEFAULT_CONN,
+                    None,
+                    false,
+                    None,
+                    None,
+                    None,
+                    "",
+                );
+                lc
+            };
+            let mut active = open_session();
+            let initial_policy = active.policy_relay;
+            force_relay_for_reconnect(&mut active, false);
+            active.handle_peer_info(&PeerInfo {
+                hostname: "relay test host".to_owned(),
+                ..Default::default()
+            });
+            let next = open_session();
+            PeerConfig::remove(&id);
+
+            assert!(active.force_relay && active.policy_relay);
+            assert_eq!(next.info.hostname, "relay test host");
+            assert_eq!(next.get_option("force-always-relay"), saved_relay);
+            assert_eq!(next.policy_relay, initial_policy);
+        }
+    }
 }

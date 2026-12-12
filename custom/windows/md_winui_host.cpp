@@ -653,6 +653,8 @@ struct SessionWindowState {
   std::unique_ptr<flutter::MethodChannel<>> channel;
   std::unique_ptr<flutter::MethodChannel<>> chrome_channel;
   std::unique_ptr<flutter::MethodChannel<>> file_transfer_channel;
+  std::unique_ptr<flutter::MethodChannel<>> terminal_channel;
+  bool terminal_attached = false;
   std::shared_ptr<FileTransferAttachment> file_transfer;
   int64_t next_request_id = 1;
   std::unordered_map<int64_t, std::unique_ptr<flutter::MethodResult<>>>
@@ -847,7 +849,8 @@ bool IsCompatibleWinui(const WinuiRuntime& rt) {
 
 bool EnsureRuntimeLoaded(const wchar_t* app_name,
                          md_winui_event_cb event_cb,
-                         std::optional<ULONGLONG> attach_started = std::nullopt) {
+                         std::optional<ULONGLONG> attach_started = std::nullopt,
+                         const char* required_export = nullptr) {
   auto& rt = Runtime();
   if (rt.shutting_down) {
     return false;
@@ -941,6 +944,14 @@ bool EnsureRuntimeLoaded(const wchar_t* app_name,
     return false;
   }
 
+  if (required_export && !GetProcAddress(rt.module, required_export)) {
+    HostLog("WinUI drag overlay export unavailable; using the legacy overlay");
+    FreeLibrary(rt.module);
+    rt.module = nullptr;
+    rt.load_attempted = false;
+    return false;
+  }
+
   rt.init_fn = reinterpret_cast<md_winui_init_fn>(
       GetProcAddress(rt.module, "md_winui_init"));
   rt.attach_fn = reinterpret_cast<md_winui_attach_fn>(
@@ -1016,6 +1027,9 @@ int ComputeSessionChromeBarHeightPx(const SessionWindowState& session,
   if (!session.remote_chrome_attached || !session.owner_hwnd) {
     return 0;
   }
+  if (session.chrome_fullscreen && session.remote_chrome_panels_enabled) {
+    return 0;
+  }
   UINT dpi = QueryWindowDpi(session.owner_hwnd);
   int bar_h = MulDiv(
       static_cast<int>(std::lround(session.chrome_logical_height)),
@@ -1065,6 +1079,62 @@ std::shared_ptr<SessionWindowState> FindSession(HWND owner_hwnd) {
 
 bool HasSessionRemoteChrome(const SessionWindowState& session) {
   return !session.destroyed && session.remote_chrome_attached;
+}
+
+void RunGallerySessionActions(std::shared_ptr<const flutter::EncodableList> targets,
+                              std::string action, size_t next = 0) {
+  auto& runtime = Runtime();
+  while (next < targets->size()) {
+    if (runtime.shutting_down || !runtime.main_hwnd) return;
+    const auto* target = std::get_if<flutter::EncodableMap>(&(*targets)[next++]);
+    if (!target) continue;
+    const auto hwnd = target->find(flutter::EncodableValue("ownerHwnd"));
+    const auto sid = target->find(flutter::EncodableValue("sessionID"));
+    if (hwnd == target->end() || sid == target->end()) continue;
+    const auto* handle64 = std::get_if<int64_t>(&hwnd->second);
+    const auto* handle32 = std::get_if<int32_t>(&hwnd->second);
+    const auto owner = reinterpret_cast<HWND>(
+        static_cast<uintptr_t>(handle64 ? *handle64 : handle32 ? *handle32 : 0));
+    const auto* id = std::get_if<std::string>(&sid->second);
+    const auto session = FindSession(owner);
+    if (!id || id->empty() || !session || !HasSessionRemoteChrome(*session) ||
+        !session->chrome_channel || !IsWindow(owner) || !IsWindowEnabled(owner)) continue;
+    if (IsIconic(owner)) ShowWindow(owner, SW_RESTORE);
+    else if (!IsWindowVisible(owner)) ShowWindow(owner, SW_SHOW);
+    if (!SetForegroundWindow(owner) && GetForegroundWindow() != owner) continue;
+
+    flutter::EncodableMap args{
+        {flutter::EncodableValue("sessionID"), flutter::EncodableValue(*id)},
+        {flutter::EncodableValue("action"), flutter::EncodableValue(action)},
+    };
+    auto advance = [targets, action, next] { RunGallerySessionActions(targets, action, next); };
+    session->chrome_channel->InvokeMethod(
+        "action", std::make_unique<flutter::EncodableValue>(std::move(args)),
+        std::make_unique<flutter::MethodResultFunctions<>>(
+            [advance](const flutter::EncodableValue*) { advance(); },
+            [advance](const std::string&, const std::string&, const flutter::EncodableValue*) {
+              advance();
+            },
+            advance));
+    return;
+  }
+}
+
+bool HandleGallerySessionEvent(const flutter::EncodableValue& value) {
+  const auto* map = std::get_if<flutter::EncodableMap>(&value);
+  if (!map) return false;
+  const auto type = map->find(flutter::EncodableValue("type"));
+  const auto* name = type != map->end() ? std::get_if<std::string>(&type->second) : nullptr;
+  if (!name || *name != "gallerySession") return false;
+  const auto id = map->find(flutter::EncodableValue("id"));
+  const auto rows = map->find(flutter::EncodableValue("value"));
+  if (id == map->end() || rows == map->end()) return true;
+  const auto* action = std::get_if<std::string>(&id->second);
+  const auto* targets = std::get_if<flutter::EncodableList>(&rows->second);
+  if (action && targets && (*action == "select" || *action == "close")) {
+    RunGallerySessionActions(std::make_shared<const flutter::EncodableList>(*targets), *action);
+  }
+  return true;
 }
 
 bool HasSessionFileTransfer(const SessionWindowState& session) {
@@ -1994,6 +2064,24 @@ void DrainSessionEvents(const std::shared_ptr<SessionWindowState>& session) {
         }
       }
       res->Success();
+    } else if (ev.name == "terminalAction") {
+      if (!session->terminal_channel || !session->terminal_attached) continue;
+      auto args = *map;
+      args.erase(flutter::EncodableValue("ownerHwnd"));
+      session->terminal_channel->InvokeMethod(
+          "action", std::make_unique<flutter::EncodableValue>(std::move(args)),
+          std::make_unique<flutter::MethodResultFunctions<>>(
+              [weak = std::weak_ptr<SessionWindowState>(session)](
+                  const flutter::EncodableValue* response) {
+                const bool* accepted = response ? std::get_if<bool>(response) : nullptr;
+                auto current = weak.lock();
+                if (accepted && *accepted && current && !current->destroyed &&
+                    current->terminal_attached && IsWindow(current->view_hwnd) &&
+                    GetForegroundWindow() == current->owner_hwnd &&
+                    IsWindowEnabled(current->owner_hwnd)) {
+                  SetFocus(current->view_hwnd);
+                }
+              }, nullptr, nullptr));
     } else if (ev.name == "fileTransferReadDir") {
       if (!session->file_transfer_channel || !session->file_transfer_attached) {
         continue;
@@ -2146,6 +2234,7 @@ void MarkSessionWindowDestroyed(SessionWindowState* session,
   }
   bool was_destroyed = session->destroyed;
   session->destroyed = true;
+  session->terminal_attached = false;
   if (session->remote_chrome_attached) {
     UnsubclassSessionRemoteChrome(session);
   }
@@ -2246,6 +2335,10 @@ void OnSessionRegistrarDestroyed(FlutterDesktopPluginRegistrarRef registrar) {
   }
   session->registrar = nullptr;
   MarkSessionWindowDestroyed(session.get(), /*reply_pending=*/false);
+  if (session->terminal_channel) {
+    session->terminal_channel->SetMethodCallHandler(nullptr);
+    session->terminal_channel.reset();
+  }
   if (session->file_transfer_channel) {
     session->file_transfer_channel->SetMethodCallHandler(nullptr);
     session->file_transfer_channel.reset();
@@ -2258,6 +2351,45 @@ void OnSessionRegistrarDestroyed(FlutterDesktopPluginRegistrarRef registrar) {
     session->channel->SetMethodCallHandler(nullptr);
     session->channel.reset();
   }
+}
+
+void HandleTerminalMethodCall(
+    const std::shared_ptr<SessionWindowState>& session,
+    const flutter::MethodCall<>& call,
+    std::unique_ptr<flutter::MethodResult<>> result) {
+  const auto& method = call.method_name();
+  if (method != "attach" && method != "update" && method != "detach") {
+    result->NotImplemented();
+    return;
+  }
+  if (!session || session->destroyed || session->file_transfer_attached ||
+      session->remote_chrome_attached) {
+    result->Success(flutter::EncodableValue(false));
+    return;
+  }
+
+  std::string payload = MakeOwnerHwndJson(session->owner_hwnd);
+  if (method == "detach") {
+    if (session->terminal_attached) RuntimeCall("terminalDetach", payload);
+    session->terminal_attached = false;
+    result->Success();
+    return;
+  }
+  const auto* args = call.arguments();
+  if (!args || !std::holds_alternative<flutter::EncodableMap>(*args) ||
+      (method == "update" && !session->terminal_attached)) {
+    result->Success(flutter::EncodableValue(false));
+    return;
+  }
+  payload.pop_back();
+  payload += ",\"viewHwnd\":" + std::to_string(HwndToInt64(session->view_hwnd));
+  payload += ",\"snapshot\":" + MdWinuiHost::EncodableToJson(*args) + "}";
+  std::string reply;
+  const bool attaching = method == "attach";
+  const bool ok = RuntimeCall(attaching ? "terminalAttach" : "terminalUpdate",
+                              payload, &reply) && IsOkReply(reply);
+  if (attaching && ok) session->terminal_attached = true;
+  result->Success(flutter::EncodableValue(ok));
 }
 
 void HandleFileTransferMethodCall(
@@ -2494,11 +2626,13 @@ void HandleRemoteChromeMethodCall(
       if (const auto* m = std::get_if<flutter::EncodableMap>(call.arguments())) {
         args_map = *m;
       }
+      bool relayout = false;
       auto fs_it = args_map.find(flutter::EncodableValue("fullscreen"));
       if (fs_it != args_map.end()) {
         if (const auto* b = std::get_if<bool>(&fs_it->second)) {
           if (session->chrome_fullscreen != *b) {
             session->chrome_fullscreen = *b;
+            relayout = session->remote_chrome_panels_enabled;
             if (*b) {
               session->chrome_max_nc_pressed = false;
               session->chrome_tracking_nc_leave = false;
@@ -2511,6 +2645,7 @@ void HandleRemoteChromeMethodCall(
       std::string json =
           MdWinuiHost::EncodableToJson(flutter::EncodableValue(std::move(args_map)));
       RuntimeCall("remoteChromeSnapshot", json);
+      if (relayout) LayoutSessionRemoteChrome(session.get());
     }
     result->Success();
     return;
@@ -2580,6 +2715,9 @@ void HandleRemoteChromeMethodCall(
                             MakeOwnerHwndJson(owner_hwnd), &reply) &&
                 IsOkReply(reply) && !session->destroyed;
       session->remote_chrome_panels_enabled = enabled;
+      if (enabled && session->chrome_fullscreen) {
+        LayoutSessionRemoteChrome(session.get());
+      }
     }
     result->Success(flutter::EncodableValue(enabled));
     return;
@@ -3011,6 +3149,10 @@ void ShutdownProcessRuntime() {
           session->registrar, &SessionTopLevelWindowProc);
       session->delegate_registered = false;
     }
+    if (session->terminal_channel) {
+      session->terminal_channel->SetMethodCallHandler(nullptr);
+      session->terminal_channel.reset();
+    }
     if (session->file_transfer_channel) {
       session->file_transfer_channel->SetMethodCallHandler(nullptr);
       session->file_transfer_channel.reset();
@@ -3284,6 +3426,16 @@ bool MdWinuiHost::AttachSessionWindow(flutter::FlutterViewController* controller
                                      std::move(result));
       });
 
+  session->terminal_channel = std::make_unique<flutter::MethodChannel<>>(
+      session->messenger, "mydesk/terminal",
+      &flutter::StandardMethodCodec::GetInstance());
+  session->terminal_channel->SetMethodCallHandler(
+      [weak = std::weak_ptr<SessionWindowState>(session)](
+          const flutter::MethodCall<>& call,
+          std::unique_ptr<flutter::MethodResult<>> result) {
+        HandleTerminalMethodCall(weak.lock(), call, std::move(result));
+      });
+
   SessionWindowState* raw_session = session.get();
   {
     std::lock_guard<std::mutex> lock(rt.dispatch_mutex);
@@ -3306,6 +3458,23 @@ bool MdWinuiHost::PreTranslateGlobalMessage(MSG* msg) {
     return false;
   }
   return rt.pretranslate_fn(msg) != 0;
+}
+
+// static
+md_drag_overlay::RenderView MdWinuiHost::LoadDragOverlayView() {
+  wchar_t path[MAX_PATH];
+  const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+  if (length == 0 || length >= MAX_PATH) return nullptr;
+  std::wstring app_name(path, length);
+  app_name.erase(0, app_name.find_last_of(L"\\/") + 1);
+  const auto extension = app_name.find_last_of(L'.');
+  if (extension != std::wstring::npos) app_name.resize(extension);
+  if (!EnsureRuntimeLoaded(app_name.c_str(), &MdWinuiHost::OnRuntimeEvent,
+                           std::nullopt, md_drag_overlay::kViewExport)) {
+    return nullptr;
+  }
+  return reinterpret_cast<md_drag_overlay::RenderView>(
+      GetProcAddress(Runtime().module, md_drag_overlay::kViewExport));
 }
 
 // static
@@ -3608,11 +3777,10 @@ void MdWinuiHost::DrainEvents() {
         take_focus_handler_();
       }
     } else if (ev.name == "shellEvent") {
-      if (shell_event_handler_) {
-        flutter::EncodableValue value;
-        if (JsonToEncodable(ev.payload, &value)) {
-          shell_event_handler_(std::move(value));
-        }
+      flutter::EncodableValue value;
+      if (JsonToEncodable(ev.payload, &value) && !HandleGallerySessionEvent(value) &&
+          shell_event_handler_) {
+        shell_event_handler_(std::move(value));
       }
     } else if (ev.name == "settingsEvent") {
       if (settings_event_handler_) {
@@ -3672,6 +3840,7 @@ void MdWinuiHost::OnRuntimeEvent(const char* event_name,
   std::string_view ev(event_name);
   bool is_window_scoped = (ev == "alertResult" || ev == "menuResult" ||
                            ev == "sessionSheetEvent" ||
+                           ev == "terminalAction" ||
                            ev == "remoteChromeAction" ||
                            ev == "remoteChromeMenuResult" ||
                            ev == "remoteChromePanelResult" ||
@@ -3685,6 +3854,7 @@ void MdWinuiHost::OnRuntimeEvent(const char* event_name,
 
   std::unique_lock<std::mutex> lock(rt.dispatch_mutex);
   const bool session_only = ev == "sessionSheetEvent" ||
+                            ev == "terminalAction" ||
                             ev == "remoteChromePanelResult";
   if (session_only && (!target_owner || target_owner == rt.main_hwnd)) return;
   if (is_window_scoped && target_owner && target_owner != rt.main_hwnd) {

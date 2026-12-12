@@ -6,7 +6,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
-import 'package:flutter_hbb/common.dart' show showToast;
+import 'package:flutter_hbb/common.dart' show isMacOS, showToast;
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../account.dart' show openMdAccountCenter;
@@ -106,6 +106,15 @@ Future<bool> _nativeRegister() async {
     return {
       'title': tr('注册 {0} 账号', [mdAppName]),
       'width': 380,
+      if (isMacOS)
+        'accountAuth': {
+          'kind': 'register',
+          'switchPrompt': tr('已有账号？'),
+          'emailHint': tr('用于找回密码'),
+          'captchaHint': tr('输入右侧字符'),
+          'showPassword': tr('显示密码'),
+          'hidePassword': tr('隐藏密码'),
+        },
       'groups': [
         {
           'rows': [

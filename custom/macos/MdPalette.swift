@@ -12,23 +12,14 @@ enum MdAppearance {
             return
         }
         do {
-            let bridge = MdBridge.shared
-            let mode: String
-            // Dark is opt-in for now (md-dark-mode=Y): UU ships no dark palette,
-            // so ours is unverified against it. Anything else stays light.
-            if let preference = preference {
-                mode = preference
-            } else {
-                mode = try bridge.localOption("md-dark-mode") == "Y" ? bridge.localOption("theme") : "light"
-            }
-            switch mode {
+            switch try preference ?? MdBridge.shared.localOption("theme") {
             case "light": NSApp.appearance = NSAppearance(named: .aqua)
             case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
             default: NSApp.appearance = nil
             }
         } catch {
             NSLog("MyDesk appearance: %@", String(describing: error))
-            NSApp.appearance = NSAppearance(named: .aqua)
+            NSApp.appearance = nil
         }
     }
 }

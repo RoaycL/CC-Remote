@@ -292,6 +292,28 @@ class RustDeskMultiWindowManager {
     );
   }
 
+  static const deviceMenuViewOnly = 'md_device_menu_view_only';
+
+  /// Null means every queried window confirmed that it has no matching tab.
+  Future<bool?> enableDeviceMenuViewOnly(
+      String peerId, bool Function() current) async {
+    var allChecked = true;
+    for (final windowId in List.of(_remoteDesktopWindows)) {
+      if (!current()) return false;
+      try {
+        final result = await DesktopMultiWindow.invokeMethod(
+            windowId, deviceMenuViewOnly, peerId);
+        if (result is bool) return result;
+        if (result != null) allChecked = false;
+      } on PlatformException catch (error) {
+        debugPrint(
+            'Could not query a remote tab for view-only mode: ${error.code}');
+        allChecked = false;
+      }
+    }
+    return allChecked ? null : false;
+  }
+
   Future<MultiWindowCallResult> newFileTransfer(
     String remoteId, {
     String? password,

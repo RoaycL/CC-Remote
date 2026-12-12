@@ -7,18 +7,35 @@ import 'dart:convert' show jsonEncode;
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart' show MyTheme, gFFI, showToast, translate;
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/platform_model.dart' show bind;
 
+import '../account.dart' show mdLogOut;
+import '../account/md_login_sheet.dart';
+import '../account/profile.dart' show MdProfile, mdPickAvatarFile;
+import '../account/profile_ui.dart' show kMdNicknameMax, mdProfileErrorText;
+import '../account_devices.dart';
 import '../brand.dart';
+import '../devices.dart';
+import '../devices/device_actions.dart' show mdPeerOnline;
+import '../devices/device_groups.dart' show isThisDevice;
 import '../i18n/i18n.dart';
 import '../native/md_native.dart';
 import '../native/md_shell.dart';
 import '../remote/auto_unlock.dart'
-    show mdAutoUnlockEnabled, mdSetAutoUnlockEnabled;
+    show mdAutoUnlockEnabled, mdAutoUnlockOption, mdSetAutoUnlockEnabled;
+import '../remote/quality_presets.dart';
 import '../lan/tailnet.dart';
+import '../pages/account_page.dart'
+    show MdAccountNative, mdAccountNative, mdAccountNativeEvent;
 import '../security/vault.dart';
 import '../server_config.dart';
+import '../update.dart';
+import '../updater/update_model.dart';
 import '../wake/wake_model.dart';
 import '../wallpaper/wallpaper_service.dart';
+import '../widgets/md_dialog.dart' show showMdConfirm, showMdTextInput;
 import '../widgets/relay_guide.dart';
 import '../widgets/wake_setup_sheet.dart';
 import 'settings_model.dart';
@@ -31,6 +48,7 @@ import 'settings_page.dart'
         mdWakeAgentStatus;
 
 typedef _Handler = FutureOr<void> Function(Object? value);
+typedef _SettingsData = Map<String, Object?>;
 
 /// Collects one tab's rows and the handler behind every id.
 class _Form {
@@ -150,21 +168,46 @@ class MdNativeSettings {
   static BuildContext? _context;
   static MdSettingsTab _tab = MdSettingsTab.general;
   static bool _open = false;
+  static bool get _macLayout => Platform.isMacOS && MdShell.swiftUIPages;
+  static bool get _windowsSettingsEnabled =>
+      Platform.isWindows &&
+      available &&
+      !bind.isDisableSettings() &&
+      !bind.isIncomingOnly();
+  static bool get _accountAvailable =>
+      (_macLayout || _windowsSettingsEnabled) && !bind.isDisableAccount();
+  static int _page = 0;
+  static String _version = '';
+  static bool _windowsAvatarBusy = false;
+  static ({String username, String token})? _accountScope;
+  static final _accountSubscriptions = <StreamSubscription<String>>[];
+  static Iterable<MdSettingsTab> get _tabs => [
+        if (_accountAvailable) MdSettingsTab.account,
+        for (final t in MdSettingsTab.values)
+          if (t != MdSettingsTab.account) t,
+      ];
   static String? _sent;
   static Map<String, _Handler> _handlers = const {};
-  static final _sources = <Listenable>[
+  static List<Listenable> get _sources => [
     MdSettings.instance,
     MdServerSettings.instance,
     MdWakeAgent.instance,
     MdWallpapers.instance,
     MdVault.instance,
     MdTailnet.instance,
+    if (_macLayout || Platform.isWindows) ...[
+      MdUpdateModel.instance,
+      MdAccountNative.instance,
+      MdDevices.instance,
+    ],
   ];
 
   /// Shows the window on [tab]; [context] is the main window's, used for
   /// the dialogs that actions open.
   /// Returns false when the window could not be shown (fall back).
   static Future<bool> open(BuildContext context, MdSettingsTab tab) async {
+    if (!available || !context.mounted || !_tabs.contains(tab)) return false;
+    if (!_open || _tab != tab || !identical(_context, context)) _page++;
     _context = context;
     _tab = tab;
     MdShell.onSettingsEvent = _onEvent;
@@ -177,6 +220,15 @@ class MdNativeSettings {
       for (final source in _sources) {
         source.addListener(_changed);
       }
+      if (_macLayout || Platform.isWindows) {
+        unawaited(_readVersion());
+        final user = gFFI.userModel;
+        for (final field in [user.userName, user.displayName, user.avatar]) {
+          _accountSubscriptions.add(field.listen((_) {
+            if (_tab == MdSettingsTab.account) _changed();
+          }));
+        }
+      }
     }
     _sent = null;
     final shown = await _send('settingsShow');
@@ -188,14 +240,40 @@ class MdNativeSettings {
 
   static Future<bool?> _send(String method) async {
     if (!_open) return null;
+    if (_tab == MdSettingsTab.account && !_accountAvailable) {
+      _tab = MdSettingsTab.general;
+      _page++;
+    }
+    _enterAccount();
     final form = _build();
+    if (_macLayout) {
+      switch (_tab) {
+        case MdSettingsTab.general:
+          _macGeneral(form);
+        case MdSettingsTab.security:
+          _macSecurity(form);
+        case MdSettingsTab.keyboard:
+          _macKeyboard(form);
+        case MdSettingsTab.network:
+          _macNetwork(form);
+        case MdSettingsTab.account:
+          break;
+      }
+      _blockMacLockedActions(form);
+    } else if (_windowsSettingsEnabled && _tab == MdSettingsTab.general) {
+      _windowsGeneral(form);
+    }
+    if (_tab == MdSettingsTab.network && (_macLayout || Platform.isWindows)) {
+      _networkDetails(form);
+    }
     _handlers = form.handlers;
     final state = {
       'title': tr('设置'),
+      if (_macLayout) 'back': _macLabel('返回', '返回', 'Back'),
       'tab': _tab.name,
       'tabs': [
-        for (final t in MdSettingsTab.values)
-          {'id': t.name, 'label': _tabLabel(t), 'symbol': _tabSymbol(t)},
+        for (final t in _tabs)
+          {'id': t.name, 'label': t.label, 'symbol': _tabSymbol(t)},
       ],
       if (_lockText() != null) 'lock': _lockText(),
       'groups': form.groups,
@@ -212,46 +290,82 @@ class MdNativeSettings {
     for (final source in _sources) {
       source.removeListener(_changed);
     }
+    _page++;
+    _context = null;
+    _handlers = const {};
+    MdShell.onSettingsEvent = null;
+    _accountScope = null;
+    for (final subscription in _accountSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    _accountSubscriptions.clear();
     MdSettings.instance.lock();
   }
 
+  static bool _pageIsCurrent(int page) =>
+      _open && page == _page && (!Platform.isWindows || available);
+
   static Future<void> _onEvent(String? id, Object? value) async {
+    if (!_open) return;
     switch (id) {
       case '_closed':
         _close();
         return;
       case '_tab':
-        _tab = MdSettingsTab.values
+        final next = _tabs
             .firstWhere((t) => t.name == value, orElse: () => _tab);
+        if (next != _tab) _page++;
+        _tab = next;
         _send('settingsUpdate');
         return;
     }
     final run = _handlers[id];
     final context = _context;
+    final page = _page;
     if (run == null || context == null || !context.mounted) return;
     // Same rule as mdRemoteConfigGuard around the Flutter sheet.
     if (await mdRemoteBlocked()) return;
-    await run(value);
+    if (!_pageIsCurrent(page) || !context.mounted || !_handlers.containsKey(id)) {
+      return;
+    }
+    try {
+      await run(value);
+    } catch (_) {
+      if (!_macLayout &&
+          !(Platform.isWindows &&
+              const ['appearance', 'defaultQuality', 'defaultFps'].contains(id))) {
+        rethrow;
+      }
+      if (_pageIsCurrent(page)) showToast(tr('设置保存失败，请重试。'));
+    }
+    if (!_pageIsCurrent(page)) {
+      if (id == '_unlock' || id == 'pin') MdSettings.instance.lock();
+      return;
+    }
     _send('settingsUpdate');
   }
 
-  /// Actions that open a Flutter dialog bring the main window forward first.
+  /// Bring the main window forward for dialogs that use its Flutter context.
   static Future<void> _dialog(
-      Future<void> Function(BuildContext context) run) async {
+      Future<void> Function(BuildContext context) run,
+      {bool keepSettingsFocus = false}) async {
     final context = _context;
     if (context == null || !context.mounted) return;
-    await mdNativeCall('mainWindowFront');
-    if (context.mounted) await run(context);
+    final page = _page;
+    if (!keepSettingsFocus || !Platform.isMacOS) {
+      await mdNativeCall('mainWindowFront');
+    }
+    if (context.mounted && _pageIsCurrent(page)) {
+      await run(context);
+    }
   }
-
-  static String _tabLabel(MdSettingsTab t) =>
-      [tr('常规'), tr('安全'), tr('键盘'), tr('网络')][t.index];
 
   static String _tabSymbol(MdSettingsTab t) => const [
         'gearshape',
         'lock',
         'keyboard',
         'network',
+        'person.crop.circle',
       ][t.index];
 
   static Map<String, Object?>? _lockText() {
@@ -283,8 +397,771 @@ class MdNativeSettings {
         _keyboard(form);
       case MdSettingsTab.network:
         _network(form);
+      case MdSettingsTab.account:
+        _account(form);
     }
     return form;
+  }
+
+  static String _macLabel(String simplified, String traditional, String en) =>
+      switch (MdI18n.current) {
+        MdLang.zhCN => simplified,
+        MdLang.zhTW => traditional,
+        MdLang.en => en,
+      };
+
+  static List<_SettingsData> _groupRows(_SettingsData group) =>
+      (group['rows'] as List).cast<_SettingsData>();
+
+  static String _controlId(Object? value) {
+    if (value is! String) return '';
+    if (value.startsWith('nativeGeneral:')) {
+      return value.substring('nativeGeneral:'.length);
+    }
+    if (value.startsWith('nativeSecurity:') ||
+        value.startsWith('nativeKeyboard:') ||
+        value.startsWith('nativeNetwork:')) {
+      return value.substring(value.indexOf(':', value.indexOf(':') + 1) + 1);
+    }
+    return value;
+  }
+
+  static String _rowId(_SettingsData row) {
+    final buttons = row['buttons'] as List?;
+    return _controlId(row['id'] ??
+        (buttons == null || buttons.isEmpty ? null : buttons.first['id']));
+  }
+
+  static _SettingsData _placeMacGroup(
+    _SettingsData group,
+    String id,
+    int column, {
+    String? header,
+  }) =>
+      {
+        ...group,
+        'layoutId': id,
+        'column': column,
+        if (header != null) 'header': header,
+      };
+
+  static Future<void> _readVersion() async {
+    if (_version.isNotEmpty) return;
+    try {
+      _version = await bind.mainGetVersion();
+      if (_open) _changed();
+    } catch (_) {
+      debugPrint('Settings version unavailable');
+    }
+  }
+
+  static void _macGeneral(_Form form) {
+    final settings = MdSettings.instance;
+    form.group(rows: () {
+      form.select('appearance', tr('外观'), settings.theme, [
+        (MdThemeMode.system, _macLabel('跟随系统', '跟隨系統', 'Follow System')),
+        (MdThemeMode.light, tr('浅色')),
+        (MdThemeMode.dark, _macLabel('深色', '深色', 'Dark')),
+      ], (mode) async {
+        await settings.setTheme(mode);
+        if (settings.theme != mode) {
+          throw StateError('Could not save the appearance preference');
+        }
+      });
+      if (settings.isLocked(kCommConfKeyTheme)) {
+        _disableMacControl(form, form._rows!.last);
+      }
+    });
+    final rows = form.groups.expand(_groupRows).toList();
+    final wakeGroup = form.groups.firstWhere(
+        (group) => _groupRows(group).any((row) => _rowId(row) == 'wakeAgent'));
+    if (mdWakeAgentStatus() case final String status) {
+      _groupRows(wakeGroup).first['desc'] = status;
+      wakeGroup.remove('footer');
+    }
+    final controlled = rows.where((row) =>
+        const ['dragOverlay', 'wallpaper'].contains(_rowId(row)));
+    final startup = rows.where((row) => !const [
+          'dragOverlay',
+          'wallpaper',
+          'idlePause',
+          'wakeAgent',
+          'wakeSetup',
+        ].contains(_rowId(row)));
+    for (final row in startup) {
+      switch (_rowId(row)) {
+        case 'service':
+          row['desc'] = _macLabel(
+              '锁屏或未登录时也能接受远程协助',
+              '鎖定螢幕或未登入時也能接受遠端協助',
+              'Accept remote assistance while locked or signed out');
+        case 'awakeOut':
+          if (row.remove('desc') case final String help) row['help'] = help;
+      }
+    }
+    final idle = rows.firstWhere((row) => _rowId(row) == 'idlePause');
+    idle['segmentWidth'] = 300;
+    idle['help'] = idle['desc'];
+    idle['desc'] = _macLabel('长时间没有操作时暂停画面，省流量',
+        '長時間沒有操作時暫停畫面，節省流量', 'Pause the display when idle to save data');
+    final choices = settings.idlePauseChoices;
+    if (choices.length == (idle['options'] as List).length) {
+      idle['options'] = [
+        for (final minutes in choices)
+          minutes == 0
+              ? tr('从不')
+              : _macLabel('$minutes 分钟', '$minutes 分鐘', '$minutes min'),
+      ];
+    }
+    form.groups
+      ..clear()
+      ..add(_placeMacGroup({'rows': startup.toList()}, 'startup', 0,
+          header: _macLabel('启动与后台', '啟動與背景', 'Startup and background')))
+      ..add(_placeMacGroup({'rows': controlled.toList()}, 'controlled', 0,
+          header: _macLabel('被控时', '被控時', 'While being controlled')));
+    form.group(
+      header: _macLabel('远控画面', '遠端畫面', 'Remote display'),
+      rows: () {
+        _videoDefaults(form);
+        form._rows!.add(idle);
+      },
+    );
+    form.groups[2] = _placeMacGroup(form.groups[2], 'display', 1);
+    form.groups.add(_placeMacGroup(wakeGroup, 'wake', 1));
+    _appendUpdateGroup(form);
+  }
+
+  static void _windowsGeneral(_Form form) {
+    final settings = MdSettings.instance;
+    for (final group in form.groups) {
+      for (final row in _groupRows(group)) {
+        switch (_rowId(row)) {
+          case 'service':
+            row['title'] = tr('开机自启动');
+            row['desc'] = _macLabel(
+                '锁屏或未登录时也能接受远程协助',
+                '鎖定螢幕或未登入時也能接受遠端協助',
+                'Accept remote assistance while locked or signed out');
+          case 'awakeIn':
+            row['title'] = _macLabel('被控时保持这台电脑唤醒',
+                '被控時保持這台電腦喚醒', 'Stay awake while being controlled');
+            row['desc'] = _macLabel('有人远程协助本机时，屏幕不熄灭、不睡眠',
+                '有人遠端協助本機時，螢幕不熄滅、不睡眠',
+                'Keep the screen and computer awake during remote assistance');
+          case 'awakeOut':
+            row['help'] = row.remove('desc');
+          case 'closeWindow':
+            row['options'] = [
+              _macLabel('隐藏到菜单栏', '隱藏到選單列', 'Hide to tray'),
+              tr('退出主程序'),
+            ];
+          case 'dragOverlay':
+            row['title'] = _macLabel('拖拽文件时显示发送浮窗',
+                '拖曳檔案時顯示傳送浮窗', 'Show the drop target when dragging files');
+            row['desc'] = _macLabel('可在被控时向主控端发送文件', '可在被控時向主控端傳送檔案',
+                'Send files to the controller while being assisted');
+          case 'wallpaper':
+            row['title'] = _macLabel('隐藏桌面壁纸', '隱藏桌布', 'Hide desktop wallpaper');
+            row['desc'] = _macLabel('暂时换成纯色背景，画面更流畅，结束后恢复',
+                '暫時換成純色背景，畫面更流暢，結束後恢復',
+                'Use a solid background while being controlled');
+          case 'idlePause':
+            row['segmentWidth'] = 300;
+            row['segmentHeight'] = 32;
+            row['help'] = row['desc'];
+            row['desc'] = _macLabel('长时间没有操作时暂停画面，省流量',
+                '長時間沒有操作時暫停畫面，節省流量', 'Pause the display when idle to save data');
+            row['options'] = [
+              for (final n in settings.idlePauseChoices)
+                n == 0 ? tr('从不') : _macLabel('$n 分钟', '$n 分鐘', '$n min'),
+            ];
+          case 'wakeAgent':
+            if (group.remove('footer') case final String status) {
+              row['desc'] = status;
+            }
+          case 'wakeSetup':
+            row['desc'] = _macLabel('检查这台电脑能否被远程开机，并一键修复',
+                '檢查這台電腦能否被遠端開機，並一鍵修復',
+                'Check whether this computer can be woken remotely');
+        }
+      }
+    }
+    form.group(rows: () => _videoDefaults(form));
+    form.groups.insert(0, form.groups.removeLast());
+    form.group(rows: () {
+      final mode = MdThemeMode.values.byName(MyTheme.getThemeModePreference().name);
+      form.select('appearance', tr('外观'), mode, [
+        (MdThemeMode.system, _macLabel('跟随系统', '跟隨系統', 'Follow System')),
+        (MdThemeMode.light, tr('浅色')),
+        (MdThemeMode.dark, _macLabel('深色', '深色', 'Dark')),
+      ], (mode) async {
+        if (!_windowsSettingsEnabled) return;
+        await settings.setTheme(mode);
+        if (settings.theme != mode) {
+          await MyTheme.changeDarkMode(ThemeMode.values.byName(settings.theme.name));
+          throw StateError('Could not save the appearance preference');
+        }
+        if (await MdShell.syncAppearance() != true) {
+          debugPrint('WinUI did not apply the saved appearance');
+        }
+      });
+      if (settings.isLocked(kCommConfKeyTheme)) {
+        final row = form._rows!.last;
+        row['enabled'] = false;
+        form.handlers.remove('appearance');
+      }
+    });
+    _appendUpdateGroup(form);
+  }
+
+  static void _videoDefaults(_Form form) {
+    final settings = MdSettings.instance;
+    final quality = bind.mainGetUserDefaultOption(key: kOptionImageQuality);
+    final ratio = bind.mainGetUserDefaultOption(key: MdSettings.qualityRatioKey);
+    final current = MdQualityPreset.selection(quality, int.tryParse(ratio));
+    final choices = [
+      for (final preset in MdQualityPreset.values)
+        (preset.option, preset.label, preset.subtitle),
+    ];
+    final qualityFixed = settings.isLocked(kOptionImageQuality);
+    final ratioFixed = settings.isLocked(MdSettings.qualityRatioKey);
+    form.select(
+      'defaultQuality',
+      _macLabel('默认画质', '預設畫質', 'Default quality'),
+      current,
+      [for (final (choice, label, _) in choices) (choice, label)],
+      (choice) async {
+        if (Platform.isWindows && !_windowsSettingsEnabled) return;
+        await settings.setDefaultQuality(choice.$1, choice.$2);
+      },
+      desc: choices.any((entry) => entry.$1 == current)
+          ? _macLabel('码率跟着画质走', '位元率跟著畫質走', 'Bitrate follows quality')
+          : quality == kRemoteImageQualityBest
+              ? translate('Good image quality')
+              : '${tr('自定义')} ($ratio%)',
+    );
+    form._rows!.last.addAll({
+      'segmentWidth': 300,
+      'segmentHeight': 44,
+      'subtitles': [for (final (_, _, subtitle) in choices) subtitle],
+      'disabledOptions': [
+        for (final (index, (choice, _, _)) in choices.indexed)
+          if ((qualityFixed && choice.$1 != quality) ||
+              (ratioFixed && choice.$2 != null && '${choice.$2}' != ratio))
+            index,
+      ],
+      'help': _macLabel(
+          '码率为参考值，实际取决于分辨率、编码器和连接。',
+          '位元率為參考值，實際取決於解析度、編碼器和連線。',
+          'Bitrates are estimates. Actual bitrate depends on resolution, codec and connection.'),
+    });
+
+    const fpsChoices = [30, 60, 90, 144];
+    final savedFps =
+        bind.mainGetUserDefaultOption(key: MdSettings.frameRateKey);
+    final fps = int.tryParse(savedFps) ?? 0;
+    form.select(
+      'defaultFps',
+      _macLabel('默认帧率', '預設幀率', 'Default frame rate'),
+      fps,
+      [for (final choice in fpsChoices) (choice, '$choice')],
+      (fps) async {
+        if (Platform.isWindows && !_windowsSettingsEnabled) return;
+        await settings.setDefaultFrameRate(fps);
+      },
+      desc: !fpsChoices.contains(fps) && savedFps.isNotEmpty
+          ? _macLabel('已保存 $savedFps 帧', '已儲存 $savedFps 幀', 'Saved: $savedFps fps')
+          : null,
+    );
+    form._rows!.last.addAll({
+      'segmentWidth': 220,
+      'segmentHeight': 34,
+      'help': _macLabel(
+          '新会话优先使用此帧率，对端、解码性能和连接可能限制实际帧率。',
+          '新工作階段優先使用此幀率，對端、解碼效能和連線可能限制實際幀率。',
+          'New sessions prefer this frame rate. The peer, decoder and connection can limit it.'),
+    });
+    if (settings.isLocked(MdSettings.frameRateKey)) {
+      _disableMacControl(form, form._rows!.last);
+    }
+  }
+
+  static void _appendUpdateGroup(_Form form) {
+    final update = MdUpdateModel.instance;
+    final version =
+        update.currentVersion.isNotEmpty ? update.currentVersion : _version;
+    form.groups.add(_placeMacGroup({
+      'rows': [
+        if (version.isNotEmpty)
+          {
+            't': 'info',
+            'title': _macLabel('当前版本', '目前版本', 'Current version'),
+            'value': version,
+            if (update.phase == MdUpdatePhase.upToDate)
+              'badge': tr('已是最新版本'),
+          },
+        {
+          't': 'button',
+          'title': tr('检查更新'),
+          'buttons': [
+            form.button('checkUpdate', _macLabel('立即检查', '立即檢查', 'Check now'),
+                (_) => _dialog((context) async {
+                      if (!Platform.isWindows || _windowsSettingsEnabled) {
+                        await showMdCheckUpdate(context);
+                      }
+                    })),
+          ],
+        },
+      ],
+    }, 'updates', 1,
+        header: _macLabel('关于与更新', '關於與更新', 'About and updates')));
+  }
+
+  static void _macSecurity(_Form form) {
+    final slots = <String, _SettingsData>{};
+    for (final group in form.groups) {
+      final rows = _groupRows(group);
+      if (rows.isEmpty) continue;
+      final first = _rowId(rows.first);
+      switch (first) {
+        case 'sameAccount':
+          slots['sameAccount'] = _placeMacGroup(group, 'sameAccount', 0,
+              header: _macLabel('同账号设备', '同帳號裝置', 'Devices on this account'));
+        case 'approve':
+          for (final row in rows) {
+            if (_rowId(row) == 'tempLength') row['segmentWidth'] = 180;
+          }
+          slots['verification'] = _placeMacGroup(group, 'verification', 0,
+              header: _macLabel('连接本设备', '連線本裝置', 'Connecting to this device'));
+        case 'keyboard':
+          slots['permissions'] =
+              _placeMacGroup({...group, 'grid': true}, 'permissions', 1);
+        case _ when first.startsWith('vault'):
+          slots['vault'] = _placeMacGroup(group, 'vault', 0);
+        default:
+          final protection = slots['protection'];
+          slots['protection'] = _placeMacGroup({
+            'rows': [
+              if (protection != null) ..._groupRows(protection),
+              ...rows,
+            ],
+            if (group['locked'] == true || protection?['locked'] == true)
+              'locked': true,
+          }, 'protection', 1,
+              header: _macLabel('其他保护', '其他防護', 'Other protections'));
+      }
+    }
+    form.groups
+      ..clear()
+      ..addAll([
+        for (final id in [
+          'vault', 'sameAccount', 'verification', 'permissions', 'protection'
+        ])
+          if (slots[id] case final group?) group,
+      ]);
+    const options = {
+      'keyboard': kOptionEnableKeyboard,
+      'clipboard': kOptionEnableClipboard,
+      'files': kOptionEnableFileTransfer,
+      'audio': kOptionEnableAudio,
+      'camera': kOptionEnableCamera,
+      'terminal': kOptionEnableTerminal,
+      'tunnel': kOptionEnableTunnel,
+      'restart': kOptionEnableRemoteRestart,
+      'record': kOptionEnableRecordSession,
+      'privacy': kOptionEnablePrivacyMode,
+      'sameAccount': MdSettings.sameAccountKey,
+      'autoUnlock': mdAutoUnlockOption,
+      'remotePower': MdSettings.remotePowerKey,
+      'approve': kOptionApproveMode,
+      'verify': kOptionVerificationMethod,
+      'tempLength': MdSettings.temporaryPasswordLengthKey,
+      'virtualDisplay': MdSettings.virtualDisplayKey,
+      'whitelist': kOptionWhitelist,
+      'pin': MdSettings.unlockPinKey,
+    };
+    final writable = !bind.isDisableSettings() &&
+        !bind.isOutgoingOnly() &&
+        bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) != 'Y';
+    for (final row in form.groups.expand(_groupRows)) {
+      for (final control in (row['buttons'] as List?)?.cast<_SettingsData>() ??
+          [row]) {
+        final id = control['id'];
+        final key = options[id];
+        if (id is String && _controlId(id) == id &&
+            (!writable || (key != null && MdSettings.instance.isLocked(key)))) {
+          _disableMacControl(form, control);
+        }
+      }
+    }
+  }
+
+  static void _macKeyboard(_Form form) {
+    for (var i = 0; i < form.groups.length; i++) {
+      final group = form.groups[i];
+      final rows = _groupRows(group);
+      if (rows.isEmpty) continue;
+      final first = rows.first;
+      switch (_rowId(first)) {
+        case 'shortcuts':
+          final footer = group['footer'];
+          if (first['value'] == true && footer is String) {
+            first['desc'] = footer;
+            group.remove('footer');
+          }
+          form.groups[i] = _placeMacGroup(group, 'shortcuts', 0);
+        case 'keyboardMode':
+          first['segmentWidth'] = 270;
+          group['footer'] = first.remove('desc');
+          form.groups[i] = _placeMacGroup(group, 'keyboardMode', 1);
+        default:
+          if (group['action'] case final _SettingsData action) {
+            action['label'] = tr('添加');
+          }
+          form.groups[i] = _placeMacGroup(group, 'localShortcuts', 1);
+      }
+    }
+  }
+
+  static void _macNetwork(_Form form) {
+    const fieldOptions = {
+      'relay': 'relay-server',
+      'relayKey': 'md-relay-key',
+      'idServer': 'custom-rendezvous-server',
+      'key': 'key',
+      'api': 'api-server',
+    };
+    final s = MdSettings.instance;
+    final writable = !bind.isDisableSettings() &&
+        bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y';
+    final serversWritable = writable &&
+        bind.mainGetBuildinOption(key: kOptionHideServerSetting) != 'Y';
+    final directWritable = writable &&
+        !bind.isOutgoingOnly() &&
+        bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) != 'Y';
+    for (var i = 0; i < form.groups.length; i++) {
+      final group = form.groups[i];
+      final rows = _groupRows(group);
+      if (rows.isEmpty) continue;
+      if (s.networkLocked) group['locked'] = true;
+      if (group['action'] case final _SettingsData action) {
+        if (!writable) _disableMacControl(form, action);
+        if (_controlId(action['id']) == 'relayGuide') {
+          action['allowWhileLocked'] = true;
+        }
+      }
+      for (final row in rows) {
+        for (final control in (row['buttons'] as List?)?.cast<_SettingsData>() ??
+            [row]) {
+          final enabled = writable && switch (_controlId(control['id'])) {
+            'test' || 'sync' || 'save' => serversWritable,
+            'proxy' || 'clearProxy' => !s.isLocked(MdSettings.proxyKey),
+            'ipDirect' => directWritable && !s.isLocked(MdSettings.ipDirectKey),
+            'directAccess' => directWritable && !s.isLocked(kOptionDirectServer),
+            'tailnetOn' => !bind.mainIsOptionFixed(key: MdTailnet.optionEnabled),
+            _ => true,
+          };
+          if (!enabled) _disableMacControl(form, control);
+        }
+      }
+      switch (_rowId(rows.first)) {
+        case 'relay':
+        case 'idServer':
+          final id = _rowId(rows.first);
+          for (final row in rows) {
+            if (row['t'] != 'field') {
+              row['actionsFooter'] = true;
+              continue;
+            }
+            final option = fieldOptions[_rowId(row)];
+            if (!serversWritable || MdServerSettings.instance.local == null ||
+                (option != null && bind.mainIsOptionFixed(key: option))) {
+              row['enabled'] = false;
+            }
+            // Readbacks can replace the config object while the user is typing.
+            row['rev'] = Object.hash(row['value'], row['enabled']).toString();
+          }
+          form.groups[i] = _placeMacGroup(group, id, 0);
+        case 'tailnetOn':
+          form.groups[i] = _placeMacGroup(group, 'tailnet', 1);
+        default:
+          form.groups[i] = _placeMacGroup({
+            ...group,
+            'rows': [
+              ...rows.where((row) => _rowId(row) != 'copyFingerprint'),
+              ...rows.where((row) => _rowId(row) == 'copyFingerprint'),
+            ],
+          }, 'connections', 1, header: tr('连接方式'));
+      }
+    }
+  }
+
+  static void _networkDetails(_Form form) {
+    final tailnet = MdTailnet.instance;
+    final info = MdSettings.instance.ipDirectInfo;
+    for (final group in form.groups) {
+      final rows = _groupRows(group);
+      if (rows.isEmpty) continue;
+      if (_rowId(rows.first) == 'tailnetOn' &&
+          _rowId(rows.last) == 'tailnetLogout' &&
+          tailnet.enabled && tailnet.state == 'running' &&
+          tailnet.ips.isNotEmpty) {
+        rows.last['desc'] = tailnet.tailnet;
+        group['rows'] = [
+          rows.first,
+          {
+            't': 'info',
+            'title': _macLabel('本机 IP', '本機 IP', 'Local IP'),
+            'value': tailnet.ips.first,
+            'badge': tr('{0} 台设备在线', [tailnet.peersOnline]),
+          },
+          ...rows.skip(1),
+        ];
+      }
+      if (info != null) {
+        for (final row in rows) {
+          if (_rowId(row) != 'copyFingerprint') continue;
+          row['value'] = info.fingerprint;
+          row['desc'] = mdIpDirectInfoText(info).split('\n').last;
+        }
+      }
+    }
+  }
+
+  static void _disableMacControl(_Form form, _SettingsData control) {
+    control['enabled'] = false;
+    form.handlers.remove(control['id']);
+  }
+
+  static void _blockMacLockedActions(_Form form) {
+    for (final group in form.groups) {
+      if (group['locked'] != true) continue;
+      final action = group['action'] as Map?;
+      if (action?['allowWhileLocked'] != true) {
+        form.handlers.remove(action?['id']);
+      }
+      for (final row in _groupRows(group)) {
+        if (row['allowWhileLocked'] == true) continue;
+        form.handlers.remove(row['id']);
+        for (final button in (row['buttons'] as List?) ?? const []) {
+          form.handlers.remove(button['id']);
+        }
+      }
+    }
+  }
+
+  static ({String username, String token})? _liveAccount() {
+    if (!_accountAvailable) return null;
+    final username = gFFI.userModel.userName.value;
+    final token = bind.mainGetLocalOption(key: 'access_token');
+    return username.isEmpty || token.isEmpty
+        ? null
+        : (username: username, token: token);
+  }
+
+  static void _enterAccount() {
+    final scope = _tab == MdSettingsTab.account ? _liveAccount() : null;
+    if (scope == _accountScope) return;
+    _accountScope = scope;
+    _page++;
+    if (scope != null) MdAccountNative.instance.enter(scope.username);
+  }
+
+  static void _account(_Form form) {
+    final scope = _accountScope;
+    final page = _page;
+    final context = _context;
+    bool active() =>
+        context?.mounted == true &&
+        _pageIsCurrent(page) &&
+        _accountAvailable &&
+        scope == _liveAccount();
+    Future<bool> blocked() async =>
+        !active() || await mdRemoteBlocked() || !active();
+    // WinUI echoes the action ID, so queued clicks must identify the rendered account.
+    String actionId(String id) => Platform.isWindows ? '$id:$page' : id;
+
+    if (scope == null) {
+      form.group(rows: () {
+        form.buttons(tr('请先登录账号。'), [
+          form.button(
+            actionId('accountLogin'),
+            tr('登录'),
+            (_) => _dialog((_) async {
+              if (active()) await mdLogin();
+            }),
+            primary: true,
+          ),
+        ]);
+      });
+      return;
+    }
+
+    _Handler accountAction(String id, [Object? value]) => (_) async {
+          Future<void> run(BuildContext context) async {
+            if (Platform.isWindows &&
+                const ['avatar', 'nickname', 'signOut'].contains(id)) {
+              await _runWindowsAccountEdit(context, id, value, scope.username,
+                  active, blocked);
+              return;
+            }
+            await mdAccountNativeEvent(context, id, value, blocked);
+          }
+          if (id == 'retry') {
+            if (context != null && context.mounted) await run(context);
+          } else {
+            await _dialog(run);
+          }
+        };
+
+    final account = mdAccountNative(scope.username, const []);
+    final busy = account['busy'] == true || _windowsAvatarBusy;
+    final security = (account['sections'] as List).first as _SettingsData;
+    final password = _groupRows(security).first;
+    final peers = [
+      for (final peer in MdDevices.instance.accountPeers)
+        {
+          't': 'device',
+          'title': mdDisplayName(peer),
+          'symbol': mdPlatformSymbol(peer),
+          if (isThisDevice(peer)) 'tag': tr('本机'),
+          'desc': [
+            mdAccountDeviceSpecs[peer.id]?.osVersion ?? peer.platform,
+            mdAccountDeviceSpecs[peer.id]?.version ?? '',
+          ].where((text) => text.isNotEmpty).join(' · '),
+          'online': mdPeerOnline(peer),
+        },
+    ];
+    int rank(_SettingsData row) =>
+        row.containsKey('tag') ? 0 : (row['online'] == true ? 1 : 2);
+    peers.sort((a, b) => rank(a).compareTo(rank(b)));
+    form.groups.addAll([
+      _placeMacGroup({
+        'rows': [
+          {
+            't': 'profile',
+            if (account['avatar'] != null) 'avatar': gFFI.userModel.avatar.value,
+            'initial': account['initial'],
+            'title': account['name'],
+            'desc': account['handle'],
+            'busy': busy,
+            'nickname': form.button(
+                actionId('accountNickname'),
+                account['nameTip'] as String,
+                accountAction('nickname')),
+            if (account['retry'] case final String retry)
+              'retry': form.button(
+                  actionId('accountRetry'), retry, accountAction('retry')),
+            'buttons': [
+              form.button(
+                  actionId('accountAvatar'), account['avatarTip'] as String,
+                  busy ? null : accountAction('avatar', 0)),
+              if (account['avatarMenu'] != null)
+                form.button(actionId('accountRemoveAvatar'), tr('移除头像'),
+                    busy ? null : accountAction('avatar', 1)),
+            ],
+            'signOut': form.button(
+                actionId('accountSignOut'), account['signOut'] as String,
+                accountAction('signOut')),
+          },
+        ],
+      }, 'profile', 0),
+      _placeMacGroup({
+        'header': security['title'],
+        'rows': [
+          {
+            't': 'button',
+            'title': password['label'],
+            'desc': tr('请在网页账号中心修改密码。'),
+            'buttons': [
+              {
+                ...form.button(actionId('accountPassword'), password['value'] as String,
+                    accountAction('row', password['id'])),
+                'link': true,
+              },
+            ],
+          },
+        ],
+      }, 'accountSecurity', 0),
+      _placeMacGroup({
+        'header': tr('我的设备'),
+        'rows': [
+          if (peers.isEmpty)
+            {'title': tr('暂无账号设备'), 'muted': true},
+          for (final row in peers)
+            {...row, 'status': tr(row['online'] == true ? '在线' : '离线')},
+        ],
+      }, 'accountDevices', 1),
+    ]);
+  }
+
+  static Future<void> _runWindowsAccountEdit(
+    BuildContext context,
+    String id,
+    Object? value,
+    String username,
+    bool Function() active,
+    Future<bool> Function() blocked,
+  ) async {
+    if (!active()) return;
+    try {
+      switch (id) {
+        case 'signOut':
+          final confirm = await showMdConfirm(context,
+              title: translate('logout_tip'),
+              message: '',
+              confirmLabel: tr('退出登录'));
+          if (confirm && !await blocked()) await mdLogOut();
+        case 'nickname':
+          final current = gFFI.userModel.displayName.value.trim();
+          final initial = current == username ? '' : current;
+          final name = await showMdTextInput(context,
+              title: tr('修改昵称'),
+              initial: initial,
+              hint: username,
+              helper: tr('留空则显示用户名'));
+          if (name == null || name == initial || await blocked()) return;
+          if (name.characters.length > kMdNicknameMax) {
+            showToast(tr('昵称最多 {0} 个字', [kMdNicknameMax]));
+            return;
+          }
+          await MdProfile.setNickname(name);
+          if (active()) {
+            showToast(name.isEmpty ? tr('已恢复为用户名') : tr('昵称已更新'));
+          }
+        case 'avatar':
+          if (_windowsAvatarBusy) return;
+          final remove = value == 1;
+          if (remove &&
+              !await showMdConfirm(context,
+                  title: tr('移除头像'), message: tr('移除后将显示昵称的首字。'))) {
+            return;
+          }
+          if (!active()) return;
+          final bytes = remove ? null : await mdPickAvatarFile();
+          if ((!remove && bytes == null) ||
+              await blocked() ||
+              _windowsAvatarBusy) {
+            return;
+          }
+          _windowsAvatarBusy = true;
+          _changed();
+          try {
+            if (!active()) return;
+            if (remove) {
+              await MdProfile.removeAvatar();
+            } else if (bytes != null) {
+              await MdProfile.setAvatar(bytes);
+            }
+            if (active()) showToast(tr(remove ? '已移除头像' : '头像已更新'));
+          } finally {
+            _windowsAvatarBusy = false;
+            _changed();
+          }
+      }
+    } catch (error) {
+      if (active()) showToast(mdProfileErrorText(error));
+    }
   }
 
   static void _general(_Form f) {
@@ -393,7 +1270,10 @@ class MdNativeSettings {
                   tr('保险箱'),
                   [
                     f.button('vaultJoin', tr('从其他设备取得'), run(v.join)),
-                    f.button('vaultUnlock', tr('输入口令解锁'), run(v.unlock),
+                    f.button('vaultUnlock', tr('输入口令解锁'),
+                        v.busy
+                            ? null
+                            : (_) => _dialog(v.unlock, keepSettingsFocus: true),
                         primary: true),
                   ],
                   desc: tr('本机尚未解锁。'));

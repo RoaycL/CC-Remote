@@ -7,6 +7,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/pages/port_forward_page.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/mydesk/tools/port_forward_view.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:get/get.dart';
 
@@ -19,9 +20,11 @@ class PortForwardTabPage extends StatefulWidget {
   State<PortForwardTabPage> createState() => _PortForwardTabPageState(params);
 }
 
-class _PortForwardTabPageState extends State<PortForwardTabPage> {
+class _PortForwardTabPageState extends State<PortForwardTabPage>
+    with MultiWindowListener {
   late final DesktopTabController tabController;
   late final bool isRDP;
+  final _ruleRefresh = ValueNotifier(0);
 
   static const IconData selectedIcon = Icons.forward_sharp;
   static const IconData unselectedIcon = Icons.forward_outlined;
@@ -33,6 +36,7 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
     tabController.onSelected = (id) {
       WindowController.fromWindowId(windowId())
           .setTitle(getWindowNameWithId(id));
+      _refreshRules();
     };
     tabController.onRemoved = (_, id) => onRemoveId(id);
     tabController.add(TabInfo(
@@ -56,10 +60,11 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
   @override
   void initState() {
     super.initState();
+    DesktopMultiWindow.addListener(this);
 
     rustDeskWinManager.setMethodHandler((call, fromWindowId) async {
       debugPrint(
-          "[Port Forward] call ${call.method} with args ${call.arguments} from window $fromWindowId");
+          "[Port Forward] call ${call.method} from window $fromWindowId");
       // for simplify, just replace connectionId
       if (call.method == kWindowEventNewPortForward) {
         final args = jsonDecode(call.arguments);
@@ -68,6 +73,7 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
         windowOnTop(windowId());
         if (tabController.state.value.tabs.indexWhere((e) => e.key == id) >=
             0) {
+          _refreshRules();
           debugPrint("port forward $id exists");
           return;
         }
@@ -98,12 +104,28 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
     });
   }
 
+  void _refreshRules() {
+    if (mounted) _ruleRefresh.value++;
+  }
+
+  @override
+  void onWindowFocus() => _refreshRules();
+
+  @override
+  void dispose() {
+    DesktopMultiWindow.removeListener(this);
+    _ruleRefresh.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final child = Scaffold(
       backgroundColor: Theme.of(context).colorScheme.background,
       body: DesktopTab(
         controller: tabController,
+        pageViewBuilder: (child) =>
+            MdPortForwardRefresh(notifier: _ruleRefresh, child: child),
         onWindowCloseButton: () async {
           tabController.clear();
           return true;

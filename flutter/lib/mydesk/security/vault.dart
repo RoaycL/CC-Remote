@@ -109,14 +109,17 @@ class MdVault extends ChangeNotifier {
     }
   }
 
-  Future<T?> _busy<T>(BuildContext context, Future<T> Function() run) async {
+  Future<T?> _busy<T>(BuildContext context, Future<T> Function() run,
+      {bool settingsWindow = false}) async {
     if (busy) return null;
     busy = true;
     notifyListeners();
     try {
       return await run();
     } catch (error) {
-      if (context.mounted) await _explain(context, '$error');
+      if (context.mounted) {
+        await _explain(context, '$error', settingsWindow: settingsWindow);
+      }
       return null;
     } finally {
       busy = false;
@@ -124,7 +127,8 @@ class MdVault extends ChangeNotifier {
     }
   }
 
-  static Future<void> _explain(BuildContext context, String error) {
+  static Future<void> _explain(BuildContext context, String error,
+      {bool settingsWindow = false}) {
     final text = switch (error) {
       'wrong_passphrase' => tr('保险箱口令不正确。'),
       'passphrase_too_short' => tr('口令至少需要 {0} 个字符。', [minPassphrase]),
@@ -136,6 +140,15 @@ class MdVault extends ChangeNotifier {
       'not_found' => tr('这个请求已过期或已被处理。'),
       _ => tr('操作失败（{0}）', [error]),
     };
+    if (settingsWindow) {
+      return mdNativeCall<void>('alert', {
+        'parent': 'settings',
+        'title': tr('保险箱'),
+        'message': text,
+        'buttons': [tr('确定'), tr('取消')],
+        'cancel': 1,
+      });
+    }
     return showMdConfirm(context, title: tr('保险箱'), message: text);
   }
 
@@ -149,12 +162,75 @@ class MdVault extends ChangeNotifier {
     await refresh();
   }
 
-  Future<void> unlock(BuildContext context) async {
-    final passphrase = await mdPassphrase(context,
-        title: tr('解锁保险箱'), message: tr('输入保险箱口令。'), confirm: tr('解锁'));
+  Future<void> unlock(BuildContext context,
+      {Future<void> Function(String)? onAlternative}) async {
+    final native = await _nativeUnlock(onAlternative != null);
+    if (!context.mounted) return;
+    if (native != null && (native.action == 'join' || native.action == 'forgot')) {
+      await onAlternative?.call(native.action);
+      return;
+    }
+    final passphrase = native == null
+        ? await mdPassphrase(context,
+            title: tr('解锁保险箱'), message: tr('输入保险箱口令。'), confirm: tr('解锁'))
+        : native.passphrase;
+    if (!Platform.isMacOS && native?.passphrase != null) {
+      await mdNativeCall('mainWindowFront');
+    }
     if (passphrase == null || passphrase.isEmpty || !context.mounted) return;
-    await _busy(context, () => _call('unlock', {'passphrase': passphrase}));
+    await _busy(context, () => _call('unlock', {'passphrase': passphrase}),
+        settingsWindow: Platform.isMacOS && native != null);
     await refresh();
+  }
+
+  static Future<({String action, String? passphrase})?> _nativeUnlock(
+      bool alternatives) async {
+    if (!MdNativeSettings.isOpen) return null;
+    final macSettings = Platform.isMacOS;
+    ({String action, String? passphrase}) result = (action: 'cancel', passphrase: null);
+    final shown = await MdSheet.show(
+      settingsWindow: macSettings,
+      waitForEventOnClose: true,
+      build: () => {
+        'vaultUnlock': true,
+        if (!macSettings) 'parent': 'settings',
+        'title': tr('解锁保险箱'),
+        'message': tr('输入保险箱口令。口令在本机校验，服务器无法读取。'),
+        'width': 400,
+        'groups': [
+          {
+            'rows': [
+              {
+                't': 'field',
+                'id': 'passphrase',
+                'secure': true,
+                'placeholder': tr('输入保险箱口令。'),
+              },
+            ],
+          },
+        ],
+        'buttons': [
+          if (alternatives) ...[
+            {'id': 'join', 'label': tr('从其他设备取得'), 'leading': true},
+            {'id': 'forgot', 'label': tr('忘记口令'), 'leading': true},
+          ],
+          {'id': 'cancel', 'label': tr('取消'), 'cancel': true},
+          {'id': 'unlock', 'label': tr('解锁'), 'primary': true},
+        ],
+      },
+      onEvent: (sheet, id, value) async {
+        final unlock = id == 'unlock';
+        if (!unlock && id != 'cancel' &&
+            !(alternatives && (id == 'join' || id == 'forgot'))) return;
+        final passphrase = unlock ? mdSheetField(value, 'passphrase') : null;
+        if (passphrase == '') return;
+        await sheet.close();
+        if (sheet.closed) result = (action: id, passphrase: passphrase);
+      },
+    );
+    // A failed Settings presentation is a cancellation. The fallback prompt
+    // uses the main window.
+    return shown || macSettings ? result : null;
   }
 
   Future<void> lock() async {

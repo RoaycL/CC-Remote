@@ -15,6 +15,9 @@ import '../server_config.dart';
 import '../theme.dart';
 import '../i18n/i18n.dart';
 import '../account/md_login_sheet.dart';
+import '../native/md_sheet.dart';
+import '../native/md_shell.dart';
+import 'windows_controlled_setup.dart';
 
 const _warnAccent = Color(0xFFD97706);
 const _warnBg = Color(0xFFFEF3C7);
@@ -29,8 +32,10 @@ class MdSetupItem {
   final String description;
   final String actionLabel;
   final VoidCallback onAction;
+  final String? nativeSetup;
 
   const MdSetupItem({
+    this.nativeSetup,
     this.icon = Icons.warning_amber_rounded,
     this.symbol = 'exclamationmark.triangle.fill',
     required this.title,
@@ -115,7 +120,20 @@ class MdSetupState extends ChangeNotifier with WindowListener {
   }
 
   /// The cards to show now.
-  List<MdSetupItem> items() {
+  List<MdSetupItem> items({bool native = true}) {
+    if (native && isWindows && MdShell.available == true && MdSheet.available) {
+      final pending = MdWindowsControlledSetup.pending(_needsLogin());
+      if (pending > 0) {
+        return [
+          MdSetupItem(
+            title: MdWindowsControlledSetup.title,
+            description: MdWindowsControlledSetup.remaining(pending),
+            actionLabel: tr('展开详情'),
+            onAction: () => unawaited(MdWindowsControlledSetup.show(_needsLogin)),
+          ),
+        ];
+      }
+    }
     final cards = <MdSetupItem>[];
     if (_needsLogin()) {
       cards.add(MdSetupItem(
@@ -131,6 +149,44 @@ class MdSetupState extends ChangeNotifier with WindowListener {
     return cards;
   }
 
+  /// The native checklist keeps applicable completed steps visible. Action
+  /// indices still refer to the exact missing rows in the Assist snapshot.
+  List<Map<String, Object?>>? macChecklist(List<MdSetupItem> missing) {
+    if (!isMacOS || bind.isOutgoingOnly()) return null;
+    final indices = {
+      for (final (index, item) in missing.indexed)
+        item.nativeSetup ?? 'account': index,
+    };
+    final showPermissions =
+        bind.mainGetBuildinOption(key: kOptionHideHelpCards) != 'Y';
+    final svcStopped =
+        _svcStopped?.value ?? mainGetBoolOptionSync(kOptionStopService);
+
+    Map<String, Object?> row(String kind, String title, String body) {
+      final index = indices[kind];
+      final item = index == null ? null : missing[index];
+      return {
+        'kind': kind,
+        'title': tr(title),
+        'body': item?.description ?? tr(body),
+        if (item != null) 'action': item.actionLabel,
+        if (item != null) 'index': index,
+      };
+    }
+
+    return [
+      if (indices.containsKey('account'))
+        row('account', '登录账号', ''),
+      if (showPermissions) ...[
+        row('screenRecording', '屏幕录制权限', '授予「屏幕录制」权限后，他人才能查看此电脑画面'),
+        row('accessibility', '辅助功能权限', '授予「辅助功能」权限后，他人才能远程控制鼠键'),
+        row('inputMonitoring', '输入监控权限', '授予「输入监控」权限后，才能通过键盘控制远程桌面'),
+      ],
+      if (!svcStopped && bind.mainIsInstalled())
+        row('installService', '安装后台服务', '安装系统服务以支持开机自启和无人值守访问'),
+    ];
+  }
+
   List<MdSetupItem> _macCards() {
     final isOutgoingOnly = bind.isOutgoingOnly();
     final hideHelpCards =
@@ -142,6 +198,7 @@ class MdSetupState extends ChangeNotifier with WindowListener {
     if (!hideHelpCards &&
         !(isOutgoingOnly || bind.mainIsCanScreenRecording(prompt: false))) {
       cards.add(MdSetupItem(
+        nativeSetup: 'screenRecording',
         title: tr('屏幕录制权限'),
         description: tr('授予「屏幕录制」权限后，他人才能查看此电脑画面'),
         actionLabel: tr('前往设置'),
@@ -159,6 +216,7 @@ class MdSetupState extends ChangeNotifier with WindowListener {
         !isOutgoingOnly &&
         !bind.mainIsProcessTrusted(prompt: false)) {
       cards.add(MdSetupItem(
+        nativeSetup: 'accessibility',
         title: tr('辅助功能权限'),
         description: tr('授予「辅助功能」权限后，他人才能远程控制鼠键'),
         actionLabel: tr('前往设置'),
@@ -170,6 +228,7 @@ class MdSetupState extends ChangeNotifier with WindowListener {
     }
     if (!hideHelpCards && !bind.mainIsCanInputMonitoring(prompt: false)) {
       cards.add(MdSetupItem(
+        nativeSetup: 'inputMonitoring',
         title: tr('输入监控权限'),
         description: tr('授予「输入监控」权限后，才能通过键盘控制远程桌面'),
         actionLabel: tr('前往设置'),
@@ -184,6 +243,7 @@ class MdSetupState extends ChangeNotifier with WindowListener {
         bind.mainIsInstalled() &&
         !bind.mainIsInstalledDaemon(prompt: false)) {
       cards.add(MdSetupItem(
+        nativeSetup: 'installService',
         title: tr('安装后台服务'),
         description: tr('安装系统服务以支持开机自启和无人值守访问'),
         actionLabel: tr('安装'),
@@ -232,7 +292,7 @@ class _SetupCardsState extends State<SetupCards> {
   }
 
   Widget _buildCards() {
-    final cards = MdSetupState.instance.items();
+    final cards = MdSetupState.instance.items(native: false);
     if (cards.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
