@@ -151,6 +151,20 @@ class MdShell {
           void Function(Object? sheet, String id, Object? value)? handler) =>
       _onSheetEvent = handler;
 
+  static Future<void> confirmStartup() async {
+    const key = 'md-shell-startup';
+    try {
+      final trial = bind.mainGetLocalOption(key: key);
+      if (!trial.startsWith('pending:')) return;
+      final version = await bind.mainGetVersion();
+      if (trial.endsWith(':$version')) {
+        await bind.mainSetLocalOption(key: key, value: version);
+      }
+    } catch (error) {
+      debugPrint('Could not confirm native shell startup: $error');
+    }
+  }
+
   /// Sends [state] unless it equals what was sent last.
   static void update(Map<String, Object?> state) {
     if (available != true) return;
@@ -164,7 +178,10 @@ class MdShell {
           available == true &&
           _sent == encoded) {
         flutterHidden.value = state['hideFlutter'] == true;
-        if (isMacOS || state['on'] == true) active.value = true;
+        if (isMacOS || state['on'] == true) {
+          if (!active.value && state['on'] == true) unawaited(confirmStartup());
+          active.value = true;
+        }
       }
     });
   }

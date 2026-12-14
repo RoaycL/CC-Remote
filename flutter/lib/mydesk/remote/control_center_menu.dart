@@ -333,7 +333,7 @@ class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
       setState(() => _sessionItems = const []);
     }
     ffi?.inputModel.enterOrLeave(false);
-    if (mdNativeMenusAvailable && await _openNative()) return;
+    if (!isWindows && mdNativeMenusAvailable && await _openNative()) return;
     if (!mounted) return;
     _focusNode.requestFocus();
     controller.open();

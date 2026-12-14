@@ -139,6 +139,7 @@ class _MdSessionBootstrap with WindowListener {
       bootstrap._startServerSettings();
       bootstrap._incoming.start();
       bootstrap._onUpdate();
+      unawaited(MdShell.confirmStartup());
     } catch (_) {
       debugPrint('Native main initialization failed');
       unawaited(bootstrap._recover());

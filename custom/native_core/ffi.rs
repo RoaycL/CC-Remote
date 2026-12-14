@@ -1,6 +1,10 @@
 use super::{Controller, Event, Status};
 use base::config::keys::OPTION_MD_NATIVE_CORE;
-use hbb_common::{config::LocalConfig, log};
+use hbb_common::{
+    config::LocalConfig,
+    log,
+    sysinfo::{Pid, System},
+};
 use std::{
     ffi::c_void,
     panic::{catch_unwind, UnwindSafe},
@@ -78,10 +82,45 @@ pub extern "C" fn md_native_core_option_enabled() -> i32 {
     })
 }
 
+fn prepare_native_shell() -> hbb_common::ResultType<()> {
+    const STARTUP: &str = "md-shell-startup";
+    const SHELL: &str = "md-native-shell";
+    let release = crate::updater::cc::current_version();
+    let last = LocalConfig::get_option(STARTUP);
+    if last == release {
+        return Ok(());
+    }
+    // Only the first main-window launch of a build is a trial. A crash before
+    // the first accepted shell update must not cause a startup loop.
+    if let Some((pid, build)) = last.strip_prefix("pending:").and_then(|s| s.split_once(':'))
+        .filter(|(_, build)| *build == release)
+    {
+        if let Ok(pid) = pid.parse::<u32>() {
+            if System::new().refresh_process(Pid::from_u32(pid)) {
+                return Ok(());
+            }
+        }
+        LocalConfig::refresh_from_file(Some((SHELL, "N")))?;
+        return LocalConfig::refresh_from_file(Some((STARTUP, build)));
+    }
+    let pending = format!("pending:{}:{release}", std::process::id());
+    LocalConfig::refresh_from_file(Some((STARTUP, &pending)))?;
+    if LocalConfig::get_option(SHELL) == "N" {
+        LocalConfig::refresh_from_file(Some((SHELL, "Y")))?;
+    }
+    Ok(())
+}
+
 #[no_mangle]
 pub extern "C" fn md_native_core_prepare_main() -> i32 {
     ffi_status(|| {
-        if crate::common::is_cm() || LocalConfig::get_option(OPTION_MD_NATIVE_CORE) != "Y" {
+        if crate::common::is_cm() {
+            return Err(Status::Unavailable);
+        }
+        if let Err(error) = prepare_native_shell() {
+            log::warn!("Could not prepare native shell for this release: {error}");
+        }
+        if LocalConfig::get_option(OPTION_MD_NATIVE_CORE) != "Y" {
             return Err(Status::Unavailable);
         }
         crate::ui_interface::start_option_status_sync();

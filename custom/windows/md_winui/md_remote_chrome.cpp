@@ -1289,10 +1289,9 @@ bool AttachRemoteChrome(HWND owner_hwnd,
               if (action != CaptionPress::Action::Move) return;
               c.last_drag_click_ms = 0;
               args.Handled(true);
-              // Never queue a synthetic caption press past the physical up.
-              // The host checks the button again and supplies screen coordinates.
+              // The owner rejects a released button before starting the move loop.
               if (IsWindow(owner_hwnd) && !c.fullscreen && PrimaryButtonDown()) {
-                SendMessageW(owner_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+                PostMessageW(owner_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
               }
             } catch (...) {
               EndCaptionPress(c);

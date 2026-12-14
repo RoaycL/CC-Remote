@@ -6813,8 +6813,7 @@ def patch_native_core_main_effects(overlay):
   if (!native_core) {
 ''' + re.sub(r"^", "  ", trim.rstrip("\n"), flags=re.M) + "\n  }\n")
     anchor = "  command_line_arguments.insert(command_line_arguments.end(), rust_args.begin(), rust_args.end());\n"
-    overlay.literal(runner, "Start main UI status after Windows instance routing",
-                    anchor, '''  if (native_core) {
+    prepare_main = '''  if (native_core) {
     is_install_page =
         std::find(rust_args.begin(), rust_args.end(), installParam) != rust_args.end() ||
         std::find(command_line_arguments.begin(), command_line_arguments.end(),
@@ -6828,7 +6827,10 @@ def patch_native_core_main_effects(overlay):
     }
   }
 
-''' + anchor)
+''' + anchor
+    overlay.literal(runner, "prepare native shell after Windows instance routing",
+                    anchor, prepare_main.replace("native_core && !is_cm_page", "!is_cm_page"),
+                    previous=prepare_main)
     core_main = "src/core_main.rs"
     anchor = "    let mut param_array = vec![];\n"
     overlay.literal(core_main, "escape credentials for opted-in warm desktop launches", anchor,

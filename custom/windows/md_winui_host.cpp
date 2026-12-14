@@ -1014,7 +1014,8 @@ bool SessionTopLevelWindowProc(HWND hwnd,
 
 int ComputeSessionChromeBarHeightPx(const SessionWindowState& session,
                                     const RECT& client) {
-  if (!session.remote_chrome_attached || !session.owner_hwnd) {
+  if (!session.remote_chrome_attached || !session.owner_hwnd ||
+      session.chrome_fullscreen) {
     return 0;
   }
   UINT dpi = QueryWindowDpi(session.owner_hwnd);
@@ -1354,6 +1355,16 @@ LRESULT CALLBACK SessionOwnerSubclassProc(HWND hwnd,
     if ((HasSessionRemoteChrome(*session) && session->chrome_fullscreen) ||
         GetAsyncKeyState(button) >= 0 || !GetCursorPos(&cursor)) {
       return 0;
+    }
+    if (HasSessionRemoteChrome(*session)) {
+      // Let the island finish its pointer callback before Windows takes capture.
+      if (HWND capture = GetCapture()) {
+        if (!IsHwndOrChild(session->chrome_hwnd, capture) || !ReleaseCapture()) {
+          return 0;
+        }
+      }
+      if (!HasSessionRemoteChrome(*session) || session->chrome_fullscreen ||
+          GetAsyncKeyState(button) >= 0) return 0;
     }
     lparam = MAKELPARAM(cursor.x, cursor.y);
   }
@@ -2516,11 +2527,13 @@ void HandleRemoteChromeMethodCall(
       if (const auto* m = std::get_if<flutter::EncodableMap>(call.arguments())) {
         args_map = *m;
       }
+      bool fullscreen_changed = false;
       auto fs_it = args_map.find(flutter::EncodableValue("fullscreen"));
       if (fs_it != args_map.end()) {
         if (const auto* b = std::get_if<bool>(&fs_it->second)) {
           if (session->chrome_fullscreen != *b) {
             session->chrome_fullscreen = *b;
+            fullscreen_changed = true;
             if (*b) {
               session->chrome_max_nc_pressed = false;
               session->chrome_tracking_nc_leave = false;
@@ -2533,6 +2546,7 @@ void HandleRemoteChromeMethodCall(
       std::string json =
           MdWinuiHost::EncodableToJson(flutter::EncodableValue(std::move(args_map)));
       RuntimeCall("remoteChromeSnapshot", json);
+      if (fullscreen_changed) LayoutSessionRemoteChrome(session.get());
     }
     result->Success();
     return;
