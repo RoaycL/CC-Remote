@@ -501,7 +501,8 @@ _Sub _submenu(String label, IconData icon, List<_Node> children) =>
 /// Section title inside a submenu (键盘 / 鼠标 / 麦克风).
 _Header _header(String label) => _Header(label);
 
-Widget _widget(_Node node, bool dark) => switch (node) {
+Widget _widget(_Node node, bool dark, [ValueChanged<VoidCallback>? select]) =>
+    switch (node) {
       _Sep() => dark
           ? const Divider(indent: 31, endIndent: 17, color: MdColors.darkBorder)
           : _sepWidget,
@@ -523,7 +524,7 @@ Widget _widget(_Node node, bool dark) => switch (node) {
               leadingIcon: _lead(MdOpenIcon(icon, size: _menuIcon)),
               trailingIcon: const _Chevron(),
               menuChildren:
-                  children.map((node) => _widget(node, dark)).toList(),
+                  children.map((node) => _widget(node, dark, select)).toList(),
               child: Text(label),
             )
           // Flutter draws its own filled ▶ after a submenu label (not
@@ -539,7 +540,7 @@ Widget _widget(_Node node, bool dark) => switch (node) {
                 leadingIcon:
                     _lead(MdOpenIcon(icon, size: _menuIcon, color: _menuText)),
                 menuChildren:
-                    children.map((node) => _widget(node, dark)).toList(),
+                    children.map((node) => _widget(node, dark, select)).toList(),
                 child: Text(label),
               ),
               const IgnorePointer(
@@ -554,7 +555,9 @@ Widget _widget(_Node node, bool dark) => switch (node) {
                 left: 8, right: _mac ? 14 : 12, top: 4, bottom: 4)),
           ),
           leadingIcon: _lead(null),
-          onPressed: node.onPressed,
+          onPressed: select == null || node.onPressed == null
+              ? node.onPressed
+              : () => select(node.onPressed!),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -600,7 +603,9 @@ Widget _widget(_Node node, bool dark) => switch (node) {
                       size: _menuIcon, color: _mac ? null : color ?? _menuText)
                   : null),
           trailingIcon: hint == null ? null : _Hint(hint),
-          onPressed: onPressed,
+          onPressed: select == null || onPressed == null
+              ? onPressed
+              : () => select(onPressed),
           child: Text(label, style: _mac ? null : TextStyle(color: color)),
         )),
     };
@@ -704,6 +709,51 @@ Future<void> showMdRemoteControlMenu(
   await followup;
 }
 
+Future<VoidCallback?> _windowsTitleMenu(BuildContext context, List<_Node> nodes) {
+  return showGeneralDialog<VoidCallback>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    barrierColor: Colors.transparent,
+    transitionDuration: Duration.zero,
+    pageBuilder: (dialog, _, __) {
+      void pick(VoidCallback action) {
+        if (dialog.mounted && ModalRoute.of(dialog)?.isCurrent == true) {
+          Navigator.of(dialog).pop(action);
+        }
+      }
+
+      return LayoutBuilder(builder: (_, bounds) {
+        // The native bar sits above the Flutter viewport. Leave room for
+        // three caption buttons, their separator and the tools margin.
+        final inset = (bounds.maxWidth - 300).clamp(0.0, 3 * 46.0 + 8 + 4);
+        return Align(
+          alignment: Alignment.topRight,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(4, 3, inset.toDouble(), 4),
+            child: Material(
+              color: const Color(0xfaffffff),
+              elevation: 6,
+              borderRadius: BorderRadius.circular(7),
+              clipBehavior: Clip.antiAlias,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: IntrinsicWidth(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [for (final node in nodes) _widget(node, false, pick)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      });
+    },
+  );
+}
+
 /// The native title bar shares the floating ball menu. Windows also folds
 /// the former display picker and session shortcuts into this menu.
 Future<void> showMdTitleBarControlCenter(
@@ -711,6 +761,8 @@ Future<void> showMdTitleBarControlCenter(
   FFI? ffi,
   MyDeskSessionState session, {
   required Future<int?> Function(List<Map<String, Object?>>) present,
+  Future<({bool available, int? value})> Function(List<Map<String, Object?>>)?
+      windowsPanel,
   required bool Function() current,
   required FutureOr<void> Function() onExit,
   List<(String, FutureOr<void> Function()?, bool)> screens = const [],
@@ -740,7 +792,7 @@ Future<void> showMdTitleBarControlCenter(
   if (!current()) return;
   final fullscreen = stateGlobal.fullscreen.value;
   final actions = <VoidCallback>[];
-  final chosen = await present(_native([
+  final menu = <_Node>[
     ...nodes,
     if (!ready) ...entries(extra),
     if (nodes.isNotEmpty || extra.isNotEmpty) _sep,
@@ -753,7 +805,23 @@ Future<void> showMdTitleBarControlCenter(
     if (_mac) _sep,
     _item(tr('退出远控'),
         icon: Icons.logout, color: _menuExit, onPressed: () => onExit()),
-  ], actions));
+  ];
+  final items = _native(menu, actions);
+  final int? chosen;
+  if (isWindows && ready) {
+    final result = await windowsPanel?.call(items);
+    if (!current()) return;
+    if (result == null || !result.available) {
+      final action = await _windowsTitleMenu(context, menu);
+      if (action == null || !current()) return;
+      action();
+      await followup;
+      return;
+    }
+    chosen = result.value;
+  } else {
+    chosen = await present(items);
+  }
   if (!current() || chosen == null || chosen < 0 || chosen >= actions.length) {
     return;
   }

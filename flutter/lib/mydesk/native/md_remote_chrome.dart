@@ -691,23 +691,15 @@ class _MdRemoteChromeHostState extends State<MdRemoteChromeHost> {
         }
     }
     if (action == 'controlCenter') {
-      Future<int?> presentCenter(List<Map<String, Object?>> items) async {
-        if (!windowsCenter || !ready) return present(items);
-        // Nested MenuFlyout windows can outlive their title-bar island.
-        final title = tr('控制中心');
-        if (panels) {
-          final result = await tryPanel(
-              {'title': title, 'items': items}, const Uuid().v4());
-          if (result.available || !panelCurrent()) return result.value;
-        }
-        return unblocked() ? _flutterMenu(items, title: title) : null;
-      }
-
       await showMdTitleBarControlCenter(
         context,
         ffi,
         session,
-        present: presentCenter,
+        present: present,
+        windowsPanel: windowsCenter && ready && panels
+            ? (items) => tryPanel(
+                {'title': tr('控制中心'), 'items': items}, const Uuid().v4())
+            : null,
         screens: screens,
         extra: options,
         customQuality: windowsCenter && panels && ffi != null

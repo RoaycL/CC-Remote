@@ -9,6 +9,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show gFFI, restoreWindowPosition;
+import 'package:flutter_hbb/models/platform_model.dart' show bind;
 import 'package:flutter_hbb/utils/multi_window_manager.dart' show WindowType;
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
@@ -51,6 +52,14 @@ Future<void> ensureMyDeskMinSize({bool keepMaximizedSize = false}) async {
       await windowManager.setSize(mdMainWindowSize);
     }
     await windowManager.setMaximizable(false);
+    if (Platform.isMacOS) {
+      const key = 'md-main-window-centered-version';
+      final version = await bind.mainGetVersion();
+      if (version.isNotEmpty && bind.getLocalFlutterOption(k: key) != version) {
+        await windowManager.center();
+        await bind.setLocalFlutterOption(k: key, v: version);
+      }
+    }
   } catch (error) {
     debugPrint('Unable to set MyDesk main window size: $error');
   }
