@@ -8,17 +8,20 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import '../connect.dart';
 import '../devices.dart';
 import '../theme.dart';
+import 'logged_out_devices.dart';
 
 class AllDevicesPage extends StatefulWidget {
   final List<Peer> peers;
   final ValueChanged<Peer> onOpen;
   final bool grouped;
+  final bool needsLogin;
   final String emptyHint;
   const AllDevicesPage({
     Key? key,
     required this.peers,
     required this.onOpen,
     this.grouped = true,
+    this.needsLogin = false,
     this.emptyHint = '还没有设备。连接过的设备、收藏和地址簿里的设备会显示在这里。',
   }) : super(key: key);
 
@@ -50,6 +53,7 @@ class _AllDevicesPageState extends State<AllDevicesPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.needsLogin) return const MdLoggedOutDevices();
     final peers = _peersWithSelf();
     final children = <Widget>[];
     if (widget.grouped && !_tipClosed) {

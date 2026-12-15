@@ -4,8 +4,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show gFFI;
+import 'package:flutter_hbb/common.dart' show gFFI, isLinux, isWindows;
+import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -19,6 +21,7 @@ import 'pages/server_settings_page.dart';
 import 'widgets/incoming_banner.dart';
 import 'widgets/sidebar.dart';
 import 'widgets/top_bar.dart';
+import 'widgets/window_chrome.dart';
 
 Future<void> ensureMyDeskMinSize() async {
   const minSize = Size(900, 640);
@@ -89,7 +92,30 @@ class _MyDeskHomeState extends State<MyDeskHome> {
           animation: incoming,
           builder: (_, __) {
             if (incoming.expanded && incoming.count > 0) {
-              return const BeingControlledView();
+              return BeingControlledView(
+                titleBar: mdUseWindowChrome
+                    ? const ColoredBox(
+                        color: MdColors.sidebarBg,
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: MdSizes.sidebarWidth,
+                              child: MdWindowBrand(),
+                            ),
+                            Expanded(
+                              child: MdWindowDragArea(
+                                child: SizedBox(height: MdSizes.topBarHeight),
+                              ),
+                            ),
+                            SizedBox(
+                              height: MdSizes.topBarHeight,
+                              child: MdWindowActions(),
+                            ),
+                          ],
+                        ),
+                      )
+                    : null,
+              );
             }
             return Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -101,9 +127,10 @@ class _MyDeskHomeState extends State<MyDeskHome> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // Room for the macOS traffic lights; aligns banner top
-                        // with the top bar divider.
-                        const DragToMoveArea(child: SizedBox(height: 44)),
+                        if (mdUseWindowChrome)
+                          const MdWindowBrand()
+                        else
+                          const DragToMoveArea(child: SizedBox(height: 44)),
                         const IncomingBanner(),
                         Expanded(
                           child: AnimatedBuilder(
@@ -112,6 +139,8 @@ class _MyDeskHomeState extends State<MyDeskHome> {
                                 state: nav.value, onNavigate: _go)),
                           ),
                         ),
+                        if ((isWindows || isLinux) && !bind.isDisableSettings())
+                          const _SidebarSettings(),
                       ],
                     ),
                   ),
@@ -155,6 +184,9 @@ class _MyDeskHomeState extends State<MyDeskHome> {
         title = '我的';
         break;
     }
+    final needsLogin = page == MdNav.allDevices &&
+        gFFI.userModel.userName.value.trim().isEmpty &&
+        !bind.isDisableAccount();
     final Widget body;
     switch (page) {
       case MdNav.device:
@@ -164,7 +196,8 @@ class _MyDeskHomeState extends State<MyDeskHome> {
         break;
       case MdNav.allDevices:
         body = AllDevicesPage(
-          peers: devices.all,
+          peers: needsLogin ? const [] : devices.all,
+          needsLogin: needsLogin,
           onOpen: (p) => _go(MdNavState(MdNav.device, p.id)),
         );
         break;
@@ -187,20 +220,44 @@ class _MyDeskHomeState extends State<MyDeskHome> {
         );
         break;
     }
+    void openAllDevices() => _go(const MdNavState(MdNav.allDevices));
+    final topBar = MdTopBar(
+      title: needsLogin ? '' : title,
+      peer: peer,
+      onAccount: () => _go(const MdNavState(MdNav.account)),
+      onDevices: openAllDevices,
+      onPeerRemoved: openAllDevices,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        DragToMoveArea(
-          child: MdTopBar(
-            title: title,
-            peer: peer,
-            onAccount: () => _go(const MdNavState(MdNav.account)),
-            onPeerRemoved: () => _go(const MdNavState(MdNav.allDevices)),
-          ),
-        ),
+        if (mdUseWindowChrome) topBar else DragToMoveArea(child: topBar),
         const Divider(height: 1, thickness: 1, color: MdColors.divider),
         Expanded(child: body),
       ],
     );
   }
+}
+
+class _SidebarSettings extends StatelessWidget {
+  const _SidebarSettings();
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: MdColors.sidebarBg,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Divider(height: 1, thickness: 1, color: MdColors.cardBorder),
+            ListTile(
+              dense: true,
+              minLeadingWidth: 18,
+              horizontalTitleGap: 10,
+              leading: const Icon(Icons.settings_outlined, size: 18),
+              title: const Text('设置', style: MdText.section),
+              onTap: DesktopTabPage.onAddSetting,
+            ),
+          ],
+        ),
+      );
 }

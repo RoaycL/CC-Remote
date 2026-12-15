@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
-import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 
 import '../server_config.dart';
 import '../theme.dart';
@@ -11,40 +10,6 @@ void showMdServerSettings(BuildContext context) {
   Navigator.of(
     context,
   ).push(MaterialPageRoute<void>(builder: (_) => const MdServerSettingsPage()));
-}
-
-class MdSettingsMenu extends StatelessWidget {
-  const MdSettingsMenu({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<bool>(
-      tooltip: '设置',
-      padding: EdgeInsets.zero,
-      offset: const Offset(0, 36),
-      color: MdColors.contentBg,
-      onSelected: (serverSettings) {
-        if (serverSettings) {
-          showMdServerSettings(context);
-        } else {
-          DesktopTabPage.onAddSetting();
-        }
-      },
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: true, child: Text('服务器设置', style: MdText.body)),
-        PopupMenuItem(value: false, child: Text('应用设置', style: MdText.body)),
-      ],
-      child: const SizedBox(
-        width: 36,
-        height: 28,
-        child: Icon(
-          Icons.menu_rounded,
-          size: 18,
-          color: MdColors.textSecondary,
-        ),
-      ),
-    );
-  }
 }
 
 class MdServerSetupGate extends StatelessWidget {

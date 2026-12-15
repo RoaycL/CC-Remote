@@ -349,7 +349,9 @@ class _IncomingBannerState extends State<IncomingBanner> {
 
 /// Full-window view shown when the user expands the "being controlled" banner.
 class BeingControlledView extends StatefulWidget {
-  const BeingControlledView({Key? key}) : super(key: key);
+  const BeingControlledView({Key? key, this.titleBar}) : super(key: key);
+
+  final Widget? titleBar;
 
   @override
   State<BeingControlledView> createState() => _BeingControlledViewState();
@@ -382,7 +384,7 @@ class _BeingControlledViewState extends State<BeingControlledView> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const DragToMoveArea(child: SizedBox(height: 36)),
+            widget.titleBar ?? const DragToMoveArea(child: SizedBox(height: 36)),
             Container(
               height: 152,
               clipBehavior: Clip.antiAlias,
