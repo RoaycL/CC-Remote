@@ -2,6 +2,7 @@
 // Hosted inside upstream DesktopHomePage (which keeps its lifecycle logic:
 // permission checks, service start, deep links), see custom/apply.py hook.
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
@@ -75,10 +76,23 @@ class _MyDeskHomeState extends State<MyDeskHome> {
                 color: MdColors.sidebarBg,
                 child: Column(
                   children: [
-                    // Room for the macOS traffic lights; also a drag handle
-                    // now that the tab strip is hidden.
-                    const DragToMoveArea(child: SizedBox(height: 32)),
-                    const IncomingBanner(),
+                    if (isMacOS) ...[
+                      // Room for the macOS traffic lights; also a drag handle
+                      // now that the tab strip is hidden.
+                      const DragToMoveArea(child: SizedBox(height: 32)),
+                      const IncomingBanner(),
+                    ] else
+                      MdWindowDragArea(
+                        enabled:
+                            (isWindows || isLinux) && !kUseCompatibleUiMode,
+                        child: const Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            SizedBox(height: 10),
+                            IncomingBanner(),
+                          ],
+                        ),
+                      ),
                     Expanded(
                       child: AnimatedBuilder(
                         animation: devices,
@@ -145,10 +159,11 @@ class _MyDeskHomeState extends State<MyDeskHome> {
         body = const AssistPage();
         break;
     }
+    final topBar = MdTopBar(title: title, peer: peer);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        DragToMoveArea(child: MdTopBar(title: title, peer: peer)),
+        isMacOS ? DragToMoveArea(child: topBar) : topBar,
         const Divider(height: 1, thickness: 1, color: MdColors.divider),
         Expanded(child: body),
       ],
