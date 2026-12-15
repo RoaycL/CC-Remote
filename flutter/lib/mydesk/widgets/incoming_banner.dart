@@ -5,11 +5,14 @@
 // provide only video_conn_count.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../devices.dart';
 import '../theme.dart';
 
 class _IncomingSession {
@@ -49,9 +52,11 @@ class MdIncomingState extends ChangeNotifier {
   Timer? _tickTimer;
   int _count = 0;
   bool _expanded = false;
+  DateTime? _controlledSince;
   final _elapsed = ValueNotifier(Duration.zero);
   String? _serverInstance;
   List<_IncomingSession>? _sessions;
+  final Map<(String, int), DateTime> _sessionFirstSeen = {};
   ({Set<int> ids, DateTime deadline})? _disconnecting;
   ({String message, Set<int> ids})? _disconnectError;
 
@@ -59,11 +64,19 @@ class MdIncomingState extends ChangeNotifier {
   bool get expanded => _expanded;
 
   static String _formatDuration(Duration elapsed) {
-    final total = elapsed.inSeconds;
+    final total = elapsed.isNegative ? 0 : elapsed.inSeconds;
     final h = (total ~/ 3600).toString().padLeft(2, '0');
     final m = ((total % 3600) ~/ 60).toString().padLeft(2, '0');
     final s = (total % 60).toString().padLeft(2, '0');
     return '$h:$m:$s';
+  }
+
+  Duration _sessionElapsed(String instance, int id, Duration totalElapsed) {
+    final firstSeen = _sessionFirstSeen[(instance, id)];
+    final started = _controlledSince;
+    if (firstSeen == null || started == null) return Duration.zero;
+    final value = totalElapsed - firstSeen.difference(started);
+    return value.isNegative ? Duration.zero : value;
   }
 
   void start() {
@@ -132,6 +145,7 @@ class MdIncomingState extends ChangeNotifier {
     } catch (error) {
       debugPrint('Could not read incoming session status: $error');
     }
+    final now = DateTime.now();
     final instanceChanged = _serverInstance != instance;
     final sessionsChanged = !_sameSessions(_sessions, sessions);
     final countChanged = _count != n;
@@ -141,6 +155,18 @@ class MdIncomingState extends ChangeNotifier {
     _serverInstance = instance;
     _sessions = sessions;
     _count = n;
+
+    if (instance != null && sessions != null && sessions.isNotEmpty) {
+      final activeKeys = <(String, int)>{};
+      for (final session in sessions) {
+        final key = (instance, session.id);
+        activeKeys.add(key);
+        _sessionFirstSeen.putIfAbsent(key, () => now);
+      }
+      _sessionFirstSeen.removeWhere((key, _) => !activeKeys.contains(key));
+    } else {
+      _sessionFirstSeen.clear();
+    }
 
     bool targetsGone(Set<int> ids) =>
         sessions?.every((session) => !ids.contains(session.id)) ?? false;
@@ -154,7 +180,7 @@ class MdIncomingState extends ChangeNotifier {
     if (pending != null) {
       if (instanceChanged || targetsGone(pending.ids)) {
         _disconnecting = null;
-      } else if (!DateTime.now().isBefore(pending.deadline)) {
+      } else if (!now.isBefore(pending.deadline)) {
         _disconnecting = null;
         if (n > 0) {
           _disconnectError = (
@@ -166,13 +192,20 @@ class MdIncomingState extends ChangeNotifier {
     }
 
     if (newSession) {
-      final since = DateTime.now();
+      _controlledSince = now;
+      _elapsed.value = Duration.zero;
+      _tickTimer?.cancel();
       _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-        _elapsed.value = DateTime.now().difference(since);
+        final started = _controlledSince;
+        if (started == null) return;
+        final diff = DateTime.now().difference(started);
+        _elapsed.value = diff.isNegative ? Duration.zero : diff;
       });
     } else if (countChanged && n == 0) {
       _tickTimer?.cancel();
       _tickTimer = null;
+      _controlledSince = null;
+      _sessionFirstSeen.clear();
       _elapsed.value = Duration.zero;
       _expanded = false;
     }
@@ -222,8 +255,52 @@ class MdIncomingState extends ChangeNotifier {
   void dispose() {
     _pollTimer?.cancel();
     _tickTimer?.cancel();
+    _sessionFirstSeen.clear();
     _elapsed.dispose();
     super.dispose();
+  }
+}
+
+Peer? _lookupAccountPeer(String peerId) {
+  final id = peerId.replaceAll(' ', '');
+  if (id.isEmpty) return null;
+  try {
+    final peer = MdDevices.instance.byId(id);
+    if (peer != null) return peer;
+    if (id == MdDevices.instance.selfId) return MdDevices.instance.selfPeer();
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+IconData _sessionPlatformIcon(Peer? peer) {
+  if (peer == null) return Icons.devices_rounded;
+  final s = peer.platform.toLowerCase();
+  if (s.contains('win') ||
+      s.contains('mac') ||
+      s.contains('ios') ||
+      s.contains('android') ||
+      s.contains('linux')) {
+    return mdPlatformIcon(peer);
+  }
+  return Icons.devices_rounded;
+}
+
+String _connectionTypeLabel(String type) {
+  switch (type) {
+    case 'remote':
+      return '远程控制';
+    case 'file':
+      return '文件传输';
+    case 'port_forward':
+      return '端口映射';
+    case 'terminal':
+      return '终端';
+    case 'view':
+      return '观看模式';
+    default:
+      return type.isEmpty ? '远程控制' : type;
   }
 }
 
@@ -251,7 +328,7 @@ class _IncomingBannerState extends State<IncomingBanner> {
       builder: (_, __) {
         if (incoming.count == 0) return const SizedBox.shrink();
         return Padding(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+          padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
             onEnter: (_) => setState(() => _hover = true),
@@ -267,11 +344,11 @@ class _IncomingBannerState extends State<IncomingBanner> {
                     end: Alignment.bottomRight,
                     colors: [MdColors.bannerStart, MdColors.bannerEnd],
                   ),
-                  borderRadius: BorderRadius.circular(MdSizes.radius),
+                  borderRadius: BorderRadius.circular(8),
                   boxShadow: _hover
                       ? [
                           BoxShadow(
-                            color: MdColors.accent.withValues(alpha: 0.28),
+                            color: MdColors.accent.withValues(alpha: 0.26),
                             blurRadius: 10,
                             offset: const Offset(0, 3),
                           )
@@ -281,16 +358,18 @@ class _IncomingBannerState extends State<IncomingBanner> {
                 child: Stack(
                   children: [
                     Positioned(
-                      right: -4,
-                      bottom: -8,
-                      child: Icon(
-                        Icons.cast_connected_rounded,
-                        size: 62,
-                        color: Colors.white.withValues(alpha: 0.13),
+                      right: 4,
+                      bottom: -6,
+                      child: IgnorePointer(
+                        child: _ControlWatermark(
+                          size: const Size(76, 60),
+                          color: Colors.white.withValues(alpha: 0.13),
+                          strokeWidth: 4.5,
+                        ),
                       ),
                     ),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 16, 14, 16),
+                      padding: const EdgeInsets.fromLTRB(14, 18, 14, 18),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -298,24 +377,28 @@ class _IncomingBannerState extends State<IncomingBanner> {
                             '本机被控中',
                             style: TextStyle(
                               color: Colors.white,
-                              fontSize: 15.5,
+                              fontSize: 16,
                               fontWeight: FontWeight.w700,
+                              height: 1.25,
                             ),
                           ),
                           const SizedBox(height: 6),
                           Text(
                             '当前有 ${incoming.count} 台设备正在控制此电脑',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: Colors.white.withValues(alpha: 0.92),
                               fontSize: 11.5,
+                              height: 1.3,
                             ),
                           ),
                         ],
                       ),
                     ),
                     Positioned(
-                      top: 8,
-                      right: 8,
+                      top: 7,
+                      right: 7,
                       child: Tooltip(
                         message: '展开详情',
                         waitDuration: const Duration(milliseconds: 500),
@@ -328,10 +411,10 @@ class _IncomingBannerState extends State<IncomingBanner> {
                                 : Colors.transparent,
                             borderRadius: BorderRadius.circular(6),
                           ),
-                          child: const Icon(
+                          child: Icon(
                             Icons.open_in_full_rounded,
                             size: 14,
-                            color: Colors.white,
+                            color: Colors.white.withValues(alpha: 0.92),
                           ),
                         ),
                       ),
@@ -356,17 +439,40 @@ class BeingControlledView extends StatefulWidget {
 }
 
 class _BeingControlledViewState extends State<BeingControlledView> {
+  final Listenable _listenable =
+      Listenable.merge([MdIncomingState.instance, MdDevices.instance]);
   bool _collapseHover = false;
 
-  Widget _disconnectButton(String label, VoidCallback? onPressed) {
-    const red = Color(0xFFB42318);
-    return OutlinedButton(
-      style: OutlinedButton.styleFrom(
-        foregroundColor: red,
-        side: BorderSide(color: onPressed == null ? MdColors.cardBorder : red),
-      ),
-      onPressed: onPressed,
-      child: Text(label),
+  Widget _groupSection({
+    required String title,
+    required List<({_IncomingSession session, Peer? peer})> entries,
+    required String instance,
+    required MdIncomingState incoming,
+    required bool disconnecting,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          title,
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: MdColors.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 12),
+        for (final entry in entries)
+          _SessionCard(
+            session: entry.session,
+            peer: entry.peer,
+            instance: instance,
+            incoming: incoming,
+            onDisconnect: disconnecting
+                ? null
+                : () => incoming._disconnect(entry.session.id),
+          ),
+      ],
     );
   }
 
@@ -374,17 +480,32 @@ class _BeingControlledViewState extends State<BeingControlledView> {
   Widget build(BuildContext context) {
     final incoming = MdIncomingState.instance;
     return AnimatedBuilder(
-      animation: incoming,
+      animation: _listenable,
       builder: (_, __) {
+        final instance = incoming._serverInstance;
         final sessions = incoming._sessions;
         final disconnecting = incoming._disconnecting != null;
         final error = incoming._disconnectError?.message;
+
+        final accountEntries = <({_IncomingSession session, Peer? peer})>[];
+        final otherEntries = <({_IncomingSession session, Peer? peer})>[];
+        if (sessions != null) {
+          for (final session in sessions) {
+            final peer = _lookupAccountPeer(session.peerId);
+            if (peer != null) {
+              accountEntries.add((session: session, peer: peer));
+            } else {
+              otherEntries.add((session: session, peer: null));
+            }
+          }
+        }
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const DragToMoveArea(child: SizedBox(height: 36)),
+            const DragToMoveArea(child: SizedBox(height: 40)),
             Container(
-              height: 152,
+              height: 140,
               clipBehavior: Clip.antiAlias,
               decoration: const BoxDecoration(
                 gradient: LinearGradient(
@@ -396,61 +517,89 @@ class _BeingControlledViewState extends State<BeingControlledView> {
               child: Stack(
                 children: [
                   Positioned(
-                    right: 36,
-                    bottom: -14,
-                    child: Icon(
-                      Icons.cast_connected_rounded,
-                      size: 128,
-                      color: Colors.white.withValues(alpha: 0.12),
+                    right: 48,
+                    bottom: -10,
+                    child: IgnorePointer(
+                      child: _ControlWatermark(
+                        size: const Size(154, 122),
+                        color: Colors.white.withValues(alpha: 0.11),
+                        strokeWidth: 8.5,
+                      ),
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 38),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.baseline,
-                          textBaseline: TextBaseline.alphabetic,
-                          children: [
-                            const Text(
-                              '本机被控中',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 24,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            ValueListenableBuilder<Duration>(
-                              valueListenable: incoming._elapsed,
-                              builder: (_, elapsed, __) => Text(
-                                MdIncomingState._formatDuration(elapsed),
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.w700,
-                                  fontFeatures: [FontFeature.tabularFigures()],
+                    padding: const EdgeInsets.symmetric(horizontal: 44),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.baseline,
+                                  textBaseline: TextBaseline.alphabetic,
+                                  children: [
+                                    const Text(
+                                      '本机被控中',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 26,
+                                        fontWeight: FontWeight.w700,
+                                        height: 1.2,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    ValueListenableBuilder<Duration>(
+                                      valueListenable: incoming._elapsed,
+                                      builder: (_, elapsed, __) => Text(
+                                        MdIncomingState._formatDuration(
+                                            elapsed),
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 26,
+                                          fontWeight: FontWeight.w700,
+                                          height: 1.2,
+                                          fontFeatures: [
+                                            FontFeature.tabularFigures()
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  '当前有 ${incoming.count} 台设备正在控制此电脑',
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.92),
+                                    fontSize: 13.5,
+                                    height: 1.3,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (sessions != null && sessions.isNotEmpty) ...[
+                            const SizedBox(width: 16),
+                            _PillButton.white(
+                              label: '断开所有远控',
+                              onPressed: disconnecting
+                                  ? null
+                                  : () => incoming._disconnect(),
                             ),
                           ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          '当前有 ${incoming.count} 台设备正在控制此电脑',
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.92),
-                            fontSize: 13.5,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                   Positioned(
-                    top: 12,
-                    right: 14,
+                    top: 10,
+                    right: 12,
                     child: Tooltip(
                       message: '收起',
                       waitDuration: const Duration(milliseconds: 400),
@@ -461,18 +610,18 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                         child: GestureDetector(
                           onTap: incoming.collapse,
                           child: Container(
-                            width: 30,
-                            height: 30,
+                            width: 28,
+                            height: 28,
                             decoration: BoxDecoration(
                               color: _collapseHover
                                   ? Colors.white.withValues(alpha: 0.18)
                                   : Colors.transparent,
                               borderRadius: BorderRadius.circular(6),
                             ),
-                            child: const Icon(
+                            child: Icon(
                               Icons.close_fullscreen_rounded,
-                              size: 17,
-                              color: Colors.white,
+                              size: 16,
+                              color: Colors.white.withValues(alpha: 0.92),
                             ),
                           ),
                         ),
@@ -484,85 +633,69 @@ class _BeingControlledViewState extends State<BeingControlledView> {
             ),
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(38, 24, 38, 28),
+                padding: const EdgeInsets.fromLTRB(44, 24, 44, 28),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          '当前远控连接',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: MdColors.textPrimary,
-                          ),
-                        ),
-                        if (sessions != null && sessions.isNotEmpty)
-                          _disconnectButton(
-                            '断开所有远控',
-                            disconnecting ? null : () => incoming._disconnect(),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
                     if (error != null)
                       Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Text(error, style: MdText.caption),
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: Text(
+                          error,
+                          style: MdText.caption.copyWith(
+                            color: const Color(0xFFB42318),
+                          ),
+                        ),
                       )
                     else if (disconnecting)
                       const Padding(
-                        padding: EdgeInsets.only(bottom: 12),
+                        padding: EdgeInsets.only(bottom: 14),
                         child: Text('正在断开远控…', style: MdText.caption),
                       ),
-                    if (sessions != null)
-                      for (final session in sessions)
-                        Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          decoration: mdCard(),
-                          child: ListTile(
-                            leading: const Icon(Icons.cast_connected_rounded,
-                                color: MdColors.accent),
-                            title: Text(
-                              session.name.trim().isEmpty
-                                  ? session.peerId
-                                  : session.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: MdText.title,
-                            ),
-                            subtitle: Text(
-                              '${session.peerId}  ·  ${session.type == 'remote' ? '远程控制' : session.type}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: MdText.caption,
-                            ),
-                            trailing: _disconnectButton(
-                              '断开远控',
-                              disconnecting
-                                  ? null
-                                  : () => incoming._disconnect(session.id),
-                            ),
-                          ),
-                        )
-                    else
+                    if (sessions != null && instance != null) ...[
+                      if (accountEntries.isNotEmpty)
+                        _groupSection(
+                          title: '本账号设备',
+                          entries: accountEntries,
+                          instance: instance,
+                          incoming: incoming,
+                          disconnecting: disconnecting,
+                        ),
+                      if (accountEntries.isNotEmpty && otherEntries.isNotEmpty)
+                        const SizedBox(height: 14),
+                      if (otherEntries.isNotEmpty)
+                        _groupSection(
+                          title: '其他设备',
+                          entries: otherEntries,
+                          instance: instance,
+                          incoming: incoming,
+                          disconnecting: disconnecting,
+                        ),
+                    ] else ...[
+                      const Text(
+                        '当前远控连接',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: MdColors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
                       Container(
-                        height: 76,
-                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 20, vertical: 18),
                         decoration: mdCard(),
                         child: Row(
                           children: [
                             Container(
-                              width: 40,
-                              height: 40,
+                              width: 42,
+                              height: 42,
                               decoration: BoxDecoration(
                                 color: MdColors.accent,
-                                borderRadius: BorderRadius.circular(9),
+                                borderRadius: BorderRadius.circular(10),
                               ),
                               child: const Icon(
-                                Icons.cast_connected_rounded,
+                                Icons.devices_rounded,
                                 size: 22,
                                 color: Colors.white,
                               ),
@@ -570,18 +703,20 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                             const SizedBox(width: 14),
                             Expanded(
                               child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
+                                mainAxisSize: MainAxisSize.min,
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
                                     '${incoming.count} 台远程设备正在控制此电脑',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
-                                      fontSize: 14,
+                                      fontSize: 14.5,
                                       fontWeight: FontWeight.w500,
                                       color: MdColors.textPrimary,
                                     ),
                                   ),
-                                  const SizedBox(height: 4),
+                                  const SizedBox(height: 5),
                                   Row(
                                     children: [
                                       const Text('远程控制', style: MdText.caption),
@@ -592,14 +727,18 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                                             horizontal: 8),
                                         color: MdColors.cardBorder,
                                       ),
-                                      ValueListenableBuilder<Duration>(
-                                        valueListenable: incoming._elapsed,
-                                        builder: (_, elapsed, __) => Text(
-                                          '连接时长 ${MdIncomingState._formatDuration(elapsed)}',
-                                          style: MdText.caption.copyWith(
-                                            fontFeatures: const [
-                                              FontFeature.tabularFigures()
-                                            ],
+                                      Flexible(
+                                        child: ValueListenableBuilder<Duration>(
+                                          valueListenable: incoming._elapsed,
+                                          builder: (_, elapsed, __) => Text(
+                                            '连接时长 ${MdIncomingState._formatDuration(elapsed)}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: MdText.caption.copyWith(
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures()
+                                              ],
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -608,7 +747,7 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                                 ],
                               ),
                             ),
-                            const SizedBox(width: 12),
+                            const SizedBox(width: 16),
                             const Text(
                               '请在连接管理窗口中管理连接',
                               style: TextStyle(
@@ -619,6 +758,7 @@ class _BeingControlledViewState extends State<BeingControlledView> {
                           ],
                         ),
                       ),
+                    ],
                   ],
                 ),
               ),
@@ -628,4 +768,286 @@ class _BeingControlledViewState extends State<BeingControlledView> {
       },
     );
   }
+}
+
+class _SessionCard extends StatelessWidget {
+  const _SessionCard({
+    required this.session,
+    required this.peer,
+    required this.instance,
+    required this.incoming,
+    required this.onDisconnect,
+  });
+
+  final _IncomingSession session;
+  final Peer? peer;
+  final String instance;
+  final MdIncomingState incoming;
+  final VoidCallback? onDisconnect;
+
+  @override
+  Widget build(BuildContext context) {
+    final trimmedName = session.name.trim();
+    final title = trimmedName.isNotEmpty
+        ? trimmedName
+        : (peer != null ? mdDisplayName(peer!) : session.peerId);
+    final typeLabel = _connectionTypeLabel(session.type);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+      decoration: mdCard(),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: MdColors.accent,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              _sessionPlatformIcon(peer),
+              size: 22,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w500,
+                    color: MdColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Row(
+                  children: [
+                    Text(typeLabel, style: MdText.caption),
+                    Container(
+                      width: 1,
+                      height: 11,
+                      margin: const EdgeInsets.symmetric(horizontal: 8),
+                      color: MdColors.cardBorder,
+                    ),
+                    Flexible(
+                      child: ValueListenableBuilder<Duration>(
+                        valueListenable: incoming._elapsed,
+                        builder: (_, totalElapsed, __) {
+                          final duration = incoming._sessionElapsed(
+                              instance, session.id, totalElapsed);
+                          return Text(
+                            '连接时长 ${MdIncomingState._formatDuration(duration)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: MdText.caption.copyWith(
+                              fontFeatures: const [
+                                FontFeature.tabularFigures()
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 16),
+          _PillButton.grey(
+            label: '断开远控',
+            onPressed: onDisconnect,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PillButton extends StatefulWidget {
+  const _PillButton({
+    required this.label,
+    required this.onPressed,
+    required this.height,
+    required this.backgroundColor,
+    required this.hoverColor,
+    required this.disabledBackgroundColor,
+    required this.textColor,
+    required this.disabledTextColor,
+  });
+
+  factory _PillButton.white({
+    required String label,
+    required VoidCallback? onPressed,
+  }) =>
+      _PillButton(
+        label: label,
+        onPressed: onPressed,
+        height: 28,
+        backgroundColor: Colors.white,
+        hoverColor: const Color(0xFFF2F4F7),
+        disabledBackgroundColor: Colors.white.withValues(alpha: 0.65),
+        textColor: MdColors.textPrimary,
+        disabledTextColor: MdColors.textTertiary,
+      );
+
+  factory _PillButton.grey({
+    required String label,
+    required VoidCallback? onPressed,
+  }) =>
+      _PillButton(
+        label: label,
+        onPressed: onPressed,
+        height: 30,
+        backgroundColor: MdColors.pillGrey,
+        hoverColor: MdColors.sidebarSelected,
+        disabledBackgroundColor: MdColors.sidebarBg,
+        textColor: MdColors.textPrimary,
+        disabledTextColor: MdColors.actionDisabled,
+      );
+
+  final String label;
+  final VoidCallback? onPressed;
+  final double height;
+  final Color backgroundColor;
+  final Color hoverColor;
+  final Color disabledBackgroundColor;
+  final Color textColor;
+  final Color disabledTextColor;
+
+  @override
+  State<_PillButton> createState() => _PillButtonState();
+}
+
+class _PillButtonState extends State<_PillButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onPressed != null;
+    final bg = !enabled
+        ? widget.disabledBackgroundColor
+        : (_hover ? widget.hoverColor : widget.backgroundColor);
+    final fg = enabled ? widget.textColor : widget.disabledTextColor;
+
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: widget.label,
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onPressed,
+          child: Container(
+            height: widget.height,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              widget.label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: fg,
+                height: 1.1,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ControlWatermark extends StatelessWidget {
+  const _ControlWatermark({
+    required this.size,
+    required this.color,
+    required this.strokeWidth,
+  });
+
+  final Size size;
+  final Color color;
+  final double strokeWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: size,
+      painter: _ControlWatermarkPainter(color: color, strokeWidth: strokeWidth),
+    );
+  }
+}
+
+class _ControlWatermarkPainter extends CustomPainter {
+  const _ControlWatermarkPainter({
+    required this.color,
+    required this.strokeWidth,
+  });
+
+  final Color color;
+  final double strokeWidth;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final screenRect = Rect.fromLTWH(
+      size.width * 0.14,
+      size.height * 0.14,
+      size.width * 0.74,
+      size.height * 0.60,
+    );
+    final screenRRect = RRect.fromRectAndRadius(
+      screenRect,
+      Radius.circular(size.height * 0.10),
+    );
+    canvas.drawRRect(screenRRect, paint);
+
+    final baseY = size.height * 0.88;
+    canvas.drawLine(
+      Offset(size.width * 0.24, baseY),
+      Offset(size.width * 0.78, baseY),
+      paint,
+    );
+
+    canvas.save();
+    canvas.clipRRect(screenRRect);
+    final origin = Offset(screenRect.left + size.width * 0.04,
+        screenRect.top + size.height * 0.04);
+    for (final factor in const [0.22, 0.42]) {
+      final r = size.height * factor;
+      canvas.drawArc(
+        Rect.fromCircle(center: origin, radius: r),
+        0,
+        math.pi / 2,
+        false,
+        paint,
+      );
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_ControlWatermarkPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.strokeWidth != strokeWidth;
 }
