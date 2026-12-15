@@ -9,14 +9,14 @@ on:
         default: false
   push:
     tags:
-      - 'v*'
+      - 'v[0-9]+.[0-9]+.[0-9]+-b[0-9]+'
 
 permissions:
   contents: read
 
 concurrency:
-  group: mydesk-build-${{ github.ref }}
-  cancel-in-progress: true
+  group: mydesk-build-${{ github.ref }}-${{ inputs.release || false }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.release }}
 
 env:
   RUST_VERSION: "1.75"
@@ -206,7 +206,7 @@ jobs:
           INJECTED: ${{ steps.overlay.outputs.injected }}
         run: |
           stem="MyDesk-${CC_REMOTE_VERSION/+/-}-aarch64"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" "$APP_PATH/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${CC_REMOTE_VERSION##*+}" "$APP_PATH/Contents/Info.plist"
           entitlements=flutter/macos/Runner/Release.entitlements
           main_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Contents/Info.plist")
           main_binary="$APP_PATH/Contents/MacOS/$main_executable"
@@ -465,7 +465,7 @@ jobs:
           stem="MyDesk-${CC_REMOTE_VERSION/+/-}-x86_64-windows"
           build_msi() (
             cd res/msi || exit 1
-            python3 preprocess.py --arp -d "../../$WINDOWS_DIST" --revision-version "$GITHUB_RUN_NUMBER" || exit 1
+            python3 preprocess.py --arp -d "../../$WINDOWS_DIST" --revision-version "${CC_REMOTE_VERSION##*+}" || exit 1
             nuget restore msi.sln || exit 1
             "$msbuild" msi.sln -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10
           )

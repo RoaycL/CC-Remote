@@ -22,26 +22,37 @@ $sid = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-11')
 $rights = [System.Security.AccessControl.EventWaitHandleRights]'Modify, Synchronize'
 $security.AddAccessRule([System.Security.AccessControl.EventWaitHandleAccessRule]::new($sid, $rights, 'Allow'))
 $events = @{}
-foreach ($suffix in @('check', 'allow', 'deny', 'done')) {
+foreach ($suffix in @('check', 'allow', 'deny', 'done-ok', 'done-fail')) {
     $created = $false
     $events[$suffix] = [System.Threading.EventWaitHandle]::new(
         $false, 'ManualReset', "$env:CC_UPDATE_EVENT-$suffix", [ref]$created, $security)
     if (!$created) { exit 1 }
 }
 [Console]::WriteLine('ready')
+$finished = [System.Threading.WaitHandle[]]@($events['done-ok'], $events['done-fail'])
 $index = [System.Threading.WaitHandle]::WaitAny(
-    [System.Threading.WaitHandle[]]@($events.check, $events.done), 1200000)
+    [System.Threading.WaitHandle[]](@($events.check) + $finished), 1200000)
 if ($index -eq 0) {
-    $check = Start-Process -FilePath $env:CC_UPDATE_EXE -ArgumentList '--cc-update-idle' -PassThru
-    $idle = $check.WaitForExit(10000) -and $check.ExitCode -eq 0
+    try {
+        $check = Start-Process -FilePath $env:CC_UPDATE_EXE -ArgumentList '--cc-update-idle' -PassThru
+        $null = $check.Handle
+        $idle = $check.WaitForExit(10000) -and $check.ExitCode -eq 0
+    } catch {
+        $idle = $false
+    }
     if ($idle) { [void]$events.allow.Set() } else { [void]$events.deny.Set() }
-    if (!$events.done.WaitOne(1200000)) { exit 1 }
-} elseif ($index -ne 1) { exit 1 }
-if ($old.WaitForExit(15000)) {
-    Start-Process -FilePath $env:CC_UPDATE_EXE
+    $index = [System.Threading.WaitHandle]::WaitAny($finished, 1200000)
+} else {
+    $index -= 1
+}
+if ($index -notin 0, 1) { exit 1 }
+if (!$old.WaitForExit(15000)) { exit 1 }
+if ($index -eq 0) {
     Remove-Item -LiteralPath $env:CC_UPDATE_FILE -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $env:CC_UPDATE_DIRECTORY -ErrorAction SilentlyContinue
 }
+Start-Process -FilePath $env:CC_UPDATE_EXE
+exit $index
 "#;
 
 fn encoded(script: &str) -> String {
@@ -101,24 +112,55 @@ pub(in crate::platform::windows) fn install(
     };
     // The verified installer script exits with msiexec's result. Run it in a
     // subroutine so the original user's watcher is notified after MSI returns.
-    let done = powershell(&format!(
-        "$ErrorActionPreference='Stop'; [void]({}).Set()",
-        open("done")
-    ));
+    let done = |suffix| {
+        powershell(&format!(
+            "$ErrorActionPreference='Stop'; [void]({}).Set()",
+            open(suffix)
+        ))
+    };
     let service_check = if keep_service {
         let service = crate::get_app_name().replace('\'', "''");
+        let exe = exe
+            .to_str()
+            .ok_or_else(|| anyhow!("Invalid installed app path"))?;
+        let binary = format!(r#""{}" --service"#, exe.replace('\'', "''"));
         let check = powershell(&format!(
-            "$ErrorActionPreference='Stop'; $service=Get-Service -Name '{service}'; \
-             if ($service.Status -eq 'Stopped') {{ Start-Service -InputObject $service }}; \
-             $service.WaitForStatus('Running',[TimeSpan]::FromSeconds(30))"
+            r#"
+$ErrorActionPreference = 'Stop'
+$name = '{service}'
+if (!(Test-Path -LiteralPath '{exe}' -PathType Leaf)) {{ exit 1 }}
+for ($attempt = 0; $attempt -lt 30; $attempt++) {{
+    $svc = $null
+    try {{
+        $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if (!$svc) {{
+            $svc = New-Service -Name $name -BinaryPathName '{binary}' -DisplayName "$name Service" -StartupType Automatic
+        }}
+        if ($svc.Status -eq 'Stopped') {{ Start-Service -InputObject $svc }}
+        if ($svc.Status -eq 'Running') {{ exit 0 }}
+    }} catch {{
+        $failure = $_
+    }} finally {{
+        if ($svc) {{ $svc.Dispose() }}
+    }}
+    Start-Sleep -Seconds 1
+}}
+if ($failure) {{ [Console]::Error.WriteLine($failure.ToString()) }}
+exit 1
+"#,
+            exe = exe.replace('\'', "''"),
         ));
-        format!("if \"%CC_MSI_RESULT%\"==\"0\" ({check} || set \"CC_MSI_RESULT=1\")\r\n")
+        format!("{check} || set \"CC_MSI_RESULT=1\"\r\n")
     } else {
         String::new()
     };
+    let done_ok = done("done-ok");
+    let done_fail = done("done-fail");
     let script = format!(
         "{preflight}call :cc_install\r\nset \"CC_MSI_RESULT=%ERRORLEVEL%\"\r\n\
-         {service_check}{done} || exit /b 1\r\nexit /b %CC_MSI_RESULT%\r\n:cc_install\r\n{script}"
+         {service_check}if not \"%CC_MSI_RESULT%\"==\"0\" goto :cc_failed\r\n\
+         {done_ok} || exit /b 1\r\nexit /b 0\r\n:cc_failed\r\n\
+         {done_fail}\r\nexit /b %CC_MSI_RESULT%\r\n:cc_install\r\n{script}"
     );
 
     let mut watcher = Command::new(power_shell)
@@ -163,5 +205,7 @@ pub(in crate::platform::windows) fn install(
             hbb_common::log::debug!("Update restart helper already exited: {err}");
         }
     }
-    result
+    result?;
+    super::super::quit_gui();
+    Ok(())
 }

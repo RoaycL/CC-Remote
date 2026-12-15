@@ -8,11 +8,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tomllib
 
 
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+([1-9][0-9]*))?")
+TAG = re.compile(r"v([0-9]+\.[0-9]+\.[0-9]+)-b([0-9]+)")
 REPOSITORY = "RoaycL/CC-Remote"
 ASSETS = {
     "windows-x64": "MyDesk-{stem}-x86_64-windows.msi",
@@ -31,21 +33,47 @@ def version_key(version):
     return parts
 
 
+def release_tag(version):
+    if not version_key(version)[3]:
+        raise ValueError(f"Expected a CI build number in {version}")
+    return f"v{version.replace('+', '-b')}"
+
+
+def tagged_version(tag):
+    match = TAG.fullmatch(tag)
+    # Older releases still participate in version ordering and changelog ranges.
+    version = f"{match[1]}+{match[2]}" if match else tag.removeprefix("v")
+    try:
+        version_key(version)
+    except ValueError:
+        return None
+    return version
+
+
 def build_version():
     base = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-    version = f'{base}+{os.environ["GITHUB_RUN_NUMBER"]}'
-    version_key(version)
+    ref = os.environ.get("GITHUB_REF", "")
+    if ref.startswith("refs/tags/"):
+        tag = ref.removeprefix("refs/tags/")
+        match = TAG.fullmatch(tag)
+        if not match or match[1] != base:
+            raise ValueError(f"{tag} must match v{base}-b<build>")
+        version = f"{base}+{match[2]}"
+    else:
+        version = f'{base}+{os.environ["GITHUB_RUN_NUMBER"]}'
+    release_tag(version)
     return version
 
 
 def changelog_notes(version, previous_tag):
     changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
-    heading = rf"^## (?:\[v?{re.escape(version)}\]|v?{re.escape(version)})(?:[ \t].*)?$"
-    match = re.search(heading, changelog, re.MULTILINE)
-    if match:
-        body = re.split(r"^## ", changelog[match.end():], maxsplit=1, flags=re.MULTILINE)[0]
-        if body.strip():
-            return body.strip()
+    for candidate in (version, version.split("+")[0]):
+        heading = rf"^## (?:\[v?{re.escape(candidate)}\]|v?{re.escape(candidate)})(?:[ \t].*)?$"
+        match = re.search(heading, changelog, re.MULTILINE)
+        if match:
+            body = re.split(r"^## ", changelog[match.end():], maxsplit=1, flags=re.MULTILINE)[0]
+            if body.strip():
+                return body.strip()
     revision = f"refs/tags/{previous_tag}..HEAD" if previous_tag else "HEAD"
     subjects = subprocess.check_output(
         ["git", "log", "--format=%s", revision, "--"], text=True
@@ -56,7 +84,7 @@ def changelog_notes(version, previous_tag):
 def stage_assets(version, artifacts, output, notes):
     stem = version.replace("+", "-")
     assets = {}
-    output.mkdir()
+    output.mkdir(exist_ok=True)
     for platform, pattern in ASSETS.items():
         filename = pattern.format(stem=stem)
         matches = list(artifacts.glob(f"*/{filename}"))
@@ -68,12 +96,12 @@ def stage_assets(version, artifacts, output, notes):
             raise ValueError(f"Invalid installer size for {filename}: {size}")
         with source.open("rb") as artifact:
             sha256 = hashlib.file_digest(artifact, "sha256").hexdigest()
-        source.replace(output / filename)
+        shutil.copyfile(source, output / filename)
         (output / f"{filename}.sha256").write_text(
             f"{sha256}  {filename}\n", encoding="utf-8"
         )
         assets[platform] = {
-            "url": f"https://github.com/{REPOSITORY}/releases/download/v{version}/{filename}",
+            "url": f"https://github.com/{REPOSITORY}/releases/download/{release_tag(version)}/{filename}",
             "sha256": sha256,
             "size": size,
         }
@@ -90,25 +118,19 @@ def publish(artifacts, output):
     if os.environ["GITHUB_REPOSITORY"].casefold() != REPOSITORY.casefold():
         raise ValueError(f"Only {REPOSITORY} can publish this update channel")
     version = build_version()
-    tag = f"v{version}"
+    tag = release_tag(version)
     releases = json.loads(subprocess.check_output([
         "gh", "release", "list", "--limit", "100", "--json", "tagName,isDraft,isLatest",
     ], text=True))
-    previous = next((release["tagName"] for release in releases if release["isLatest"]), None)
-    existing = next((release for release in releases if release["tagName"] == tag), None)
-    if existing and not existing["isDraft"]:
-        print(f"{tag} is already published")
-        return
-    latest_flag = "--latest=true"
-    if previous and VERSION.fullmatch(previous.removeprefix("v")):
-        if version_key(version) <= version_key(previous.removeprefix("v")):
-            latest_flag = "--latest=false"
-            earlier_tags = (
-                entry["tagName"] for entry in releases if not entry["isDraft"]
-                and VERSION.fullmatch(entry["tagName"].removeprefix("v"))
-                and version_key(entry["tagName"].removeprefix("v")) < version_key(version)
-            )
-            previous = max(earlier_tags, key=lambda tag: version_key(tag.removeprefix("v")), default=None)
+    latest = next((release["tagName"] for release in releases if release["isLatest"]), None)
+    latest_version = tagged_version(latest) if latest else None
+    make_latest = latest_version is None or version_key(version) >= version_key(latest_version)
+    earlier = [
+        (version_key(candidate), entry["tagName"])
+        for entry in releases if not entry["isDraft"]
+        if (candidate := tagged_version(entry["tagName"])) and version_key(candidate) < version_key(version)
+    ]
+    previous = max(earlier)[1] if earlier else None
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     tagged = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"],
@@ -121,18 +143,39 @@ def publish(artifacts, output):
     stage_assets(version, artifacts, output, notes)
     notes_file = output.parent / "notes.md"
     notes_file.write_text(notes + "\n", encoding="utf-8")
-    files = sorted(str(path) for path in output.iterdir())
-    if existing:
-        subprocess.run(["gh", "release", "upload", tag, "--clobber", *files], check=True)
+    names = [
+        pattern.format(stem=version.replace("+", "-")) + suffix
+        for pattern in ASSETS.values() for suffix in ("", ".sha256")
+    ]
+    lookup = subprocess.run(
+        ["gh", "release", "view", tag, "--json", "isDraft"], capture_output=True, text=True,
+    )
+    if lookup.returncode != 0:
         subprocess.run([
-            "gh", "release", "edit", tag, "--draft=false", latest_flag, "--target", sha,
+            "gh", "release", "create", tag, "--target", sha, "--draft", "--title", tag,
             "--notes-file", str(notes_file),
         ], check=True)
-    else:
-        subprocess.run([
-            "gh", "release", "create", tag, "--target", sha, latest_flag, "--title", tag,
-            "--notes-file", str(notes_file), *files,
-        ], check=True)
+    elif not json.loads(lookup.stdout)["isDraft"]:
+        # Clobber deletes existing assets before uploading replacements.
+        subprocess.run(["gh", "release", "edit", tag, "--draft=true"], check=True)
+    subprocess.run([
+        "gh", "release", "upload", tag, "--clobber", *(str(output / name) for name in names),
+    ], check=True)
+    subprocess.run([
+        "gh", "release", "upload", tag, "--clobber", str(output / "latest.json"),
+    ], check=True)
+    uploaded = json.loads(subprocess.check_output([
+        "gh", "release", "view", tag, "--json", "assets",
+    ], text=True))["assets"]
+    sizes = {asset["name"]: asset["size"] for asset in uploaded if asset["state"] == "uploaded"}
+    for name in [*names, "latest.json"]:
+        if sizes.get(name) != (output / name).stat().st_size:
+            raise ValueError(f"Release asset missing or incomplete: {name}")
+    subprocess.run([
+        "gh", "release", "edit", tag, "--draft=false",
+        f"--latest={str(make_latest).lower()}", "--target", sha,
+        "--title", tag, "--notes-file", str(notes_file),
+    ], check=True)
 
 
 def main():
