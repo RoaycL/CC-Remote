@@ -9,14 +9,14 @@ on:
         default: false
   push:
     tags:
-      - 'v*'
+      - 'v[0-9]+.[0-9]+.[0-9]+-b[0-9]+'
 
 permissions:
   contents: read
 
 concurrency:
-  group: mydesk-build-${{ github.ref }}
-  cancel-in-progress: true
+  group: mydesk-build-${{ github.ref }}-${{ inputs.release || false }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.release }}
 
 env:
   RUST_VERSION: "1.75"
@@ -200,53 +200,58 @@ jobs:
             build_app
           fi
 
-      - name: Ad-hoc sign the bundle and create the DMG
+      - name: Import the macOS signing identity
+        env:
+          MACOS_SIGN_P12_BASE64: ${{ secrets.MACOS_SIGN_P12_BASE64 }}
+          MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          if [[ -z "$MACOS_SIGN_P12_BASE64" || -z "$MACOS_SIGN_P12_PASSWORD" ]]; then
+            echo "::warning::macOS signing secrets are missing. Using ad-hoc signing."
+            exit 0
+          fi
+
+          signing_dir="$RUNNER_TEMP/mydesk-signing"
+          mkdir -m 700 "$signing_dir"
+          keychain="$signing_dir/build.keychain-db"
+          password=$(openssl rand -hex 32)
+          echo "::add-mask::$password"
+          identity="${MACOS_SIGN_IDENTITY:-CC-Remote Signing}"
+          search_list=$(security list-keychains -d user)
+          keychains=("$keychain")
+          while read -r entry; do
+            if [[ -n "$entry" ]]; then
+              keychains+=("${entry:1:${#entry}-2}")
+            fi
+          done <<< "$search_list"
+
+          printf '%s' "$MACOS_SIGN_P12_BASE64" | base64 -D > "$signing_dir/identity.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$signing_dir/identity.p12" -f pkcs12 -k "$keychain" \
+            -P "$MACOS_SIGN_P12_PASSWORD" -T /usr/bin/codesign
+          rm "$signing_dir/identity.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "${keychains[@]}"
+
+          # On the hosted runner, trust the self-signed leaf for code signing.
+          security find-certificate -c "$identity" -p "$keychain" > "$signing_dir/leaf.pem"
+          sudo -n security add-trusted-cert -d -r trustRoot -p codeSign -k "$keychain" "$signing_dir/leaf.pem"
+          touch "$signing_dir/trust-added"
+          {
+            printf 'MYDESK_SIGN_IDENTITY=%s\n' "$identity"
+            printf 'MYDESK_SIGN_KEYCHAIN=%s\n' "$keychain"
+          } >> "$GITHUB_ENV"
+
+      - name: Sign the bundle and create the DMG
         id: dmg
         env:
           INJECTED: ${{ steps.overlay.outputs.injected }}
         run: |
           stem="MyDesk-${CC_REMOTE_VERSION/+/-}-aarch64"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" "$APP_PATH/Contents/Info.plist"
-          entitlements=flutter/macos/Runner/Release.entitlements
-          main_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Contents/Info.plist")
-          main_binary="$APP_PATH/Contents/MacOS/$main_executable"
-          test -f "$main_binary"
-          test -f "$APP_PATH/Contents/MacOS/service"
-
-          find "$APP_PATH/Contents/Frameworks" "$APP_PATH/Contents/MacOS" -depth -print0 |
-            while IFS= read -r -d '' code; do
-              if [[ "$code" == "$main_binary" || -L "$code" ]]; then
-                continue
-              fi
-              if [[ -d "$code" && "$code" == *.framework ]]; then
-                if [[ -d "$code/Versions" ]]; then
-                  for version_dir in "$code"/Versions/*; do
-                    if [[ -d "$version_dir" && ! -L "$version_dir" ]]; then
-                      codesign --force --sign - --bundle-version "${version_dir##*/}" "$code"
-                    fi
-                  done
-                else
-                  codesign --force --sign - "$code"
-                fi
-              elif [[ -f "$code" ]]; then
-                file_type=$(file -b "$code")
-                if [[ "$file_type" == Mach-O* ]]; then
-                  codesign --force --sign - "$code"
-                fi
-              fi
-            done
-
-          codesign --force --sign - --entitlements "$entitlements" "$APP_PATH"
-          codesign --verify --deep --strict "$APP_PATH"
-          codesign -d --entitlements - --xml "$APP_PATH" | python3 -c '
-          import plistlib
-          import sys
-
-          signed = sys.stdin.buffer.read()
-          with open(sys.argv[1], "rb") as expected:
-              if not signed or plistlib.loads(signed) != plistlib.load(expected):
-                  sys.exit("Signed app entitlements differ from Release.entitlements")
-          ' "$entitlements"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${CC_REMOTE_VERSION##*+}" "$APP_PATH/Contents/Info.plist"
+          bash custom/sign-macos-app.sh "$APP_PATH" flutter/macos/Runner/Release.entitlements
           create_dmg=$(readlink -f "$(command -v create-dmg)")
           sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$create_dmg"
           mkdir "$RUNNER_TEMP/mydesk-artifact"
@@ -259,6 +264,20 @@ jobs:
           test -f "$mount/MyDesk.app/Contents/Info.plist"
           test -f "$mount/MyDesk.app/Contents/MacOS/service"
           echo "stem=$stem" >> "$GITHUB_OUTPUT"
+
+      - name: Remove the temporary signing keychain
+        if: always()
+        run: |
+          signing_dir="$RUNNER_TEMP/mydesk-signing"
+          status=0
+          if [[ -f "$signing_dir/trust-added" ]]; then
+            sudo -n security remove-trusted-cert -d "$signing_dir/leaf.pem" || status=1
+          fi
+          if [[ -f "$signing_dir/build.keychain-db" ]]; then
+            security delete-keychain "$signing_dir/build.keychain-db" || status=1
+          fi
+          rm -rf "$signing_dir"
+          exit "$status"
 
       - name: Upload the DMG
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -465,7 +484,7 @@ jobs:
           stem="MyDesk-${CC_REMOTE_VERSION/+/-}-x86_64-windows"
           build_msi() (
             cd res/msi || exit 1
-            python3 preprocess.py --arp -d "../../$WINDOWS_DIST" --revision-version "$GITHUB_RUN_NUMBER" || exit 1
+            python3 preprocess.py --arp -d "../../$WINDOWS_DIST" --revision-version "${CC_REMOTE_VERSION##*+}" || exit 1
             nuget restore msi.sln || exit 1
             "$msbuild" msi.sln -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10
           )

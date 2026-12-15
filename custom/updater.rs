@@ -1,6 +1,15 @@
-use super::download::write_verified_update_artifact;
-use hbb_common::{bail, log, ResultType};
-use reqwest::{blocking::Client, redirect::Policy};
+use super::download::verify_file_sha256;
+use hbb_common::{
+    bail, log,
+    sysinfo::{Pid, System},
+    ResultType,
+};
+use reqwest::{
+    blocking::{Client, ClientBuilder},
+    header,
+    redirect::Policy,
+    StatusCode,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -83,7 +92,7 @@ fn asset_filename<'a>(raw: &'a str, release: &str, extension: &str) -> ResultTyp
     let Some((tag, filename)) = raw.strip_prefix(REPOSITORY).and_then(|p| p.split_once('/')) else {
         bail!("Invalid release asset URL");
     };
-    if tag.strip_prefix('v') != Some(release)
+    if tag != release_tag(release)?
         || filename.is_empty()
         || !filename.ends_with(extension)
         || !filename
@@ -93,6 +102,14 @@ fn asset_filename<'a>(raw: &'a str, release: &str, extension: &str) -> ResultTyp
         bail!("Invalid release asset URL");
     }
     Ok(filename)
+}
+
+fn release_tag(release: &str) -> ResultType<String> {
+    let (major, minor, patch, build) = version(release)?;
+    if build == 0 {
+        bail!("Release manifest has no CI build number");
+    }
+    Ok(format!("v{major}.{minor}.{patch}-b{build}"))
 }
 
 fn target(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
@@ -107,9 +124,6 @@ fn target(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
 impl Release {
     fn parse(bytes: &[u8]) -> ResultType<Self> {
         let release: Self = serde_json::from_slice(bytes)?;
-        if version(&release.version)?.3 == 0 {
-            bail!("Release manifest has no CI build number");
-        }
         chrono::DateTime::parse_from_rfc3339(&release.published_at)?;
         for (os, arch) in [
             ("windows", "x86_64"),
@@ -144,14 +158,16 @@ impl Release {
     }
 }
 
-fn client() -> ResultType<Client> {
-    Ok(Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(20))
+fn client_builder() -> ClientBuilder {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(15))
         .redirect(Policy::custom(|attempt| {
             let url = attempt.url();
             let host_allowed = match url.host_str() {
-                Some("github.com") => url.as_str().starts_with(REPOSITORY),
+                Some("github.com") => url
+                    .as_str()
+                    .get(..REPOSITORY.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(REPOSITORY)),
                 Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com") => {
                     true
                 }
@@ -169,11 +185,23 @@ fn client() -> ResultType<Client> {
                 attempt.error("Update redirect is outside GitHub releases")
             }
         }))
+}
+
+fn asset_client() -> ResultType<Client> {
+    // The blocking client's timeout applies independently to send() and each Read.
+    Ok(client_builder()
+        .timeout(Duration::from_secs(30))
+        .no_gzip()
+        .no_zstd()
         .build()?)
 }
 
 fn check_release() -> ResultType<Option<Release>> {
-    let response = client()?.get(LATEST).send()?;
+    let response = client_builder()
+        .build()?
+        .get(LATEST)
+        .timeout(Duration::from_secs(20))
+        .send()?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -191,12 +219,16 @@ fn check_release() -> ResultType<Option<Release>> {
 #[derive(Default)]
 struct State {
     release: Option<Release>,
-    downloaded: Option<PathBuf>,
+    cache_path: Option<PathBuf>,
+    last_download: u64,
+    cleaned_at_startup: bool,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     release: None,
-    downloaded: None,
+    cache_path: None,
+    last_download: 0,
+    cleaned_at_startup: false,
 });
 static DOWNLOADED_BYTES: AtomicU64 = AtomicU64::new(0);
 static CANCELLED: AtomicU64 = AtomicU64::new(0);
@@ -205,7 +237,7 @@ struct Download<R>(R, u64);
 
 impl<R: Read> Read for Download<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if CANCELLED.load(Ordering::Relaxed) == self.1 {
+        if CANCELLED.load(Ordering::Relaxed) >= self.1 {
             return Err(io::Error::new(
                 io::ErrorKind::Other,
                 "Update download cancelled",
@@ -226,13 +258,14 @@ fn remove_download(path: &Path) {
     }
 }
 
-fn download(release: &Release, request: u64) -> ResultType<PathBuf> {
-    if !release.is_newer_than(current_version())? {
-        bail!("Refusing to download an older or equal release");
-    }
-    let (asset, filename) = release.asset(std::env::consts::OS, std::env::consts::ARCH)?;
-    let response = client()?.get(&asset.url).send()?.error_for_status()?;
-    let directory = std::env::temp_dir().join(format!("mydesk-update-{}", uuid::Uuid::new_v4()));
+const CACHE_PREFIX: &str = "mydesk-update-";
+
+fn new_cache_path(root: &Path, filename: &str) -> io::Result<PathBuf> {
+    let directory = root.join(format!(
+        "{CACHE_PREFIX}{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -240,19 +273,161 @@ fn download(release: &Release, request: u64) -> ResultType<PathBuf> {
         builder.mode(0o700);
     }
     builder.create(&directory)?;
-    let path = directory.join(filename);
-    let result = write_verified_update_artifact(
-        &path,
-        &mut Download(response.take(asset.size + 1), request),
-        asset.size,
-        &asset.sha256,
-    );
-    if result.is_err() || CANCELLED.load(Ordering::Relaxed) == request {
-        remove_download(&path);
-        result?;
-        bail!("Update download cancelled");
+    Ok(directory.join(filename))
+}
+
+fn verified(path: &Path, asset: &Asset) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == asset.size)
+        && verify_file_sha256(path, &asset.sha256).is_ok()
+}
+
+fn discard_cache(path: &Path) {
+    if let Err(err) = fs::remove_dir_all(path) {
+        if err.kind() != io::ErrorKind::NotFound {
+            log::warn!("Failed to discard update cache {}: {err}", path.display());
+        }
     }
-    Ok(path)
+}
+
+fn cleanup_startup(root: &Path, latest: Option<(&Asset, &str)>) -> io::Result<Option<PathBuf>> {
+    let entries = fs::read_dir(root)?;
+    let mut processes = System::new();
+    let mut ready = None;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(CACHE_PREFIX))
+        else {
+            continue;
+        };
+        let uuid =
+            if let Some((pid, uuid)) = name.split_once('-').filter(|(_, uuid)| uuid.len() == 36) {
+                let Ok(pid) = pid.parse::<u32>() else {
+                    continue;
+                };
+                if processes.refresh_process(Pid::from_u32(pid)) {
+                    continue;
+                }
+                uuid
+            } else {
+                name
+            };
+        if uuid::Uuid::parse_str(uuid).is_err() || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if entry.metadata()?.uid() != unsafe { hbb_common::libc::geteuid() } {
+                continue;
+            }
+        }
+        if let Some((asset, filename)) = latest.filter(|_| ready.is_none()) {
+            let candidate = entry.path().join(filename);
+            if verified(&candidate, asset) {
+                let path = new_cache_path(root, filename)?;
+                match fs::rename(&candidate, &path) {
+                    Ok(()) => ready = Some(path),
+                    Err(err) => {
+                        remove_download(&path);
+                        log::warn!("Failed to adopt cached update: {err}");
+                    }
+                }
+            }
+        }
+        discard_cache(&entry.path());
+    }
+    Ok(ready)
+}
+
+fn resume_asset(client: &Client, asset: &Asset, path: &Path, request: u64) -> ResultType<()> {
+    let partial = path.with_file_name(".download");
+    let mut offset = match fs::symlink_metadata(&partial) {
+        Ok(meta) if meta.is_file() && meta.len() <= asset.size => meta.len(),
+        Ok(_) => {
+            fs::remove_file(&partial)?;
+            0
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
+        Err(err) => return Err(err.into()),
+    };
+    if offset == asset.size {
+        if verified(&partial, asset) {
+            fs::rename(&partial, path)?;
+            return Ok(());
+        }
+        fs::remove_file(&partial)?;
+        offset = 0;
+    }
+
+    let get = || {
+        client
+            .get(&asset.url)
+            .header(header::ACCEPT_ENCODING, "identity")
+    };
+    let mut response = if offset != 0 {
+        get()
+            .header(header::RANGE, format!("bytes={offset}-"))
+            .send()?
+    } else {
+        get().send()?
+    };
+    if offset != 0 && response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+        response = get().send()?;
+        offset = 0;
+    }
+    match response.status() {
+        StatusCode::OK => offset = 0,
+        StatusCode::PARTIAL_CONTENT if offset != 0 => {
+            let expected = format!("bytes {}-{}/{}", offset, asset.size - 1, asset.size);
+            if response
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                != Some(expected.as_str())
+            {
+                fs::remove_file(&partial)?;
+                bail!("Invalid update Content-Range");
+            }
+        }
+        code => bail!("Unexpected update download status: {code}"),
+    }
+    if response
+        .content_length()
+        .is_some_and(|len| len != asset.size - offset)
+    {
+        super::remove_update_file(&partial);
+        bail!("Unexpected update download length");
+    }
+
+    DOWNLOADED_BYTES.store(offset, Ordering::Relaxed);
+    {
+        let mut file = if offset == 0 {
+            super::remove_update_file(&partial);
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&partial)?
+        } else {
+            fs::OpenOptions::new().append(true).open(&partial)?
+        };
+        let remaining = asset.size - offset;
+        let copied = io::copy(
+            &mut Download(&mut response, request).take(remaining + 1),
+            &mut file,
+        )?;
+        if copied < remaining {
+            bail!("Incomplete update download");
+        }
+    }
+    if !verified(&partial, asset) {
+        fs::remove_file(&partial)?;
+        bail!("Update size or SHA256 mismatch");
+    }
+    fs::rename(&partial, path)?;
+    Ok(())
 }
 
 fn can_install() -> bool {
@@ -263,13 +438,17 @@ fn can_install() -> bool {
     return crate::platform::is_cur_exe_the_installed()
         && crate::platform::is_msi_installed().unwrap_or(false);
     #[cfg(target_os = "macos")]
-    return std::env::current_exe().is_ok_and(|path| {
-        path.starts_with(
-            Path::new("/Applications")
-                .join(format!("{}.app", crate::get_app_name()))
-                .join("Contents/MacOS"),
-        )
-    });
+    {
+        use hbb_common::libc;
+        let applications = Path::new("/Applications");
+        let expected = applications.join("MyDesk.app/Contents/MacOS/MyDesk");
+        return std::env::current_exe()
+            .and_then(fs::canonicalize)
+            .is_ok_and(|exe| exe == expected)
+            && unsafe {
+                libc::access(b"/Applications\0".as_ptr().cast(), libc::W_OK | libc::X_OK)
+            } == 0;
+    }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     false
 }
@@ -296,7 +475,7 @@ pub(crate) fn has_active_sessions() -> bool {
 }
 
 fn install(state: &State, confirmed: bool) -> ResultType<()> {
-    let Some((release, path)) = state.release.as_ref().zip(state.downloaded.as_ref()) else {
+    let Some((release, path)) = state.release.as_ref().zip(state.cache_path.as_ref()) else {
         bail!("No verified update has been downloaded");
     };
     if !can_install() || !release.is_newer_than(current_version())? {
@@ -328,6 +507,40 @@ fn install(state: &State, confirmed: bool) -> ResultType<()> {
     }
 }
 
+impl State {
+    fn discard_cache(&mut self) {
+        if let Some(path) = self.cache_path.take() {
+            if let Some(dir) = path.parent() {
+                discard_cache(dir);
+            }
+        }
+    }
+
+    fn download(&mut self, request: u64) -> ResultType<Value> {
+        if CANCELLED.load(Ordering::Relaxed) >= request {
+            bail!("Update download cancelled");
+        }
+        let Some(release) = self.release.as_ref() else {
+            bail!("No release to download");
+        };
+        if !can_install() || !release.is_newer_than(current_version())? {
+            bail!("In-place update unavailable or release is no longer new");
+        }
+        let (asset, filename) = release.asset(std::env::consts::OS, std::env::consts::ARCH)?;
+        let path = match self.cache_path.as_ref() {
+            Some(path) if path.parent().is_some_and(Path::is_dir) => path,
+            _ => self
+                .cache_path
+                .insert(new_cache_path(&std::env::temp_dir(), filename)?),
+        };
+        if !verified(path, asset) {
+            super::remove_update_file(path);
+            resume_asset(&asset_client()?, asset, path, request)?;
+        }
+        Ok(json!({"path": path}))
+    }
+}
+
 pub(crate) fn command(command: &str) -> String {
     let result = (|| -> ResultType<Value> {
         let (command, request) = command.split_once(':').unwrap_or((command, "0"));
@@ -335,7 +548,12 @@ pub(crate) fn command(command: &str) -> String {
             "status" => return Ok(json!({"downloaded": DOWNLOADED_BYTES.load(Ordering::Relaxed)})),
             "sessions" => return Ok(json!({"active": has_active_sessions()})),
             "cancel" => {
-                CANCELLED.fetch_max(request.parse()?, Ordering::Relaxed);
+                let request = request.parse()?;
+                CANCELLED.fetch_max(request, Ordering::Relaxed);
+                let mut state = STATE.lock().unwrap();
+                if state.last_download == request {
+                    state.discard_cache();
+                }
                 return Ok(json!({}));
             }
             _ => {}
@@ -345,7 +563,28 @@ pub(crate) fn command(command: &str) -> String {
         };
         match command {
             "check" => {
-                let release = check_release()?;
+                let release = check_release();
+                if !state.cleaned_at_startup {
+                    let latest = release
+                        .as_ref()
+                        .ok()
+                        .and_then(|release| release.as_ref())
+                        .filter(|release| {
+                            can_install()
+                                && release.is_newer_than(current_version()).unwrap_or(false)
+                        })
+                        .and_then(|release| {
+                            release
+                                .asset(std::env::consts::OS, std::env::consts::ARCH)
+                                .ok()
+                        });
+                    match cleanup_startup(&std::env::temp_dir(), latest) {
+                        Ok(path) => state.cache_path = path,
+                        Err(err) => log::warn!("Failed to clean stale update files: {err}"),
+                    }
+                    state.cleaned_at_startup = true;
+                }
+                let release = release?;
                 let newer = match release.as_ref() {
                     Some(release) => release.is_newer_than(current_version())?,
                     None => false,
@@ -355,24 +594,40 @@ pub(crate) fn command(command: &str) -> String {
                         .asset(std::env::consts::OS, std::env::consts::ARCH)
                         .ok()
                 });
-                let keep_download =
-                    newer
-                        && state.release.as_ref().zip(release.as_ref()).is_some_and(
-                            |(old, next)| old.version == next.version && old.assets == next.assets,
-                        );
-                if !keep_download {
-                    if let Some(path) = state.downloaded.take() {
-                        remove_download(&path);
-                    }
+                let can_install = newer && asset.is_some() && can_install();
+                let same_release =
+                    state
+                        .release
+                        .as_ref()
+                        .zip(release.as_ref())
+                        .is_some_and(|(old, next)| {
+                            old.version == next.version && old.assets == next.assets
+                        });
+                if !can_install || (state.release.is_some() && !same_release) {
+                    state.discard_cache();
                 }
+                let ready = state
+                    .cache_path
+                    .as_ref()
+                    .zip(asset)
+                    .and_then(|(path, (asset, _))| {
+                        if verified(path, asset) {
+                            return Some(path);
+                        }
+                        super::remove_update_file(path);
+                        None
+                    });
                 let result = json!({
                     "newer": newer,
-                    "path": state.downloaded,
+                    "path": ready,
                     "version": release.as_ref().map(|r| &r.version),
+                    "releasePageUrl": release.as_ref().filter(|_| newer).map(|r| {
+                        release_tag(&r.version).map(|tag| format!("https://github.com/RoaycL/CC-Remote/releases/tag/{tag}"))
+                    }).transpose()?,
                     "notes": release.as_ref().map(|r| &r.notes),
                     "publishedAt": release.as_ref().map(|r| &r.published_at),
                     "total": asset.as_ref().map(|(asset, _)| asset.size),
-                    "canInstall": asset.is_some() && can_install(),
+                    "canInstall": can_install,
                 });
                 state.release = release;
                 Ok(result)
@@ -380,25 +635,27 @@ pub(crate) fn command(command: &str) -> String {
             "download" => {
                 DOWNLOADED_BYTES.store(0, Ordering::Relaxed);
                 let request = request.parse()?;
-                let result = match state.release.as_ref() {
-                    Some(release) => download(release, request),
-                    None => bail!("No release to download"),
-                };
-                if CANCELLED.load(Ordering::Relaxed) == request {
-                    if let Ok(path) = result {
-                        remove_download(&path);
-                    }
+                state.last_download = request;
+                let result = state.download(request);
+                if CANCELLED.load(Ordering::Relaxed) >= request {
+                    state.discard_cache();
                     return Ok(json!({"cancelled": true}));
                 }
-                let path = result?;
-                if let Some(previous) = state.downloaded.replace(path.clone()) {
-                    remove_download(&previous);
-                }
-                Ok(json!({"path": path}))
+                result
             }
             "install" | "install-confirmed" => {
+                if let Some((release, path)) = state.release.as_ref().zip(state.cache_path.as_ref())
+                {
+                    let (asset, _) = release.asset(std::env::consts::OS, std::env::consts::ARCH)?;
+                    if !verified(path, asset) {
+                        super::remove_update_file(path);
+                        return Ok(json!({"missing": true}));
+                    }
+                } else {
+                    return Ok(json!({"missing": true}));
+                }
                 install(&state, command == "install-confirmed")?;
-                state.downloaded = None;
+                state.cache_path = None;
                 Ok(json!({}))
             }
             _ => bail!("Unknown update command"),
@@ -427,7 +684,7 @@ mod tests {
             assets.insert(
                 key.into(),
                 json!({
-                    "url": format!("{REPOSITORY}v1.5.3+12/MyDesk{extension}"),
+                    "url": format!("{REPOSITORY}v1.5.3-b12/MyDesk{extension}"),
                     "sha256": "ab".repeat(32),
                     "size": 123,
                 }),
@@ -469,11 +726,11 @@ mod tests {
     #[test]
     fn rejects_noncanonical_urls_and_invalid_asset_metadata() {
         for url in [
-            "https://github.com/RoaycL/Other/releases/download/v1.5.3+12/MyDesk.msi",
-            "https://github.com:443/RoaycL/CC-Remote/releases/download/v1.5.3+12/MyDesk.msi",
-            "https://github.com.evil.example/RoaycL/CC-Remote/releases/download/v1.5.3+12/MyDesk.msi",
-            "https://github.com/RoaycL/CC-Remote/releases/download/v1.5.3+12/%2e%2e/MyDesk.msi",
-            "https://github.com/RoaycL/CC-Remote/releases/download/v1.5.3+11/MyDesk.msi",
+            "https://github.com/RoaycL/Other/releases/download/v1.5.3-b12/MyDesk.msi",
+            "https://github.com:443/RoaycL/CC-Remote/releases/download/v1.5.3-b12/MyDesk.msi",
+            "https://github.com.evil.example/RoaycL/CC-Remote/releases/download/v1.5.3-b12/MyDesk.msi",
+            "https://github.com/RoaycL/CC-Remote/releases/download/v1.5.3-b12/%2e%2e/MyDesk.msi",
+            "https://github.com/RoaycL/CC-Remote/releases/download/v1.5.3-b11/MyDesk.msi",
         ] {
             let mut manifest = manifest();
             manifest["assets"]["windows-x64"]["url"] = json!(url);
@@ -485,10 +742,100 @@ mod tests {
     }
 
     #[test]
-    fn rejects_sha_mismatch_without_publishing_a_file() {
-        let path = std::env::temp_dir().join(format!("cc-update-test-{}", uuid::Uuid::new_v4()));
-        let mut bytes: &[u8] = b"test";
-        assert!(write_verified_update_artifact(&path, &mut bytes, 4, &"00".repeat(32)).is_err());
-        assert!(!path.exists());
+    fn maps_version_to_release_tag() {
+        assert_eq!(release_tag("1.5.3+12").unwrap(), "v1.5.3-b12");
+        assert!(release_tag("1.5.3").is_err());
+        for tag in ["v1.5.3+12", "v1.5.3%2B12", "v1.5.3-b012"] {
+            assert!(
+                asset_filename(&format!("{REPOSITORY}{tag}/MyDesk.msi"), "1.5.3+12", ".msi")
+                    .is_err()
+            );
+        }
+    }
+
+    const TEST_SHA: &str = "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721";
+
+    #[test]
+    fn resumes_interrupted_asset_or_restarts_if_range_is_ignored() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            thread,
+        };
+        for supports_range in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let asset = Asset {
+                url: format!("http://{}/installer", listener.local_addr().unwrap()),
+                sha256: TEST_SHA.into(),
+                size: 6,
+            };
+            let server = thread::spawn(move || {
+                for resume in [false, true] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let request = BufReader::new(&mut stream)
+                        .lines()
+                        .map(Result::unwrap)
+                        .take_while(|line| !line.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .to_ascii_lowercase();
+                    assert_eq!(request.contains("range: bytes=3-"), resume);
+                    let response = match (resume, supports_range) {
+                        (false, _) => "200 OK\r\nContent-Length: 6\r\n\r\nabc",
+                        (true, true) => "206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\n\r\ndef",
+                        (true, false) => "200 OK\r\nContent-Length: 6\r\n\r\nabcdef",
+                    };
+                    write!(stream, "HTTP/1.1 {response}").unwrap();
+                }
+            });
+            let path = new_cache_path(&std::env::temp_dir(), "MyDesk.msi").unwrap();
+            let client = asset_client().unwrap();
+            assert!(resume_asset(&client, &asset, &path, u64::MAX).is_err());
+            assert!(!path.exists());
+            resume_asset(&client, &asset, &path, u64::MAX).unwrap();
+            assert!(verified(&path, &asset));
+            fs::write(&path, b"abcdeg").unwrap();
+            assert!(!verified(&path, &asset));
+            server.join().unwrap();
+            remove_download(&path);
+        }
+    }
+
+    #[test]
+    fn startup_keeps_only_a_verified_current_installer_and_skips_running_downloads() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        let filename = "MyDesk.dmg";
+        let asset = Asset {
+            url: String::new(),
+            sha256: TEST_SHA.into(),
+            size: 6,
+        };
+        for (name, bytes) in [
+            (filename, b"abcdef".as_slice()),
+            (filename, b"abcdeg"),
+            (".download", b"abc"),
+        ] {
+            let stale = root.join(format!("{CACHE_PREFIX}{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&stale).unwrap();
+            fs::write(stale.join(name), bytes).unwrap();
+        }
+        let live = new_cache_path(&root, filename)
+            .unwrap()
+            .with_file_name(".download");
+        fs::write(&live, b"abc").unwrap();
+        let ready = cleanup_startup(&root, Some((&asset, filename)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read(&ready).unwrap(), b"abcdef");
+        assert_eq!(fs::read(live).unwrap(), b"abc");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        let mut state = State {
+            cache_path: Some(ready.clone()),
+            ..State::default()
+        };
+        state.discard_cache();
+        assert!(!ready.exists());
+        discard_cache(&root);
     }
 }
