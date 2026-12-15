@@ -1808,9 +1808,9 @@ def patch_updater(overlay):
     overlay.literal(updater, "CC Remote release updater", "mod download;",
                     f'mod download;\n#[cfg({desktop})]\npub(crate) mod cc {{\n'
                     '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/updater.rs"));\n}')
-    overlay.literal("src/updater/download.rs", "verified download writer",
-                    "fn write_verified_update_artifact<R: Read>(",
-                    "pub(super) fn write_verified_update_artifact<R: Read>(")
+    overlay.literal("src/updater/download.rs", "verify cached CC installer",
+                    "fn verify_file_sha256(path: &Path, expected_sha256: &str) -> ResultType<()> {",
+                    "pub(super) fn verify_file_sha256(path: &Path, expected_sha256: &str) -> ResultType<()> {")
     overlay.literal("src/common.rs", "CC Remote release check",
                     "    let (request, url) =\n        hbb_common::version_check_request(",
                     f"    #[cfg({desktop})]\n"
@@ -1859,6 +1859,10 @@ def patch_updater(overlay):
 
     macos = "src/platform/macos.rs"
     overlay.literal(macos, "explicit macOS release update", "fn update_from_verified_dmg(",
+                    "fn cc_update_signer_check(cc_confirmed: Option<bool>) -> &'static str {\n"
+                    "    if cc_confirmed.is_some() {\n"
+                    '        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/verify-macos-update-signer.sh"))\n'
+                    '    } else {\n        ""\n    }\n}\n\n'
                     "pub(crate) fn install_cc_update(\n"
                     "    path: &str, sha256: &str, size: u64, confirmed: bool,\n"
                     ") -> ResultType<()> {\n"
@@ -1866,7 +1870,14 @@ def patch_updater(overlay):
                     "    update_me_from_source_with_policy(verified_dmg_update_source(&verified)?, Some(confirmed))?;\n"
                     "    drop(verified);\n"
                     "    crate::updater::cc::cleanup_installed_download(Path::new(path));\n"
-                    "    quit_gui();\n    Ok(())\n}\n\nfn update_from_verified_dmg(")
+                    "    extern \"C\" { fn QuitCcUpdateGuiOnMainThread(); }\n"
+                    "    unsafe { QuitCcUpdateGuiOnMainThread() };\n"
+                    "    Ok(())\n}\n\nfn update_from_verified_dmg(")
+    overlay.literal("src/platform/macos.mm", "terminate CC update GUI on AppKit thread",
+                    'extern "C" bool MacCheckAdminAuthorization() {',
+                    'extern "C" void QuitCcUpdateGuiOnMainThread() {\n'
+                    '    dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });\n'
+                    '}\n\nextern "C" bool MacCheckAdminAuthorization() {')
     overlay.literal(macos, "macOS release update policy",
                     "fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {",
                     "fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {\n"
@@ -1880,19 +1891,28 @@ def patch_updater(overlay):
     overlay.literal(macos, "late session guard for launchd upgrade",
                     "fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) -> ResultType<()> {",
                     "fn update_daemon_agent(\n"
-                    "    agent_plist_file: String, update_source: UpdateSource, require_idle: bool,\n"
+                    "    agent_plist_file: String, update_source: UpdateSource, cc_confirmed: Option<bool>,\n"
                     ") -> ResultType<()> {")
     overlay.literal(macos, "pass late session guard to launchd upgrade",
                     "update_daemon_agent(agent_plist_file, update_source)?;",
-                    "update_daemon_agent(agent_plist_file, update_source, cc_confirmed == Some(false))?;")
+                    "update_daemon_agent(agent_plist_file, update_source, cc_confirmed)?;")
+    cc_update_mode = 'match cc_confirmed { Some(false) => "1", Some(true) => "0", None => "legacy" }'
     overlay.literal(macos, "launchd updater arguments",
                     "            .arg(expected_sha256);\n        match cmd.output()",
                     '            .arg(expected_sha256)\n'
-                    '            .arg(if require_idle { "1" } else { "0" });\n        match cmd.output()')
+                    f'            .arg({cc_update_mode})\n'
+                    '            .arg(cc_update_signer_check(cc_confirmed));\n        match cmd.output()')
     overlay.literal(macos, "standalone updater arguments",
                     "            .arg(expected_bundle_id)\n            .output();",
                     '            .arg(expected_bundle_id)\n'
-                    '            .arg(if cc_confirmed == Some(false) { "1" } else { "0" })\n            .output();')
+                    f'            .arg({cc_update_mode})\n'
+                    '            .arg(cc_update_signer_check(cc_confirmed))\n'
+                    '            .arg(if cc_confirmed.is_some() {\n'
+                    '                std::env::current_exe()?\n'
+                    '            } else {\n'
+                    '                PathBuf::new()\n'
+                    '            })\n'
+                    '            .output();')
     for path, end, next_step, check, user in (
         ("src/platform/privileges_scripts/update.scpt",
          "source_path, expected_sha256}",
@@ -1902,27 +1922,70 @@ def patch_updater(overlay):
          ' & kill_others & copy_files',
          'quoted form of (app_bundle & "/Contents/MacOS/service")', 'user_name_q'),
     ):
-        overlay.literal(path, "session guard argument", end, end[:-1] + ", require_idle}")
+        running_app_arg = ", running_executable" if path == macos else ""
+        running_app = ' & " " & quoted form of running_executable' if path == macos else ""
+        overlay.literal(path, "session and signer check arguments", end,
+                        end[:-1] + f", require_idle, signer_check{running_app_arg}" + "}")
+        overlay.literal(path, "verify signer of root-owned bundle",
+                        " & prepare_verified & validate_verified_app & ",
+                        " & prepare_verified & validate_verified_app & check_signer & ")
         overlay.literal(path, "session check immediately before swap",
-                        next_step, " & check_idle" + next_step)
+                        next_step, " & check_idle & check_gui_users" + next_step)
         old = "set sh to \"set -e; transaction_started=0;"
         prefix = (" " * 2 if path.endswith("scpt") else "\t    ")
         overlay.literal(path, "privileged session check",
                         prefix + old,
                         prefix + 'set check_idle to ""\n' + prefix
-                        + f'if require_idle is "1" then set check_idle to "/usr/bin/sudo -u " & {user} & " -- " & {check} & " --cc-update-idle;"\n'
+                        + f'if require_idle is "1" then set check_idle to {check} & " --cc-update-idle;"\n'
+                        + prefix + 'set check_gui_users to ""\n' + prefix
+                        + f'if require_idle is not "legacy" then set check_gui_users to {check} '
+                        + f'& " --cc-update-single-user $(/usr/bin/id -u " & {user} & ");"\n'
+                        + prefix + 'set check_signer to ""\n'
+                        + prefix + 'if signer_check is not "" then set check_signer to "/bin/sh -ec " & '
+                        'quoted form of signer_check & " update-signer " & quoted form of app_bundle & '
+                        r'" \"$verified_app\" \"$verified_dir\""'
+                        + running_app + ' & ";"\n'
                         + prefix + old)
+    launchd_script = "src/platform/privileges_scripts/update.scpt"
+    wait_for_bootout = (
+        r'wait_for_bootout() { for _ in $(/usr/bin/seq 1 30); do loaded=0; '
+        r'for job in \"$@\"; do if launchctl print \"$job\" >/dev/null 2>&1; '
+        r'then loaded=1; break; fi; done; if [ \"$loaded\" -eq 0 ]; then return 0; fi; '
+        r'sleep 1; done; echo \"Timed out waiting for launchd bootout: $*\" >&2; return 1; };'
+    )
+    overlay.literal(launchd_script, "wait for launchd bootout before rollback restore",
+                    '  set rollback_update to "status=$?;',
+                    '  set wait_for_bootout to "' + wait_for_bootout + '"\n'
+                    '  set rollback_update to "status=$?;')
+    overlay.literal(launchd_script, "poll launchd jobs before bootstrap",
+                    '& unload_agent & unload_service & rollback_bundle & rollback_plists & restore_service & restore_agent &',
+                    '& agent_label_cmd & unload_agent & unload_service & rollback_bundle & rollback_plists & '
+                    'wait_for_bootout & "if wait_for_bootout " & daemon_target_q & "; then " & '
+                    'restore_service & "else rollback_status=1; fi; '
+                    r'if wait_for_bootout \"gui/$uid/$agent_label\" \"user/$uid/$agent_label\" \"system/$agent_label\"; then " & '
+                    'restore_agent & "else rollback_status=1; fi;" &')
     overlay.literal("res/update/test_macos_update_scripts.py", "launchd script fixture arguments",
                     '["osascript", "-e", script, "test", "0", "", ""],',
-                    '["osascript", "-e", script, "test", "0", "", "", "0"],')
+                    '["osascript", "-e", script, "test", "0", "", "", "legacy", ""],')
     overlay.literal(macos, "session status for privileged Mac installer",
                     "pub fn quit_gui() {",
                     "pub fn cc_update_idle() -> bool {\n    crate::updater::has_no_active_conns_ipc()\n}\n\n"
+                    "pub fn cc_update_single_user(uid: u32) -> bool {\n"
+                    "    let uids = get_logged_in_uids();\n"
+                    "    if uids.as_slice() != [uid] {\n"
+                    '        eprintln!("CC update requires a single logged-in GUI user");\n'
+                    "        return false;\n    }\n"
+                    "    true\n}\n\n"
                     "pub fn quit_gui() {")
     overlay.literal("src/service.rs", "macOS late session check",
                     "    if args.len() > 1 && args[1] == \"--write-plists\" {",
                     '    if args.get(1).map(String::as_str) == Some("--cc-update-idle") {\n'
                     '        std::process::exit(if librustdesk::platform::cc_update_idle() { 0 } else { 1 });\n'
+                    '    }\n'
+                    '    if args.get(1).map(String::as_str) == Some("--cc-update-single-user") {\n'
+                    '        let allowed = args.get(2).and_then(|uid| uid.parse().ok())\n'
+                    '            .is_some_and(librustdesk::platform::cc_update_single_user);\n'
+                    '        std::process::exit(if allowed { 0 } else { 1 });\n'
                     '    }\n    if args.len() > 1 && args[1] == "--write-plists" {')
 
     windows = "src/platform/windows.rs"
@@ -1953,13 +2016,77 @@ def patch_updater(overlay):
                     '\t\t<Property Id="TerminateProcesses" Value="AppTest.exe" />',
                     '\t\t<Property Id="CC_KEEP_SERVICE" Secure="yes" />\n'
                     '\t\t<Property Id="TerminateProcesses" Value="AppTest.exe" />')
-    condition = '(NOT STOP_SERVICE=&quot;&apos;Y&apos;&quot;)'
     for action in ("CreateStartService", "CreateStartService.SetParam"):
         head = (f'<Custom Action="{action}" Before="'
                 + ("InstallFinalize" if action == "CreateStartService" else "CreateStartService")
                 + '" Condition="(NOT (Installed AND REMOVE AND NOT UPGRADINGPRODUCTCODE)) AND ')
-        overlay.literal(components, f"{action} service preservation",
-                        head + condition, head + f"({condition} OR CC_KEEP_SERVICE=1)")
+        condition = '(NOT STOP_SERVICE=&quot;&apos;Y&apos;&quot;)'
+        overlay.literal(components, f"{action} uses legacy path outside CC upgrade",
+                        head + condition, head + "CC_KEEP_SERVICE &lt;&gt; 1 AND " + condition)
+    overlay.literal(components, "checked service transaction properties",
+                    '\t\t<CustomAction Id="TryStopDeleteService.SetParam"',
+                    '\t\t<CustomAction Id="CcStartService.SetParam" Property="CcStartService" '
+                    'Value="+$(var.Product);&quot;[INSTALLFOLDER_INNER]$(var.Product).exe&quot; --service" />\n'
+                    '\t\t<CustomAction Id="CcStopServiceOnRollback.SetParam" '
+                    'Property="CcStopServiceOnRollback" Value="-$(var.Product);" />\n'
+                    '\t\t<CustomAction Id="TryStopDeleteService.SetParam"')
+    overlay.literal(components, "check the updater service before MSI commits",
+                    '\t\t\t<Custom Action="CustomActionHello" Before="InstallFinalize" />',
+                    '\t\t\t<Custom Action="CcStartService" Before="InstallFinalize" Condition="CC_KEEP_SERVICE = 1" />\n'
+                    '\t\t\t<Custom Action="CcStartService.SetParam" Before="CcStartService" Condition="CC_KEEP_SERVICE = 1" />\n'
+                    '\t\t\t<Custom Action="CcStopServiceOnRollback" Before="CcStartService.SetParam" Condition="CC_KEEP_SERVICE = 1" />\n'
+                    '\t\t\t<Custom Action="CcStopServiceOnRollback.SetParam" Before="CcStopServiceOnRollback" Condition="CC_KEEP_SERVICE = 1" />\n'
+                    '\n\t\t\t<Custom Action="CustomActionHello" Before="InstallFinalize" />')
+    overlay.literal("res/msi/Package/Fragments/CustomActions.wxs", "checked MSI service actions",
+                    '\t\t<CustomAction Id="CreateStartService" DllEntry=',
+                    '\t\t<CustomAction Id="CcStartService" DllEntry="CreateStartService" '
+                    'Impersonate="no" Execute="deferred" Return="check" BinaryRef="Custom_Actions_Dll"/>\n'
+                    '\t\t<CustomAction Id="CcStopServiceOnRollback" DllEntry="CreateStartService" '
+                    'Impersonate="no" Execute="rollback" Return="ignore" BinaryRef="Custom_Actions_Dll"/>\n'
+                    '\t\t<CustomAction Id="CreateStartService" DllEntry=')
+    actions = "res/msi/CustomActions/CustomActions.cpp"
+    overlay.literal(actions, "synchronous MSI updater service action",
+                    "UINT __stdcall CreateStartService(__in MSIHANDLE hInstall)",
+                    """static bool ChangeCcUpdateService(LPCWSTR name, LPCWSTR binary, LPCWSTR display, bool start)
+{
+    for (int attempt = 0; attempt < 30; ++attempt) {
+        SERVICE_STATUS_PROCESS status = {};
+        if (!QueryServiceStatusExW(name, &status)) {
+            if (!start) {
+                return true;
+            }
+            MyCreateServiceW(name, display, binary);
+            MyStartServiceW(name);
+        } else if (start) {
+            if (status.dwCurrentState == SERVICE_RUNNING) {
+                return true;
+            }
+            if (status.dwCurrentState == SERVICE_STOPPED) {
+                MyStartServiceW(name);
+            }
+        } else if (status.dwCurrentState == SERVICE_STOPPED) {
+            return true;
+        } else if (status.dwCurrentState != SERVICE_STOP_PENDING) {
+            MyStopServiceW(name);
+        }
+        Sleep(1000);
+    }
+    WcaLog(LOGMSG_STANDARD, "Timed out waiting for CC update service: %ls", name);
+    return false;
+}
+
+UINT __stdcall CreateStartService(__in MSIHANDLE hInstall)""")
+    overlay.literal(actions, "route checked MSI update and rollback service actions",
+                    "    if (MyCreateServiceW(svcName, szSvcDisplayName, svcBinary)) {",
+                    """    if (svcName[0] == L'+' || svcName[0] == L'-') {
+        bool start = svcName[0] == L'+';
+        hr = StringCchPrintfW(szSvcDisplayName, cchSvcDisplayName, L"%ls Service", svcName + 1);
+        ExitOnFailure(hr, "Failed to compose CC service display name");
+        hr = ChangeCcUpdateService(svcName + 1, svcBinary, szSvcDisplayName, start) ? S_OK : E_FAIL;
+        goto LExit;
+    }
+    if (MyCreateServiceW(svcName, szSvcDisplayName, svcBinary)) {""")
+
 
 def patch_wake(overlay):
     desktop = 'any(target_os = "windows", target_os = "macos", target_os = "linux")'
