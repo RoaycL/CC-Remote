@@ -981,7 +981,7 @@ TAB_BAR = "flutter/lib/desktop/widgets/tabbar_widget.dart"
 
 
 def patch_ui(overlay, brand):
-    """Route the desktop home page to the MyDesk UI (flutter/lib/mydesk/).
+    """Route desktop home and remote session chrome to flutter/lib/mydesk/.
 
     Upstream DesktopHomePage keeps its lifecycle (permission checks, service
     start, deep links); only its build() output is replaced. Incoming-only
@@ -1036,6 +1036,181 @@ def patch_ui(overlay, brand):
         + "    if (!bind.isIncomingOnly()) { // MYDESK_UI\n"
         + "      await ensureMyDeskMinSize();\n"
         + "    }\n",
+    )
+
+    remote_tab = "flutter/lib/desktop/pages/remote_tab_page.dart"
+    remote_page = "flutter/lib/desktop/pages/remote_page.dart"
+    remote_import = "import 'package:flutter_hbb/models/input_model.dart';\n"
+    overlay.literal(
+        remote_tab, "MyDesk UI session chrome imports", remote_import,
+        remote_import
+        + "import 'package:flutter_hbb/mydesk/remote/exit_confirm_dialog.dart'; // MYDESK_UI\n"
+        + "import 'package:flutter_hbb/mydesk/remote/session_state.dart';\n"
+        + "import 'package:flutter_hbb/mydesk/remote/session_title_bar.dart';\n",
+    )
+    overlay.literal(
+        remote_tab, "MyDesk UI per-session toolbar visibility",
+        "          toolbarState: ToolbarState(),",
+        "          toolbarState: MyDeskSessionState(), // MYDESK_UI",
+        count=2,
+    )
+    hook = "        onWindowCloseButton: handleWindowCloseButton,\n"
+    overlay.literal(
+        remote_tab, "MyDesk UI session title bar", hook,
+        hook
+        + "        showLogo: false, // MYDESK_UI\n"
+        + "        barColor: myDeskSessionBarColor,\n"
+        + "        barContentBuilder: (peerTabs) => MyDeskSessionTitleBar(\n"
+        + "          controller: tabController, peerTabs: peerTabs,\n"
+        + "        ),\n",
+    )
+    overlay.literal(
+        remote_tab, "MyDesk UI session status and control center",
+        "            const AddButton(),\n",
+        "            const AddButton(),\n"
+        + "            MyDeskSessionControls(controller: tabController), // MYDESK_UI\n",
+    )
+    overlay.literal(
+        remote_tab, "MyDesk UI fullscreen control center",
+        "        pageViewBuilder: (pageView) => pageView,\n",
+        "        pageViewBuilder: (pageView) => Stack( // MYDESK_UI\n"
+        + "          fit: StackFit.expand,\n"
+        + "          children: [\n"
+        + "            pageView,\n"
+        + "            Positioned(\n"
+        + "              top: 8, right: 12,\n"
+        + "              child: MyDeskSessionControls(\n"
+        + "                controller: tabController, floating: true,\n"
+        + "              ),\n"
+        + "            ),\n"
+        + "          ],\n"
+        + "        ),\n",
+    )
+    for peer in ("peerId!", "id"):
+        close = (
+            "        onTabCloseButton: () async {\n"
+            "          if (await desktopTryShowTabAuditDialogCloseCancelled(\n"
+            f"            id: {peer},\n"
+        )
+        overlay.literal(
+            remote_tab, f"MyDesk UI confirm session tab close ({peer})", close,
+            "        onTabCloseButton: () async {\n"
+            + "          if (!await confirmMyDeskSessionExit( // MYDESK_UI\n"
+            + f"              context, tabController, {peer})) {{\n"
+            + "            return;\n"
+            + "          }\n"
+            + close.split("\n", 1)[1],
+        )
+    close = (
+        "          if (await desktopTryShowTabAuditDialogCloseCancelled(\n"
+        "            id: key,\n"
+    )
+    overlay.literal(
+        remote_tab, "MyDesk UI confirm session context-menu close", close,
+        "          if (!await confirmMyDeskSessionExit( // MYDESK_UI\n"
+        + "              context, tabController, key)) {\n"
+        + "            return;\n"
+        + "          }\n"
+        + close,
+    )
+    close = (
+        "    if (connLength == 1) {\n"
+        "      if (await desktopTryShowTabAuditDialogCloseCancelled(\n"
+        "        id: tabController.state.value.tabs[0].key,\n"
+        "        tabController: tabController,\n"
+        "      )) {\n"
+        "        return false;\n"
+        "      }\n"
+        "    }\n"
+    )
+    overlay.literal(
+        remote_tab, "MyDesk UI confirm single-session window close", close,
+        "    if (connLength == 1) {\n"
+        + "      final tab = tabController.state.value.tabs.single; // MYDESK_UI\n"
+        + "      if (!await confirmMyDeskSessionExit(context, tabController, tab.key) ||\n"
+        + "          tabController.length != 1) {\n"
+        + "        return false;\n"
+        + "      }\n"
+        + close.split("\n", 1)[1].removesuffix("    }\n")
+        + "      if (tabController.length != 1 ||\n"
+        + "          !identical(tabController.state.value.tabs.single, tab)) {\n"
+        + "        return false;\n"
+        + "      }\n"
+        + "    }\n",
+    )
+
+    fields = "  final Color? selectedBorderColor;\n\n  final DesktopTabController controller;"
+    overlay.literal(
+        TAB_BAR, "MyDesk UI tab bar slots", fields,
+        "  final Color? selectedBorderColor;\n"
+        + "  final Color? barColor; // MYDESK_UI\n"
+        + "  final Widget Function(Widget peerTabs)? barContentBuilder;\n\n"
+        + "  final DesktopTabController controller;",
+    )
+    constructor = (
+        "    this.onWindowCloseButton,\n    this.tabBuilder,\n    this.labelGetter,\n"
+        "    this.maxLabelWidth,\n    this.selectedTabBackgroundColor,\n"
+        "    this.unSelectedTabBackgroundColor,\n    this.selectedBorderColor,\n"
+        "  }) : super(key: key);"
+    )
+    overlay.literal(
+        TAB_BAR, "MyDesk UI tab bar slot parameters", constructor,
+        constructor.removesuffix("  }) : super(key: key);")
+        + "    this.barColor, // MYDESK_UI\n"
+        + "    this.barContentBuilder,\n"
+        + "  }) : super(key: key);",
+    )
+    overlay.literal(
+        TAB_BAR, "MyDesk UI title bar color",
+        "                  child: _buildBar(),",
+        "                  child: widget.barColor == null // MYDESK_UI\n"
+        + "                      ? _buildBar()\n"
+        + "                      : Theme(\n"
+        + "                          data: MyTheme.lightTheme,\n"
+        + "                          child: Material(\n"
+        + "                            color: widget.barColor, child: _buildBar(),\n"
+        + "                          ),\n"
+        + "                        ),",
+    )
+    gesture = "                // custom double tap handler\n"
+    overlay.literal(
+        TAB_BAR, "MyDesk UI drag hit testing", gesture,
+        "                behavior: widget.barContentBuilder == null // MYDESK_UI\n"
+        + "                    ? null : HitTestBehavior.opaque,\n"
+        + gesture,
+    )
+    bar_start = "  Widget _buildBar() {\n"
+    overlay.literal(
+        TAB_BAR, "MyDesk UI compose session bar content", bar_start,
+        bar_start
+        + "    Widget barContent(Widget tabs) => widget.barContentBuilder?.call(tabs) ?? tabs; // MYDESK_UI\n",
+    )
+    tabs_start = "                        child: Listener(\n                            // handle mouse wheel\n"
+    overlay.literal(
+        TAB_BAR, "MyDesk UI insert session bar content", tabs_start,
+        "                        child: barContent(Listener( // MYDESK_UI\n"
+        + "                            // handle mouse wheel\n",
+    )
+    tabs_end = "                              selectedBorderColor: selectedBorderColor,\n                            ))),"
+    overlay.literal(
+        TAB_BAR, "MyDesk UI end session bar content", tabs_end,
+        "                              selectedBorderColor: selectedBorderColor,\n"
+        + "                            )))), // MYDESK_UI",
+    )
+
+    remote_import = "import 'package:flutter_hbb/models/state_model.dart';\n"
+    overlay.literal(
+        remote_page, "MyDesk UI session state import", remote_import,
+        remote_import + "import 'package:flutter_hbb/mydesk/remote/session_state.dart'; // MYDESK_UI\n",
+    )
+    first_image = "      if (mounted) {\n        toolbarControls(context, widget.id, _ffi);\n"
+    overlay.literal(
+        remote_page, "MyDesk UI start session clock on first image", first_image,
+        "      if (mounted) {\n"
+        + "        if (widget.toolbarState case MyDeskSessionState session) { // MYDESK_UI\n"
+        + "          session.onFirstImage(_ffi);\n"
+        + "        }\n"
+        + "        toolbarControls(context, widget.id, _ffi);\n",
     )
 
 
