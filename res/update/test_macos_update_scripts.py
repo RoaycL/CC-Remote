@@ -1,4 +1,5 @@
 import plistlib
+import shutil
 import socket
 import subprocess
 import sys
@@ -28,6 +29,33 @@ def write_bundle_id(app, bundle_id):
 
 
 class MacosUpdateScriptTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS codesign")
+    def test_ad_hoc_update_rejects_tampered_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            installed = root / "Installed.app"
+            candidate = root / "Candidate.app"
+            executable = installed / "Contents/MacOS/test"
+            executable.parent.mkdir(parents=True)
+            shutil.copy("/usr/bin/true", executable)
+            info = plistlib.dumps({
+                "CFBundleIdentifier": "com.mydesk.update-test",
+                "CFBundleExecutable": "test",
+                "CFBundlePackageType": "APPL",
+            })
+            (installed / "Contents/Info.plist").write_bytes(info)
+            subprocess.run(["codesign", "--force", "--sign", "-", str(installed)],
+                           check=True, capture_output=True, timeout=10)
+            shutil.copytree(installed, candidate)
+            command = [
+                "/bin/sh", str(REPOSITORY_ROOT / "custom/verify-macos-update-signer.sh"),
+                str(installed), str(candidate), directory,
+            ]
+            subprocess.run(command, check=True, capture_output=True, timeout=10)
+            (candidate / "Contents/Info.plist").write_bytes(info + b"\n")
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS AppleScript")
     def test_daemon_update_rejects_stale_ipc_sockets(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:

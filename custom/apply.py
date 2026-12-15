@@ -1859,6 +1859,10 @@ def patch_updater(overlay):
 
     macos = "src/platform/macos.rs"
     overlay.literal(macos, "explicit macOS release update", "fn update_from_verified_dmg(",
+                    "fn cc_update_signer_check(cc_confirmed: Option<bool>) -> &'static str {\n"
+                    "    if cc_confirmed.is_some() {\n"
+                    '        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/verify-macos-update-signer.sh"))\n'
+                    '    } else {\n        ""\n    }\n}\n\n'
                     "pub(crate) fn install_cc_update(\n"
                     "    path: &str, sha256: &str, size: u64, confirmed: bool,\n"
                     ") -> ResultType<()> {\n"
@@ -1880,19 +1884,27 @@ def patch_updater(overlay):
     overlay.literal(macos, "late session guard for launchd upgrade",
                     "fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) -> ResultType<()> {",
                     "fn update_daemon_agent(\n"
-                    "    agent_plist_file: String, update_source: UpdateSource, require_idle: bool,\n"
+                    "    agent_plist_file: String, update_source: UpdateSource, cc_confirmed: Option<bool>,\n"
                     ") -> ResultType<()> {")
     overlay.literal(macos, "pass late session guard to launchd upgrade",
                     "update_daemon_agent(agent_plist_file, update_source)?;",
-                    "update_daemon_agent(agent_plist_file, update_source, cc_confirmed == Some(false))?;")
+                    "update_daemon_agent(agent_plist_file, update_source, cc_confirmed)?;")
     overlay.literal(macos, "launchd updater arguments",
                     "            .arg(expected_sha256);\n        match cmd.output()",
                     '            .arg(expected_sha256)\n'
-                    '            .arg(if require_idle { "1" } else { "0" });\n        match cmd.output()')
+                    '            .arg(if cc_confirmed == Some(false) { "1" } else { "0" })\n'
+                    '            .arg(cc_update_signer_check(cc_confirmed));\n        match cmd.output()')
     overlay.literal(macos, "standalone updater arguments",
                     "            .arg(expected_bundle_id)\n            .output();",
                     '            .arg(expected_bundle_id)\n'
-                    '            .arg(if cc_confirmed == Some(false) { "1" } else { "0" })\n            .output();')
+                    '            .arg(if cc_confirmed == Some(false) { "1" } else { "0" })\n'
+                    '            .arg(cc_update_signer_check(cc_confirmed))\n'
+                    '            .arg(if cc_confirmed.is_some() {\n'
+                    '                std::env::current_exe()?\n'
+                    '            } else {\n'
+                    '                PathBuf::new()\n'
+                    '            })\n'
+                    '            .output();')
     for path, end, next_step, check, user in (
         ("src/platform/privileges_scripts/update.scpt",
          "source_path, expected_sha256}",
@@ -1902,7 +1914,13 @@ def patch_updater(overlay):
          ' & kill_others & copy_files',
          'quoted form of (app_bundle & "/Contents/MacOS/service")', 'user_name_q'),
     ):
-        overlay.literal(path, "session guard argument", end, end[:-1] + ", require_idle}")
+        running_app_arg = ", running_executable" if path == macos else ""
+        running_app = ' & " " & quoted form of running_executable' if path == macos else ""
+        overlay.literal(path, "session and signer check arguments", end,
+                        end[:-1] + f", require_idle, signer_check{running_app_arg}" + "}")
+        overlay.literal(path, "verify signer of root-owned bundle",
+                        " & prepare_verified & validate_verified_app & ",
+                        " & prepare_verified & validate_verified_app & check_signer & ")
         overlay.literal(path, "session check immediately before swap",
                         next_step, " & check_idle" + next_step)
         old = "set sh to \"set -e; transaction_started=0;"
@@ -1911,10 +1929,15 @@ def patch_updater(overlay):
                         prefix + old,
                         prefix + 'set check_idle to ""\n' + prefix
                         + f'if require_idle is "1" then set check_idle to "/usr/bin/sudo -u " & {user} & " -- " & {check} & " --cc-update-idle;"\n'
+                        + prefix + 'set check_signer to ""\n'
+                        + prefix + 'if signer_check is not "" then set check_signer to "/bin/sh -ec " & '
+                        'quoted form of signer_check & " update-signer " & quoted form of app_bundle & '
+                        '" \\"$verified_app\\" \\"$verified_dir\\""'
+                        + running_app + ' & ";"\n'
                         + prefix + old)
     overlay.literal("res/update/test_macos_update_scripts.py", "launchd script fixture arguments",
                     '["osascript", "-e", script, "test", "0", "", ""],',
-                    '["osascript", "-e", script, "test", "0", "", "", "0"],')
+                    '["osascript", "-e", script, "test", "0", "", "", "0", ""],')
     overlay.literal(macos, "session status for privileged Mac installer",
                     "pub fn quit_gui() {",
                     "pub fn cc_update_idle() -> bool {\n    crate::updater::has_no_active_conns_ipc()\n}\n\n"
