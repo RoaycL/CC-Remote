@@ -1,4 +1,5 @@
 app_name = "MyDesk"
+display_name = "CC远程"
 org = "com.mydesk"
 bundle_id_macos = "com.mydesk.mydesk"
 docs_url = "https://github.com/RoaycL/CC-Remote"

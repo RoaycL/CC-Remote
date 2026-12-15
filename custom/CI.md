@@ -18,9 +18,9 @@
 
 ## 构建与下载
 
-- 手动构建时，打开 **Actions → MyDesk build → Run workflow**，选择 `mydesk`。
-- 推送形如 `mydesk-v1.5.3` 的标签会自动构建，标签应指向包含该工作流的 MyDesk 提交。
-- 打开成功运行的页面，在 **Artifacts** 下载对应平台的产物，解开外层 ZIP 即得安装包。产物保留 **7 天**，文件名中的版本来自 `Cargo.toml` 的 `[package].version`。macOS 应用包使用临时签名（ad-hoc），Windows MSI 未签名，Linux `.deb` 在 Ubuntu 22.04 上原生构建。
+- 手动构建时，打开 **Actions → MyDesk build → Run workflow**，选择 `mydesk`。勾选 **Publish a GitHub Release** 时，同时发布三个平台的安装包、SHA-256 校验文件和 `latest.json`。
+- 推送 `v*` 标签也会触发构建和发布。Release 标签由构建生成，例如 `v1.5.3+12`，其中 `1.5.3` 来自 `Cargo.toml`，`12` 是该工作流的运行编号。文件名用连字符表示运行编号，例如 `1.5.3-12`。
+- 打开成功运行的页面，在 **Artifacts** 下载对应平台的产物，解开外层 ZIP 即得安装包。产物保留 **7 天**。macOS 应用包使用临时签名（ad-hoc），Windows MSI 未签名，Linux `.deb` 在 Ubuntu 22.04 上原生构建。
 
 | 平台 | 文件名 |
 | --- | --- |
