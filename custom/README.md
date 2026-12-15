@@ -9,7 +9,7 @@ launchd 标签按 `<org>.<app_name>_server`、`<org>.<app_name>_service` 生成�
 
 ## 本地构建与 CI
 
-在独立的构建 checkout 中使用 macOS、Python 3.11 或更新版本，以及系统的 `sips`、`iconutil`：
+在 macOS、Windows 或 Linux 的独立构建 checkout 中使用 Python 3.11 或更新版本。macOS 还需要系统的 `sips` 和 `iconutil`。
 
 ```sh
 git submodule update --init --recursive
@@ -23,7 +23,8 @@ python3 build.py --flutter
 脚本在校验全部锚点后才写入 checkout。用相同配置重跑时，脚本跳过内容相同的文件。
 需要更换品牌参数或源图标时，从干净的构建 checkout 重新应用。
 重新生成占位 PNG 可运行 `swift custom/icons/make_placeholder.swift`，替换图案时也更新 `custom/icons/icon.svg`。
-应用定制层时，`sips` 从同一张 PNG 生成各平台所需尺寸。脚本封装 Windows ICO，`iconutil` 将 macOS 图标集转换为 ICNS。如果系统拒绝编码，脚本直接封装这些 PNG，并用 `iconutil` 逐尺寸解包验证。
+macOS 使用 `sips` 从同一张 PNG 生成各平台所需尺寸。脚本封装 Windows ICO，`iconutil` 将 macOS 图标集转换为 ICNS。如果系统拒绝编码，脚本直接封装这些 PNG，并用 `iconutil` 逐尺寸解包验证。
+Windows 和 Linux 会报告跳过 ICNS 生成与校验，并用 Python 标准库生成 Windows ICO 和 Linux PNG。供三个平台共用的 `icon-1024.png` 请使用非交错的 1024 × 1024、每通道 8 位 RGB 或 RGBA PNG。
 
 在 macOS CI 作业中，使用已初始化子模块的 checkout，把上述 apply 步骤放在 Cargo 和 Flutter 编译前。
 签名、版本探测和打包步骤使用 `flutter/build/macos/Build/Products/Release/MyDesk.app`，
@@ -41,7 +42,7 @@ macOS 更新使用小写应用名派生暂存路径、挂载路径、更新锁�
 
 ## Windows
 
-在 macOS 上对独立构建 checkout 应用定制层，再将该 checkout 用于 Windows 构建。
+在 Windows 的独立构建 checkout 中运行上述 apply 命令。
 `python3 build.py --flutter` 生成 `MyDesk.exe`，便携打包产物为 `mydesk-<version>-install.exe`。
 使用 `--skip-portable-pack` 可保留 Flutter 构建目录供 MSI 打包使用。
 Runner、原生资源及托盘的 ICO 从 `custom/icons/icon-1024.png` 生成。`windows_company` 默认使用 `app_name`，并写入版本资源和 MSI 制造商字段。
