@@ -1,0 +1,521 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
+import 'package:flutter_hbb/common/widgets/toolbar.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/utils/scale.dart';
+
+import 'session_state.dart';
+
+const _menuStyle = MenuStyle(
+  backgroundColor: WidgetStatePropertyAll(Color(0xeef7f8fa)),
+  surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
+  elevation: WidgetStatePropertyAll(8),
+  padding: WidgetStatePropertyAll(EdgeInsets.all(4)),
+  shape: WidgetStatePropertyAll(
+    RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(9))),
+  ),
+);
+
+final _itemStyle = ButtonStyle(
+  foregroundColor: WidgetStateProperty.resolveWith(
+    (states) => states.contains(WidgetState.disabled)
+        ? const Color(0xff82878f)
+        : const Color(0xff242931),
+  ),
+  overlayColor: const WidgetStatePropertyAll(Color(0x252877f5)),
+  minimumSize: const WidgetStatePropertyAll(Size(168, 28)),
+  padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 8)),
+  textStyle: const WidgetStatePropertyAll(TextStyle(fontSize: 12)),
+);
+
+String? _shortcutHint(String action) {
+  final shortcut = ShortcutDisplay.formatFor(action);
+  if (shortcut == null) return null;
+  const keys = {'Left': '←', 'Right': '→', 'Up': '↑', 'Down': '↓'};
+  final parts = shortcut.split('+');
+  final key = keys[parts.last] ?? parts.last;
+  final modifiers = parts.take(parts.length - 1);
+  if (!isMacOS) return [...modifiers, key].join('+');
+  const symbols = {'Control': '⌃', 'Option': '⌥', 'Shift': '⇧', 'Cmd': '⌘'};
+  return [
+    for (final modifier in symbols.keys)
+      if (modifiers.contains(modifier)) symbols[modifier],
+    key,
+  ].join();
+}
+
+class MyDeskControlCenterButton extends StatefulWidget {
+  const MyDeskControlCenterButton({
+    super.key,
+    required this.session,
+    required this.onExit,
+    this.floating = false,
+  });
+
+  final MyDeskSessionState session;
+  final VoidCallback? onExit;
+  final bool floating;
+
+  @override
+  State<MyDeskControlCenterButton> createState() =>
+      _MyDeskControlCenterButtonState();
+}
+
+class _MyDeskControlCenterButtonState extends State<MyDeskControlCenterButton> {
+  final _focusNode = FocusNode(debugLabel: 'MyDesk control center');
+  List<Widget> _sessionItems = const [];
+  bool _loading = false;
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  Future<void> _open(MenuController controller) async {
+    if (_loading) return;
+    final ffi = widget.session.connected.value;
+    if (ffi != null && !ffi.closed) {
+      setState(() => _loading = true);
+      try {
+        _sessionItems = await _SessionMenu(context, ffi, widget.session).load();
+      } catch (error, stack) {
+        debugPrint('Failed to load MyDesk session controls: $error');
+        debugPrintStack(stackTrace: stack);
+        _sessionItems = const [];
+      }
+      if (!mounted) return;
+      setState(() => _loading = false);
+      if (ffi.closed) return;
+    } else {
+      setState(() => _sessionItems = const []);
+    }
+    _focusNode.requestFocus();
+    ffi?.inputModel.enterOrLeave(false);
+    controller.open();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fullscreen = stateGlobal.fullscreen.value;
+    return MenuAnchor(
+      childFocusNode: _focusNode,
+      onClose: () => _focusNode.unfocus(
+        disposition: UnfocusDisposition.previouslyFocusedChild,
+      ),
+      consumeOutsideTap: true,
+      style: _menuStyle.copyWith(
+        alignment: Alignment.bottomRight,
+      ),
+      alignmentOffset: const Offset(0, 3),
+      menuChildren: [
+        ..._sessionItems,
+        if (_sessionItems.isNotEmpty) const Divider(height: 8),
+        _item(
+          fullscreen ? '退出全屏' : (isMacOS ? '进入全屏幕' : '全屏'),
+          icon: fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+          hint: widget.session.connected.value == null
+              ? null
+              : _shortcutHint(kShortcutActionToggleFullscreen),
+          onPressed: () => stateGlobal.setFullscreen(!fullscreen),
+        ),
+        _item(
+          '退出远控',
+          icon: Icons.logout,
+          color: const Color(0xffbd353d),
+          onPressed: widget.onExit,
+        ),
+      ],
+      builder: (_, controller, __) => TextButton(
+        focusNode: _focusNode,
+        style: TextButton.styleFrom(
+          foregroundColor: const Color(0xff232933),
+          backgroundColor: widget.floating
+              ? const Color(0xeef7f8fa)
+              : const Color(0xffdfe2e5),
+          minimumSize: const Size(74, 22),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(isMacOS ? 5 : 12),
+          ),
+          textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+        onPressed: _loading
+            ? null
+            : () {
+                if (controller.isOpen) {
+                  controller.close();
+                } else {
+                  _open(controller);
+                }
+              },
+        child: const Text('控制中心'),
+      ),
+    );
+  }
+}
+
+Widget _item(
+  String label, {
+  required VoidCallback? onPressed,
+  IconData? icon,
+  bool? checked,
+  Color? color,
+  String? hint,
+}) =>
+    MenuItemButton(
+      style: _itemStyle,
+      leadingIcon: checked == true
+          ? SizedBox(
+              width: 15,
+              child: Text(isMacOS ? '✓' : '•', textAlign: TextAlign.center))
+          : Icon(checked == null ? icon : null, size: 15, color: color),
+      trailingIcon: hint == null
+          ? null
+          : Text(hint, style: const TextStyle(color: Color(0xff626a75))),
+      onPressed: onPressed,
+      child: Text(label, style: TextStyle(color: color)),
+    );
+
+Widget _submenu(String label, IconData icon, List<Widget> children) =>
+    SubmenuButton(
+      style: _itemStyle,
+      menuStyle: _menuStyle,
+      leadingIcon: Icon(icon, size: 16),
+      menuChildren: children,
+      child: Text(label),
+    );
+
+Widget _toggle(String label, TToggleMenu menu) => _item(
+      label,
+      checked: menu.value,
+      onPressed: menu.onChanged == null
+          ? null
+          : () => menu.onChanged?.call(!menu.value),
+    );
+
+Widget _radio(String label, TRadioMenu<String> menu) => _item(
+      label,
+      checked: menu.value == menu.groupValue,
+      onPressed: menu.onChanged == null
+          ? null
+          : () => menu.onChanged?.call(menu.value),
+    );
+
+class _SessionMenu {
+  _SessionMenu(this.context, this.ffi, this.session);
+
+  final BuildContext context;
+  final FFI ffi;
+  final MyDeskSessionState session;
+
+  SessionID get sid => ffi.sessionId;
+  String get id => ffi.id;
+  FfiModel get model => ffi.ffiModel;
+  PeerInfo get pi => model.pi;
+
+  Future<List<Widget>> load() async {
+    final controls = toolbarControls(context, id, ffi);
+    final (views, quality, toggles, scale, keyboard, fpsOption, publicServer) =
+        await (
+      toolbarViewStyle(context, id, ffi),
+      toolbarImageQuality(context, id, ffi),
+      toolbarDisplayToggle(context, id, ffi),
+      getSessionCustomScalePercent(sid),
+      bind.sessionGetKeyboardMode(sessionId: sid),
+      bind.sessionGetOption(sessionId: sid, arg: 'custom-fps'),
+      bind.mainIsUsingPublicServer(),
+    ).wait;
+    final fps = int.tryParse(fpsOption ?? '') ?? kDefaultFps.toInt();
+    if (!context.mounted || ffi.closed) return [];
+    final direct =
+        ConnectionTypeState.find(id).direct.value == ConnectionType.strDirect;
+
+    final window = <Widget>[
+      for (final menu in views)
+        if (menu.value == kRemoteViewStyleAdaptive) _radio('自适应', menu),
+      for (final menu in views)
+        if (menu.value == kRemoteViewStyleOriginal) _radio('实际大小 1:1', menu),
+    ];
+    final display = pi.tryGetDisplayIfNotAllDisplay();
+    final displayIndex = pi.currentDisplay;
+    final sound = _displayToggle(toggles, kShortcutActionToggleMute, '静音');
+    final lockAfter = _displayToggle(
+        toggles, kShortcutActionToggleLockAfterSessionEnd, '结束后锁屏');
+    final network =
+        _displayToggle(toggles, kShortcutActionToggleQualityMonitor, '显示网络状态');
+    final lock = _control(controls, kShortcutActionInsertLock);
+    final sas = _control(controls, kShortcutActionSendCtrlAltDel);
+    final security = <Widget>[
+      if (lock != null) _item('锁定被控端', onPressed: lock),
+      if (lockAfter != null) lockAfter,
+      ..._privacy(),
+    ];
+    final peripherals = _peripherals(keyboard, sas);
+    final transfer = controls
+        .where((menu) => switch (menu.child) {
+              Text(:final data) => data == translate('Transfer file'),
+              _ => false,
+            })
+        .firstOrNull
+        ?.onPressed;
+
+    return [
+      _submenu(
+        display == null ? '显示屏' : myDeskDisplayLabel(displayIndex, display),
+        Icons.monitor_outlined,
+        [
+          if (display != null) ..._resolutions(displayIndex, display),
+          _submenu('缩放', Icons.zoom_in, _scale(views, window, scale)),
+        ],
+      ),
+      if (pi.displays.length > 1 && myDeskCanSwitchDisplay(ffi))
+        _item(
+          '切换下一个屏幕',
+          icon: Icons.skip_next,
+          hint: _shortcutHint(kShortcutActionSwitchDisplayNext),
+          onPressed: () =>
+              ffi.shortcutModel.onTriggered(kShortcutActionSwitchDisplayNext),
+        ),
+      _submenu(
+        '画质',
+        Icons.image_outlined,
+        _quality(quality, toggles, fps, publicServer, direct),
+      ),
+      _submenu('窗口', Icons.crop_square, window),
+      if (sound != null) _submenu('声音', Icons.volume_up_outlined, [sound]),
+      if (security.isNotEmpty) _submenu('安全', Icons.shield_outlined, security),
+      if (peripherals.isNotEmpty)
+        _submenu('外设', Icons.keyboard_outlined, peripherals),
+      _submenu('工具', Icons.build_outlined, [
+        if (transfer != null) _item('文件传输', onPressed: transfer),
+        if (model.keyboard &&
+            versionCmp(pi.version, '1.2.0') >= 0 &&
+            bind.mainGetBuildinOption(
+                    key: kOptionHideToolbarKeyboardSettings) !=
+                'Y')
+          _item(
+            '观看模式',
+            checked: model.viewOnly,
+            onPressed: () =>
+                ffi.shortcutModel.onTriggered(kShortcutActionToggleViewOnly),
+          ),
+        _item(
+          '显示原工具栏',
+          checked: !session.hide.value,
+          hint: _shortcutHint(kShortcutActionToggleToolbar),
+          onPressed: () => session.switchHide(sid),
+        ),
+      ]),
+      if (network != null) _submenu('更多', Icons.more_horiz, [network]),
+    ];
+  }
+
+  VoidCallback? _control(List<TTextMenu> controls, String action) =>
+      controls.where((menu) => menu.actionId == action).firstOrNull?.onPressed;
+
+  Widget? _displayToggle(
+      List<TToggleMenu> toggles, String action, String label) {
+    final menu = toggles.where((menu) => menu.actionId == action).firstOrNull;
+    return menu == null ? null : _toggle(label, menu);
+  }
+
+  List<Widget> _resolutions(int index, Display display) {
+    if (!model.keyboard ||
+        (!display.isVirtualDisplayResolution && pi.resolutions.length < 2)) {
+      return [];
+    }
+    final original = pi.resolutions.any((size) =>
+        size.width == display.originalWidth &&
+        size.height == display.originalHeight);
+
+    void change(int width, int height) {
+      if (ffi.closed || pi.currentDisplay != index) return;
+      bind.sessionChangeResolution(
+        sessionId: sid,
+        display: index,
+        width: width,
+        height: height,
+      );
+    }
+
+    return [
+      if (original)
+        _item(
+          '跟随被控端 (${display.originalWidth}×${display.originalHeight})',
+          checked: display.isOriginalResolution,
+          onPressed: () =>
+              change(display.originalWidth, display.originalHeight),
+        ),
+      if (pi.resolutions.isNotEmpty)
+        _submenu('其他分辨率', Icons.monitor_outlined, [
+          for (final size in pi.resolutions)
+            _item(
+              '${size.width}×${size.height}',
+              checked: size.width == (display.width / display.scale).round() &&
+                  size.height == (display.height / display.scale).round(),
+              onPressed: () => change(size.width, size.height),
+            ),
+        ]),
+    ];
+  }
+
+  List<Widget> _scale(
+      List<TRadioMenu<String>> views, List<Widget> window, int scale) {
+    final custom =
+        views.firstWhere((menu) => menu.value == kRemoteViewStyleCustom);
+    final percents = {
+      ...[100, 125, 150, 175, 200],
+      scale
+    }.toList()
+      ..sort();
+    return [
+      ...window,
+      _submenu('自定义缩放', Icons.zoom_in, [
+        for (final percent in percents)
+          _item(
+            '$percent%',
+            checked: custom.groupValue == custom.value && scale == percent,
+            onPressed: () async {
+              await bind.sessionSetFlutterOption(
+                sessionId: sid,
+                k: kCustomScalePercentKey,
+                v: '$percent',
+              );
+              if (!ffi.closed) custom.onChanged?.call(custom.value);
+            },
+          ),
+      ]),
+    ];
+  }
+
+  List<Widget> _quality(
+    List<TRadioMenu<String>> quality,
+    List<TToggleMenu> toggles,
+    int fps,
+    bool publicServer,
+    bool direct,
+  ) {
+    final preferred = bind.mainGetUserDefaultOption(key: kOptionImageQuality);
+    final automaticPreset = isMacOS && preferred != kRemoteImageQualityCustom
+        ? preferred
+        : kRemoteImageQualityBalanced;
+    final auto = quality
+            .where((menu) => menu.value == automaticPreset)
+            .firstOrNull ??
+        quality.firstWhere((menu) => menu.value == kRemoteImageQualityBalanced);
+    final trueColor =
+        _displayToggle(toggles, kShortcutActionToggleTrueColor, '真彩 4:4:4');
+    const labels = {
+      kRemoteImageQualityBest: '画质优先',
+      kRemoteImageQualityBalanced: '均衡',
+      kRemoteImageQualityLow: '速度优先',
+      kRemoteImageQualityCustom: '自定义…',
+    };
+
+    final fpsItems = [
+      if (quality.any((menu) => menu.groupValue == kRemoteImageQualityCustom) &&
+          (!publicServer || direct) &&
+          versionCmp(pi.version, '1.2.0') >= 0)
+        for (final value in [120, 90, 60, 30])
+          _item(
+            '$value 帧',
+            checked: value == fps,
+            onPressed: () =>
+                bind.sessionSetCustomFps(sessionId: sid, fps: value),
+          ),
+    ];
+    return [
+      _item(
+        isMacOS ? '自动（使用默认画质）' : '自动（高清）',
+        onPressed: () => auto.onChanged?.call(auto.value),
+      ),
+      for (final menu in quality)
+        _radio(labels[menu.value] ?? _menuLabel(menu.child, menu.value), menu),
+      if (fpsItems.isNotEmpty)
+        if (isMacOS)
+          _submenu('帧率', Icons.speed, fpsItems)
+        else ...[
+          const Divider(height: 8),
+          ...fpsItems,
+        ],
+      if (trueColor != null) trueColor,
+      if (isMacOS && direct)
+        _item(
+          '使用中转连接（重连并保存偏好）',
+          onPressed: () => model.reconnect(ffi.dialogManager, sid, true),
+        ),
+    ];
+  }
+
+  List<Widget> _privacy() {
+    final privacy = PrivacyModeState.find(id);
+    if (privacy.value.isEmpty &&
+        (!pi.features.privacyMode || !model.keyboard)) {
+      return [];
+    }
+    final options = toolbarPrivacyMode(privacy, context, id, ffi);
+    return switch (options.length) {
+      0 => [],
+      1 => [_toggle('隐私模式', options.single)],
+      _ => [
+          _submenu('隐私模式', Icons.visibility_off_outlined, [
+            for (final menu in options)
+              _toggle(_menuLabel(menu.child, '隐私模式'), menu),
+          ]),
+        ],
+    };
+  }
+
+  List<Widget> _peripherals(String? keyboard, VoidCallback? sas) {
+    final enabled = model.keyboard && !model.viewOnly;
+    const modeLabels = {
+      kKeyMapMode: '映射模式',
+      kKeyTranslateMode: '翻译模式',
+      kKeyLegacyMode: '兼容模式',
+    };
+    final modes = modeLabels.keys
+        .where((mode) =>
+            (!pi.isWayland || mode == kKeyMapMode) &&
+            bind.sessionIsKeyboardModeSupported(sessionId: sid, mode: mode))
+        .toList();
+    if (isInputSourceFlutter && modes.contains(kKeyMapMode)) {
+      modes.retainWhere((mode) => mode == kKeyMapMode);
+    } else if (isInputSourceFlutter && modes.contains(kKeyLegacyMode)) {
+      modes.retainWhere((mode) => mode == kKeyLegacyMode);
+    }
+    final mouse = toolbarKeyboardToggles(ffi);
+    return [
+      if (model.keyboard && modes.isNotEmpty)
+        _submenu('键盘模式', Icons.keyboard_outlined, [
+          for (final mode in modes)
+            _item(
+              modeLabels[mode]!,
+              checked: mode == (keyboard ?? kKeyLegacyMode),
+              onPressed: enabled
+                  ? () async {
+                      await bind.sessionSetKeyboardMode(
+                          sessionId: sid, value: mode);
+                      if (!ffi.closed) {
+                        await ffi.inputModel.updateKeyboardMode();
+                      }
+                    }
+                  : null,
+            ),
+        ]),
+      if (sas != null) _item('发送 Ctrl+Alt+Del', onPressed: sas),
+      for (final menu in mouse) _toggle(_menuLabel(menu.child, '鼠标选项'), menu),
+    ];
+  }
+}
+
+String _menuLabel(Widget child, String fallback) => switch (child) {
+      Text(data: final String label) => label,
+      _ => fallback,
+    };
