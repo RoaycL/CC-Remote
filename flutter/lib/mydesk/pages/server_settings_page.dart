@@ -115,7 +115,9 @@ class MdServerSetupGate extends StatelessWidget {
 }
 
 class MdServerSettingsPage extends StatefulWidget {
-  const MdServerSettingsPage({super.key});
+  const MdServerSettingsPage({super.key, this.embedded = false});
+
+  final bool embedded;
 
   @override
   State<MdServerSettingsPage> createState() => _MdServerSettingsPageState();
@@ -196,6 +198,12 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
   @override
   Widget build(BuildContext context) {
     final enabled = !_settings.busy && _settings.local != null;
+    if (widget.embedded) {
+      return Padding(
+        padding: const EdgeInsets.all(14),
+        child: _form(context, enabled),
+      );
+    }
     final light = ThemeData.light();
     return Theme(
       data: light.copyWith(
@@ -216,59 +224,59 @@ class _MdServerSettingsPageState extends State<MdServerSettingsPage> {
               constraints: const BoxConstraints(
                 maxWidth: MdSizes.contentMaxWidth,
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _field('账号服务器', _account, enabled, hint: 'https://…'),
-                  _field('ID 服务器', _id, enabled, hint: 'hbbs 主机名或 IP'),
-                  _field('中继服务器', _relay, enabled, hint: 'hbbr 主机名或 IP'),
-                  _field('Key', _key, enabled, secret: true),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton(
-                        onPressed:
-                            enabled ? () => _settings.save(_draft()) : null,
-                        child: const Text('保存'),
-                      ),
-                      OutlinedButton(
-                        onPressed: enabled && _settings.loggedIn ? _sync : null,
-                        child: const Text('从账号同步'),
-                      ),
-                      OutlinedButton(
-                        onPressed:
-                            enabled ? () => _settings.test(_draft()) : null,
-                        child: const Text('测试连接'),
-                      ),
-                      if (_settings.usePublicServer)
-                        TextButton(
-                          onPressed: enabled
-                              ? () => _settings.setPublicServer(false)
-                              : null,
-                          child: const Text('停用公共服务器'),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Text(_status(context), style: MdText.caption),
-                  if (_settings.busy) ...[
-                    const SizedBox(height: 8),
-                    const LinearProgressIndicator(),
-                  ],
-                  if (_settings.message case final message?)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(message, style: MdText.body),
-                    ),
-                ],
-              ),
+              child: _form(context, enabled),
             ),
           ),
         ),
       ),
     );
   }
+
+  Widget _form(BuildContext context, bool enabled) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _field('账号服务器', _account, enabled, hint: 'https://…'),
+      _field('ID 服务器', _id, enabled, hint: 'hbbs 主机名或 IP'),
+      _field('中继服务器', _relay, enabled, hint: 'hbbr 主机名或 IP'),
+      _field('Key', _key, enabled, secret: true),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          FilledButton(
+            onPressed: enabled ? () => _settings.save(_draft()) : null,
+            child: const Text('保存'),
+          ),
+          OutlinedButton(
+            onPressed: enabled && _settings.loggedIn ? _sync : null,
+            child: const Text('从账号同步'),
+          ),
+          OutlinedButton(
+            onPressed: enabled ? () => _settings.test(_draft()) : null,
+            child: const Text('测试连接'),
+          ),
+          if (_settings.usePublicServer)
+            TextButton(
+              onPressed: enabled
+                  ? () => _settings.setPublicServer(false)
+                  : null,
+              child: const Text('停用公共服务器'),
+            ),
+        ],
+      ),
+      const SizedBox(height: 12),
+      Text(_status(context), style: MdText.caption),
+      if (_settings.busy) ...[
+        const SizedBox(height: 8),
+        const LinearProgressIndicator(),
+      ],
+      if (_settings.message case final message?)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(message, style: MdText.body),
+        ),
+    ],
+  );
 
   Widget _field(
     String label,

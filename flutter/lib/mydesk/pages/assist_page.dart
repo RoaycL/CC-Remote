@@ -5,9 +5,11 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
+import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../connect.dart';
+import '../settings/service.dart';
 import '../theme.dart';
 import '../widgets/setup_cards.dart';
 
@@ -48,28 +50,45 @@ class _ThisDeviceCard extends StatefulWidget {
 
 class _ThisDeviceCardState extends State<_ThisDeviceCard> {
   bool _showCode = true;
-  bool _serviceOn = true;
+  bool _changingService = false;
+  Worker? _serviceWorker;
 
   @override
   void initState() {
     super.initState();
-    _loadService();
+    if (Get.isRegistered<RxBool>(tag: 'stop-service')) {
+      _serviceWorker = ever(Get.find<RxBool>(tag: 'stop-service'), (_) {
+        if (mounted) setState(() {});
+      });
+    }
   }
 
-  Future<void> _loadService() async {
-    final v = await bind.mainGetOption(key: kOptionStopService);
-    if (mounted) setState(() => _serviceOn = v != 'Y');
+  @override
+  void dispose() {
+    _serviceWorker?.dispose();
+    super.dispose();
   }
 
   Future<void> _toggleService(bool on) async {
-    setState(() => _serviceOn = on);
-    await gFFI.serverModel.toggleService();
-    await _loadService();
+    setState(() => _changingService = true);
+    try {
+      await setMdAssistanceEnabled(on);
+    } catch (error) {
+      debugPrint('MyDesk service operation failed: ${error.runtimeType}');
+      if (mounted) showToast('无法更改远程协助服务状态');
+    } finally {
+      if (mounted) setState(() => _changingService = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final model = context.watch<ServerModel>();
+    final serviceOn = !mainGetBoolOptionSync(kOptionStopService);
+    final canChangeService = !_changingService &&
+        !isOptionFixed(kOptionStopService) &&
+        !(serviceOn &&
+            bind.mainGetBuildinOption(key: kOptionHideStopService) == 'Y');
     final id = model.serverId.text;
     final code = model.serverPasswd.text;
     final shownCode = _showCode ? code : '••••••';
@@ -88,10 +107,10 @@ class _ThisDeviceCardState extends State<_ThisDeviceCard> {
               Transform.scale(
                 scale: 0.75,
                 child: Switch(
-                  value: _serviceOn,
-                  activeThumbColor: Colors.white,
+                  value: serviceOn,
+                  thumbColor: const WidgetStatePropertyAll(Colors.white),
                   activeTrackColor: MdColors.accent,
-                  onChanged: _toggleService,
+                  onChanged: canChangeService ? _toggleService : null,
                 ),
               ),
             ],

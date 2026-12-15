@@ -64,3 +64,8 @@ BoxDecoration mdCard({Color? color, List<BoxShadow>? boxShadow}) =>
       border: Border.all(color: MdColors.cardBorder),
       boxShadow: boxShadow,
     );
+
+// Flutter 3.24 resolves this extension. Newer SDKs use Color.withValues.
+extension MdColorAlphaCompatibility on Color {
+  Color withValues({required double alpha}) => withAlpha((alpha * 255).round());
+}
