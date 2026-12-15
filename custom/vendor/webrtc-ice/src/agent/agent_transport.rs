@@ -132,24 +132,25 @@ impl AgentConn {
     }
 
     pub(crate) async fn get_best_valid_candidate_pair(&self) -> Option<Arc<CandidatePair>> {
-        let mut best: Option<&Arc<CandidatePair>> = None;
+        use std::cmp::Reverse;
 
-        let checklist = self.checklist.lock().await;
-        for p in &*checklist {
-            if p.state.load(Ordering::SeqCst) != CandidatePairState::Succeeded as u8 {
-                continue;
-            }
-
-            if let Some(b) = &mut best {
-                if b.priority() < p.priority() {
-                    *b = p;
-                }
-            } else {
-                best = Some(p);
-            }
-        }
-
-        best.cloned()
+        // Rank only authenticated, bidirectional checks. Keep TURN last and
+        // use ICE priority to break ties within a small RTT bucket.
+        self.checklist
+            .lock()
+            .await
+            .iter()
+            .filter(|p| p.state.load(Ordering::SeqCst) == CandidatePairState::Succeeded as u8)
+            .min_by_key(|p| {
+                let relay = p.local.candidate_type() == CandidateType::Relay
+                    || p.remote.candidate_type() == CandidateType::Relay;
+                (
+                    relay,
+                    p.check_rtt_ms.load(Ordering::Relaxed) / 10,
+                    Reverse(p.priority()),
+                )
+            })
+            .cloned()
     }
 
     /// Returns the number of bytes sent.

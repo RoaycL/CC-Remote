@@ -55,6 +55,7 @@ use crate::url::*;
 pub(crate) struct BindingRequest {
     pub(crate) timestamp: Instant,
     pub(crate) transaction_id: TransactionId,
+    pub(crate) source: SocketAddr,
     pub(crate) destination: SocketAddr,
     pub(crate) is_use_candidate: bool,
 }
@@ -64,6 +65,7 @@ impl Default for BindingRequest {
         Self {
             timestamp: Instant::now(),
             transaction_id: TransactionId::default(),
+            source: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
             destination: SocketAddr::new(Ipv4Addr::new(0, 0, 0, 0).into(), 0),
             is_use_candidate: false,
         }

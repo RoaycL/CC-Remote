@@ -96,7 +96,21 @@ pub async fn stun_request(
     if deadline.is_zero() {
         receive.await
     } else {
-        tokio::time::timeout(deadline, receive)
+        // STUN over UDP (RFC 8489 §6.2.1). Keep the same socket and transaction,
+        // and charge all retries to the original gathering deadline.
+        let exchange = async {
+            tokio::pin!(receive);
+            for delay in [500, 1000, 2000] {
+                if let Ok(result) =
+                    tokio::time::timeout(Duration::from_millis(delay), &mut receive).await
+                {
+                    return result;
+                }
+                conn.send_to(&request.raw, server_addr).await?;
+            }
+            receive.await
+        };
+        tokio::time::timeout(deadline, exchange)
             .await
             .map_err(|err| Error::Other(err.to_string()))?
     }

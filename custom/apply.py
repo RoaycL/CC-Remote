@@ -10631,9 +10631,7 @@ def patch_md_setup_page(overlay):
 
 
 def patch_egress(overlay):
-    """UDP past a proxy's TUN (custom/egress.rs): with the default route on a
-    tunnel, the NAT test and the punch go out the physical card, and a fake
-    address from the proxy's resolver is resolved again through that card."""
+    """Race the native NAT test on eligible routes without delaying ICE."""
     cargo = "libs/hbb_common/Cargo.toml"
     anchor = 'default_net = { git = "https://github.com/rustdesk-org/default_net" }\n'
     overlay.literal(cargo, "Run ICE route tests in an isolated process", "[dev-dependencies]\n",
@@ -10661,19 +10659,42 @@ def patch_egress(overlay):
             config::is_disable_tcp_listen(),
             ph.udp_port,
         );""")
-    sc = "libs/hbb_common/src/socket_client.rs"
-    hook = ("    // MyDesk: past a proxy's TUN (custom/egress.rs).\n"
-            "    if let Some((socket, real)) = crate::md_egress::punch_socket(target, peer_addr).await {\n"
-            "        return Ok((Arc::new(UdpSocket::from_std(socket)?), real));\n"
-            "    }\n")
-    tail = ("    let local_addr = Config::get_any_listen_addr(peer_addr.is_ipv4());\n"
-            "    let socket = UdpSocket::bind(local_addr).await?;\n")
-    for name, first in (
-        ("NAT test socket past a proxy's TUN",
-         "    let peer_addr = super::timeout(1000, resolve_target(target)).await??;\n"),
-        ("Punch socket past a proxy's TUN", "    let peer_addr = test_target(target).await?;\n"),
-    ):
-        overlay.literal(sc, name, first + tail, first + hook + tail)
+    client = "src/client.rs"
+    anchor = "async fn test_udp_uat(\n"
+    overlay.literal(client, "Keep the UDP mapping race with the native NAT probe", anchor,
+                    'pub(crate) mod md_udp {\n'
+                    '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/custom/udp_mapping.rs"));\n'
+                    '}\n\n' + anchor)
+    overlay.literal(client, "Store the measured socket and port together",
+                    "let udp_port = Arc::new(Mutex::new(0));",
+                    "let udp_host = rendezvous_server.clone();\n"
+                    "                let udp_port = Arc::new(Mutex::new(None));")
+    overlay.literal(client, "Measure eligible routes without delaying ICE or TCP",
+                    "allow_err!(test_udp_uat(socket_cloned, addr, up_cloned, stop_udp_rx).await);",
+                    "md_udp::gather(&udp_host, socket_cloned, addr, up_cloned, stop_udp_rx).await;")
+    overlay.literal(client, "Pass the native mapping to its punch",
+                    "mut udp: (Option<Arc<UdpSocket>>, Option<Arc<Mutex<u16>>>),",
+                    "mut udp: (Option<Arc<UdpSocket>>, Option<md_udp::Mapping>),")
+    overlay.literal(client, "Wait for the complete native mapping",
+                    "let port = *udp.lock().unwrap();\n                if port > 0 {",
+                    "if udp.lock().unwrap().is_some() {")
+    overlay.literal(client, "Use the socket that received the mapping",
+                    "let udp_nat_port = udp.1.map(|x| *x.lock().unwrap()).unwrap_or(0);",
+                    """let udp_nat_port = match udp.1.and_then(|slot| slot.lock().unwrap().take()) {
+            Some((winner, port)) => {
+                udp.0 = Some(winner);
+                port
+            }
+            None => 0,
+        };""")
+    anchor = "        let (socket, addr) = new_direct_udp_for(&self.host).await?;\n"
+    overlay.literal("src/rendezvous_mediator.rs", "Measure competing routes before a UDP answer",
+                    anchor, anchor + """        let (socket, addr) = if slot.is_some() {
+            crate::client::md_udp::answer(&self.host, socket, addr).await
+        } else {
+            (socket, addr)
+        };
+""")
 
 
 def patch_webrtc_srflx_hook(overlay):
@@ -10695,6 +10716,19 @@ def patch_webrtc_srflx_hook(overlay):
                     'name = "webrtc-ice"\nversion = "0.13.0"\n')
     webrtc = "libs/hbb_common/src/webrtc.rs"
     anchor = "        // Create a SettingEngine and enable Detach\n        let mut s = SettingEngine::default();\n"
+    overlay.literal(webrtc, "Keep both ICE agents probing through the direct preference window",
+                    """        // Answerer only: `remote_endpoint` is empty when this side is the offerer. The
+        // desktop controller keeps the crate default so it stays an unchanged comparison
+        // point while the persistence experiment runs on the controlled side.
+        if !remote_endpoint.is_empty() {
+            s.set_ice_max_binding_requests(Some(Self::ICE_MAX_BINDING_REQUESTS));
+        }""",
+                    """        if !remote_endpoint.is_empty() {
+            s.set_ice_max_binding_requests(Some(Self::ICE_MAX_BINDING_REQUESTS));
+        } else if !force_relay {
+            // 12 retries at 200ms fit the controller's 2500ms relay grace.
+            s.set_ice_max_binding_requests(Some(12));
+        }""")
     overlay.literal(webrtc, "Do not signal proxy addresses as ICE hosts",
                     "            IpAddr::V4(_) => true,",
                     "            IpAddr::V4(_) => !crate::md_egress::is_fake_ip(ip),")
@@ -12689,7 +12723,7 @@ pub(crate) mod md_quality_stats {
             alternatives.push(async move {
                 let port = udp.1.as_ref().context("UDP socket missing")?;
                 let start = Instant::now();
-                while *port.lock().unwrap() == 0 {
+                while port.lock().unwrap().is_none() {
                     if start.elapsed() >= Self::UDP_NAT_TEST_GRACE {
                         bail!("No UDP mapping");
                     }
@@ -16462,6 +16496,9 @@ fn tcp_punch_allowed() -> bool {
             Some(stop_udp_tx),""",
         """            if split_udp { (None, None) } else { udp.clone() },
             if split_udp { None } else { stop_udp_tx.take() },""")
+    overlay.literal(client, "Unrelated UDP replies must not postpone NAT retries",
+        "            _ = hbb_common::sleep(retry_interval.as_secs_f32()) => {",
+        "            _ = tokio::time::sleep_until(last_send_time + retry_interval) => {")
     overlay.literal(client, "Use only a matching NAT server response",
         "            res = udp_socket.recv(&mut buf[..]) => {\n                match res {\n                    Ok(n) => {",
         "            res = udp_socket.recv_from(&mut buf[..]) => {\n                match res {\n                    Ok((_, from)) if from != server_addr => continue,\n                    Ok((n, _)) => {")

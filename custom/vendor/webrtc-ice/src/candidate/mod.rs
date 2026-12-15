@@ -232,6 +232,7 @@ pub struct CandidatePair {
     pub remote: Arc<dyn Candidate + Send + Sync>,
     pub local: Arc<dyn Candidate + Send + Sync>,
     pub(crate) binding_request_count: AtomicU16,
+    pub(crate) check_rtt_ms: AtomicU16,
     pub(crate) state: AtomicU8, // convert it to CandidatePairState,
     pub(crate) nominated: AtomicBool,
     pub(crate) nominate_on_binding_success: AtomicBool,
@@ -245,6 +246,7 @@ impl Default for CandidatePair {
             local: Arc::new(CandidateBase::default()),
             state: AtomicU8::new(CandidatePairState::Waiting as u8),
             binding_request_count: AtomicU16::new(0),
+            check_rtt_ms: AtomicU16::new(u16::MAX),
             nominated: AtomicBool::new(false),
             nominate_on_binding_success: AtomicBool::new(false),
         }
@@ -298,6 +300,7 @@ impl CandidatePair {
             local,
             state: AtomicU8::new(CandidatePairState::Waiting as u8),
             binding_request_count: AtomicU16::new(0),
+            check_rtt_ms: AtomicU16::new(u16::MAX),
             nominated: AtomicBool::new(false),
             nominate_on_binding_success: AtomicBool::new(false),
         }

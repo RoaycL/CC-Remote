@@ -245,27 +245,17 @@ impl ControllingSelector for AgentInternal {
         } else if nominated_pair_is_some {
             self.nominate_pair().await;
         } else {
-            let has_nominated_pair =
-                if let Some(p) = self.agent_conn.get_best_valid_candidate_pair().await {
-                    self.is_nominatable(&p.local) && self.is_nominatable(&p.remote)
-                } else {
-                    false
-                };
-
-            if has_nominated_pair {
-                if let Some(p) = self.agent_conn.get_best_valid_candidate_pair().await {
-                    log::trace!(
-                        "Nominatable pair found, nominating ({}, {})",
-                        p.local,
-                        p.remote
-                    );
-                    p.nominated.store(true, Ordering::SeqCst);
-                    {
-                        let mut nominated_pair = self.nominated_pair.lock().await;
-                        *nominated_pair = Some(p);
-                    }
-                }
-
+            let best = self.agent_conn.get_best_valid_candidate_pair().await;
+            if let Some(p) =
+                best.filter(|p| self.is_nominatable(&p.local) && self.is_nominatable(&p.remote))
+            {
+                log::trace!(
+                    "Nominatable pair found, nominating ({}, {})",
+                    p.local,
+                    p.remote
+                );
+                p.nominated.store(true, Ordering::SeqCst);
+                *self.nominated_pair.lock().await = Some(p);
                 self.nominate_pair().await;
             } else {
                 self.ping_all_candidates().await;
@@ -310,16 +300,10 @@ impl ControllingSelector for AgentInternal {
         remote: &Arc<dyn Candidate + Send + Sync>,
         remote_addr: SocketAddr,
     ) {
-        if let Some(pending_request) = self.handle_inbound_binding_success(m.transaction_id).await {
-            let transaction_addr = pending_request.destination;
-
-            // Assert that NAT is not symmetric
-            // https://tools.ietf.org/html/rfc8445#section-7.2.5.2.1
-            if transaction_addr != remote_addr {
-                log::debug!("discard message: transaction source and destination does not match expected({}), actual({})", transaction_addr, remote);
-                return;
-            }
-
+        if let Some(pending_request) = self
+            .handle_inbound_binding_success(m.transaction_id, local.addr(), remote_addr)
+            .await
+        {
             log::trace!(
                 "inbound STUN (SuccessResponse) from {} to {}",
                 remote,
@@ -328,6 +312,12 @@ impl ControllingSelector for AgentInternal {
             let selected_pair_is_none = self.agent_conn.get_selected_pair().is_none();
 
             if let Some(p) = self.find_pair(local, remote).await {
+                let rtt = pending_request
+                    .timestamp
+                    .elapsed()
+                    .as_millis()
+                    .min(u16::MAX as u128);
+                p.check_rtt_ms.store(rtt as u16, Ordering::Relaxed);
                 p.state
                     .store(CandidatePairState::Succeeded as u8, Ordering::SeqCst);
                 log::trace!(
@@ -345,11 +335,7 @@ impl ControllingSelector for AgentInternal {
                 log::error!("Success response from invalid candidate pair");
             }
         } else {
-            log::warn!(
-                "discard message from ({}), unknown TransactionID 0x{:?}",
-                remote,
-                m.transaction_id
-            );
+            log::trace!("ignored ICE reply without a matching transaction and address pair");
         }
     }
 
@@ -387,6 +373,12 @@ impl ControllingSelector for AgentInternal {
                     if best_pair == p
                         && self.is_nominatable(&p.local)
                         && self.is_nominatable(&p.remote)
+                        && self
+                            .agent_conn
+                            .get_best_valid_candidate_pair()
+                            .await
+                            .as_ref()
+                            == Some(&p)
                     {
                         log::trace!("The candidate ({}, {}) is the best candidate available, marking it as nominated",
                             p.local, p.remote);
@@ -468,16 +460,11 @@ impl ControlledSelector for AgentInternal {
         // request with an appropriate error code response (e.g., 400)
         // [RFC5389].
 
-        if let Some(pending_request) = self.handle_inbound_binding_success(m.transaction_id).await {
-            let transaction_addr = pending_request.destination;
-
-            // Assert that NAT is not symmetric
-            // https://tools.ietf.org/html/rfc8445#section-7.2.5.2.1
-            if transaction_addr != remote_addr {
-                log::debug!("discard message: transaction source and destination does not match expected({}), actual({})", transaction_addr, remote);
-                return;
-            }
-
+        if self
+            .handle_inbound_binding_success(m.transaction_id, local.addr(), remote_addr)
+            .await
+            .is_some()
+        {
             log::trace!(
                 "inbound STUN (SuccessResponse) from {} to {}",
                 remote,
@@ -499,11 +486,7 @@ impl ControlledSelector for AgentInternal {
                 log::error!("Success response from invalid candidate pair");
             }
         } else {
-            log::warn!(
-                "discard message from ({}), unknown TransactionID 0x{:?}",
-                remote,
-                m.transaction_id
-            );
+            log::trace!("ignored ICE reply without a matching transaction and address pair");
         }
     }
 

@@ -135,6 +135,12 @@ async fn test_pair_priority() -> Result<()> {
             }
 
             if let Some(p) = a.internal.find_pair(&host_local, &remote).await {
+                let rtt = match remote.candidate_type() {
+                    CandidateType::Relay => 3,
+                    CandidateType::ServerReflexive => 15,
+                    _ => 120,
+                };
+                p.check_rtt_ms.store(rtt, Ordering::Relaxed);
                 p.state
                     .store(CandidatePairState::Succeeded as u8, Ordering::SeqCst);
             }
@@ -161,6 +167,16 @@ async fn test_pair_priority() -> Result<()> {
         }
     }
 
+    let selected = a
+        .internal
+        .agent_conn
+        .get_best_valid_candidate_pair()
+        .await
+        .unwrap();
+    assert_eq!(
+        selected.remote.candidate_type(),
+        CandidateType::ServerReflexive
+    );
     a.close().await?;
     Ok(())
 }
@@ -336,6 +352,7 @@ async fn test_handle_peer_reflexive_unknown_remote() -> Result<()> {
             *pending_binding_requests = vec![BindingRequest {
                 timestamp: Instant::now(),
                 transaction_id: tid,
+                source: SocketAddr::from_str("192.168.0.2:777")?,
                 destination: SocketAddr::from_str("0.0.0.0:0")?,
                 is_use_candidate: false,
             }];

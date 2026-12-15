@@ -284,23 +284,24 @@ async fn route_socket(
     Some((socket, addr))
 }
 
-/// Native punch messages can carry only one UDP port. Keep the selected
-/// socket and address together. The caller still owns the default fallback.
-pub async fn punch_socket(target: &str, resolved: SocketAddr) -> Option<(UdpSocket, SocketAddr)> {
-    if !resolved.is_ipv4() {
-        return None;
+pub type PunchRoute<'a> =
+    futures::future::BoxFuture<'a, Option<(tokio::net::UdpSocket, SocketAddr)>>;
+
+/// Extra UDP routes only where the physical path or its DNS can differ.
+pub fn punch_routes(host: &str, server: SocketAddr) -> Vec<PunchRoute<'_>> {
+    if !server.is_ipv4() {
+        return vec![];
     }
-    let mut attempts = futures::stream::FuturesOrdered::new();
-    for card in physical_routes(false) {
-        attempts.push_back(route_socket(card, target, resolved));
-    }
-    use futures::StreamExt;
-    while let Some(attempt) = attempts.next().await {
-        if attempt.is_some() {
-            return attempt;
-        }
-    }
-    None
+    physical_routes(true)
+        .into_iter()
+        .filter(|card| !card.default_path || (is_fake_ip(server.ip()) && card.gateway.is_some()))
+        .map(|card| -> PunchRoute<'_> {
+            Box::pin(async move {
+                let (socket, addr) = route_socket(card, host, server).await?;
+                Some((tokio::net::UdpSocket::from_std(socket).ok()?, addr))
+            })
+        })
+        .collect()
 }
 
 /// A successful heartbeat resets the missed count. It must not permanently

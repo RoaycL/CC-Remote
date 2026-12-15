@@ -362,6 +362,16 @@ impl AgentInternal {
 
     pub(crate) async fn ping_all_candidates(&self) {
         log::trace!("[{}]: pinging all candidates", self.get_name(),);
+        // Every trickled candidate wakes this loop. Check new pairs at once,
+        // without spending a retry on each older pair for every such wakeup.
+        let recent: std::collections::HashSet<_> = self
+            .pending_binding_requests
+            .lock()
+            .await
+            .iter()
+            .filter(|request| request.timestamp.elapsed() < self.check_interval)
+            .map(|request| (request.source, request.destination))
+            .collect();
 
         let mut pairs: Vec<(
             Arc<dyn Candidate + Send + Sync>,
@@ -381,7 +391,9 @@ impl AgentInternal {
                 if p_state == CandidatePairState::Waiting as u8 {
                     p.state
                         .store(CandidatePairState::InProgress as u8, Ordering::SeqCst);
-                } else if p_state != CandidatePairState::InProgress as u8 {
+                } else if p_state != CandidatePairState::InProgress as u8
+                    || recent.contains(&(p.local.addr(), p.remote.addr()))
+                {
                     continue;
                 }
 
@@ -726,6 +738,7 @@ impl AgentInternal {
             pending_binding_requests.push(BindingRequest {
                 timestamp: Instant::now(),
                 transaction_id: m.transaction_id,
+                source: local.addr(),
                 destination: remote.addr(),
                 is_use_candidate: m.contains(ATTR_USE_CANDIDATE),
             });
@@ -802,23 +815,21 @@ impl AgentInternal {
         }
     }
 
-    /// Assert that the passed `TransactionID` is in our `pendingBindingRequests` and returns the
-    /// destination, If the bindingRequest was valid remove it from our pending cache.
+    /// An authenticated reply on a different pair must not consume the
+    /// transaction or supply the RTT of the socket we actually checked.
     pub(crate) async fn handle_inbound_binding_success(
         &self,
         id: TransactionId,
+        local: SocketAddr,
+        remote: SocketAddr,
     ) -> Option<BindingRequest> {
         self.invalidate_pending_binding_requests(Instant::now())
             .await;
-
-        let mut pending_binding_requests = self.pending_binding_requests.lock().await;
-        for i in 0..pending_binding_requests.len() {
-            if pending_binding_requests[i].transaction_id == id {
-                let valid_binding_request = pending_binding_requests.remove(i);
-                return Some(valid_binding_request);
-            }
-        }
-        None
+        let mut pending = self.pending_binding_requests.lock().await;
+        let index = pending.iter().position(|request| {
+            request.transaction_id == id && request.source == local && request.destination == remote
+        })?;
+        Some(pending.swap_remove(index))
     }
 
     /// Processes STUN traffic from a remote candidate.

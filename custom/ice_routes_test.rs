@@ -1,5 +1,5 @@
 //! A separate test process keeps the process-wide route callback isolated.
-use std::{net::UdpSocket as Socket, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::UdpSocket as Socket, sync::Arc, time::Duration};
 use tokio::{net::UdpSocket, sync::mpsc, time::timeout};
 use webrtc::{
     ice::{
@@ -43,7 +43,7 @@ async fn peer(url: Url) -> (Agent, Arc<dyn Candidate + Send + Sync>) {
 static SILENT: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
 
 #[tokio::test]
-async fn silent_physical_route_keeps_default_udp_usable() {
+async fn silent_physical_route_and_a_lost_first_stun_request_still_allow_direct_udp() {
     let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let url = Url::parse_url(&format!("stun:{}", server.local_addr().unwrap())).unwrap();
     let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -61,8 +61,15 @@ async fn silent_physical_route_keeps_default_udp_usable() {
     });
     let responder = tokio::spawn(async move {
         let mut buf = [0; 512];
-        for _ in 0..2 {
+        let mut first = HashMap::new();
+        let mut answered = std::collections::HashSet::new();
+        while answered.len() < 2 {
             let (n, src) = server.recv_from(&mut buf).await.unwrap();
+            let Some(original) = first.insert(src, buf[..n].to_vec()) else {
+                continue;
+            };
+            assert_eq!(original, buf[..n], "STUN retry must reuse the transaction");
+            assert!(answered.insert(src), "a completed path retried");
             let mut request = Message::new();
             request.raw = buf[..n].to_vec();
             request.decode().unwrap();
@@ -78,8 +85,9 @@ async fn silent_physical_route_keeps_default_udp_usable() {
                 ])
                 .unwrap();
             let mut stale = reply.raw.clone();
-            stale[8] ^= 1;
             stale[27] ^= 1;
+            silent.send_to(&stale, src).await.unwrap();
+            stale[8] ^= 1;
             server.send_to(&stale, src).await.unwrap();
             server.send_to(&reply.raw, src).await.unwrap();
         }
